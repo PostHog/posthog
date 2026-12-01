@@ -138,4 +138,4 @@ def install_admin_app_list_overrides():
         app_list.sort(key=lambda app: app["name"].lower())
         return app_list
 
-    admin.site.get_app_list = get_app_list  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+    admin.site.get_app_list = get_app_list  # type: ignore[method-assign]

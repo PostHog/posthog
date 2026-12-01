@@ -404,7 +404,7 @@ def publish_reusable_widget(
         widget.name = name
         widget.description = description
         widget.tags = tags
-        widget.publication_status = GeneratedWidget.PublicationStatus.PUBLISHED
+        widget.publication_status = GeneratedWidget.PublicationStatus.PUBLISHED  # ty: ignore[invalid-assignment]
         widget.published_by_id = user_id
         widget.published_at = published_at
         widget.updated_at = published_at

@@ -944,11 +944,11 @@ def persist_suggestion_batch(
         # Fleet first: "nothing to suggest" reached against a fleet that has since moved is as
         # stale as any other conclusion, and nothing would revisit it before the next refresh.
         if enabled_skill_names(row.team_id) != row.fleet_snapshot:
-            row.status = SignalScoutSuggestionSet.Status.STALE
+            row.status = SignalScoutSuggestionSet.Status.STALE  # ty: ignore[invalid-assignment]
         elif not items:
             row.status = SignalScoutSuggestionSet.Status.EMPTY
         else:
-            row.status = SignalScoutSuggestionSet.Status.FRESH
+            row.status = SignalScoutSuggestionSet.Status.FRESH  # ty: ignore[invalid-assignment]
         row.generated_at = now
         row.last_completed_at = now
         row.task_run_id = UUID(task_run_id) if task_run_id else None
@@ -975,7 +975,7 @@ def mark_generation_failed(team_id: int, *, task_run_id: str | None) -> SignalSc
     with transaction.atomic():
         row = _lock_row(team_id, create=True)
         assert row is not None
-        row.status = SignalScoutSuggestionSet.Status.FAILED
+        row.status = SignalScoutSuggestionSet.Status.FAILED  # ty: ignore[invalid-assignment]
         row.consecutive_failures += 1
         row.last_completed_at = timezone.now()
         if task_run_id:
@@ -992,7 +992,7 @@ def mark_low_activity(team_id: int) -> SignalScoutSuggestionSet:
     with transaction.atomic():
         row = _lock_row(team_id, create=True)
         assert row is not None
-        row.status = SignalScoutSuggestionSet.Status.LOW_ACTIVITY
+        row.status = SignalScoutSuggestionSet.Status.LOW_ACTIVITY  # ty: ignore[invalid-assignment]
         row.last_completed_at = timezone.now()
         row.save(update_fields=["status", "last_completed_at", "updated_at"])
     return row
@@ -1117,7 +1117,7 @@ def mark_stale_if_fleet_changed(team_id: int) -> None:
         ):
             return
         if enabled_skill_names(team_id) != list(row.fleet_snapshot or []):
-            row.status = SignalScoutSuggestionSet.Status.STALE
+            row.status = SignalScoutSuggestionSet.Status.STALE  # ty: ignore[invalid-assignment]
             row.save(update_fields=["status", "updated_at"])
 
 

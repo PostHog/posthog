@@ -389,7 +389,7 @@ class PostgresDestinationWriter:
         fields: list[tuple[str, str]] = [(field.name, self._column_type(field.type)) for field in schema]
         if with_batch_index:
             fields.append((self._batch_index_column, "INTEGER"))
-        return fields  # ty: ignore[invalid-return-type]
+        return fields  # ty: ignore[invalid-explicit-return]
 
     # --- schema -----------------------------------------------------------------------
 

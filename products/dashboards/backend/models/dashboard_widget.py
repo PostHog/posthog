@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 from django.utils import timezone
 
@@ -24,7 +26,7 @@ class DashboardWidget(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     class Meta(TeamScopedRootMixin.Meta):
         db_table = "posthog_dashboardwidget"

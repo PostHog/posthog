@@ -259,7 +259,7 @@ dev = [
     "time-machine==3.6.0",
     "mypy~=2.4.1",
     "mypy-extensions~=1.1.0",
-    "ty==0.0.82",
+    "ty==1.0.0",
     # openapi-spec-validator needed for prance as a validation backend
     "openapi-spec-validator==0.7.2",
     "orjson==3.13.0",
@@ -331,7 +331,7 @@ proto-codegen = [
 required-version = ">=0.13.6"
 add-bounds = "major"
 exclude-newer = "7 days"
-exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false }
+exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false, ty = false }
 # The SDK release bot rewrites the dependency spec on every release, so this constraint
 # is what stops a new major from landing by accident. Raise it in the migration PR that
 # moves the call sites to the next major.
@@ -599,11 +599,13 @@ exclude = [
 
 [tool.ty.rules]
 # Import resolution - ty can't always find all modules/stubs
-unresolved-import = "ignore"
+import-not-found = "ignore"
+missing-module-member = "ignore"
 
 # Django-related rules - ty doesn't support Django's metaprogramming yet
 # See: https://github.com/astral-sh/ty/issues/291
-unresolved-attribute = "ignore"  # Django model fields, relationships, auto-generated attributes
+missing-attribute = "ignore"  # Django model fields, relationships, auto-generated attributes
+missing-union-attribute = "ignore"  # the same reads, when one member of a union is untyped or optional
 invalid-argument-type = "ignore"  # Django querysets, managers, form fields
 unknown-argument = "ignore"  # Django kwargs, queryset filters, manager methods
 invalid-base = "ignore"  # Django model metaclasses (e.g., models.Model)
@@ -613,7 +615,7 @@ too-many-positional-arguments = "ignore"  # Django metaprogramming signatures
 # Dual mypy+ty — mypy still runs, so its artifacts are legitimate
 redundant-cast = "ignore"  # casts needed by mypy that ty resolves
 unused-type-ignore-comment = "ignore"  # type: ignore comments required by mypy
-unused-ignore-comment = "error"  # default is warn, which does not fail CI; error keeps stale ty: ignore directives out
+unused-ignore-comment = "error"  # keeps stale ty: ignore directives out
 
 # Flags guards on stub and TypedDict types that runtime data does not honor
 # (billing JSON, posthoganalytics.api_key, untyped access-control callers)
@@ -623,8 +625,10 @@ redundant-condition = "ignore"
 possibly-missing-submodule = "ignore"
 
 # DRF serializer pattern — validate/update/create overrides are idiomatic
-invalid-method-override = "ignore"
-invalid-attribute-override = "ignore"  # Django manager/field overrides (e.g. `objects`)
+incompatible-method-override = "ignore"
+lost-keyword-for-regular-parameter = "ignore"  # the same overrides, when they rename a parameter
+incompatible-attribute-override = "ignore"  # Django manager/field overrides (e.g. `objects`)
+incompatible-mutable-override = "ignore"  # subclasses narrow inherited fields (pydantic models, LangChain tools, `QueryRunner.query`)
 
 # Conditional base classes (e.g. EnterpriseEventQuery | EventQuery pattern)
 unsupported-base = "ignore"
@@ -636,8 +640,8 @@ unresolved-reference = "ignore"
 no-matching-overload = "ignore"
 
 # Framework metaclass magic — ty can't resolve dynamic callables
-call-top-callable = "ignore"
-call-non-callable = "ignore"
+call-to-function-with-unknown-signature = "ignore"
+not-callable = "ignore"
 
 # Django querysets typed as `object` — ty can't narrow through managers
 not-iterable = "ignore"

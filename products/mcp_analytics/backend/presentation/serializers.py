@@ -759,7 +759,7 @@ class MCPToolOverlapSerializer(serializers.Serializer):
 
 class MCPIntentClusterSerializer(serializers.Serializer):
     id = serializers.IntegerField(read_only=True, help_text="Stable cluster identifier within this snapshot.")
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         read_only=True,
         help_text="Representative intent text for the cluster (the medoid intent closest to the cluster centroid).",
     )

@@ -534,7 +534,7 @@ class _LogsImpactTopValueSerializer(serializers.Serializer):
 
 
 class _LogsImpactGroupKeySerializer(serializers.Serializer):
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=LogsGroupBySource.choices,
         help_text='Attribute map the key lives in, in the group-by endpoint\'s vocabulary: "log" or "resource".',
     )
@@ -1000,7 +1000,7 @@ class _LogsServicesResponseSerializer(serializers.Serializer):
         help_text="Roll-up stats for the Services tab header.",
     )
     window = _LogsWindowSerializer(required=False, help_text="Absolute UTC bounds of the window and the baseline.")
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         choices=LogsServicesSource.choices,
         help_text="rollup: 5-minute rollup only. rollup+raw: rollup plus raw logs at unaligned window edges.",
@@ -1174,7 +1174,7 @@ class _LogsPatternsSparklineBucketSerializer(serializers.Serializer):
 
 
 class _LogsPatternsSourceSerializer(serializers.Serializer):
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=["stored_patterns", "body_mining"],
         required=False,
         help_text="Whether counts come from stored-pattern aggregation or body masking and Drain3 mining.",
@@ -1348,7 +1348,7 @@ class _LogsGroupByDimensionSerializer(serializers.Serializer):
             'when source is "body", a dot-separated JSON path into the log body (e.g. "fields.message").'
         ),
     )
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=LogsGroupBySource.choices,
         default="log",
         help_text=(

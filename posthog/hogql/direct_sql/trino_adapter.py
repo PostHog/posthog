@@ -191,7 +191,7 @@ def bounded_trino_cursor(
         except Exception:
             log.warning("trino.cursor_cleanup_failed", team_id=team_id, exc_info=True)
         finally:
-            session.request = original_request  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+            session.request = original_request  # type: ignore[method-assign]
             cursor._request._delete = original_delete
 
 

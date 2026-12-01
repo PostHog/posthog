@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
@@ -20,7 +22,7 @@ class AccountChannelSummary(TeamScopedRootMixin, UUIDModel):
     per-message metadata in ``messages`` backing the audit trail.
     """
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     account = models.ForeignKey(

@@ -63,7 +63,7 @@ MAX_CHECKED_PANELS = 20
 
 
 class DashboardImportCreateSerializer(serializers.Serializer):
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=DashboardImportSource.choices,
         help_text="What to import: 'grafana' reads a Grafana dashboard JSON model, 'screenshot' reads an image of a dashboard.",
     )
@@ -146,7 +146,7 @@ class DashboardImportSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Id to poll for the status. Null when the import finished in the request, with no agent.",
     )
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=DashboardImportSource.choices, help_text="What the import reads."
     )
     status = serializers.ChoiceField(choices=DashboardImportState.choices, help_text="Where the import is.")
@@ -178,7 +178,7 @@ class DashboardImportSerializer(serializers.Serializer):
 
 
 class DashboardImportInputSerializer(serializers.Serializer):
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=DashboardImportSource.choices, help_text="What the failed import read."
     )
     name = serializers.CharField(

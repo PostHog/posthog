@@ -183,7 +183,7 @@ class StoryChapterSerializer(serializers.Serializer):
 
 
 class StorySeriesResultSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False, allow_blank=True, max_length=400, help_text="The series name."
     )
     data = serializers.ListField(  # type: ignore[assignment]

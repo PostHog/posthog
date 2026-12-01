@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, ClassVar, Self
 
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
@@ -45,7 +45,7 @@ class KnowledgeChunk(models.Model):
     content_search_vector = SearchVectorField(null=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     class Meta:
         db_table = "posthog_business_knowledge_knowledgechunk"

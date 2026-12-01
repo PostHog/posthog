@@ -229,7 +229,7 @@ class TestOrganizationAPI(APIBaseTest):
     def test_create_organization_with_token(
         self, _name: str, credential: str, org_scoped: bool, user_type: UserType, expected_status: int
     ) -> None:
-        self.user.type = user_type
+        self.user.type = user_type  # ty: ignore[invalid-assignment]
         self.user.save()
         scoped_organizations = [str(self.organization.id)] if org_scoped else []
         if credential == "oauth":

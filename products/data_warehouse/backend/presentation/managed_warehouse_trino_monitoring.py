@@ -99,7 +99,7 @@ class ManagedWarehouseTrinoMonitoringQuerySerializer(serializers.Serializer):
     user = serializers.CharField(
         allow_blank=True, help_text="Warehouse username that ran the query. Blank when it cannot be resolved."
     )
-    source = serializers.CharField(  # type: ignore[assignment]  # Response field shadows DRF's source option.
+    source = serializers.CharField(  # type: ignore[assignment]  # Response field shadows DRF's source option.  # ty: ignore[invalid-assignment]
         allow_blank=True, help_text="Client-reported source of the query, such as a tool name. Blank when not set."
     )
     query = serializers.CharField(

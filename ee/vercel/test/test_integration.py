@@ -673,7 +673,7 @@ class TestVercelIntegration(TestCase):
             self.user.is_active = False
             self.user.save()
         elif policy == "service_account":
-            self.user.type = UserType.SERVICE_ACCOUNT
+            self.user.type = UserType.SERVICE_ACCOUNT  # ty: ignore[invalid-assignment]
             self.user.save(update_fields=["type"])
         elif policy == "domain":
             self.organization.enforce_verified_domains = True

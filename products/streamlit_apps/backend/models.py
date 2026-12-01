@@ -1,4 +1,5 @@
 import uuid
+from typing import ClassVar, Self
 
 from django.db import models
 
@@ -18,7 +19,7 @@ class StreamlitApp(ModelActivityMixin, TeamScopedRootMixin):
     # (related-object access, prefetch_related, DRF class-body querysets) — Meta's
     # default_manager_name routes _default_manager/_base_manager there. Same pattern as
     # products/signals.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # nosemgrep: prefer-uuid7-django-pk -- TODO: migrate to uuid7 or clarify intent
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
-from typing import Any, TypeVar, cast
+from typing import Any, ClassVar, Self, TypeVar, cast
 
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
@@ -223,7 +223,7 @@ _CLAIM_TASK_RUN_IDENTIFIER = ("tasks", "agent_run")
 
 class SignalFirstReportNotification(UUIDModel):
     # Activation and report visibility belong to the environment, so the recipient must not be canonicalized to its parent.
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     team = models.OneToOneField("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
     activated_by = models.ForeignKey(
@@ -1348,7 +1348,7 @@ class SignalReportAssignment(TeamScopedRootMixin, UUIDModel):
         CLOSED = "closed", "Closed"
         MERGED = "merged", "Merged"
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     report = models.OneToOneField(SignalReport, on_delete=models.CASCADE, related_name="assignment")
@@ -1417,7 +1417,7 @@ class SignalReportTrackerIssue(TeamScopedRootMixin, UUIDModel):
         CREATED = "created", "Created"
         FAILED = "failed", "Failed"
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     report = models.OneToOneField(SignalReport, on_delete=models.CASCADE, related_name="tracker_issue")
@@ -1463,7 +1463,7 @@ class SignalReportGithubComment(TeamScopedRootMixin, UUIDModel):
     issue, so an issue gets one comment at a time.
     """
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     report = models.ForeignKey(SignalReport, on_delete=models.CASCADE, related_name="github_comments")
@@ -1504,8 +1504,8 @@ class SignalReportSlackThread(UUIDModel):
         SCOUT_REPORT = "scout_report", "Scout report"
         SCOUT_REPORT_NOTE = "scout_report_note", "Scout report note"
 
-    objects = EnvironmentScopedManager()
-    all_teams = models.Manager()  # noqa: DJ012
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     report = models.ForeignKey(SignalReport, on_delete=models.CASCADE, related_name="slack_threads")
@@ -2565,7 +2565,7 @@ class SignalReportSuggestedReviewer(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     report = models.ForeignKey(SignalReport, on_delete=models.CASCADE, related_name="suggested_reviewer_index")
@@ -2659,7 +2659,7 @@ class SignalReportRefund(TeamScopedRootMixin, UUIDModel):
     # filter by team. `default_manager_name` routes `_default_manager` / `_base_manager`
     # there. Same pattern as ProductTeamModel — duplicated here because TeamScopedRootMixin
     # doesn't bake it in (most callers don't need it).
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # FKs to the hot posthog_team / posthog_user tables use db_constraint=False so creating this
     # table takes no lock on those parents (app-level enforcement only).
@@ -2732,7 +2732,7 @@ class SignalReportAction(TeamScopedRootMixin, UUIDModel):
         READ = "read"
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # FKs to the hot posthog_team / posthog_user tables use db_constraint=False so creating this
     # table takes no lock on those parents (app-level enforcement only).
@@ -2872,9 +2872,9 @@ class SignalReportCheck(UUIDModel):
     # result artefacts land on a team the report does not have. So no `RootTeamMixin` (its save()
     # canonicalizes the team to the parent), and `EnvironmentScopedManager` filters by the literal id
     # callers pass through `objects.for_team(team_id)`.
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # FKs to the hot posthog_team / posthog_user tables use db_constraint=False so creating this
     # table takes no lock on those parents (app-level enforcement only).
@@ -2955,7 +2955,7 @@ class SignalReportCheck(UUIDModel):
 
 class SignalReportMonitoringAttempt(UUIDModel):
     # Attempt evidence belongs to the report's environment, not its canonical project.
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     report = models.ForeignKey(SignalReport, on_delete=models.CASCADE, related_name="monitoring_attempts")
@@ -3013,7 +3013,7 @@ class SignalReportMonitoringResult(UUIDModel):
         UNSUPPORTED = "unsupported"
         ERRORED = "errored"
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     report = models.ForeignKey(SignalReport, on_delete=models.CASCADE, related_name="monitoring_results")
@@ -3057,7 +3057,7 @@ class SignalReviewerExclusion(TeamScopedRootMixin, UUIDModel):
         ACTIVE = "active", "Active"
         REVOKED = "revoked", "Revoked"
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     # The subject is always a PostHog user. The login is a snapshot for display and telemetry, never an identity.
@@ -3101,7 +3101,7 @@ class SignalReviewerExclusionRevision(TeamScopedRootMixin, UUIDModel):
         REVISED = "revised", "Revised"
         REVOKED = "revoked", "Revoked"
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     exclusion = models.ForeignKey(SignalReviewerExclusion, on_delete=models.CASCADE, related_name="revisions")
@@ -3261,7 +3261,7 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     # filter by team. `default_manager_name` routes `_default_manager` / `_base_manager`
     # there. Same pattern as ProductTeamModel — duplicated here because TeamScopedRootMixin
     # doesn't bake it in (most callers don't need it).
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # No single-column index: the constraint and index below both lead with team_id,
     # so a team-scoped read is already served.
@@ -3788,7 +3788,7 @@ class SignalScoutRun(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalScoutConfig.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # 1:1 with the TaskRun the scout span ran inside. CASCADE: if the TaskRun is
     # purged (data retention), the scout-side bridge row goes with it.
@@ -3938,7 +3938,7 @@ class SignalScoutEmission(TeamScopedRootMixin, UUIDModel):
 
     # See SignalScoutConfig.all_teams for rationale: emit can run with no team scope set
     # (Temporal activity), so the write path needs the unscoped manager.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # Denormalised tenant boundary, matching `SignalScoutRun`. Canonical via `scout_run.team`,
     # kept on this row so the `TeamScopedRootMixin` fail-closed manager has a column to filter on.
@@ -4015,7 +4015,7 @@ class SignalScoutMessage(TeamScopedRootMixin, UUIDModel):
         OVER_CAP = "over_cap", "Over cap"
 
     # See SignalScoutConfig.all_teams for rationale: the end-of-run send runs with no team scope set.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey(
         "posthog.Team", on_delete=models.CASCADE, db_constraint=False, db_index=False, related_name="+"
@@ -4067,7 +4067,7 @@ class SignalScoutMessageDelivery(TeamScopedRootMixin, UUIDModel):
         SLACK_DM = "slack_dm", "Slack direct message"
         SLACK_CHANNEL = "slack_channel", "Slack channel"
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey(
         "posthog.Team", on_delete=models.CASCADE, db_constraint=False, db_index=False, related_name="+"
@@ -4107,7 +4107,7 @@ class SignalScoutPendingTrigger(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalScoutConfig.all_teams for rationale: the coordinator drains with no team scope set.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # No single-column index: the lane index below leads with team_id.
     team = models.ForeignKey(
@@ -4162,7 +4162,7 @@ class SignalScratchpad(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalScoutConfig.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey(
         "posthog.Team",
@@ -4241,7 +4241,7 @@ class SignalScratchpadRevision(TeamScopedRootMixin, UUIDModel):
         FORGET = "forget"
 
     # See SignalScoutConfig.all_teams for rationale: the janitor sweeps with no team scope set.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey(
         "posthog.Team", on_delete=models.CASCADE, db_constraint=False, db_index=False, related_name="+"
@@ -4342,7 +4342,7 @@ class SignalScoutNote(TeamScopedRootMixin, UUIDModel):
         return tuple(origin for origin in cls.Origin.values if origin != cls.Origin.HUMAN)
 
     # See SignalScoutConfig.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # FKs to the hot posthog_team / posthog_user tables use db_constraint=False so creating
     # this table takes no lock on those parents (app-level enforcement only).
@@ -4400,7 +4400,7 @@ class SignalProjectProfile(TeamScopedRootMixin, UUIDModel):
 
     # See `SignalScoutConfig.all_teams` for the rationale on the unscoped sibling manager
     # and `default_manager_name`.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey(
         "posthog.Team",
@@ -4500,7 +4500,7 @@ class SignalScoutSuggestionSet(TeamScopedRootMixin, UUIDModel):
         LOW_ACTIVITY = "low_activity", "Low activity"
 
     # See SignalScoutConfig.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # db_constraint=False: creating an FK constraint locks the hot posthog_team table and has
     # blocked deploys (same as SignalScoutNote); app-level enforcement only.
@@ -4549,7 +4549,7 @@ class SignalScoutBackgroundBand(TeamScopedRootMixin, UUIDModel):
         SET_UP = "set_up", "Set up"
 
     # See SignalScoutConfig.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # db_constraint=False: creating an FK constraint locks the hot posthog_team table and has
     # blocked deploys (same as SignalScoutSuggestionSet); app-level enforcement only.
@@ -4706,7 +4706,7 @@ class UserActivitySummary(TeamScopedRootMixin, UUIDModel):
         EMPTY_PROFILE = "empty_profile"
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # FKs to the hot posthog_team / posthog_user tables use db_constraint=False so creating this
     # table takes no lock on those parents. Django still cascades a delete of either parent.
@@ -4763,7 +4763,7 @@ class UserActivitySummaryVersion(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     # Deleting the summary row (opt-out, user or team deletion) deletes its history.
@@ -4804,7 +4804,7 @@ class UserActivitySummaryQueueState(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     user = models.ForeignKey("posthog.User", on_delete=models.CASCADE, db_constraint=False, related_name="+")
@@ -4873,7 +4873,7 @@ class PersonalInboxRanking(TeamScopedRootMixin, UUIDModel):
         EMPTY = "empty"
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # FKs to the hot posthog_team / posthog_user tables use db_constraint=False so creating this
     # table takes no lock on those parents. Django still cascades a delete of either parent.
@@ -4920,7 +4920,7 @@ class AnomalyScoringState(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     # Not a foreign key: insights belong to another product. A deleted insight leaves a small row behind.
@@ -4966,7 +4966,7 @@ class AnomalyScoringDueInsight(TeamScopedRootMixin, UUIDModel):
     """
 
     # See SignalReportRefund.all_teams for rationale.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     # Not a foreign key: insights belong to another product.

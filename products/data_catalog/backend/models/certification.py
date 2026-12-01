@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.manager import EnvironmentScopedManager
@@ -14,7 +16,7 @@ class TableCertification(CreatedMetaFields, UpdatedMetaFields, UUIDModel):
     API reads exclude the row rather than cascading.
     """
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_by = models.ForeignKey(

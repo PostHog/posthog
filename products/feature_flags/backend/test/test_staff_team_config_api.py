@@ -90,7 +90,7 @@ class TestFeatureFlagsStaffTeamConfigAPI(APIBaseTest):
         other_team = Team.objects.create(organization=self.organization, name="Other team")
         config = get_or_create_team_extension(other_team, TeamFeatureFlagsConfig)
         config.minimal_flag_called_events = True
-        config.property_matching_version = PropertyMatchingVersion.EXPLICIT
+        config.property_matching_version = PropertyMatchingVersion.EXPLICIT  # ty: ignore[invalid-assignment]
         config.null_counts_as_not_set = True
         config.max_feature_flags_override = 5000
         config.save(

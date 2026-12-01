@@ -242,7 +242,7 @@ class WidgetVersionQuerySerializer(serializers.Serializer):
 
 
 class WidgetSourceSerializer(serializers.Serializer):
-    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         help_text="Read-only source code for the current widget version."
     )
 

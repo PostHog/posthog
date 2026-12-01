@@ -88,7 +88,7 @@ class FeatureFlagCodeAnalysisTargetSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Repository the analysis would read, or null when none can be chosen without asking.",
     )
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=CodeAnalysisRepositorySource.choices,
         help_text=(
             "How the repository was chosen: `explicit` (the requested one), `previous_analysis` (the one the last "

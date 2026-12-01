@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Sequence
 from typing import Any, Literal, Optional, Union, cast
 
 import time_machine
@@ -2590,7 +2590,7 @@ class TestPropertyIsSetIsNotSetWithData(APIBaseTest):
 
         result = execute_hogql_query(team=self.team, query=query_ast)
         assert result.columns
-        row: Iterable[Any] = result.results[0]
+        row: Sequence[Any] = result.results[0]
         assert row
         results = dict(zip(result.columns, row))
 
@@ -2627,7 +2627,7 @@ class TestPropertyIsSetIsNotSetWithData(APIBaseTest):
 
         result = execute_hogql_query(team=self.team, query=query_ast)
         assert result.columns
-        row: Iterable[Any] = result.results[0]
+        row: Sequence[Any] = result.results[0]
         assert row
         results = dict(zip(result.columns, row))
 

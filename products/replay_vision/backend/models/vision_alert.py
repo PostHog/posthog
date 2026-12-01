@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -61,7 +61,7 @@ class VisionAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMode
 
     activity_logging_on_delete = True
 
-    all_teams = models.Manager()  # noqa: DJ012 — escape hatch for cross-team Temporal access
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012 — escape hatch for cross-team Temporal access
 
     scanner = models.ForeignKey("replay_vision.ReplayScanner", on_delete=models.CASCADE, related_name="alerts")
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
@@ -218,7 +218,7 @@ class VisionAlertMatch(TeamScopedRootMixin, UUIDModel):
     alert per tick and stamps `delivered_at` only after the producer acks.
     """
 
-    all_teams = models.Manager()  # noqa: DJ012 — escape hatch for cross-team Temporal access
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012 — escape hatch for cross-team Temporal access
 
     alert = models.ForeignKey(VisionAlertConfiguration, on_delete=models.CASCADE, related_name="matches")
     observation = models.ForeignKey("replay_vision.ReplayObservation", on_delete=models.CASCADE, related_name="+")

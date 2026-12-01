@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import ClassVar, Optional, Self
 
 from django.db import models
 
@@ -11,7 +11,7 @@ class TeamEventVolume(models.Model):
     events_last_year = models.BigIntegerField()
     computed_at = models.DateTimeField()
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
 
 def events_last_year_for(team_id: int) -> Optional[int]:

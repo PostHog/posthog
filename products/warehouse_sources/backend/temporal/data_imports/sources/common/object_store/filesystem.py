@@ -100,7 +100,7 @@ class ObjectStore:
         if not self.delta_data_through_fs:
             return None
         # The pyarrow stubs declare FSSpecHandler abstract, but pyarrow implements every method.
-        handler = pa_fs.FSSpecHandler(self.fs)  # type: ignore[abstract]
+        handler = pa_fs.FSSpecHandler(self.fs)  # type: ignore[abstract]  # ty: ignore[abstract-class-instantiation]
         return pa_fs.SubTreeFileSystem(self.path(relative), pa_fs.PyFileSystem(handler))
 
     def list_objects(self, relative_prefix: str, max_objects: int) -> list[StoredObject]:

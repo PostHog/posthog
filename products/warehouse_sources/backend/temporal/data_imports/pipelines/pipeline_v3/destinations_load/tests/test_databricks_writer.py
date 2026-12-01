@@ -50,7 +50,7 @@ class LocalDatabricksWriter(DatabricksDestinationWriter):
         self._fake = client
 
     async def _make_client(self) -> DatabricksClient:
-        return self._fake  # type: ignore[return-value]  # ty: ignore[invalid-return-type]
+        return self._fake  # type: ignore[return-value]  # ty: ignore[invalid-explicit-return]
 
 
 async def _batches(*record_batches: pa.RecordBatch) -> AsyncIterator[pa.RecordBatch]:

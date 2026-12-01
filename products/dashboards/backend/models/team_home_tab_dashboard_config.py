@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.manager import EnvironmentScopedManager
@@ -23,7 +25,7 @@ class TeamHomeTabDashboardConfig(models.Model):
         help_text="Dashboard shown on the product analytics Home tab. Null shows the built-in generic view.",
     )
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         app_label = "dashboards"

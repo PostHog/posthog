@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.manager import TeamScopedManager
@@ -34,7 +36,7 @@ class KnowledgeUsageRecord(UUIDModel):
     document_id = models.UUIDField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     class Meta:
         db_table = "posthog_business_knowledge_knowledgeusagerecord"

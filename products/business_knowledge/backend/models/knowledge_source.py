@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
@@ -78,7 +80,7 @@ class KnowledgeSource(ModelActivityMixin, CreatedMetaFields, UpdatedMetaFields, 
     # Size of the uploaded file in bytes (compressed, as received).
     file_size_bytes = models.PositiveIntegerField(null=True, blank=True)
 
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     class Meta:
         db_table = "posthog_business_knowledge_knowledgesource"

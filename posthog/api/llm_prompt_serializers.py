@@ -139,7 +139,7 @@ class LLMPromptFetchQuerySerializer(serializers.Serializer):
 
 
 class LLMPromptGetByNameQuerySerializer(LLMPromptFetchQuerySerializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         max_length=PROMPT_LABEL_NAME_MAX_LENGTH,
         help_text=(
@@ -185,7 +185,7 @@ class LLMPromptListQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Filter prompts by the ID of the user who created them.",
     )
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         max_length=PROMPT_LABEL_NAME_MAX_LENGTH,
         help_text=(
@@ -517,7 +517,7 @@ class LLMPromptLabelSummarySerializer(serializers.Serializer):
 class LLMPromptResolvedReferenceSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Name of the referenced prompt that was spliced in.")
     version = serializers.IntegerField(help_text="Exact version whose content was spliced in.")
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         allow_null=True,
         help_text="Label the reference used, or null when it pinned a version directly.",
     )
@@ -627,7 +627,7 @@ class LLMPromptPublicSerializer(serializers.Serializer):
         help_text="Flat list of markdown headings parsed from the prompt. Useful as a lightweight table of contents.",
     )
     version = serializers.IntegerField()
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         help_text="The label this prompt was fetched by. Only present when fetching with the label parameter.",
     )
@@ -695,7 +695,7 @@ class LLMPromptLabelSerializer(serializers.ModelSerializer):
 
 class LLMPromptReferencedBySerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Prompt whose latest or labeled version references this prompt.")
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         allow_null=True,
         help_text="Label of this prompt the reference follows, or null when it pins a version.",
     )

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import ClassVar, Self
+
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models
 from django.db.models.signals import post_delete, post_save
@@ -118,7 +120,7 @@ class ManagedWarehouseSourceJob(TeamScopedRootMixin, CreatedMetaFields, UpdatedM
         SKIPPED = "skipped", "Skipped"
         STALE = "stale", "Stale"
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     team = models.ForeignKey(
         "posthog.Team",
@@ -234,7 +236,7 @@ class ManagedWarehouseViewTranslationResult(TeamScopedRootMixin, UpdatedMetaFiel
         FAILED = "failed", "Failed"
         STALE = "stale", "Stale"
 
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     created_at = models.DateTimeField(auto_now_add=True)
     job = models.ForeignKey(

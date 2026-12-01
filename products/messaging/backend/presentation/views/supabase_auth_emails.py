@@ -81,7 +81,7 @@ class SupabaseEmailTypeSerializer(serializers.Serializer):
     value = serializers.ChoiceField(
         choices=SupabaseEmailActionType.choices, help_text="The `email_action_type` Supabase sends for this email."
     )
-    label = serializers.CharField(help_text="What the email is for, in words a person reads.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="What the email is for, in words a person reads.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     has_starter_template = serializers.BooleanField(
         help_text="Whether creating starter templates makes a template for this email."
     )

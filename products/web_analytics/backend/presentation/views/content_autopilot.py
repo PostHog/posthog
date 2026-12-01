@@ -153,7 +153,7 @@ class ContentAutopilotErrorSerializer(serializers.Serializer):
 
 class ContentAutopilotValidationCheckSerializer(serializers.Serializer):
     check_key = serializers.CharField(help_text="Stable identifier for the validation gate.")
-    label = serializers.CharField(  # type: ignore[assignment]  # API field intentionally shadows DRF Field.label.
+    label = serializers.CharField(  # type: ignore[assignment]  # API field intentionally shadows DRF Field.label.  # ty: ignore[invalid-assignment]
         help_text="Human-readable validation name."
     )
     passed = serializers.BooleanField(help_text="Whether the proposal passed this validation.")

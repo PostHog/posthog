@@ -12,7 +12,7 @@ MAX_SCANNED_AT_SKEW = timedelta(days=1)
 
 
 class WizardScanSignalSerializer(serializers.Serializer):
-    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         max_length=32,
         help_text="Where the wizard found the tool, such as `npm`, `pypi`, `env_key` or `script_host`.",
     )

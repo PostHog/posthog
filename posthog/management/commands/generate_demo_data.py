@@ -285,7 +285,7 @@ class Command(BaseCommand):
                         summary_lines.append(f"        Person {x, y}: {person}")
                     total_event_count += len(person.past_events) + len(person.future_events)
                     future_event_count += len(person.future_events)
-                    if person.all_events:
+                    if person.past_events or person.future_events:
                         active_people_count += 1
                     if verbosity >= 3:
                         active_session_id = None

@@ -78,7 +78,7 @@ class MetricsDashboardTemplateSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Stable key: the bank file name, or a digest of the metric names.")
     name = serializers.CharField(help_text="Dashboard name.")
     description = serializers.CharField(allow_blank=True, help_text="What the dashboard shows.")
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=DashboardTemplateSource.choices, help_text="Curated in code, or generated."
     )
     status = serializers.ChoiceField(choices=DashboardTemplateStatus.choices, help_text="Review status.")

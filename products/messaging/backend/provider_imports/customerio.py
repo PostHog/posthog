@@ -85,7 +85,7 @@ INVALID_CREDENTIALS_MESSAGE = (
 
 class CustomerIOImportProvider(ImportProvider):
     key = ImportProviderKey.CUSTOMERIO.value
-    label = ImportProviderKey.CUSTOMERIO.label
+    label = str(ImportProviderKey.CUSTOMERIO.label)
     api_key_label = "Customer.io App API Key"
     api_key_help = "You can generate an App API key in Customer.io under Settings → Account Settings → API Credentials."
     not_imported = "Newsletters, forms, collections and delivery history stay in Customer.io."

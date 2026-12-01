@@ -737,7 +737,7 @@ class TestDestinationHealth(DeliveryTestCase):
         self, _name: str, failure_attribute: str | None, expected_error: type[Exception] | None
     ) -> None:
         destination = self._destination("customer redshift")
-        destination.status = ExternalDataDestination.Status.FAILING
+        destination.status = ExternalDataDestination.Status.FAILING  # ty: ignore[invalid-assignment]
         if failure_attribute:
             setattr(RecordingWriter, failure_attribute, {"customer redshift"})
         signal = self._signal([str(destination.id)])

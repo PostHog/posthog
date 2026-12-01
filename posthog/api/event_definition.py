@@ -1001,12 +1001,11 @@ class EventDefinitionViewSet(
             check_scout_event_definition_write(is_scout_sandbox_request(request), action=self.action, data=request.data)
 
     def get_serializer_class(self) -> type[serializers.ModelSerializer]:
-        serializer_class = self.serializer_class
         if EE_AVAILABLE:
             from ee.api.ee_event_definition import EnterpriseEventDefinitionSerializer
 
-            serializer_class = EnterpriseEventDefinitionSerializer  # type: ignore
-        return serializer_class
+            return EnterpriseEventDefinitionSerializer
+        return EventDefinitionSerializer
 
     @extend_schema(
         request=BulkUpdateTagsUUIDRequestSerializer,

@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 from django.utils import timezone
 
@@ -15,8 +17,8 @@ class AITrainingDeletionRequest(models.Model):
     completed_at = models.DateTimeField(null=True)
     cursor = models.JSONField(default=dict)
 
-    all_teams = models.Manager()
-    objects = EnvironmentScopedManager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "posthog_aitrainingdeletionrequest"

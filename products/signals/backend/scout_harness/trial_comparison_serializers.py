@@ -7,7 +7,7 @@ from products.signals.backend.scout_harness.trial_serializers import ScoutTrialH
 
 class ScoutTrialComparisonVariantRequestSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Stable variant identity within this comparison.")
-    label = serializers.CharField(max_length=100, help_text="Variant name shown in the report.")  # type: ignore[assignment]
+    label = serializers.CharField(max_length=100, help_text="Variant name shown in the report.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     launch_ids = serializers.ListField(
         child=serializers.UUIDField(),
         min_length=1,
@@ -64,7 +64,7 @@ class ScoutTrialComparisonHistoryQuerySerializer(ScoutTrialHistoryQuerySerialize
 
 class ScoutTrialComparisonVariantSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Variant identity.")
-    label = serializers.CharField(help_text="Saved variant name.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Saved variant name.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     launch_ids = serializers.ListField(child=serializers.UUIDField(), help_text="Scout runs in this variant.")
     model = serializers.CharField(help_text="Saved scout model.")
     reasoning_effort = serializers.CharField(help_text="Saved reasoning effort.")

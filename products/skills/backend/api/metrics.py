@@ -25,6 +25,6 @@ def skills_track_latency(endpoint: str) -> Callable[[F], F]:
             finally:
                 SKILLS_REQUEST_LATENCY.labels(endpoint=endpoint).observe(time.perf_counter() - start)
 
-        return wrapper  # type: ignore[return-value]  # ty: ignore[invalid-return-type]
+        return wrapper  # type: ignore[return-value]  # ty: ignore[invalid-explicit-return]
 
     return decorator

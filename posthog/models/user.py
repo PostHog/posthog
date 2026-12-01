@@ -462,7 +462,7 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         return self.type == UserType.SERVICE_ACCOUNT
 
     @property
-    def is_superuser(self) -> bool:  # type: ignore[override]
+    def is_superuser(self) -> bool:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         return self.is_staff
 
     @cached_property

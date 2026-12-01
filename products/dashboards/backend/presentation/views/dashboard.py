@@ -3495,7 +3495,7 @@ class DashboardsViewSet(
         # Dashboards are retrieved under /environments/ because they include team-specific query results,
         # but they are in fact project-level, rather than environment-level
         assert self.team.project_id is not None
-        queryset = self.queryset.filter(team__project_id=self.team.project_id)
+        queryset = self.queryset.filter(team__project_id=self.team.project_id)  # ty: ignore[invalid-attribute-access]
 
         if self.action == "bulk_delete":
             return queryset.exclude(deleted=True).select_related("team")

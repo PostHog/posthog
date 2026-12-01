@@ -1088,7 +1088,7 @@ class TestDeltaCursor:
             write_deltalake(path, pa.table({"id": [1, 2], "day": ["a", "b"]}), partition_by=["day"])
             stored = ObjectStorageDeltaCursor(version=0, table_id=str(DeltaTable(path).metadata().id), file_names=True)
             _update(path)
-            handler = pa_fs.FSSpecHandler(LocalFileSystem())  # type: ignore[abstract]
+            handler = pa_fs.FSSpecHandler(LocalFileSystem())  # type: ignore[abstract]  # ty: ignore[abstract-class-instantiation]
             data_filesystem = pa_fs.SubTreeFileSystem(path, pa_fs.PyFileSystem(handler))
 
             reads = [

@@ -135,10 +135,10 @@ def _record_failure(destination: ExternalDataDestination, error: BaseException) 
                 >= settings.DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES
             ):
                 _set_links_enabled(locked, enabled=False)
-                locked.status = ExternalDataDestination.Status.PAUSED
+                locked.status = ExternalDataDestination.Status.PAUSED  # ty: ignore[invalid-assignment]
                 paused = True
             else:
-                locked.status = ExternalDataDestination.Status.FAILING
+                locked.status = ExternalDataDestination.Status.FAILING  # ty: ignore[invalid-assignment]
         locked.save(
             update_fields=[
                 "latest_error",

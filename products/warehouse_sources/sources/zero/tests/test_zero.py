@@ -106,8 +106,8 @@ class TestGetResource:
         assert isinstance(params, dict)
         where = params["where"]
         assert isinstance(where, dict)
-        assert where["cursor_path"] == incremental_field  # ty: ignore[invalid-key]
-        convert = where["convert"]  # ty: ignore[invalid-key]
+        assert where["cursor_path"] == incremental_field  # ty: ignore[invalid-typed-dict-key]
+        convert = where["convert"]  # ty: ignore[invalid-typed-dict-key]
         assert convert is not None
         assert json.loads(convert(datetime(2026, 3, 1, tzinfo=UTC))) == {
             "workspaceId": WORKSPACE_ID,
@@ -137,7 +137,7 @@ class TestGetResource:
         assert isinstance(params, dict)
         where = params["where"]
         assert isinstance(where, dict)
-        assert where["cursor_path"] == "updatedAt"  # ty: ignore[invalid-key]
+        assert where["cursor_path"] == "updatedAt"  # ty: ignore[invalid-typed-dict-key]
 
     def test_incremental_convert_omits_workspace_for_users(self) -> None:
         resource = get_resource("Users", WORKSPACE_ID, should_use_incremental_field=True, incremental_field="updatedAt")
@@ -147,7 +147,7 @@ class TestGetResource:
         assert isinstance(params, dict)
         where = params["where"]
         assert isinstance(where, dict)
-        convert = where["convert"]  # ty: ignore[invalid-key]
+        convert = where["convert"]  # ty: ignore[invalid-typed-dict-key]
         assert convert is not None
         assert json.loads(convert(None)) == {}
 

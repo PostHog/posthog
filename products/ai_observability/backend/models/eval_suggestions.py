@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.manager import EnvironmentScopedManager
@@ -72,7 +74,7 @@ class EvalSuggestionRun(UUIDModel):
     completed_at = models.DateTimeField(null=True, blank=True)
 
     # Each environment's runs and cards come from its own traces, so a child environment never reads its parent's.
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         indexes = [
@@ -147,7 +149,7 @@ class EvalSuggestion(UUIDModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         constraints = [
@@ -170,4 +172,4 @@ class EvalSuggestionTeamState(models.Model):
     # Set while the project has suggestions turned off: the page shows none and the weekly run skips it.
     turned_off_at = models.DateTimeField(null=True, blank=True)
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()

@@ -497,7 +497,7 @@ class BreakdownColorConfigSerializer(serializers.Serializer):
     # a shadowed assignment. SerializerMetaclass pops every declared field out of the class namespace,
     # so the base attribute survives and the entry key stays `source`, which is what the frontend
     # persists.
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=BreakdownColorConfigSource.choices,
         required=False,
         allow_null=True,

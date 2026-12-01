@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar, Self
 
 from django.db import models, transaction
 
@@ -158,7 +158,7 @@ class ExperimentScoreSuiteDefault(UUIDModel):
     suite_key = models.CharField(max_length=255)
     scorer_version = models.ForeignKey(ScoreDefinitionVersion, on_delete=models.RESTRICT, related_name="suite_defaults")
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         constraints = [

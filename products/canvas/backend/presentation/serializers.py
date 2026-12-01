@@ -1063,7 +1063,7 @@ class CanvasViewResponseSerializer(serializers.Serializer):
     has_active_build = serializers.BooleanField(
         help_text="True while a build is queued or running — poll the builds endpoint until it settles.",
     )
-    source = CanvasSourceProjectSerializer(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = CanvasSourceProjectSerializer(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         allow_null=True,
         required=False,
         help_text=(
@@ -1229,7 +1229,7 @@ class CanvasToolDefinitionSerializer(serializers.Serializer):
     title = serializers.CharField(help_text="Human-readable tool title.")
     summary = serializers.CharField(help_text="One line naming what the tool does.")
     # The name shadows Field.read_only for mypy only: DRF moves declared fields off the class.
-    read_only = serializers.BooleanField(  # type: ignore[assignment]
+    read_only = serializers.BooleanField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="True when the tool only reads. A canvas runs read-only tools with ph.tools.read, others with "
         "ph.tools.call."
     )

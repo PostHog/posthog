@@ -13,6 +13,7 @@ from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.event_usage import report_user_action
 from posthog.permissions import is_authenticated_via_project_secret_api_key, legacy_scope_object_used
 from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, ProjectSecretApiKeyTeamRateThrottle
+from posthog.scopes.catalog import APIScopeObjectOrNotSupported
 
 from products.messaging.backend.facade.preferences import TopicsNotFound, set_preferences
 from products.messaging.backend.presentation.views.docs_order import MessagingDocsOrder
@@ -87,7 +88,7 @@ class TopicPreferencesTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottle)
 class TopicPreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     schema_docs_order = MessagingDocsOrder.PREFERENCES
     # LEGACY_SCOPE_FALLBACKS lets `hog_flow:write` satisfy this scope too, with no end date.
-    scope_object = "messaging_preference"
+    scope_object: APIScopeObjectOrNotSupported = "messaging_preference"
     permission_classes = [IsAuthenticated]
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
     psak_allowed_actions = ["create"]

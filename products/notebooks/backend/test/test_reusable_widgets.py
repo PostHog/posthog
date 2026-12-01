@@ -227,7 +227,7 @@ class TestReusableWidgets(APIBaseTest):
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
         )
         self.widget.pending_version = draft
-        self.widget.publication_status = GeneratedWidget.PublicationStatus.PUBLISHED
+        self.widget.publication_status = GeneratedWidget.PublicationStatus.PUBLISHED  # ty: ignore[invalid-assignment]
         self.widget.published_at = timezone.now()
         self.widget.save(update_fields=["pending_version", "publication_status", "published_at"])
 

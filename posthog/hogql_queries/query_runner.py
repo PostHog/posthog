@@ -3884,10 +3884,10 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
                 if expects_only_list and isinstance(self.query.properties, list):
                     # Concatenate lists to avoid TypeError when query does: properties + other_list
-                    self.query.properties = list(self.query.properties) + list(dashboard_filter.properties)
+                    self.query.properties = list(self.query.properties) + list(dashboard_filter.properties)  # ty: ignore[invalid-assignment]
                 else:
                     # Wrap in PropertyGroupFilter with AND
-                    self.query.properties = PropertyGroupFilter(
+                    self.query.properties = PropertyGroupFilter(  # ty: ignore[invalid-assignment]
                         type=FilterLogicalOperator.AND_,
                         values=[
                             (
@@ -3901,10 +3901,10 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                         ],
                     )
             else:
-                self.query.properties = list(dashboard_filter.properties)
+                self.query.properties = list(dashboard_filter.properties)  # ty: ignore[invalid-assignment]
         if dashboard_filter.date_from or dashboard_filter.date_to:
             if self.query.dateRange is None:
-                self.query.dateRange = DateRange()
+                self.query.dateRange = DateRange()  # ty: ignore[invalid-assignment]
             date_range = self.query.dateRange
             assert date_range is not None
             date_range.date_from = dashboard_filter.date_from
@@ -3915,22 +3915,22 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
         if dashboard_filter.breakdown_filter and not should_ignore_dashboard_breakdown:
             if hasattr(self.query, "breakdownFilter"):  # redundant, but required for mypy
-                self.query.breakdownFilter = dashboard_filter.breakdown_filter
+                self.query.breakdownFilter = dashboard_filter.breakdown_filter  # ty: ignore[invalid-assignment]
 
         # Interval and test-account overrides apply only to query types that carry the field.
         # Types without it (retention, paths) are silently skipped rather than mutated.
         if dashboard_filter.interval is not None and hasattr(self.query, "interval"):
-            self.query.interval = dashboard_filter.interval
+            self.query.interval = dashboard_filter.interval  # ty: ignore[invalid-assignment]
 
         if dashboard_filter.filterTestAccounts is not None and hasattr(self.query, "filterTestAccounts"):
-            self.query.filterTestAccounts = dashboard_filter.filterTestAccounts
+            self.query.filterTestAccounts = dashboard_filter.filterTestAccounts  # ty: ignore[invalid-assignment]
 
         if (
             dashboard_filter.compareFilter is not None
             and hasattr(self.query, "compareFilter")
             and self._accepts_dashboard_compare_filter()
         ):
-            self.query.compareFilter = dashboard_filter.compareFilter
+            self.query.compareFilter = dashboard_filter.compareFilter  # ty: ignore[invalid-assignment]
 
         if (
             hasattr(self.query, "compareFilter")
@@ -3942,7 +3942,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             # "All time" has no earlier period to compare against, so no query kind should run a
             # previous-period comparison once the resolved range is "all" - regardless of whether
             # `compare` was already set before this call or just arrived via `dashboard_filter`.
-            self.query.compareFilter = self.query.compareFilter.model_copy(update={"compare": False})
+            self.query.compareFilter = self.query.compareFilter.model_copy(update={"compare": False})  # ty: ignore[invalid-assignment]
 
         self.__post_init__()
 

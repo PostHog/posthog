@@ -381,7 +381,7 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
         return (self.context.get("neighbors") or {}).get("next")
 
     # `label` shadows DRF's Field.label attribute; the field name is intentional.
-    label = serializers.SerializerMethodField(  # type: ignore[assignment]
+    label = serializers.SerializerMethodField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="The team's shared label on this observation (correct/incorrect + feedback), or null if unlabeled.",
     )
 

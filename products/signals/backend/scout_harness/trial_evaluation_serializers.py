@@ -24,7 +24,7 @@ class TrialRubricSource(models.TextChoices):
 
 class ScoutTrialEvaluationVariantSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Stable identity for this variant, independent of its display label.")
-    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label
+    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label  # ty: ignore[invalid-assignment]
         max_length=100, help_text="Name shown in the comparison report."
     )
     launch_ids = serializers.ListField(

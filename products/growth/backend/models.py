@@ -1,6 +1,6 @@
 import json
 import hashlib
-from typing import Any
+from typing import Any, ClassVar, Self
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
@@ -361,7 +361,7 @@ class SdkVersionsDaily(models.Model):
     event_count = models.BigIntegerField()
     max_timestamp = models.DateTimeField()
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "growth_sdk_versions_daily"

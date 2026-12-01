@@ -153,7 +153,7 @@ MAX_IDENTIFIER_LENGTH = 4096
 
 
 class IncrementalFieldCandidateSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=MAX_IDENTIFIER_LENGTH, trim_whitespace=False, help_text="Name of the field as shown in the UI."
     )
     field = serializers.CharField(

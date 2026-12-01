@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import ClassVar, Self
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
@@ -71,7 +72,7 @@ class OfflineExperiment(Taggable):
     model_version = models.CharField(max_length=255, null=True, blank=True)
     prompt_version = models.CharField(max_length=255, null=True, blank=True)
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "llm_analytics_offlineexperiment"
@@ -116,7 +117,7 @@ class OfflinePayloadOwner(models.Model):
     payload_expires_at = models.DateTimeField(null=True, blank=True)
     submission_fingerprint = models.CharField(max_length=64)
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         abstract = True
@@ -280,7 +281,7 @@ class OfflineEvaluationUsageLedger(UUIDModel):
     accepted_at = models.DateTimeField(default=timezone.now, editable=False)
     quantity = models.PositiveBigIntegerField(editable=False)
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "llm_analytics_offlineevaluationusageledger"
@@ -298,7 +299,7 @@ class OfflinePayload(models.Model):
     # An object preserves omitted properties separately from explicitly supplied JSON nulls.
     data = models.JSONField()
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         abstract = True

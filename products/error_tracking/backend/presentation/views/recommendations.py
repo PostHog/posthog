@@ -56,7 +56,7 @@ class MissingSymbolsStackFrameSerializer(serializers.Serializer):
     function = serializers.CharField(
         allow_null=True, help_text="The function name, resolved when symbols were available."
     )
-    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         allow_null=True, help_text="The file, script URL or module of the frame."
     )
     line = serializers.IntegerField(allow_null=True, help_text="The line number, when known.")

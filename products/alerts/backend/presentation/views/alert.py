@@ -1660,7 +1660,7 @@ class ForecastSimulationSerializer(serializers.Serializer):
 
 
 class BreakdownSimulationResultSerializer(serializers.Serializer):
-    label = serializers.CharField(help_text="Breakdown value label.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Breakdown value label.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     data = serializers.ListField(child=serializers.FloatField(), help_text="Data values for each point.")  # type: ignore[assignment]
     dates = serializers.ListField(child=serializers.CharField(), help_text="Date labels for each point.")
     scores = serializers.ListField(

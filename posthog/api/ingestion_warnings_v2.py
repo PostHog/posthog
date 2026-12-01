@@ -103,7 +103,7 @@ class IngestionWarningV2SparklinePointSerializer(serializers.Serializer):
 
 class IngestionWarningV2SampleSerializer(serializers.Serializer):
     timestamp = serializers.DateTimeField(help_text="When the warning was emitted (UTC).")
-    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         help_text="Which pipeline emitted the warning (e.g. 'plugin-server')."
     )
     pipeline_step = serializers.CharField(

@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.manager import EnvironmentScopedManager
@@ -28,7 +30,7 @@ class EventsHealthDaily(models.Model):
     session_id_state = models.SmallIntegerField(choices=SessionIdState.choices)
     event_count = models.BigIntegerField()
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "web_analytics_events_health_daily"
@@ -45,7 +47,7 @@ class HostProxyDaily(models.Model):
     has_custom_api_host = models.BooleanField()
     event_count = models.BigIntegerField()
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "web_analytics_host_proxy_daily"

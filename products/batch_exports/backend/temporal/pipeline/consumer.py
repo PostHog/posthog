@@ -96,7 +96,7 @@ class Consumer:
         queue: RecordBatchQueue,
         producer_task: asyncio.Task,
         transformer: ChunkTransformerProtocol,
-        json_columns: collections.abc.Iterable[str] = ("properties", "person_properties", "set", "set_once"),
+        json_columns: collections.abc.Collection[str] = ("properties", "person_properties", "set", "set_once"),
     ) -> BatchExportResult:
         """Start consuming record batches from queue.
 
@@ -207,7 +207,7 @@ class Consumer:
         self,
         queue: RecordBatchQueue,
         producer_task: asyncio.Task,
-        json_columns: collections.abc.Iterable[str] = ("properties", "person_properties", "set", "set_once"),
+        json_columns: collections.abc.Collection[str] = ("properties", "person_properties", "set", "set_once"),
     ):
         """Yield record batches from provided `queue` until `producer_task` is done.
 
@@ -330,7 +330,7 @@ async def run_consumer_from_stage(
     consumer: Consumer,
     producer_task: asyncio.Task[None],
     transformer: ChunkTransformerProtocol,
-    json_columns: collections.abc.Iterable[str] = ("properties", "person_properties", "set", "set_once"),
+    json_columns: collections.abc.Collection[str] = ("properties", "person_properties", "set", "set_once"),
     records_total: int | None = None,
 ) -> BatchExportResult:
     """Run a record batch consumer to batch export to a destination.

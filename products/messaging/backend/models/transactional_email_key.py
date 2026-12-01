@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import connection, models
 
 from posthog.models.scoping.manager import TeamScopedManager
@@ -10,7 +12,7 @@ SOURCE_URL_MAX_LENGTH = 2048
 
 
 class TransactionalEmailKey(UUIDModel):
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     key = models.CharField(max_length=400)

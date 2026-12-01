@@ -75,7 +75,7 @@ def _make_sanitized_session(api_key: str) -> requests.Session:
             response.url = urlsplit(response.url)._replace(query="").geturl()
         return response
 
-    session.send = send_with_sanitized_url  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+    session.send = send_with_sanitized_url  # type: ignore[method-assign]
     return session
 
 

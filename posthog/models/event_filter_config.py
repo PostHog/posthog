@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -101,8 +101,8 @@ class EventFilterPipelineOverride(UUIDModel):
     """
 
     # Ingestion matches a row by the event's own team_id, so rows are never moved to the parent team.
-    all_teams = models.Manager()
-    objects = EnvironmentScopedManager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     # No standalone index: the (team, pipeline) unique constraint already leads on team_id.
     team = models.ForeignKey(Team, on_delete=models.CASCADE, db_constraint=False, db_index=False)

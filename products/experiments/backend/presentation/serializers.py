@@ -1643,7 +1643,7 @@ class ExperimentFlagCleanupTargetSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Repository a flag-cleanup pull request would be opened in, or null when none can be determined.",
     )
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=["explicit", "team_default", "single_repo", "ambiguous", "no_integration"],
         help_text=(
             "How the repository was determined: `explicit` (saved on the experiment), `team_default` (the "

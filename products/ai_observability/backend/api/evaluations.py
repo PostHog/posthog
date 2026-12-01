@@ -1223,7 +1223,7 @@ class TestHogRequestSerializer(_EvaluationPreviewScopeSerializer):
         default=dict,
         help_text="Output settings used to validate the preview, including bounds, categories, and allows_na.",
     )
-    source = serializers.CharField(
+    source = serializers.CharField(  # ty: ignore[invalid-assignment]
         required=True,
         min_length=1,
         help_text=(

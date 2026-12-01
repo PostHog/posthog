@@ -37,7 +37,7 @@ from products.warehouse_sources.backend.facade.models import DataWarehouseTable,
 class TestOAuthSidebarRegrouping(SimpleTestCase):
     def _patched_get_app_list(self):
         site = AdminSite()
-        site.get_app_list = lambda request, app_label=None: [  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+        site.get_app_list = lambda request, app_label=None: [  # type: ignore[method-assign]
             {
                 "name": "PostHog",
                 "app_label": "posthog",

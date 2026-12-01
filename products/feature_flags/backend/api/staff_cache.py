@@ -111,7 +111,7 @@ def _cache_source_field() -> serializers.ChoiceField:
 
 
 class StaffCacheEntryStatusSerializer(serializers.Serializer):
-    source = _cache_source_field()  # type: ignore[assignment]
+    source = _cache_source_field()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     flag_count = serializers.IntegerField(
         allow_null=True,
         help_text="Number of flags in the cached payload, or null on a miss.",
@@ -172,7 +172,7 @@ class StaffCacheEntryDataField(serializers.JSONField):
 class StaffCacheEntryResponseSerializer(serializers.Serializer):
     team_id = serializers.IntegerField(help_text="Team id.")
     cache = serializers.ChoiceField(choices=StaffCacheKind.choices, help_text="Which cache this entry is for.")
-    source = _cache_source_field()  # type: ignore[assignment]
+    source = _cache_source_field()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     data = StaffCacheEntryDataField(  # type: ignore[assignment]
         allow_null=True,
         help_text="Raw cached payload as stored in Redis, or null on a miss.",

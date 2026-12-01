@@ -108,7 +108,7 @@ class _LogsNaturalLanguageCandidateQuerySerializer(serializers.Serializer):
 
 
 class _LogsNaturalLanguageCandidateSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="Short plain-language summary of this reading of the request."
     )
     query = _LogsNaturalLanguageCandidateQuerySerializer(help_text="Viewer filters for this reading.")

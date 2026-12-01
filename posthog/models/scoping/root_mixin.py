@@ -31,6 +31,8 @@ default for *new* main-DB models so they start fail-closed.
 
 from __future__ import annotations
 
+from typing import ClassVar, Self
+
 from posthog.models.scoping.manager import TeamScopedManager
 from posthog.models.utils import RootTeamMixin
 
@@ -49,7 +51,7 @@ class TeamScopedRootMixin(RootTeamMixin):
     # infer that the parent's narrower manager is intentionally being
     # widened, so the assignment looks incompatible. The override is the
     # whole point of this mixin.
-    objects = TeamScopedManager()  # type: ignore[assignment, misc]
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()  # type: ignore[assignment]
 
     class Meta:
         abstract = True

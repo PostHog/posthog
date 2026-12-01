@@ -197,7 +197,7 @@ SUPPRESSION_LISTS: tuple[tuple[str, str, SuppressionSource, str], ...] = (
 
 class SendGridImportProvider(ImportProvider):
     key = ImportProviderKey.SENDGRID.value
-    label = ImportProviderKey.SENDGRID.label
+    label = str(ImportProviderKey.SENDGRID.label)
     retains_credentials = False
     resumes_after_failure = True
     feature_flag = "workflows-sendgrid-import"

@@ -41,7 +41,7 @@ class MessageSuppressionSerializer(serializers.Serializer):
         read_only=True,
         help_text="Normalized recipient email address. Suppression is keyed on this value, per team.",
     )
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=SUPPRESSION_SOURCE_CHOICES,
         read_only=True,
         help_text="How the entry landed on the list: `BOUNCE` for automatic (bounce-driven), `COMPLAINT` for automatic (the recipient reported a message as spam), `MANUAL` for user-added via the UI/API.",

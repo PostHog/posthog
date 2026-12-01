@@ -1080,12 +1080,11 @@ class PropertyDefinitionViewSet(
         )
 
     def get_serializer_class(self) -> type[serializers.ModelSerializer]:
-        serializer_class: type[serializers.ModelSerializer] = self.serializer_class
         if EE_AVAILABLE:
             from ee.api.ee_property_definition import EnterprisePropertyDefinitionSerializer
 
-            serializer_class = EnterprisePropertyDefinitionSerializer
-        return serializer_class
+            return EnterprisePropertyDefinitionSerializer
+        return PropertyDefinitionSerializer
 
     def _get_restricted_property_names(self, prop_type: str) -> set[str]:
         """Returns the set of property names that are restricted for the current user and property type."""

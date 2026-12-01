@@ -244,7 +244,7 @@ class TestTaskRunMetrics(TestCase):
         expected_task_runtime: str,
         expected_runtime_adapter: str,
     ) -> None:
-        self.task.runtime = task_runtime
+        self.task.runtime = task_runtime  # ty: ignore[invalid-assignment]
         self.task.save(update_fields=["runtime"])
         labels = {
             "origin_product": "user_created",
@@ -695,7 +695,7 @@ class TestTaskRunMetrics(TestCase):
     ) -> None:
         from products.tasks.backend.facade import api as facade
 
-        self.task.runtime = runtime
+        self.task.runtime = runtime  # ty: ignore[invalid-assignment]
         self.task.save(update_fields=["runtime"])
         run = self.task.create_run(environment=TaskRun.Environment.CLOUD, extra_state=extra_state)
         labels = {

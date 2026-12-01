@@ -146,7 +146,7 @@ class TaskRunArtifactResponseSerializer(serializers.Serializer):
     id = serializers.CharField(required=False, help_text="Stable identifier for the artifact within this run")
     name = serializers.CharField(help_text="Artifact file name")
     type = serializers.CharField(help_text="Artifact classification, such as plan or output")
-    source = serializers.CharField(  # type: ignore[assignment]  # field literally named `source`; shadows base `Field.source`
+    source = serializers.CharField(  # type: ignore[assignment]  # field literally named `source`; shadows base `Field.source`  # ty: ignore[invalid-assignment]
         required=False,
         allow_blank=True,
         help_text="Source of the artifact, such as agent_output or user_attachment",

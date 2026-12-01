@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from django.conf import settings
 from django.db import models
@@ -81,7 +81,7 @@ class ExternalDataSchemaOOMEvent(TeamScopedRootMixin, UUIDModel):
     co_tenant_correlated_max_peak_buffer_bytes = models.BigIntegerField(null=True, blank=True)
     co_tenant_report_count = models.IntegerField(null=True, blank=True)
 
-    all_teams = models.Manager()  # noqa: DJ012 — both are managers, ruff misclassifies this
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012 — both are managers, ruff misclassifies this
 
     __repr__ = sane_repr("schema_id", "created_at")
 

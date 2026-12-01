@@ -479,7 +479,7 @@ class TaskRunArtifactResponseSerializer(serializers.Serializer):
     id = serializers.CharField(required=False, help_text="Stable identifier for the artifact within this run")
     name = serializers.CharField(help_text="Artifact file name")
     type = serializers.CharField(help_text="Artifact classification (plan, context, etc.)")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         allow_blank=True,
         help_text="Source of the artifact, such as agent_output or user_attachment",
@@ -1420,7 +1420,7 @@ class TaskCreateSerializer(TaskWriteSerializer, TaskRunScheduleSerializer):
             "`permission_mode`, `auto_publish` and the `initial_branch` of a repository."
         ),
     )
-    source = TaskSourceRequestSerializer(  # type: ignore[assignment]
+    source = TaskSourceRequestSerializer(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         write_only=True,
         help_text="The row this task starts from, for profiles that take one. Requires `profile`.",
@@ -1737,7 +1737,7 @@ class TaskRunRelayMessageRequestSerializer(serializers.Serializer):
 class TaskRunArtifactUploadSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255, help_text="File name to associate with the artifact")
     type = serializers.ChoiceField(choices=TaskRunArtifactType.choices, help_text="Classification for the artifact")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=64,
         required=False,
         allow_blank=True,
@@ -2068,7 +2068,7 @@ class TaskRunLivingArtifactEditRequestSerializer(serializers.Serializer):
 class TaskRunArtifactPrepareUploadSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255, help_text="File name to associate with the artifact")
     type = serializers.ChoiceField(choices=TaskRunArtifactType.choices, help_text="Classification for the artifact")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=64,
         required=False,
         allow_blank=True,
@@ -2126,7 +2126,7 @@ class TaskRunArtifactPrepareUploadResponseSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Stable identifier for the prepared artifact within this run")
     name = serializers.CharField(help_text="Artifact file name")
     type = serializers.CharField(help_text="Artifact classification (plan, context, etc.)")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         allow_blank=True,
         help_text="Source of the artifact, such as agent_output or user_attachment",
@@ -2152,7 +2152,7 @@ class TaskRunArtifactFinalizeUploadSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Stable identifier returned by the prepare upload endpoint")
     name = serializers.CharField(max_length=255, help_text="File name associated with the artifact")
     type = serializers.ChoiceField(choices=TaskRunArtifactType.choices, help_text="Classification for the artifact")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=64,
         required=False,
         allow_blank=True,
@@ -2199,7 +2199,7 @@ class TaskRunArtifactsFinalizeUploadResponseSerializer(serializers.Serializer):
 class TaskStagedArtifactPrepareUploadSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255, help_text="File name to associate with the staged artifact")
     type = serializers.ChoiceField(choices=TaskRunArtifactType.choices, help_text="Classification for the artifact")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=64,
         required=False,
         allow_blank=True,
@@ -2251,7 +2251,7 @@ class TaskStagedArtifactPrepareUploadResponseSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Stable identifier for the prepared staged artifact within this task")
     name = serializers.CharField(help_text="Artifact file name")
     type = serializers.CharField(help_text="Artifact classification (plan, context, etc.)")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         allow_blank=True,
         help_text="Source of the artifact, such as agent_output or user_attachment",
@@ -2283,7 +2283,7 @@ class TaskStagedArtifactFinalizeUploadSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Stable identifier returned by the staged prepare upload endpoint")
     name = serializers.CharField(max_length=255, help_text="File name associated with the staged artifact")
     type = serializers.ChoiceField(choices=TaskRunArtifactType.choices, help_text="Classification for the artifact")
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=64,
         required=False,
         allow_blank=True,
@@ -5645,7 +5645,7 @@ class TasksResolvedAIRunDefaultsSerializer(serializers.Serializer):
     )
     # `Field.source` exists on the base class, but the serializer metaclass pops declared fields off the
     # class body before it ever binds, so there is no shadowing at runtime — only mypy sees a clash.
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=["user", "team", "none"],
         help_text="Preference level that supplied the default: the caller's own per-project preference ('user'), the project default ('team'), or 'none'.",
     )

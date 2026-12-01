@@ -838,7 +838,7 @@ class _MetricAnomalyDimensionSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Label key that was drilled into.")
     # the name shadows rest_framework Field.label as far as mypy can tell;
     # DRF itself handles declared fields named `label` fine
-    label = serializers.CharField(help_text="Label value this row describes.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Label value this row describes.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     baseline_value = serializers.FloatField(help_text="Mean value over the baseline window for this label value.")
     anomaly_value = serializers.FloatField(help_text="Mean value over the anomaly window for this label value.")
     change_ratio = serializers.FloatField(
@@ -1263,7 +1263,7 @@ class _MetricVariableSelectionSerializer(serializers.Serializer):
 
 
 class _MetricVariableOptionsRequestSerializer(serializers.Serializer):
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=MetricVariableSource.choices,
         help_text="Where the options come from: a static list, a PromQL query, a SQL query, or free text.",
     )

@@ -824,9 +824,9 @@ class DatabricksClient:
         self,
         target_table: str,
         source_table: str,
-        merge_key: collections.abc.Iterable[str],
+        merge_key: collections.abc.Collection[str],
         update_key: collections.abc.Iterable[str],
-        source_table_fields: collections.abc.Iterable[DatabricksField],
+        source_table_fields: collections.abc.Collection[DatabricksField],
         with_schema_evolution: bool = True,
         timeout: float = ONE_HOUR,
     ) -> None:
@@ -895,7 +895,7 @@ class DatabricksClient:
         self,
         target_table: str,
         source_table: str,
-        merge_key: collections.abc.Iterable[str],
+        merge_key: collections.abc.Collection[str],
         update_key: collections.abc.Iterable[str],
     ) -> str:
         merge_condition = " AND ".join(
@@ -921,9 +921,9 @@ class DatabricksClient:
         self,
         target_table: str,
         source_table: str,
-        merge_key: collections.abc.Iterable[str],
+        merge_key: collections.abc.Collection[str],
         update_key: collections.abc.Iterable[str],
-        source_table_fields: collections.abc.Iterable[DatabricksField],
+        source_table_fields: collections.abc.Collection[DatabricksField],
         target_table_field_names: list[str],
     ) -> str:
         merge_condition = " AND ".join(

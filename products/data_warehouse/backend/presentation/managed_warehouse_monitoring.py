@@ -150,7 +150,7 @@ class ManagedWarehouseMonitoringCoverageSerializer(serializers.Serializer):
         min_value=0,
         help_text="Number of control planes queried for live data.",
     )
-    partial = serializers.BooleanField(  # type: ignore[assignment]  # Response field shadows DRF's partial option.
+    partial = serializers.BooleanField(  # type: ignore[assignment]  # Response field shadows DRF's partial option.  # ty: ignore[invalid-assignment]
         help_text="Whether one or more control planes failed to contribute live data."
     )
 

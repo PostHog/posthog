@@ -297,7 +297,7 @@ class HighlightValueFormatSerializer(DataclassSerializer):
 
 
 class HighlightMoverSerializer(DataclassSerializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="Name of one series of the insight, for example a breakdown value."
     )
     value = serializers.FloatField(help_text="Value of the series for the last complete period.")
@@ -473,7 +473,7 @@ class HighlightMetricSerializer(DataclassSerializer):
 
 class HighlightItemSerializer(DataclassSerializer):
     key = serializers.CharField(help_text="Stable key of the item for this person and day.")
-    label = serializers.ChoiceField(  # type: ignore[assignment]
+    label = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=HighlightLabel.choices,
         help_text="`risk` when something got worse or broke, `opportunity` when the person can act to gain.",
     )

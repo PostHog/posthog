@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection
 from datetime import datetime
 
 from posthog.hogql import ast
@@ -17,7 +17,7 @@ class RecordingsHelper:
 
     def _matching_clickhouse_recordings(
         self,
-        session_ids: Iterable[str],
+        session_ids: Collection[str],
     ) -> set[str]:
         if not session_ids:
             # no need to query if we get invalid input

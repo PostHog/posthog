@@ -47,7 +47,7 @@ class ImportStepOptionSerializer(serializers.Serializer):
     key = serializers.CharField(
         help_text="Step key to send in `steps` when starting an import, for example `suppressions`."
     )
-    label = serializers.CharField(help_text="Display name of the step.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+    label = serializers.CharField(help_text="Display name of the step.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label  # ty: ignore[invalid-assignment]
     description = serializers.CharField(help_text="What the step imports and where it lands in PostHog.")
     needs = serializers.ListField(
         child=serializers.CharField(),
@@ -60,12 +60,12 @@ class ImportStepOptionSerializer(serializers.Serializer):
 
 class ImportSettingChoiceSerializer(serializers.Serializer):
     value = serializers.CharField(help_text="Value to send for this setting when starting an import.")
-    label = serializers.CharField(help_text="Display name of the choice.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+    label = serializers.CharField(help_text="Display name of the choice.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label  # ty: ignore[invalid-assignment]
 
 
 class ImportSettingOptionSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Setting key to use in `settings` when starting an import, such as `region`.")
-    label = serializers.CharField(help_text="Display name of the setting.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+    label = serializers.CharField(help_text="Display name of the setting.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label  # ty: ignore[invalid-assignment]
     help = serializers.CharField(help_text="What the setting changes, and how to choose.")
     choices = ImportSettingChoiceSerializer(many=True, help_text="The values the setting accepts.")
     default = serializers.CharField(
@@ -77,7 +77,7 @@ class ImportProviderOptionSerializer(serializers.Serializer):
     key = serializers.ChoiceField(
         choices=IMPORT_PROVIDER_CHOICES, help_text="Provider key to send when starting an import."
     )
-    label = serializers.CharField(help_text="Display name of the provider.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+    label = serializers.CharField(help_text="Display name of the provider.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label  # ty: ignore[invalid-assignment]
     steps = ImportStepOptionSerializer(many=True, help_text="What the provider can import, in the order the steps run.")
     retains_credentials = serializers.BooleanField(
         help_text="Whether PostHog stores the API key for later imports. When false, PostHog deletes the key when the run ends, so each import needs it again."
@@ -100,7 +100,7 @@ class ImportProviderOptionSerializer(serializers.Serializer):
 
 class ImportStepCountSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="What the step counted, for example `complained`.")
-    label = serializers.CharField(help_text="Display text for the count, including what it means for sends.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+    label = serializers.CharField(help_text="Display text for the count, including what it means for sends.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label  # ty: ignore[invalid-assignment]
     value = serializers.IntegerField(help_text="The count so far.")
 
 
@@ -112,7 +112,7 @@ class ImportItemStatus(models.TextChoices):
 
 
 class ImportStepItemSerializer(serializers.Serializer):
-    label = serializers.CharField(help_text="The object's name, for example a template name or a domain.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+    label = serializers.CharField(help_text="The object's name, for example a template name or a domain.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label  # ty: ignore[invalid-assignment]
     status = serializers.ChoiceField(
         choices=ImportItemStatus.choices,
         help_text="`created` when the step made it, `skipped` when it already existed and stayed as it was, `failed` when it could not be made, `listed` when the step only reports it.",
@@ -125,7 +125,7 @@ class ImportStepItemSerializer(serializers.Serializer):
 
 class ImportStepProgressSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Step key, for example `suppressions`.")
-    label = serializers.CharField(help_text="Display name of the step.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+    label = serializers.CharField(help_text="Display name of the step.")  # type: ignore[assignment]  # field named `label` shadows DRF Field.label  # ty: ignore[invalid-assignment]
     status = serializers.ChoiceField(
         choices=IMPORT_STEP_STATUS_CHOICES,
         help_text="`pending` until the step starts, `running` while it imports or waits to retry, then `completed` or `failed`.",

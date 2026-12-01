@@ -31,7 +31,7 @@ class NormalLoginRequirement(StrEnum):
 def require_normal_login(user: User, organization: Organization, requirement: NormalLoginRequirement) -> None:
     """Give `user` the account setup that makes a login without the login page refuse them."""
     if requirement == NormalLoginRequirement.SERVICE_ACCOUNT:
-        user.type = UserType.SERVICE_ACCOUNT
+        user.type = UserType.SERVICE_ACCOUNT  # ty: ignore[invalid-assignment]
         user.save(update_fields=["type"])
 
     elif requirement == NormalLoginRequirement.TOTP:

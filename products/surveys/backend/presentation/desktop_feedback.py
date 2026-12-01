@@ -79,7 +79,7 @@ class DesktopFeedbackRequestSerializer(serializers.Serializer):
         trim_whitespace=True,
         help_text="Feedback text entered by the user.",
     )
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # Field name shadows DRF Field.source.
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # Field name shadows DRF Field.source.  # ty: ignore[invalid-assignment]
         choices=DesktopFeedbackSource.choices,
         help_text="Desktop surface that opened the feedback form.",
     )

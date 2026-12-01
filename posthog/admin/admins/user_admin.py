@@ -29,7 +29,7 @@ from posthog.models.webauthn_credential import WebauthnCredential
 class UserChangeForm(DjangoUserChangeForm):
     # Django's password field renders the first characters of the salt and hash. UserAdmin shows
     # password_display instead, which shows no part of the hash.
-    password = None  # type: ignore[assignment]
+    password = None  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
 
     class Meta(DjangoUserChangeForm.Meta):
         exclude = ("password",)

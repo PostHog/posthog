@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, ClassVar, Self
 
 from django.db import models
 from django.db.models import Count, DateTimeField, IntegerField, OuterRef, Q, QuerySet, Subquery
@@ -199,7 +199,7 @@ class LLMSkillOwner(UUIDModel):
     without the child→parent resolution.
     """
 
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     # db_constraint=False on the FKs to hot tables (posthog_team, posthog_user): a real FK
     # constraint would take a lock on the parent when this table's rows are created. Enforcement

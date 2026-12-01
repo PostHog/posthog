@@ -919,7 +919,7 @@ class DevLoginUserSerializer(serializers.Serializer):
     first_name = serializers.CharField(read_only=True, help_text="First name, shown next to the email.")
     is_staff = serializers.BooleanField(read_only=True, help_text="Whether the user is a staff (instance admin) user.")
     # Shadows Field.label, which the metaclass moves aside into _declared_fields at runtime.
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         read_only=True, allow_null=True, help_text="Label for accounts seeded by setup_dev, e.g. the default test user."
     )
     last_login = serializers.DateTimeField(

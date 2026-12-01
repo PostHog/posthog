@@ -1,7 +1,7 @@
 import hashlib
 import datetime as dt
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
@@ -179,7 +179,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
     activity_logging_on_delete = True
 
     objects = ReplayScannerManager()
-    all_origins = models.Manager()
+    all_origins: ClassVar[models.Manager[Self]] = models.Manager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     name = models.CharField(

@@ -2747,7 +2747,7 @@ class AutoresearchSuggestionSerializer(DataclassSerializer):
     )
     # Named `source` to keep the field the API already exposes; it shadows DRF's own
     # Field.source attribute, which is a typing conflict only.
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=SUGGESTION_SOURCE_CHOICES,
         read_only=True,
         help_text="'user' for human-submitted suggestions; 'agent' for agent-generated hypotheses.",
@@ -2802,7 +2802,7 @@ class CreateSuggestionSerializer(serializers.Serializer):
 
 class AgentReasoningEffortOptionSerializer(DataclassSerializer):
     value = serializers.CharField(help_text="Effort id to pass as agent_reasoning_effort, e.g. 'medium'.")
-    label = serializers.CharField(help_text="Display name, e.g. 'Medium'.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Display name, e.g. 'Medium'.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
 
     class Meta:
         dataclass = AgentReasoningEffortOption
@@ -2811,7 +2811,7 @@ class AgentReasoningEffortOptionSerializer(DataclassSerializer):
 
 class AgentModelOptionSerializer(DataclassSerializer):
     model = serializers.CharField(help_text="Model id to pass as agent_model, e.g. 'claude-sonnet-5-5'.")
-    label = serializers.CharField(help_text="Display name, e.g. 'Claude Sonnet 5.5'.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Display name, e.g. 'Claude Sonnet 5.5'.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     runtime_adapter = serializers.CharField(help_text="Runtime that drives the model: 'claude' or 'codex'.")
     supported_efforts = AgentReasoningEffortOptionSerializer(
         many=True, help_text="Reasoning efforts this model supports. Empty when it has no effort setting."

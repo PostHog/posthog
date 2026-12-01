@@ -918,7 +918,7 @@ class SignalSourceConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         partial = kwargs.pop("partial", False)
         with transaction.atomic():
             # Read after locking so validation and merging use the last committed configuration.
-            self.queryset = self.queryset.select_for_update()
+            self.queryset = self.queryset.select_for_update()  # ty: ignore[invalid-attribute-access]
             instance = self.get_object()
             serializer = self.get_serializer(instance, data=request.data, partial=partial)
             serializer.is_valid(raise_exception=True)

@@ -185,7 +185,7 @@ class PeriodSerializer(serializers.Serializer):
 class BriefSectionCitationSerializer(serializers.Serializer):
     type = serializers.CharField(help_text="Cited resource type, e.g. insight or dashboard.")
     ref = serializers.CharField(help_text="Stable id of the cited resource within its type.")
-    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label
+    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label  # ty: ignore[invalid-assignment]
         help_text="Human-readable name of the cited resource, for display."
     )
     url = serializers.CharField(

@@ -314,7 +314,7 @@ class TestHeatmapAccessControl(ClickhouseTestMixin, APIBaseTest):
         self._create_access_control(self.viewer_user, resource_id=str(self.heatmap.id), access_level="editor")
         self.client.force_login(self.viewer_user)
 
-        self.heatmap.source = source
+        self.heatmap.source = source  # ty: ignore[invalid-assignment]
         self.heatmap.save(update_fields=["source"])
         original_data_url = self.heatmap.data_url
 

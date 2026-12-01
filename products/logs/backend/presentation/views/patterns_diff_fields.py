@@ -31,7 +31,7 @@ class PatternDiffEntryFields(serializers.Serializer):
 
 class PatternsDiffResponseFields(serializers.Serializer):
     window = LogsAgentWindowSerializer(help_text="Absolute UTC bounds of the current and baseline windows.")
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=PatternsDiffSource.choices,
         help_text="stored_patterns when both windows have ≥99% of rows on the same stored version, else body_mining.",
     )

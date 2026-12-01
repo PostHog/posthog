@@ -32,7 +32,7 @@ _SOURCE_RESOURCE: dict[EmailDraftSource, APIScopeObject] = {
 
 
 class EmailDraftRequestSerializer(serializers.Serializer):
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=EmailDraftSource.choices,
         help_text="The kind of entity the email is about.",
     )

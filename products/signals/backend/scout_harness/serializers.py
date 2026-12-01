@@ -5558,7 +5558,7 @@ class ScoutScopePresetSerializer(serializers.Serializer):
 
 class ScoutToolPresetSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Preset identifier accepted when saving a scout config.")
-    label = serializers.CharField(help_text="Human-readable preset name.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Human-readable preset name.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     tools = serializers.ListField(
         child=serializers.CharField(),
         help_text="Exact tool names expanded on save. A preset with non-holdable tools cannot be saved.",
@@ -5748,7 +5748,7 @@ class ScoutReportDiscussionSerializer(serializers.Serializer):
         choices=ReportInvolvement.choices,
         help_text="`authored` when your scout emitted the report, `edited` when it only edited it.",
     )
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=DiscussionSource.choices,
         help_text="`inbox` when the discussion started from Ask AI in the inbox, `slack` when it started from a reply in the report's Slack thread.",
     )

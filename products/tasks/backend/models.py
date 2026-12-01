@@ -5,7 +5,7 @@ import json
 import uuid
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional, Self, cast
 
 from django.db.models.signals import post_delete, post_save, pre_delete
 from django.dispatch import receiver
@@ -4161,7 +4161,7 @@ class AgentEgressRegistration(models.Model):
     git_read_grant = EncryptedJSONStringField(null=True)
     git_read_grant_version = models.UUIDField(null=True, editable=False)
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "posthog_agent_egress_registration"

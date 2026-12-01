@@ -103,7 +103,7 @@ class ResolvedAccessSerializer(serializers.Serializer):
     """A resolved access level with the rule that supplied it — the wire form of `ResolvedAccess`."""
 
     access_level = serializers.CharField(help_text="The access level that applies.")
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=RESOLVED_ACCESS_SOURCE_CHOICES,
         help_text="How the level was derived: a rule on the object, its parent object, the resource, the parent "
         "resource, the PostHog default, an organization admin's or a creator's full access, or organization "

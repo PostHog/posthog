@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 from rest_framework.exceptions import APIException
 
@@ -17,7 +17,7 @@ class BaseAction(ABC):
     - How to apply the change when approved
     """
 
-    key: Optional[str] = None
+    key: ClassVar[str]
     version: int = 1
     description: Optional[str] = None
     resource_type: Optional[str] = None

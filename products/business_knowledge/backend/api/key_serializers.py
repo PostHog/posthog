@@ -3,7 +3,7 @@ from rest_framework import serializers
 
 class KnowledgeKeySerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Project secret API key id.")
-    label = serializers.CharField(help_text="Name of the key. Unique in this project.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Name of the key. Unique in this project.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     mask_value = serializers.CharField(allow_null=True, help_text="First and last characters of the key.")
     value = serializers.CharField(
         allow_null=True,
@@ -26,7 +26,7 @@ class KnowledgeKeySerializer(serializers.Serializer):
 
 
 class KnowledgeKeyCreateSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=40, help_text="Name for the key. Must be unique in this project."
     )
     library_id = serializers.UUIDField(

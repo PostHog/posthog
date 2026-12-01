@@ -105,7 +105,7 @@ class CustomerioSegmentSerializer(serializers.Serializer):
 
 
 class WorkflowImportRequestSerializer(serializers.Serializer):
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         choices=WorkflowImportRequestSource.choices,
         help_text="The tool the automations come from.",
     )
@@ -235,7 +235,7 @@ class WorkflowImportResponseSerializer(serializers.Serializer):
 
 class WorkflowImportRecordSerializer(serializers.Serializer):
     id = serializers.UUIDField(read_only=True, help_text="The import record's id.")
-    source = serializers.CharField(read_only=True, help_text="The tool the workflow was imported from.")  # type: ignore[assignment]
+    source = serializers.CharField(read_only=True, help_text="The tool the workflow was imported from.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     source_id = serializers.CharField(read_only=True, help_text="The automation's id in that tool.")
     source_name = serializers.CharField(read_only=True, help_text="The automation's name in that tool.")
     hog_flow = serializers.UUIDField(source="hog_flow_id", read_only=True, allow_null=True, help_text="The workflow.")

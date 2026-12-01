@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 if TYPE_CHECKING:
     import uuid
@@ -46,7 +46,7 @@ class AutoresearchPipeline(TeamScopedRootMixin, UUIDModel):
     # `_default_manager` with no team context, where the fail-closed `objects` would raise.
     # Route them through this unscoped sibling via `Meta.default_manager_name`, mirroring
     # `ProductTeamModel`; scoped reads stay on `objects`.
-    all_teams = models.Manager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()
 
     class Status(models.TextChoices):
         DRAFT = "draft", "Draft"
@@ -207,7 +207,7 @@ class PipelineScopedModel(TeamScopedRootMixin, UUIDModel):
 
     # See AutoresearchPipeline.all_teams: framework internals need an unscoped
     # `_default_manager`; concrete subclasses set `Meta.default_manager_name = "all_teams"`.
-    all_teams = models.Manager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()
 
     # Relations that must belong to the same pipeline as this row. save() rejects a
     # mismatch, so a row cannot mix parents across pipelines.

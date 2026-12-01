@@ -1677,7 +1677,7 @@ class _MetricFloatField(serializers.FloatField):
 
 class ReportMetricComparisonSerializer(serializers.Serializer):
     value = _MetricFloatField(help_text="Baseline or previous value, formatted like the current value.")
-    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label
+    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label  # ty: ignore[invalid-assignment]
         max_length=MAX_METRIC_UNIT_LENGTH,
         help_text="Short context for the comparison, such as `Previous period`.",
     )
@@ -2226,7 +2226,7 @@ class RankingOutcomeInfoSerializer(serializers.Serializer):
     outcome = serializers.ChoiceField(
         choices=RankingOutcome.choices, help_text="Name of the outcome in the `ranking` field's predictions."
     )
-    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label
+    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label  # ty: ignore[invalid-assignment]
         help_text="Short label the inbox shows for the outcome."
     )
     description = serializers.CharField(help_text="What the outcome predicts, in one sentence.")

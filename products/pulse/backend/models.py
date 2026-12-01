@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.core.exceptions import ValidationError
 from django.db import models
 
@@ -58,7 +60,7 @@ class PulseModel(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, UUID
     # explicit user code. `all_teams` is the unscoped sibling for Django framework internals
     # (admin querysets, related-object access, prefetch_related) that must not filter by team;
     # `default_manager_name` routes `_default_manager` / `_base_manager` there.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # FKs to the hot posthog_team / posthog_user tables use db_constraint=False so creating the
     # tables takes no lock on those parents. created_by overrides CreatedMetaFields for the same reason.

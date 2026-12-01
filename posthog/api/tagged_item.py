@@ -392,7 +392,7 @@ class TaggedItemViewSetMixin(viewsets.GenericViewSet):
 
     def prefetch_tagged_items_if_available(self, queryset: QuerySet | models.query.RawQuerySet) -> QuerySet:
         if isinstance(queryset, models.query.RawQuerySet):
-            return queryset  # type: ignore[return-value]  # ty: ignore[invalid-return-type]
+            return queryset  # type: ignore[return-value]  # ty: ignore[invalid-explicit-return]
         return queryset.prefetch_related(
             Prefetch(
                 "tagged_items",

@@ -68,7 +68,7 @@ class DataWarehouseManagedViewSetViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSe
             )
 
         try:
-            managed_viewset = self.queryset.get(
+            managed_viewset = self.queryset.get(  # ty: ignore[invalid-attribute-access]
                 team_id=self.team_id,
                 kind=kind,
             )

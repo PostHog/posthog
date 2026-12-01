@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.conf import settings
 from django.db import models
 
@@ -6,7 +8,7 @@ from posthog.models.utils import UUIDModel
 
 
 class ConversionRecommendationRun(UUIDModel):
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Status(models.TextChoices):
         PENDING = "pending"

@@ -166,7 +166,7 @@ class _Target:
 
 class MailgunImportProvider(ImportProvider):
     key = ImportProviderKey.MAILGUN.value
-    label = ImportProviderKey.MAILGUN.label
+    label = str(ImportProviderKey.MAILGUN.label)
     retains_credentials = False
     resumes_after_failure = True
     feature_flag = "workflows-mailgun-import"

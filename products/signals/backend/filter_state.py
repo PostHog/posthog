@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
@@ -13,7 +15,7 @@ class SignalSourceFilterState(TeamScopedRootMixin, UUIDModel):
     """
 
     # See `SignalScoutConfig.all_teams` for the rationale on the unscoped sibling manager.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     # No single-column index: the unique constraint below leads with team_id.
     team = models.ForeignKey(

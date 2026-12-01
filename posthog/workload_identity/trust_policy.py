@@ -353,8 +353,8 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
 
 class WorkloadClaimSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="The claim's name in the provider's OIDC token.")
-    label = serializers.CharField(help_text="What to call the claim in the UI.")  # type: ignore[assignment]
-    help_text = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(help_text="What to call the claim in the UI.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+    help_text = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         allow_blank=True, help_text="A hint that says where to find the claim's value."
     )
     placeholder = serializers.CharField(allow_blank=True, help_text="An example value to show in an empty field.")
@@ -372,8 +372,8 @@ class ConditionCompanionsSerializer(serializers.Serializer):
 
 class ConditionPresetSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="Stable identifier of the preset within its provider.")
-    label = serializers.CharField(help_text="What the UI calls the preset, like Pushes to a branch.")  # type: ignore[assignment]
-    help_text = serializers.CharField(help_text="What runs the preset matches.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="What the UI calls the preset, like Pushes to a branch.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
+    help_text = serializers.CharField(help_text="What runs the preset matches.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     conditions = serializers.SerializerMethodField(
         help_text="Claim name to value. {value} stands for what the person types into the preset's field."
     )

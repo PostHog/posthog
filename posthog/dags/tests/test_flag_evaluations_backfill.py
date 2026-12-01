@@ -413,7 +413,11 @@ def test_backfill_waits_for_an_active_blocking_run_before_copying(
     instance = dagster.DagsterInstance.ephemeral()
     # Dagster refuses to store a QUEUED run that has no code location origin.
     origin = RemoteJobOrigin(
-        RemoteRepositoryOrigin(RegisteredCodeLocationOrigin("clickhouse"), "__repository__"), blocking_job.name
+        RemoteRepositoryOrigin(
+            RegisteredCodeLocationOrigin("clickhouse"),  # ty: ignore[abstract-class-instantiation]
+            "__repository__",
+        ),
+        blocking_job.name,
     )
     blocking_run = instance.create_run_for_job(
         job_def=blocking_job, status=status, run_config=run_config, remote_job_origin=origin

@@ -3,6 +3,8 @@ how it did in production, and how to bring it back. The models stay so the migra
 (other apps' squash migrations depend on this app) and the existing tables stay intact. A
 later migration removes the models and drops the tables."""
 
+from typing import ClassVar, Self
+
 from django.db import models
 from django.db.models import Q
 
@@ -165,11 +167,11 @@ class MCPMeasuredStats(UUIDModel):
     own measurements go through `.for_team(...)` or the request's ambient team scope.
     """
 
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
     # Django framework internals (related-object access, prefetch_related, admin) use
     # `_default_manager` and expect an unfiltered manager; pointing that at `all_teams`
     # keeps `server.measured_stats.all()` working while `.objects` stays fail-closed.
-    all_teams = models.Manager()  # noqa: DJ012
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012
 
     server = models.ForeignKey(MCPRegistryServer, on_delete=models.CASCADE, related_name="measured_stats")
     team_id = models.IntegerField()

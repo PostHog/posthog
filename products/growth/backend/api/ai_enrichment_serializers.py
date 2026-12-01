@@ -112,7 +112,7 @@ def _validate_config_shape(attrs: dict[str, Any], *, capture_path: str | None = 
 
 
 class LabelSummarySerializer(serializers.Serializer):
-    label = serializers.CharField(help_text="Label name computed by one or more prompt config versions.")  # type: ignore[assignment]  # DRF Field.label collides with a field named label
+    label = serializers.CharField(help_text="Label name computed by one or more prompt config versions.")  # type: ignore[assignment]  # DRF Field.label collides with a field named label  # ty: ignore[invalid-assignment]
     version_count = serializers.IntegerField(help_text="Number of prompt config versions saved for this label.")
     active_version = serializers.CharField(
         allow_null=True, help_text="Version string the batch runner currently computes for this label, or null."
@@ -158,7 +158,7 @@ class ConfigListResponseSerializer(serializers.Serializer):
 
 
 class ConfigsQuerySerializer(serializers.Serializer):
-    label = serializers.CharField(help_text="Label name to list prompt config versions for.")  # type: ignore[assignment]  # DRF Field.label collides with a field named label
+    label = serializers.CharField(help_text="Label name to list prompt config versions for.")  # type: ignore[assignment]  # DRF Field.label collides with a field named label  # ty: ignore[invalid-assignment]
 
 
 class ActivateRequestSerializer(serializers.Serializer):
@@ -179,7 +179,7 @@ class GatewayModelListResponseSerializer(serializers.Serializer):
 
 
 class SaveRequestSerializer(serializers.Serializer):
-    label = serializers.CharField(max_length=128, help_text="Label this config computes, e.g. ai_pilled.")  # type: ignore[assignment]  # DRF Field.label collides with a field named label
+    label = serializers.CharField(max_length=128, help_text="Label this config computes, e.g. ai_pilled.")  # type: ignore[assignment]  # DRF Field.label collides with a field named label  # ty: ignore[invalid-assignment]
     version = serializers.CharField(
         max_length=128,
         required=False,
@@ -214,7 +214,7 @@ class SaveRequestSerializer(serializers.Serializer):
 
 
 class RunRequestSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=128,
         help_text="Label this draft config computes, e.g. ai_pilled. Need not already exist - run classifies "
         "against an in-memory config only and persists nothing.",

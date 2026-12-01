@@ -124,7 +124,7 @@ _SUPPRESSION_ORIGINS: dict[str, tuple[SuppressionSource, str]] = {
 
 class ResendImportProvider(ImportProvider):
     key = ImportProviderKey.RESEND.value
-    label = ImportProviderKey.RESEND.label
+    label = str(ImportProviderKey.RESEND.label)
     retains_credentials = False
     resumes_after_failure = True
     feature_flag = "workflows-resend-import"

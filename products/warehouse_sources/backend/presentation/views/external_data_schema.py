@@ -1318,7 +1318,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     )
     # `source` shadows DRF's reserved `Field.source` attribute, so mypy flags the assignment;
     # the runtime behaviour (a read-only SerializerMethodField backed by get_source) is correct.
-    source = serializers.SerializerMethodField(  # type: ignore[assignment]
+    source = serializers.SerializerMethodField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         read_only=True,
         help_text="Lightweight parent-source summary (id, source_type, access_method, column-selection support, "
         "the requesting user's access level). Only populated on the single-schema retrieve endpoint — `null` "

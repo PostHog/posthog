@@ -49,7 +49,7 @@ class ScoringFlagsField(serializers.JSONField):
 class ScoringConfigSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Saved scoring configuration identifier.")
     version = serializers.CharField(help_text="Name of this immutable scoring version.")
-    source = serializers.CharField(read_only=True, help_text="Editable Hog scoring formula.")  # type: ignore[assignment]
+    source = serializers.CharField(read_only=True, help_text="Editable Hog scoring formula.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     is_active = serializers.BooleanField(help_text="Whether scoring uses this version.")
     created_at = serializers.DateTimeField(help_text="When this version was saved.")
     created_by_email = serializers.EmailField(
@@ -64,7 +64,7 @@ class ScoringConfigListResponseSerializer(serializers.Serializer):
 
 
 class ScoringSourceSerializer(serializers.Serializer):
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=30_000, trim_whitespace=False, help_text="Hog formula to compile and execute."
     )
 

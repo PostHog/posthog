@@ -81,7 +81,7 @@ class ErrorTrackingIssueTagRuleSerializer(serializers.Serializer):
         "or to apply or remove the tag on one issue. It changes when an edit changes which properties the "
         "filters read.",
     )
-    label = serializers.CharField(max_length=128, help_text=LABEL_HELP_TEXT)  # type: ignore[assignment]
+    label = serializers.CharField(max_length=128, help_text=LABEL_HELP_TEXT)  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     description = serializers.CharField(allow_blank=True, help_text=DESCRIPTION_HELP_TEXT)
     color = serializers.ChoiceField(choices=contracts.IssueTagColor.choices, allow_null=True, help_text=COLOR_HELP_TEXT)
     filters = ErrorTrackingIssueTagRuleFiltersField(help_text=FILTERS_HELP_TEXT)
@@ -108,7 +108,7 @@ class ErrorTrackingIssueTagRuleListResponseSerializer(serializers.Serializer):
 
 
 class ErrorTrackingIssueTagRuleCreateRequestSerializer(serializers.Serializer):
-    label = serializers.CharField(max_length=128, help_text=LABEL_HELP_TEXT)  # type: ignore[assignment]
+    label = serializers.CharField(max_length=128, help_text=LABEL_HELP_TEXT)  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     description = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -134,7 +134,7 @@ class ErrorTrackingIssueTagRuleCreateRequestSerializer(serializers.Serializer):
 
 
 class ErrorTrackingIssueTagRuleUpdateRequestSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         max_length=128,
         help_text="Replacement display name for the tag. Omit to keep the existing label.",

@@ -53,7 +53,7 @@ ActivitySummaryProduct = models.TextChoices(  # type: ignore[call-overload]  # t
 
 
 class ActivitySummaryThemeSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]  # DRF Field.label collides with a field named label
+    label = serializers.CharField(  # type: ignore[assignment]  # DRF Field.label collides with a field named label  # ty: ignore[invalid-assignment]
         help_text="A main thread of the user's work, in at most 60 characters."
     )
     mode = serializers.ChoiceField(

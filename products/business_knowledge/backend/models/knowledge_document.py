@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.db import models
 
 from posthog.models.scoping.manager import TeamScopedManager
@@ -68,7 +70,7 @@ class KnowledgeDocument(UUIDModel):
     # Kafka, not confirmed-present in ClickHouse — see logic.emit_pending_embeddings.
     embeddings_emitted_at = models.DateTimeField(null=True, blank=True)
 
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     class Meta:
         db_table = "posthog_business_knowledge_knowledgedocument"

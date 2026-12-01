@@ -29,7 +29,7 @@ class TraceNodeDatasetItemQuerySerializer(TraceQuerySerializer):
 
 
 class TraceNodeParserTestRequestSerializer(serializers.Serializer):
-    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source
+    source = serializers.CharField(  # type: ignore[assignment]  # field named `source` shadows DRF Field.source  # ty: ignore[invalid-assignment]
         # Preserve the YAML verbatim
         trim_whitespace=False,
         max_length=contracts.PARSER_RECIPE_MAX_SOURCE_LENGTH,

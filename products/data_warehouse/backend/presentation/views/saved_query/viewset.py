@@ -268,7 +268,7 @@ class SavedQueryRenameBlockedSerializer(serializers.Serializer):
 class SavedQueryRenameJoinSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Id of the saved join the rename updates.")
     # The metaclass moves declared fields off the class, so this does not replace `Field.field_name` at runtime.
-    field_name = serializers.CharField(  # type: ignore[assignment]
+    field_name = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="Name of the join field on the source table."
     )
     source_table_name_before = serializers.CharField(help_text="The join's source table now.")

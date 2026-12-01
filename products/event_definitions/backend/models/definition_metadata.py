@@ -1,3 +1,5 @@
+from typing import ClassVar, Self
+
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
@@ -35,8 +37,8 @@ class DefinitionMetadata(models.Model):
     # As in ProductTeamModel: code reads through the fail-closed `objects`, and Django's own reads
     # (admin, dumpdata, DRF defaults) go through the unscoped default. ProductTeamModel itself does
     # not fit, because its save() moves team_id to the canonical team.
-    objects = TeamScopedManager()
-    all_teams = models.Manager()  # noqa: DJ012 — both are managers, ruff misclassifies this
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012 — both are managers, ruff misclassifies this
 
     class Meta:
         abstract = True

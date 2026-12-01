@@ -284,7 +284,7 @@ class TeamViewSet(
 
     # :KLUDGE: Exposed for compatibility reasons for permission classes.
     @property
-    def team(self):
+    def team(self):  # ty: ignore[incompatible-property-override]
         return self.get_object()
 
     def perform_destroy(self, team: Team):

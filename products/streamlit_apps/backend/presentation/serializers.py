@@ -114,7 +114,7 @@ def _decoded_base64_size(encoded: str) -> int:
 class CreateVersionFromSourceInputSerializer(DataclassSerializer):
     # "source" is the natural API field name; it shadows DRF's Field.source attribute
     # only in the eyes of mypy — DRF handles same-named declared fields fine.
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         trim_whitespace=False,
         # Bounds the JSON body before any zip is built; the multipart path gets the
         # same protection from the declared-size check against MAX_ZIP_SIZE.

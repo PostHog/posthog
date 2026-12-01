@@ -214,7 +214,7 @@ class AlertReceiverWriteSerializer(serializers.Serializer):
 
 class AlertRouteMatcherSerializer(serializers.Serializer):
     # The wire name matches the stored matcher shape. It shadows `Field.label`, the field's display title.
-    label = serializers.CharField(help_text="Name of an alert label, such as team.")  # type: ignore[assignment]
+    label = serializers.CharField(help_text="Name of an alert label, such as team.")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     value = serializers.CharField(help_text="The value the label must equal, such as checkout.")
 
 

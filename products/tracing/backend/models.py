@@ -1,6 +1,6 @@
 """Django models for tracing."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
@@ -172,8 +172,8 @@ class TracesRetentionRule(ModelActivityMixin, CreatedMetaFields, UpdatedMetaFiel
     config = models.JSONField(default=dict)
     version = models.PositiveIntegerField(default=1)
 
-    all_teams = models.Manager()
-    objects = EnvironmentScopedManager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     class Meta:
         db_table = "tracing_tracesretentionrule"

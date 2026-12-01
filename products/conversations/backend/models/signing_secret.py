@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import ClassVar, Self
 
 from django.db import models
 from django.utils import timezone
@@ -28,7 +29,7 @@ class SigningSecret(UUIDModel):
     # hashes on their servers, so they need a deploy window to pick up the new value.
     PREVIOUS_SECRET_GRACE = timedelta(hours=48)
 
-    objects = EnvironmentScopedManager()
+    objects: ClassVar[EnvironmentScopedManager[Self]] = EnvironmentScopedManager()
 
     # db_constraint=False so CreateModel takes no lock on posthog_team.
     team = models.OneToOneField(

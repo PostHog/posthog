@@ -1184,7 +1184,7 @@ class LLMSkillMarketplaceCommandSerializer(serializers.Serializer):
     )
     plugin_name = serializers.CharField(help_text="The plugin name the command installs (Claude Code and Codex).")
     marketplace_name = serializers.CharField(help_text="The marketplace name, used by the Codex install command.")
-    label = serializers.CharField(  # type: ignore[assignment]  # field name shadows Field.label (str); intentional
+    label = serializers.CharField(  # type: ignore[assignment]  # field name shadows Field.label (str); intentional  # ty: ignore[invalid-assignment]
         help_text="Label of this user's marketplace credential (a scoped Personal API Key)."
     )
     repo_url = serializers.CharField(help_text="The marketplace git repository URL, with no credential embedded.")

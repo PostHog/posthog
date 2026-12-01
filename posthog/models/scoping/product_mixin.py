@@ -28,7 +28,7 @@ Usage:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar, Self
 
 from django.db import models
 
@@ -66,8 +66,8 @@ class ProductTeamModel(models.Model):
 
     team_id = models.BigIntegerField(db_index=True)
 
-    objects = TeamScopedManager()
-    all_teams = models.Manager()  # noqa: DJ012 — both are managers, ruff misclassifies this
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
+    all_teams: ClassVar[models.Manager[Self]] = models.Manager()  # noqa: DJ012 — both are managers, ruff misclassifies this
 
     class Meta:
         abstract = True

@@ -495,7 +495,7 @@ class TestCheckCompiler:
             description = "no build method"
 
         with pytest.raises(TypeError, match="build"):
-            Incomplete()  # type: ignore[abstract]
+            Incomplete()  # type: ignore[abstract]  # ty: ignore[abstract-class-instantiation]
 
 
 class TestCheckSerialization:

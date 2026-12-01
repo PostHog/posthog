@@ -1,4 +1,4 @@
-from typing import cast
+from typing import ClassVar, Self, cast
 
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
@@ -24,7 +24,7 @@ def _json_type_is_not(field_name: str, json_type: str) -> NegatedExpression:
 
 
 class Dataset(Taggable, UUIDModel, CreatedMetaFields, UpdatedMetaFields):
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_by = models.ForeignKey(
@@ -82,7 +82,7 @@ class Dataset(Taggable, UUIDModel, CreatedMetaFields, UpdatedMetaFields):
 
 
 class DatasetRevision(UUIDModel, CreatedMetaFields):
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_by = models.ForeignKey(
@@ -116,7 +116,7 @@ class DatasetRevision(UUIDModel, CreatedMetaFields):
 
 
 class DatasetItem(UUIDModel, CreatedMetaFields, UpdatedMetaFields):
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_by = models.ForeignKey(
@@ -157,7 +157,7 @@ class DatasetItem(UUIDModel, CreatedMetaFields, UpdatedMetaFields):
 
 
 class DatasetItemVersion(UUIDModel, CreatedMetaFields):
-    objects = TeamScopedManager()
+    objects: ClassVar[TeamScopedManager[Self]] = TeamScopedManager()
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_by = models.ForeignKey(

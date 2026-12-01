@@ -77,13 +77,13 @@ class ErrorTrackingIssueTagDefinitionSerializer(serializers.Serializer):
             "or in `issueTags.hasNot` to keep the issues that do not."
         )
     )
-    label = serializers.CharField(help_text="Short name of the tag.")  # type: ignore[assignment]  # shadows DRF Field.label
+    label = serializers.CharField(help_text="Short name of the tag.")  # type: ignore[assignment]  # shadows DRF Field.label  # ty: ignore[invalid-assignment]
     description = serializers.CharField(help_text="What the tag means, for a tooltip.")
     color = serializers.ChoiceField(choices=contracts.IssueTagColor.choices, allow_null=True, help_text=COLOR_HELP_TEXT)
 
 
 class ErrorTrackingIssueTagReadSerializer(ErrorTrackingIssueTagDefinitionSerializer):
-    source = serializers.CharField(  # type: ignore[assignment]  # shadows DRF Field.source
+    source = serializers.CharField(  # type: ignore[assignment]  # shadows DRF Field.source  # ty: ignore[invalid-assignment]
         help_text="The tagger that applied the tag: `jev` for AI, `manual` for a person."
     )
 

@@ -55,7 +55,7 @@ class SyncFrequencyBlockerSerializer(serializers.Serializer):
 
 
 class SyncFrequencyBoundSerializer(serializers.Serializer):
-    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label
+    label = serializers.CharField(  # type: ignore[assignment]  # field name intentionally shadows Field.label  # ty: ignore[invalid-assignment]
         help_text="The bounding cadence in plain English, for example '6 hours'. Matches the wording "
         "used in the error raised when an out-of-bounds cadence is written. Prose rather than a "
         "`sync_frequency` value because a source can deliver on a cadence no `sync_frequency` names."

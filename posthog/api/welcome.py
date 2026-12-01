@@ -108,7 +108,7 @@ class _WelcomePopularDashboardSerializer(serializers.Serializer):
 
 
 class _WelcomeSuggestedStepSerializer(serializers.Serializer):
-    label = serializers.CharField()  # type: ignore[assignment]
+    label = serializers.CharField()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     href = serializers.CharField()
     reason = serializers.CharField(allow_blank=True)
     docs_href = serializers.CharField(required=False)

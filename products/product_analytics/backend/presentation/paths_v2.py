@@ -26,7 +26,7 @@ class PathsV2SegmentItemSerializer(serializers.Serializer):
     event = serializers.CharField(
         help_text="Event of the step source this path item belongs to.",
     )
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         required=False,
         allow_null=True,
         allow_blank=True,

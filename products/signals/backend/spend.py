@@ -348,7 +348,7 @@ def record_task_spend(
                 apply_report_billing(spend, report)
         spend.spend = cost_to_spend(
             run.standard_cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
-        )
+        )  # ty: ignore[invalid-assignment]
         spend.accounting_failed = spend.accounting_failed or run.accounting_failed
         spend.accounting_pending = not run.complete
         spend.save()
@@ -493,7 +493,7 @@ def complete_task_spend(
                         apply_report_billing(spend, report)
                 spend.spend = cost_to_spend(
                     run.standard_cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
-                )
+                )  # ty: ignore[invalid-assignment]
                 # The shared sweep settles late costs after this worker exhausts its retries.
                 spend.accounting_failed = run.accounting_failed
                 spend.accounting_pending = not run.complete
@@ -519,7 +519,7 @@ def refresh_task_spend(*, team_id: int, run_id: str, strict: bool = False) -> st
         if spend.finalized_at is None:
             spend.spend = cost_to_spend(
                 run.standard_cost_microusd or 0, compute_cost_microusd=run.compute_cost_microusd, task_count=1
-            )
+            )  # ty: ignore[invalid-assignment]
             spend.accounting_failed = spend.accounting_failed or run.accounting_failed
             spend.accounting_pending = not run.complete
             spend.save()

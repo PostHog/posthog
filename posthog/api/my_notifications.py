@@ -203,10 +203,10 @@ class MyNotificationsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             interesting = reduce(operator.or_, filters) if filters else None
 
             other_peoples_changes = (
-                self.queryset.none()
+                self.queryset.none()  # ty: ignore[invalid-attribute-access]
                 if interesting is None
                 else (
-                    self.queryset.exclude(user=user)
+                    self.queryset.exclude(user=user)  # ty: ignore[invalid-attribute-access]
                     .select_related("user")
                     .filter(team_id=self.team.id, created_at__gte=history_cutoff)
                     .filter(interesting)

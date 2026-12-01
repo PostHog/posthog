@@ -2059,7 +2059,7 @@ class CustomPropertyOptionSerializer(DataclassSerializer):
             "when editing so renames and removals can be told apart."
         ),
     )
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         max_length=400,
         help_text="Display label of the option. Stored as the account's value when picked.",
     )
@@ -2133,7 +2133,7 @@ class CustomPropertyDefinitionSerializer(DataclassSerializer):
             "'select'; cleared server-side for other types."
         ),
     )
-    source = CustomPropertySourceSerializer(  # type: ignore[assignment]
+    source = CustomPropertySourceSerializer(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         read_only=True,
         allow_null=True,
         help_text="The data-warehouse view-sync binding feeding this property, or null when values are set manually.",
@@ -2418,7 +2418,7 @@ class DefaultPinnedAccountPropertiesSourceSerializer(serializers.Serializer):
 
 
 class AvailableDefaultPinnedAccountPropertiesSerializer(serializers.Serializer):
-    source = DefaultPinnedAccountPropertiesSourceSerializer(  # type: ignore[assignment]
+    source = DefaultPinnedAccountPropertiesSourceSerializer(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         read_only=True,
         help_text="Which default this entry represents.",
     )
@@ -2562,7 +2562,7 @@ class AccountRelationshipSerializer(DataclassSerializer):
     )
     # The wire field is named `source`. DRF pops declared fields off the class, so only the stubs
     # see a clash with `Field.source`.
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=AccountRelationshipSource.choices,
         read_only=True,
         allow_null=True,

@@ -159,7 +159,7 @@ class TransactionalEmailStatsQuerySerializer(DateRangeQuerySerializer):
 
 class TransactionalEmailStatsRowSerializer(serializers.Serializer):
     key = serializers.CharField(help_text="The template ID or the sending domain.")
-    label = serializers.CharField(  # type: ignore[assignment]
+    label = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="The template name or the sending domain. Empty for a deleted template."
     )
     template_id = serializers.CharField(

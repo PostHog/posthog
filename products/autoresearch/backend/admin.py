@@ -114,7 +114,9 @@ class AutoresearchPipelineAdmin(admin.ModelAdmin):
         ("Dates", {"fields": ("created_at", "updated_at", "last_scored_at")}),
     )
 
-    def get_readonly_fields(self, request: HttpRequest, obj: AutoresearchPipeline | None = None) -> tuple[str, ...]:
+    def get_readonly_fields(
+        self, request: HttpRequest, obj: AutoresearchPipeline | None = None
+    ) -> list[str] | tuple[str, ...]:
         # Every child row copies team_id from the pipeline at save time. Moving a saved
         # pipeline to another team would strand those copies under the old tenant.
         if obj is not None:

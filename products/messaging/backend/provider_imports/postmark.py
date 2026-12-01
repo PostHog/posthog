@@ -109,7 +109,7 @@ _REASON_TEXT = {
 
 class PostmarkImportProvider(ImportProvider):
     key = ImportProviderKey.POSTMARK.value
-    label = ImportProviderKey.POSTMARK.label
+    label = str(ImportProviderKey.POSTMARK.label)
     retains_credentials = False
     resumes_after_failure = True
     feature_flag = "workflows-postmark-import"

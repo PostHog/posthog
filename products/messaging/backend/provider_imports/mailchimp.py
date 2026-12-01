@@ -204,7 +204,7 @@ class _Target:
 
 class MailchimpImportProvider(ImportProvider):
     key = ImportProviderKey.MAILCHIMP.value
-    label = ImportProviderKey.MAILCHIMP.label
+    label = str(ImportProviderKey.MAILCHIMP.label)
     retains_credentials = False
     feature_flag = "workflows-mailchimp-import"
     hosted_images_next_step = HOSTED_IMAGES_NEXT_STEP

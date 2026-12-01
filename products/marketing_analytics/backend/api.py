@@ -722,7 +722,7 @@ class CurrentMappingSerializer(serializers.Serializer):
     raw_utm_source = serializers.CharField(help_text="A utm_source value already mapped to an integration")
     target = serializers.CharField(help_text="Integration key it maps to")
     target_display_name = serializers.CharField(help_text="Human-readable name of the target integration")
-    source = serializers.CharField(help_text="canonical or team_custom")  # type: ignore[assignment]
+    source = serializers.CharField(help_text="canonical or team_custom")  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
 
 
 class CatalogueEntrySerializer(serializers.Serializer):
@@ -919,7 +919,7 @@ class SuggestionSerializer(serializers.Serializer):
     kind = serializers.CharField(help_text="Suggestion kind, e.g. connect_source / add_source_mapping")
     # Shadows `Field.source`, DRF's attribute-mapping name. Declaring it is fine — the
     # field is read out of the dict by its own name — but mypy sees the base annotation.
-    source = serializers.CharField(  # type: ignore[assignment]
+    source = serializers.CharField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="'deterministic' or 'ai' — how this suggestion was produced"
     )
     severity = serializers.CharField(help_text="error/warning/info")
@@ -1168,7 +1168,7 @@ class ApplySetupOpsSerializer(serializers.Serializer):
         ),
     )
     # Shadows `Field.source`, DRF's attribute-mapping name — same as on SuggestionSerializer.
-    source = serializers.ChoiceField(  # type: ignore[assignment]
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         choices=["setup_tab", "apply_all_safe", "mcp"],
         required=False,
         default="setup_tab",
@@ -1201,7 +1201,7 @@ class ConversionRecordingsRequestSerializer(serializers.Serializer):
     client_query_id = serializers.UUIDField(
         default=uuid.uuid4, help_text="A unique query ID for tracing this request in query logs."
     )
-    source = ConversionRecordingsSourceField(  # type: ignore[assignment]
+    source = ConversionRecordingsSourceField(  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         help_text="The table query whose conversion cell was selected."
     )
     goal_id = serializers.CharField(help_text="The selected conversion goal ID.")

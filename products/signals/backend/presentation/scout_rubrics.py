@@ -50,7 +50,7 @@ class ScoutRubricCriterionSerializer(serializers.Serializer):
         max_length=1000, help_text="When this criterion applies or cannot be assessed."
     )
     enabled = serializers.BooleanField(help_text="Whether future evaluations should use this criterion.")
-    source = serializers.ChoiceField(  # type: ignore[assignment]  # The field name shadows DRF Field.source.
+    source = serializers.ChoiceField(  # type: ignore[assignment]  # The field name shadows DRF Field.source.  # ty: ignore[invalid-assignment]
         choices=ScoutRubricSource.choices, help_text="Shared default or scout-specific criterion."
     )
 

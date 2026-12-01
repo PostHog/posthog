@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     def _task_run_satisfies_contract(run: TaskRun) -> FinishedTaskRun:
         # A tasks-side rename or type change of a field read here fails mypy instead of ingestion.
         # ty has no Django plugin, so it cannot see the team_id attribute the team foreign key adds.
-        return run  # ty: ignore[invalid-return-type]
+        return run
 
 
 def handle_task_run_completed(task_run: FinishedTaskRun) -> None:

@@ -853,7 +853,7 @@ class _JSONNullResponse(Response):
 
     # django-stubs types rendered_content as str, but DRF's Response returns bytes from it.
     @property
-    def rendered_content(self) -> bytes:  # type: ignore[override]
+    def rendered_content(self) -> bytes:  # type: ignore[override]  # ty: ignore[incompatible-property-override]
         return b"null"
 
 
@@ -4060,7 +4060,7 @@ class BulkDeleteResponseSerializer(serializers.Serializer):
 
     deleted = BulkDeleteDeletedItemSerializer(many=True, help_text="Flags successfully soft-deleted.")
     # Explicit ListSerializer avoids the many=True descriptor magic that confuses type checkers.
-    errors: serializers.ListSerializer = serializers.ListSerializer(  # type: ignore[assignment]
+    errors: serializers.ListSerializer = serializers.ListSerializer(  # type: ignore[assignment]  # ty: ignore[incompatible-property-override]
         child=BulkDeleteErrorItemSerializer(),
         help_text="Flags that could not be deleted, with reasons.",
     )
@@ -5457,7 +5457,7 @@ class FeatureFlagViewSet(
         Returns only IDs that the user has permission to edit.
         """
         # Build queryset with same filtering as list endpoint
-        queryset = self.queryset.filter(team__project_id=self.project_id, deleted=False)
+        queryset = self.queryset.filter(team__project_id=self.project_id, deleted=False)  # ty: ignore[invalid-attribute-access]
 
         # Exclude internal flags (same as list endpoint)
         survey_flag_ids = Survey.get_internal_flag_ids(project_id=self.project_id)
@@ -5544,7 +5544,7 @@ class FeatureFlagViewSet(
                 )
 
         # Build base queryset
-        queryset = self.queryset.filter(team__project_id=self.project_id, deleted=False)
+        queryset = self.queryset.filter(team__project_id=self.project_id, deleted=False)  # ty: ignore[invalid-attribute-access]
 
         # Exclude internal flags (same as list/matching_ids endpoints)
         # The stale-flags health check mirrors this guard's reference checks in
