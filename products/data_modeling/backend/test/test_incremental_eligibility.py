@@ -795,6 +795,12 @@ class TestRepeatedKeysAreEventDuplicates(SimpleTestCase):
             ),
             ("events_in_another_namespace", "SELECT uuid, timestamp FROM system.events", ("uuid",), False),
             (
+                "renamed_source_columns",
+                "SELECT e.uuid, e.timestamp FROM events AS e (original_uuid, uuid)",
+                ("uuid",),
+                False,
+            ),
+            (
                 "linked_warehouse_field",
                 "SELECT uuid, timestamp, events.orders.order_id AS order_id FROM events",
                 ("uuid",),

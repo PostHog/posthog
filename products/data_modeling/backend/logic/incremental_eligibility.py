@@ -273,6 +273,7 @@ def _is_plain_event_projection(select: ast.SelectQuery) -> bool:
     return (
         source is not None
         and source.next_join is None
+        and not source.column_aliases
         and _reads_the_events_table(source)
         and EVENTS_TABLE not in (select.ctes or {})
         and not select.array_join_list
