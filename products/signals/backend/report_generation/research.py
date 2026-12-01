@@ -154,7 +154,7 @@ class RepositoryRecommendation(BaseModel):
 class ReportPresentationOutput(BaseModel):
     repository_recommendation: RepositoryRecommendation | None = Field(
         default=None,
-        description="Optional implementation target discovered during research without an initial checkout. Eligible implementation runs can use this target.",
+        description="Implementation target supported by research evidence. It can replace an agent's provisional target.",
     )
     reviewer_decision: ResearchReviewerDecision | None = None
 
@@ -628,7 +628,7 @@ ResearchArtefactContent = (
 class ReportResearchOutput(BaseModel):
     repository_recommendation: RepositoryRecommendation | None = Field(
         default=None,
-        description="Optional implementation target discovered during research without an initial checkout. Eligible implementation runs can use this target.",
+        description="Implementation target supported by research evidence. It can replace an agent's provisional target.",
     )
     reviewer_decision: ResearchReviewerDecision | None = None
     title: str = Field(description="Generated report title.")
@@ -1156,6 +1156,7 @@ def _repository_discovery_guidance(candidates: Sequence[str]) -> str:
         return ""
     return f"""## Find the implementation repository
 
+An initial checkout is a provisional target. Follow the evidence if another authorized repository owns the fix.
 Start with the report evidence and the project repository cache (`system.integration_repository_cache`).
 Use read-only GitHub access to inspect candidate files when available. Choose a repository only when a specific file, symbol, or failure path connects it to the work.
 Return that repository and its supporting evidence in `repository_recommendation`. An eligible implementation run can open a PR there.
@@ -1165,7 +1166,7 @@ Authorized candidates: {", ".join(candidates)}
 """
 
 
-def _research_preamble(code_available: bool) -> str:
+def _research_preamble(code_available: bool, *, scoped_discovery: bool = False) -> str:
     investigation_tools = (
         """You have two investigation tools:
 1. **The codebase** – the selected repository is available on disk. Use file search, grep, and code reading."""
@@ -1180,6 +1181,8 @@ If the true subject is a repo you genuinely cannot reach, say so in the finding 
         if code_available
         else "No repository is checked out for this run."
     )
+    if scoped_discovery:
+        repository_guidance = "For code evidence, inspect only the authorized candidate repositories below."
     remediation_guidance = (
         """When a signal includes a **`remediation`** field, treat its guidance as authoritative — it tells you exactly how to fix the issue (which MCP tools to call and, where the fix lives in the user's codebase, how to apply it). Do not re-derive the fix from scratch: follow the guidance, then still do the work a good report needs — locate the relevant code, identify the causative commits, confirm the problem via the PostHog MCP, and verify the fix (e.g. query whether the expected events now arrive)."""
         if code_available
@@ -1382,7 +1385,7 @@ def build_initial_research_prompt(
     # scout fleet. Empty for a team that left none, so a quiet project pays nothing for the section.
     steering_block = f"\n{steering_section}\n" if steering_section else ""
 
-    return f"""{_research_preamble(code_available)}
+    return f"""{_research_preamble(code_available, scoped_discovery=bool(repository_candidates))}
 {_repository_discovery_guidance(repository_candidates)}
 
 {investigation_instruction.format(total_signals=total_signals)}

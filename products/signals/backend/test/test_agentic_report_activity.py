@@ -274,6 +274,7 @@ async def _run_activity_with_output(
     repo_selection_as_of=None,
     research_kwargs=None,
     during_research=None,
+    discover_repository=False,
     repo_selection=None,
     signal_id=None,
 ):
@@ -303,6 +304,7 @@ async def _run_activity_with_output(
                 team_id=ateam.id,
                 report_id=str(report.id),
                 signals=_build_signals(),
+                discover_repository=discover_repository,
                 repo_selection=repo_selection or RepoSelectionResult(repository="posthog/posthog", reason="test"),
                 repo_selection_as_of=repo_selection_as_of,
                 signal_id=signal_id,
@@ -3044,12 +3046,56 @@ def test_resolve_priority_response(response, previous, expected_explanation, exp
     assert result.explanation == expected_explanation
 
 
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, pinned):
+    report = await SignalReport.objects.acreate(team=ateam, status=SignalReport.Status.IN_PROGRESS)
+    initial = RepoSelectionResult(repository="example/web", reason="Initial lookup")
+    if pinned:
+        editor = await User.objects.acreate(email="editor@example.com")
+        await database_sync_to_async(SignalReportArtefact.append_status)(
+            team_id=ateam.id,
+            report_id=str(report.pk),
+            content=initial,
+            attribution=ArtefactAttribution.from_user(editor.pk),
+            reevaluate_autostart=False,
+        )
+    output = _build_research_output()
+    output.repository_recommendation = RepositoryRecommendation(
+        repository="example/api", reason="The failing handler lives in the API."
+    )
+    mod = "products.signals.backend.temporal.agentic.report"
+    monkeypatch.setattr(f"{mod}.resolve_acting_user_id_for_team", lambda *args: 1)
+
+    def candidates(team_id, scope):
+        assert "example/web" in scope.source_repositories
+        return ["example/web", "example/api"]
+
+    monkeypatch.setattr(f"{mod}.discovery_candidates", candidates)
+    monkeypatch.setattr(f"{mod}.check_report_github_readiness", lambda *args: True)
+    monkeypatch.setattr(f"{mod}.ResearchAccessPolicy.repository_available", lambda *args: True)
+    research = {}
+    result = await _run_activity_with_output(
+        monkeypatch, ateam, report, output, repo_selection=initial, discover_repository=True, research_kwargs=research
+    )
+    latest = await database_sync_to_async(SignalReportArtefact.latest_content)(
+        team_id=ateam.id, report_id=str(report.pk), model=RepoSelectionResult
+    )
+    assert latest is not None
+    assert result.repository == latest.repository == ("example/web" if pinned else "example/api")
+    assert research["repository_candidates"] == ([] if pinned else ["example/web", "example/api"])
+
+
 @pytest.mark.parametrize(
     "target,still_allowed,expected",
     [("EXAMPLE/APP", True, "example/app"), ("example/other", True, None), ("example/app", False, None)],
 )
-def test_discovery_only_autostarts_on_a_still_authorized_candidate(monkeypatch, target, still_allowed, expected):
-    selection = RepoSelectionResult(repository=None, reason="Unresolved")
+@pytest.mark.parametrize("initial", [None, "example/provisional"])
+def test_discovery_only_autostarts_on_a_still_authorized_candidate(
+    monkeypatch, target, still_allowed, expected, initial
+):
+    selection = RepoSelectionResult(repository=initial, reason="Initial selection")
     request = RunAgenticReportInput(
         team_id=1, report_id=str(uuid4()), signals=[], repo_selection=selection, discover_repository=True
     )
@@ -3064,7 +3110,7 @@ def test_discovery_only_autostarts_on_a_still_authorized_candidate(monkeypatch, 
 
     scope = RepositoryDiscoveryScope(source_repositories=[], require_private_destination=False)
     applied = _discovered_selection(request, output, ["example/app"], scope)
-    assert applied.repository == expected
+    assert applied.repository == (expected or initial)
     if expected:
         assert applied.autostart_eligible
         assert applied.task_id == output.research_task_id
@@ -3074,9 +3120,12 @@ def test_discovery_only_autostarts_on_a_still_authorized_candidate(monkeypatch, 
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("target_replaced", [False, True])
+@pytest.mark.parametrize(
+    "target_replaced,initial",
+    [(False, None), (True, None), (False, "example/provisional"), (True, "example/provisional")],
+)
 async def test_implementation_chooses_from_the_finished_report_and_respects_later_edits(
-    ateam, monkeypatch, target_replaced
+    ateam, monkeypatch, target_replaced, initial
 ):
     scope = RepositoryDiscoveryScope(source_repositories=["example/private"], require_private_destination=True)
     report = await SignalReport.objects.acreate(
@@ -3085,7 +3134,7 @@ async def test_implementation_chooses_from_the_finished_report_and_respects_late
         summary="The failure is in the rendering component.",
         status=SignalReport.Status.READY,
     )
-    pending = RepoSelectionResult(repository=None, reason="Research left the target open", discovery_scope=scope)
+    pending = RepoSelectionResult(repository=initial, reason="Research candidate", discovery_scope=scope)
     await SignalReportArtefact.objects.acreate(
         team=ateam, report=report, type="repo_selection", content=pending.model_dump_json()
     )
