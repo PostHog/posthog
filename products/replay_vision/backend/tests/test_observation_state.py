@@ -143,6 +143,37 @@ class TestObservationStateActivities:
         assert observation.completed_at is not None
         assert observation.scanner_result == result.model_dump(mode="json")
 
+    def test_mark_succeeded_labels_the_row_with_the_group_it_fell_in(self) -> None:
+        """The indexed column the per-group readout reads, written with the result it labels."""
+        scanner = make_scanner()
+        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
+        result = ScannerResult(
+            model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9), experiment_variant="control"
+        )
+
+        mark_observation_succeeded(
+            MarkObservationSucceededInputs(
+                observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
+            )
+        )
+
+        observation.refresh_from_db()
+        assert observation.group_key == "control"
+
+    def test_mark_succeeded_leaves_the_group_null_when_the_scope_gave_no_label(self) -> None:
+        scanner = make_scanner()
+        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
+        result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9))
+
+        mark_observation_succeeded(
+            MarkObservationSucceededInputs(
+                observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
+            )
+        )
+
+        observation.refresh_from_db()
+        assert observation.group_key is None
+
     def test_mark_succeeded_does_not_overwrite_terminal_status(self) -> None:
         # Bounded UPDATE: failed/succeeded rows are sticky.
         scanner = make_scanner()

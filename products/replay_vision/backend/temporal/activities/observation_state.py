@@ -190,6 +190,9 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),
             scanner_result=inputs.scanner_result.model_dump(mode="json"),
+            # Written in the same update as the result it labels, so the indexed column and the
+            # frozen result can never disagree about which group a session fell in.
+            group_key=inputs.scanner_result.experiment_variant,
         )
         if not updated:
             # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
