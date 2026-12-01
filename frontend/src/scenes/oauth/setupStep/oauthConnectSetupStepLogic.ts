@@ -115,7 +115,6 @@ export const oauthConnectSetupStepLogic = kea<oauthConnectSetupStepLogicType>([
             (s) => [s.preflight],
             (preflight: PreflightStatus | null): string => hogSetupPrompt(preflight?.region),
         ],
-        // The setup agent's cloud runs need an OAuth client that only PostHog Cloud configures.
         pullRequestOptionAvailable: [
             (s) => [s.preflight],
             (preflight: PreflightStatus | null): boolean => !!preflight?.wizard_cloud_run_available,

@@ -12,17 +12,15 @@ from posthog.utils import flag_identity
 
 OAUTH_CONNECT_SETUP_STEP_FLAG = "oauth-connect-setup-step"
 
-# Long enough for an email verification that takes the rest of the day. A person who signed up
-# through a connector before that, and now connects another client, is not a new signup.
+# Long enough for a slow email verification, short enough that an old connector signup adding a client is not new.
 NEW_SIGNUP_WINDOW = timedelta(hours=24)
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def redirects_to_web(redirect_uri: str | None) -> bool:
-    # A command line client waits for its loopback redirect for a few minutes, counted from the start
-    # of the login and any signup, so the step could make it time out. An app with a custom URL scheme
-    # is left out too, because nothing says how long it waits.
+    # A command line client waits on its loopback redirect for a few minutes from the start of the login, so the step
+    # could make it time out. An app with a custom URL scheme has no known wait, so it is left out too.
     if not redirect_uri:
         return False
     parsed = urlparse(redirect_uri)

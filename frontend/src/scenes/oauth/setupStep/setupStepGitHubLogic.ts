@@ -157,7 +157,6 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
             {
                 startPullRequest: () => null,
                 setRepository: () => null,
-                // The API explains limits and inaccessible repositories in `detail`. Network failures have none.
                 startPullRequestFailure: (_, { errorObject }) =>
                     errorObject instanceof ApiError && errorObject.detail
                         ? errorObject.detail
@@ -191,11 +190,9 @@ export const setupStepGitHubLogic = kea<setupStepGitHubLogicType>([
     }),
     listeners(({ values, actions, cache }) => ({
         gitHubConnectOpened: () => {
-            // pinned: `oauth_setup_step` is an IntegrationConnectSurface value
             actions.reportIntegrationConnectClicked('github', 'github', 'oauth_setup_step')
-            // The poller counts subscribers, so one key keeps a second click from adding one that nothing stops.
-            // It keeps running while this tab is hidden, because the person is in the GitHub tab then, and the
-            // focus refetch is what finds the connection when they come back.
+            // One key keeps a second click from adding a poller subscriber that nothing stops. Polling continues while
+            // this tab is hidden, because the person is in the GitHub tab and the focus refetch finds the connection.
             cache.disposables.add(
                 () => {
                     actions.startPolling()

@@ -83,7 +83,6 @@ function headline(kind: Exclude<AccountConnectedKind, 'invalid'>, label: string,
     return isError ? `${label} linking failed` : `${label} linked to account`
 }
 
-/** What to do next, for a surface the person goes back to by hand. */
 type ManualReturnCopy = { connected: string; pending: string; failed: string }
 
 // pinned: `mcp` is the `connect_from` value in the GitHub connect URL the PostHog MCP hands out.

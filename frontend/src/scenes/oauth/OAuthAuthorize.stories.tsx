@@ -284,8 +284,6 @@ export const ReauthenticationDismissed: Story = {
     },
 }
 
-// The server sets this for a person who signed up inside this connection flow, when their organization is in the
-// test arm of the `oauth-connect-setup-step` experiment.
 const withSetupStep: Decorator = function SetupStepDecorator(Story): JSX.Element {
     useAppContextOverride(['oauth_connect_setup_step'], (appContext) => {
         appContext.oauth_connect_setup_step = true
@@ -345,7 +343,6 @@ async function clickWhenEnabled(canvasElement: HTMLElement, dataAttr: string): P
     await userEvent.click(button)
 }
 
-// The step shows after the person authorizes, so each story starts by authorizing.
 async function openSetupStep(canvasElement: HTMLElement, option?: string): Promise<void> {
     await clickWhenEnabled(canvasElement, 'oauth-authorize-submit')
     if (option) {

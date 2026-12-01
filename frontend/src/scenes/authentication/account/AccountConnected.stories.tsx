@@ -68,7 +68,6 @@ export const GithubIntegrationConnectedFromChat: Story = {
     },
 }
 
-// The setup step after OAuth consent opens GitHub in a new tab, and this page sends the person back to the first tab.
 export const GithubIntegrationConnectedFromSetupStep: Story = {
     parameters: {
         pageUrl: pageUrlFor(
