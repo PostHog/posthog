@@ -241,6 +241,20 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(first.status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(self._sent_to(), ["U-by-email"])
 
+    def test_a_send_whose_marker_was_lost_while_posting_is_not_sent_again(self) -> None:
+        def post_while_marker_is_lost(**kwargs: Any) -> dict:
+            get_client().flushall()
+            return {"ok": True}
+
+        self.slack_client.chat_postMessage.side_effect = post_while_marker_is_lost
+
+        first = self._post()
+        retry = self._post()
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(retry.json()["detail"], "The message was already sent.")
+        self.assertEqual(self.slack_client.chat_postMessage.call_count, 1)
+
     def test_a_refused_send_keeps_the_marker_of_a_request_that_took_over_its_key(self) -> None:
         takeover: list[Any] = []
         marker_lost = False
@@ -335,6 +349,7 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 2,
             ),
             ("access_denied_so_retry_sends", _slack_error("access_denied"), "access_denied", 200, 2),
+            ("truncated_request_so_retry_sends", _slack_error("request_timeout"), "request_timeout", 200, 2),
             (
                 "workspace_message_limit_so_retry_sends",
                 _slack_error("message_limit_exceeded"),

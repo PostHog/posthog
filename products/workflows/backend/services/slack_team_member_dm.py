@@ -84,6 +84,7 @@ _REFUSED_SEND_ERRORS = frozenset(
         "org_login_required",
         "rate_limited",
         "ratelimited",
+        "request_timeout",
         "restricted_action",
         "team_access_not_granted",
         "token_expired",
@@ -128,7 +129,9 @@ def send_team_member_slack_dm(
     except _SendRefused as exc:
         _swap(client, key, unconfirmed, None)
         raise TeamMemberSlackDmUndeliverable(str(exc)) from exc
-    _swap(client, key, unconfirmed, f"{_SENT_PREFIX}{slack_user_id}", ex=_SENT_TTL_SECONDS)
+    sent = f"{_SENT_PREFIX}{slack_user_id}"
+    if not _swap(client, key, unconfirmed, sent, ex=_SENT_TTL_SECONDS):
+        client.set(key, sent, nx=True, ex=_SENT_TTL_SECONDS)
     return TeamMemberSlackDmResult(
         outcome=TeamMemberSlackDmOutcome.SENT, detail="The message was sent.", slack_user_id=slack_user_id
     )
