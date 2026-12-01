@@ -166,8 +166,7 @@ class MaterializedCI:
             incremental = get_incremental_config(view)
             fingerprint = _definition_fingerprint(sql, incremental) if incremental is not None else None
             state = get_incremental_state(view)
-            # Data modeling records this instant when the full build completes, after the build
-            # computed its seed floor, so SEED_LOOKBACK before it never reaches past the seed.
+            # Recorded after the full build computed its seed floor, so SEED_LOOKBACK before it stays inside the seed.
             full_refresh_at = deserialize_watermark(state.last_full_refresh_at, "datetime")
             if (
                 view.table.team_id != team.id
