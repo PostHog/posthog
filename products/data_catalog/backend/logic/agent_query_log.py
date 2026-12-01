@@ -71,9 +71,8 @@ LIMIT %(row_limit)s
 MAX_AGENT_ROWS = 200_000
 # A longer text is almost always generated SQL, such as a long list of literals, and its measures lose those runs.
 _MAX_SQL_BYTES = 64 * 1024
-# Each row holds a whole query text, so the row cap alone allows a result of many gigabytes. The worker holds several
-# times these bytes as Python objects, and it reads the query logs of several teams at once.
-_MAX_RESULT_BYTES = 64 * 1024 * 1024
+# Each row holds a whole query text, so the row cap alone allows a result of many gigabytes.
+_MAX_RESULT_BYTES = 256 * 1024 * 1024
 # The archive keeps `log_comment`, which holds the `source` tag, for one month (`_V3_TTL_1_MONTH` in
 # posthog/clickhouse/query_log_archive.py), and the shortest month has 28 days. Past that, the filter drops every agent
 # row, while the human read keeps its rows, because the `lc_*` columns stay longer.
