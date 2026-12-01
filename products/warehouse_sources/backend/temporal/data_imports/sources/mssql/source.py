@@ -230,6 +230,9 @@ class MSSQLSource(
             # message; keep this first so the actionable firewall guidance wins. Match the stable
             # phrase, not the volatile server name / client IP the rest of the message echoes.
             "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
+            # This combined handshake-drop message also carries "Unexpected EOF from the server",
+            # which `get_retryable_errors` above matches; this entry wins because it's checked
+            # first (see `import_data_sync.py`), same as it already did for the pre-rename wording.
             **dict.fromkeys(MSSQL_SERVER_CONNECTION_FAILED_ERRORS, None),
             # pymssql DB-Lib error 20009 — the server host can't be reached for the whole
             # connection attempt. On a managed instance this is a persistent connectivity issue

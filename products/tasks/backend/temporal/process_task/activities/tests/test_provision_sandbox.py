@@ -997,6 +997,32 @@ def test_denied_clone_without_resolved_installation_remains_retryable(mocker, ac
     assert installation.called is bool(github_token)
 
 
+def test_egress_capacity_refusal_backs_off_instead_of_burning_clone_retries(mocker, activity_environment):
+    _mock_clone_sandbox(
+        mocker,
+        ExecutionResult(
+            stdout="",
+            stderr=(
+                "fatal: unable to access "
+                "'http://egress-relay-0123456789abcdef0123456789abcdef:8080/v1/git/acme/repo.git/': "
+                "The requested URL returned error: 429\n"
+            ),
+            exit_code=128,
+            error=None,
+        ),
+    )
+    mocker.patch("products.tasks.backend.exceptions.capture_exception")
+
+    with pytest.raises(RepositoryCloneError) as error:
+        async_to_sync(activity_environment.run)(
+            clone_repository_in_sandbox, _clone_input(_clone_context(), github_token="")
+        )
+
+    assert error.value.next_retry_delay == timedelta(
+        seconds=provision_sandbox_module.EGRESS_CAPACITY_RETRY_DELAYS_SECONDS[0]
+    )
+
+
 @pytest.mark.parametrize(
     "integrations, expected_error",
     [

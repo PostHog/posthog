@@ -4,10 +4,12 @@
     'config:best-practices',
     ':dependencyDashboardApproval',
   ],
-  // Wednesdays from 10:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
-  // The hosted Renovate app can leave about three hours between two runs, and Renovate's documentation
-  // asks for a window of at least three to four hours
-  schedule: ['* 10-13 * * 3'],
+  // Wednesdays from 06:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
+  // The window is twice the interval between two runs of the hosted Renovate app, so that a failed run gets a second attempt.
+  // Mend publishes the interval for each plan: https://docs.renovatebot.com/mend-hosted/overview/
+  schedule: ['* 6-13 * * 3'],
+  reviewers: ['team:team-devex'],
+  labels: ['dependencies'],
   // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
   // in the PR body. That rebuilds the PR from the versions available at that time
   updateNotScheduled: false,
@@ -114,6 +116,9 @@
       matchManagers: ['npm', 'pep621', 'cargo', 'gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       dependencyDashboardApproval: false,
+      prBodyNotes: [
+        'When a package breaks CI, merge a PR that holds it in `.github/renovate.json5`, then tick the rebase box below.',
+      ],
     },
     // Matches the cooldowns in pnpm-workspace.yaml and pyproject.toml.
     // Go modules have no package manager cooldown, so this is their only one
@@ -169,6 +174,26 @@
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'npm non-major',
+    },
+    // The frontend and Node manifests share the root lock file, so an update of both cannot be split by merge queue lane.
+    // The lane check passes a PR that mixes lanes only with this label
+    {
+      matchManagers: ['npm'],
+      matchFileNames: ['pnpm-lock.yaml'],
+      addLabels: ['cross-lane-change'],
+    },
+    // A dependency update in the mobile app can change the native build, which needs a release request,
+    // so the mobile team opens the PR from the dashboard when it can ship a release
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['products/mobile/**'],
+      groupName: 'mobile non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['products/mobile/**'],
+      additionalReviewers: ['team:team-mobile-app'],
     },
     {
       matchManagers: ['pep621'],
