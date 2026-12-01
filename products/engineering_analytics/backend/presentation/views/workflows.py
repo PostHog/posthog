@@ -156,8 +156,6 @@ class WorkflowActionsMixin(EngineeringAnalyticsViewSetBase):
             )
         except ValueError as exc:
             return _bad_request(exc, fallback="Invalid source_id")
-        if result is None:
-            return Response({"detail": "Workflow run not found"}, status=status.HTTP_404_NOT_FOUND)
         return Response(WorkflowRunDetailSerializer(instance=result).data)
 
     @extend_schema(
