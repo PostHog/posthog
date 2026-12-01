@@ -5856,7 +5856,8 @@ export interface EnterprisePropertyDefinitionApi {
     description?: string | null
     tags?: unknown[]
     readonly is_numerical: boolean
-    readonly updated_at: string
+    /** @nullable */
+    readonly updated_at: string | null
     readonly updated_by: UserBasicApi
     /** @nullable */
     readonly is_seen_on_filtered_events: boolean | null
@@ -5897,7 +5898,8 @@ export interface PatchedEnterprisePropertyDefinitionApi {
     description?: string | null
     tags?: unknown[]
     readonly is_numerical?: boolean
-    readonly updated_at?: string
+    /** @nullable */
+    readonly updated_at?: string | null
     readonly updated_by?: UserBasicApi
     /** @nullable */
     readonly is_seen_on_filtered_events?: boolean | null
