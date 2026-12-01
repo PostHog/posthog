@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import count
 from types import SimpleNamespace
 from typing import Any
@@ -497,7 +498,36 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert overview.median_time_to_green_seconds == pytest.approx(1650.0)
         assert overview.median_time_to_green_seconds_prev is None
 
-    def test_repo_overview_merge_queue_landing_stats(self) -> None:
+    @parameterized.expand(
+        [
+            ("failed_gate_run", "failure", "cancelled", 0.5),
+            ("cancelled_gate_run_with_failed_job", "cancelled", "failure", 0.5),
+            ("cancelled_gate_run_without_failed_job", "cancelled", "cancelled", 0.0),
+        ]
+    )
+    def test_repo_overview_merge_queue_landing_stats(
+        self, _name: str, failed_attempt_conclusion: str, failed_attempt_job_conclusion: str, failed_gate_share: float
+    ) -> None:
+        gate_80_job = partial(
+            _job_row, run_id=9701, started=_ago(4), completed=_ago(4), head_branch="trunk-merge/pr-80/eeee-bisection"
+        )
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                gate_80_job(1, name="Frontend Tests Pass", conclusion=failed_attempt_job_conclusion),
+                gate_80_job(2, name="Backend Tests Pass", conclusion="cancelled"),
+                _job_row(
+                    3,
+                    9703,
+                    "Optional Check",
+                    "failure",
+                    started=_ago(4),
+                    completed=_ago(4),
+                    head_branch="trunk-merge/pr-81/cccc",
+                ),
+            ],
+        )
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -511,27 +541,15 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             "github_workflow_runs",
             WORKFLOW_RUNS_COLUMNS,
             [
-                # PR 80: a failed attempt, its bisection probe (same attempt), then a green attempt.
-                _run_row(
-                    9700,
-                    "CI",
-                    "g80a",
-                    "completed",
-                    "failure",
-                    _ago(4),
-                    _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa",
-                    actor="trunk-io[bot]",
-                ),
                 _run_row(
                     9701,
                     "CI",
                     "g80ab",
                     "completed",
-                    "failure",
+                    failed_attempt_conclusion,
                     _ago(4),
                     _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa-bisection",
+                    head_branch="trunk-merge/pr-80/eeee-bisection",
                     actor="trunk-io[bot]",
                 ),
                 _run_row(
@@ -574,10 +592,10 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         overview = api.get_repo_overview(team=self.team, include_series=False)
         assert overview.merge_queue_merged_pr_count == 2
         assert overview.merge_queue_merged_pr_count_prev == 0
-        # PR 80 took two attempts because its bisection probe folds into the failed one.
+        # PR 80 took two attempts, because a bisection probe is an attempt of its own.
         assert overview.merge_queue_avg_attempts_per_merge == pytest.approx(1.5)
         assert overview.merge_queue_multi_attempt_merge_share == pytest.approx(0.5)
-        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(0.5)
+        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(failed_gate_share)
         # PR 80: first gate at -4d, merged -2d (2 days); PR 81: -4d to -3d (1 day).
         assert overview.merge_queue_median_first_gate_to_merge_seconds == pytest.approx(1.5 * 86400)
         assert overview.merge_queue_p90_first_gate_to_merge_seconds == pytest.approx(1.9 * 86400)
