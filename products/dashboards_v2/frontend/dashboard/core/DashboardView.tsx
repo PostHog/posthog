@@ -238,7 +238,7 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
     )
     useEffect(() => () => timing.dispose(), [timing])
     const savedFilters = controller.dashboard.filters
-    const rawFilters = filters
+    const rawFilters = controller.filters
     // A shared URL can carry any value, so one that doesn't fit its filter's type never reaches a control or panel.
     const filters = useMemo(
         () =>
