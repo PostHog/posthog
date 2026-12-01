@@ -77,6 +77,8 @@ rules:
                               |AEOKeyword
                               |AEOPrompt
                               |AEOPromptVersion
+                              |AEORun
+                              |AEORunStat
                               |AEOTeamConfig
                               |AgentApplication
                               |AgentArtifact
