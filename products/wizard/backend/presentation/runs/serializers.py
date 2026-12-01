@@ -5,6 +5,7 @@ from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_fiel
 from rest_framework import serializers
 
 from products.wizard.backend.facade import api as wizard_facade
+from products.wizard.backend.facade.config import WIZARD_REASON_MAX_LENGTH, WIZARD_REASON_PATTERN
 from products.wizard.backend.facade.contracts import (
     CreateWizardRunInput,
     GitRepositoryWorkspace,
@@ -15,6 +16,7 @@ from products.wizard.backend.facade.contracts import (
 from products.wizard.backend.facade.enums import (
     WizardRunEnvironment,
     WizardRunErrorCode,
+    WizardRunOutcome,
     WizardRunStage,
     WizardRunStatus,
     WizardTaskStatus,
@@ -185,9 +187,27 @@ class WizardRunStatusUpdateRequestSerializer(serializers.Serializer):
             raise serializers.ValidationError("Enter a valid Wizard run error code.") from error
         return value
 
+    outcome = serializers.ChoiceField(
+        choices=WizardRunOutcome.choices,
+        required=False,
+        allow_null=True,
+        help_text="Why a completed run made no change, such as `nothing_to_set_up`. Omit it for a run that did work.",
+    )
+    outcome_reason = serializers.RegexField(
+        rf"^{WIZARD_REASON_PATTERN}$",
+        max_length=WIZARD_REASON_MAX_LENGTH,
+        required=False,
+        allow_null=True,
+        help_text="What the outcome came from, such as `no-projects`, `has-posthog` or `unsupported-framework`.",
+    )
+
     def validate(self, attrs: dict[str, object]) -> dict[str, object]:
         if attrs.get("error_code") is not None and attrs["status"] != WizardRunStatus.FAILED.value:
             raise serializers.ValidationError({"error_code": "Only failed runs can have an error code."})
+        if attrs.get("outcome") is not None and attrs["status"] != WizardRunStatus.COMPLETED.value:
+            raise serializers.ValidationError({"outcome": "Only completed runs can have an outcome."})
+        if attrs.get("outcome_reason") is not None and attrs.get("outcome") is None:
+            raise serializers.ValidationError({"outcome_reason": "Send an outcome with its reason."})
         return attrs
 
     def to_status(self) -> WizardRunStatus:
@@ -195,6 +215,13 @@ class WizardRunStatusUpdateRequestSerializer(serializers.Serializer):
 
     def to_error_code(self) -> str | None:
         return cast(str | None, self.validated_data.get("error_code"))
+
+    def to_outcome(self) -> WizardRunOutcome | None:
+        outcome = cast(str | None, self.validated_data.get("outcome"))
+        return WizardRunOutcome(outcome) if outcome is not None else None
+
+    def to_outcome_reason(self) -> str | None:
+        return cast(str | None, self.validated_data.get("outcome_reason"))
 
 
 class WizardRunCreatorSerializer(serializers.Serializer):
@@ -324,6 +351,17 @@ class WizardRunSerializer(serializers.Serializer):
         read_only=True,
         allow_null=True,
         help_text="Cloud execution deadline, or null for local runs.",
+    )
+    outcome = serializers.ChoiceField(
+        read_only=True,
+        allow_null=True,
+        choices=WizardRunOutcome.choices,
+        help_text="Why a completed run made no change, or null for a run that did work or has not completed.",
+    )
+    outcome_reason = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="What the outcome came from, such as `no-projects` or `has-posthog`, or null without an outcome.",
     )
 
 

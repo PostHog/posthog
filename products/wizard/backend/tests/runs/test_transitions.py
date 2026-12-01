@@ -2,7 +2,7 @@ from itertools import product
 
 import pytest
 
-from products.wizard.backend.facade.enums import WizardRunErrorCode, WizardRunStatus
+from products.wizard.backend.facade.enums import WizardRunErrorCode, WizardRunOutcome, WizardRunStatus
 from products.wizard.backend.facade.errors import IllegalStatusTransitionError, InvalidTransitionMetadataError
 from products.wizard.backend.logic.runs import validation
 from products.wizard.backend.logic.runs.transitions import transition
@@ -41,6 +41,33 @@ def test_run_rejects_error_code_for_non_failed_status() -> None:
             WizardRunStatus.COMPLETED,
             error_code=WizardRunErrorCode.TIMEOUT,
         )
+
+
+def test_completed_transition_accepts_an_outcome_with_its_reason() -> None:
+    assert (
+        transition(
+            WizardRunStatus.RUNNING,
+            WizardRunStatus.COMPLETED,
+            outcome=WizardRunOutcome.NOTHING_TO_SET_UP,
+            outcome_reason="no-projects",
+        )
+        == WizardRunStatus.COMPLETED
+    )
+
+
+@pytest.mark.parametrize(
+    ("next_status", "outcome", "outcome_reason"),
+    (
+        (WizardRunStatus.FAILED, WizardRunOutcome.NOTHING_TO_SET_UP, None),
+        (WizardRunStatus.CANCELLED, WizardRunOutcome.NOTHING_TO_SET_UP, "no-projects"),
+        (WizardRunStatus.COMPLETED, None, "no-projects"),
+    ),
+)
+def test_run_rejects_an_outcome_that_does_not_fit_the_transition(
+    next_status: WizardRunStatus, outcome: WizardRunOutcome | None, outcome_reason: str | None
+) -> None:
+    with pytest.raises(InvalidTransitionMetadataError):
+        transition(WizardRunStatus.RUNNING, next_status, outcome=outcome, outcome_reason=outcome_reason)
 
 
 def test_failed_transition_allows_missing_error_code() -> None:

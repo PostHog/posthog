@@ -21,6 +21,7 @@ from parameterized import parameterized
 from posthog.temporal.common.utils import asyncify
 
 from products.tasks.backend.facade.sandbox import SandboxNotFoundError, SandboxNotRunningError
+from products.wizard.backend.facade.enums import WizardRunOutcome
 from products.wizard.backend.logic.artifacts.config import MAX_GIT_DIFF_BYTES
 from products.wizard.backend.logic.workers.commands import wizard_handoff_output_path
 from products.wizard.backend.logic.workers.config import (
@@ -41,6 +42,7 @@ from products.wizard.backend.logic.workers.service import (
     GitRepositoryCloneRequest,
     GitRepositoryHandoffRequest,
     WizardExecutionRequest,
+    WizardExecutionResult,
     WizardWorkerExecutionError,
     WizardWorkerProvisionRequest,
     WizardWorkerResult,
@@ -456,6 +458,45 @@ def test_execute_wizard_maps_command_timeout(get_sandbox_class: MagicMock) -> No
 
     with pytest.raises(WizardWorkerTimeoutError):
         execute_wizard(request)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "exit_code", "expected"),
+    (
+        ("", 0, WizardExecutionResult()),
+        (
+            'phw-error: {"code":"PHW_DETECT_NOTHING_TO_SET_UP","message":"No app found","detail":{"reason":"no-projects"}}',
+            1,
+            WizardExecutionResult(outcome=WizardRunOutcome.NOTHING_TO_SET_UP, outcome_reason="no-projects"),
+        ),
+        (
+            'phw-error: {"code":"PHW_DETECT_NOTHING_TO_SET_UP","detail":{"reason":"has-posthog"}}',
+            0,
+            WizardExecutionResult(outcome=WizardRunOutcome.NOTHING_TO_SET_UP, outcome_reason="has-posthog"),
+        ),
+        (
+            'phw-error: {"code":"PHW_DETECT_NOTHING_TO_SET_UP"}',
+            1,
+            WizardExecutionResult(outcome=WizardRunOutcome.NOTHING_TO_SET_UP, outcome_reason=None),
+        ),
+    ),
+)
+@patch("products.wizard.backend.logic.workers.service.get_sandbox_class")
+def test_execute_wizard_reports_nothing_to_set_up_as_an_outcome(
+    get_sandbox_class: MagicMock, stderr: str, exit_code: int, expected: WizardExecutionResult
+) -> None:
+    request = WizardExecutionRequest(
+        sandbox_id="worker-id",
+        workspace_path="/tmp/workspace/repos/posthog/posthog",
+        team_id=7,
+        wizard_version="2.60.0",
+        program_command=(),
+    )
+    get_sandbox_class.return_value.get_by_id.return_value.execute.return_value = _execution_result(
+        stderr=stderr, exit_code=exit_code
+    )
+
+    assert execute_wizard(request) == expected
 
 
 @patch("products.wizard.backend.logic.workers.service.get_sandbox_class")

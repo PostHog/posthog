@@ -57,6 +57,18 @@ from products.wizard.backend.logic.workers.wizard_error_output import WizardErro
                 ("key isxsk-FakeSecretToken123456789 ok", "key isx[REDACTED] ok"),
             )
         ),
+        (
+            'phw-error: {"code":"PHW_DETECT_NOTHING_TO_SET_UP","message":"No app found",'
+            '"detail":{"reason":"no-projects"}}',
+            WizardErrorLine(code="PHW_DETECT_NOTHING_TO_SET_UP", message="No app found", reason="no-projects"),
+        ),
+        *(
+            (
+                'phw-error: {"code":"PHW_DETECT_NOTHING_TO_SET_UP","detail":' + json.dumps(detail) + "}",
+                WizardErrorLine(code="PHW_DETECT_NOTHING_TO_SET_UP", message=None, reason=None),
+            )
+            for detail in ({"reason": "Not A Reason"}, {"reason": "x" * 51}, {"reason": 7}, "no-projects", {})
+        ),
         ('phw-error: {"code":"detect_no_framework"}', None),
         ('phw-error: {"message":"Missing code"}', None),
         ("phw-error: not-json", None),

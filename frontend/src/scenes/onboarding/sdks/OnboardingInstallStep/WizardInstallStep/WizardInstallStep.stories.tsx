@@ -44,6 +44,8 @@ const cloudRun: WizardRunApi = {
     started_at: null,
     finished_at: null,
     deadline_at: null,
+    outcome: null,
+    outcome_reason: null,
     error_code: null,
     error_message: null,
 }

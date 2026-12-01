@@ -23,6 +23,7 @@ from products.wizard.backend.facade.contracts import (
 from products.wizard.backend.facade.enums import (
     WizardRunDispatchStatus,
     WizardRunEnvironment,
+    WizardRunOutcome,
     WizardRunStage,
     WizardRunStatus,
 )
@@ -207,13 +208,18 @@ def set_run_status(
     run_id: UUID,
     status: WizardRunStatus,
     error_code: str | None,
+    *,
+    outcome: WizardRunOutcome | None = None,
+    outcome_reason: str | None = None,
 ) -> WizardRunDTO:
     run = _get_run_record(team_id, run_id)
     run.status = status.value
     run.error_code = error_code
     run.error_message = error_message(error_code)
+    run.outcome = outcome.value if outcome is not None else None
+    run.outcome_reason = outcome_reason
 
-    update_fields = ["status", "error_code", "error_message", "updated_at"]
+    update_fields = ["status", "error_code", "error_message", "outcome", "outcome_reason", "updated_at"]
 
     now = timezone.now()
 

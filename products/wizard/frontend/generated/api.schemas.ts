@@ -244,6 +244,15 @@ export interface GitRepositoryWorkspaceApi {
 
 export type WizardWorkspaceApi = LocalFolderWorkspaceApi | GitRepositoryWorkspaceApi
 
+/**
+ * * `nothing_to_set_up` - nothing_to_set_up
+ */
+export type WizardRunOutcomeEnumApi = (typeof WizardRunOutcomeEnumApi)[keyof typeof WizardRunOutcomeEnumApi]
+
+export const WizardRunOutcomeEnumApi = {
+    NothingToSetUp: 'nothing_to_set_up',
+} as const
+
 export interface WizardRunApi {
     /** Unique ID of the Wizard run. */
     readonly id: string
@@ -313,6 +322,15 @@ export interface WizardRunApi {
      * @nullable
      */
     readonly deadline_at: string | null
+    /** Why a completed run made no change, or null for a run that did work or has not completed.
+     *
+     * * `nothing_to_set_up` - nothing_to_set_up */
+    readonly outcome: WizardRunOutcomeEnumApi | null
+    /**
+     * What the outcome came from, such as `no-projects` or `has-posthog`, or null without an outcome.
+     * @nullable
+     */
+    readonly outcome_reason: string | null
 }
 
 export interface PaginatedWizardRunListApi {
@@ -373,6 +391,17 @@ export interface PatchedWizardRunStatusUpdateRequestApi {
      * @nullable
      */
     error_code?: string | null
+    /** Why a completed run made no change, such as `nothing_to_set_up`. Omit it for a run that did work.
+     *
+     * * `nothing_to_set_up` - nothing_to_set_up */
+    outcome?: WizardRunOutcomeEnumApi | null
+    /**
+     * What the outcome came from, such as `no-projects`, `has-posthog` or `unsupported-framework`.
+     * @maxLength 50
+     * @nullable
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    outcome_reason?: string | null
 }
 
 /**

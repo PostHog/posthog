@@ -39,7 +39,7 @@ from products.wizard.backend.facade.contracts import (
     WizardScanResult,
     WizardSessionDTO,
 )
-from products.wizard.backend.facade.enums import WizardRunStage, WizardRunStatus
+from products.wizard.backend.facade.enums import WizardRunOutcome, WizardRunStage, WizardRunStatus
 from products.wizard.backend.facade.validation import validate_wizard_version as validate_wizard_version_value
 from products.wizard.backend.logic import (
     registry as registry_service,
@@ -178,8 +178,17 @@ def update_run_status(
     status: WizardRunStatus,
     *,
     error_code: str | None = None,
+    outcome: WizardRunOutcome | None = None,
+    outcome_reason: str | None = None,
 ) -> WizardRunDTO:
-    return run_service.transition_run(team_id, run_id, status, error_code=error_code)
+    return run_service.transition_run(
+        team_id,
+        run_id,
+        status,
+        error_code=error_code,
+        outcome=outcome,
+        outcome_reason=outcome_reason,
+    )
 
 
 def update_run_task_list(

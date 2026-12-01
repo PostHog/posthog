@@ -52,6 +52,8 @@ describe('WizardRunSceneSyncDetailsDialog', () => {
             started_at: '2026-09-23T10:00:00Z',
             finished_at: null,
             deadline_at: null,
+            outcome: null,
+            outcome_reason: null,
         }
         jest.mocked(wizardRunsRetrieve).mockResolvedValue(run)
         const sync = wizardRunSyncLogic({ projectId: '1' })

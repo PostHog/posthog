@@ -10,6 +10,7 @@ from products.wizard.backend.facade.contracts import (
 )
 from products.wizard.backend.facade.enums import (
     WizardRunEnvironment,
+    WizardRunOutcome,
     WizardRunStage,
     WizardRunStatus,
     WizardTaskStatus,
@@ -85,4 +86,6 @@ def record_to_run(run: WizardRun) -> WizardRunDTO:
             )
             for task in run.tasks_snapshot or []
         ),
+        outcome=WizardRunOutcome(run.outcome) if run.outcome else None,
+        outcome_reason=run.outcome_reason,
     )

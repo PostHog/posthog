@@ -1,4 +1,4 @@
-import { IconCheckCircle, IconClock, IconWarning, IconXCircle } from '@posthog/icons'
+import { IconCheckCircle, IconClock, IconInfo, IconWarning, IconXCircle } from '@posthog/icons'
 import { Spinner } from '@posthog/quill-primitives'
 
 import { TZLabel } from 'lib/components/TZLabel'
@@ -13,6 +13,7 @@ import {
 } from '../../lib/wizardRunDisplay'
 import type { WizardRunProgressState } from '../../lib/wizardRunDisplay'
 import { wizardRunErrorDetails } from '../../lib/wizardRunErrorCatalog'
+import { wizardRunOutcomeDetails } from '../../lib/wizardRunOutcomeCatalog'
 
 function ProgressIcon({ state }: { state: WizardRunProgressState }): JSX.Element {
     if (state === 'complete') {
@@ -39,6 +40,19 @@ function RunLevelOutcome({ run }: { run: WizardRunApi }): JSX.Element | null {
                     </>
                 )}
                 .
+            </div>
+        )
+    }
+
+    const outcome = wizardRunOutcomeDetails(run)
+    if (run.status === 'completed' && outcome) {
+        return (
+            <div className="space-y-1 text-xs">
+                <div className="flex items-center gap-1 font-semibold">
+                    <IconInfo className="shrink-0" /> {outcome.title}
+                </div>
+                <div className="text-muted">{outcome.description}</div>
+                <div className="text-muted">Next step: {outcome.resolution}</div>
             </div>
         )
     }
@@ -72,6 +86,7 @@ export function WizardRunProgress({
     tasks?: readonly WizardRunTaskApi[]
 }): JSX.Element {
     const runError = wizardRunErrorDetails(run.error_code, run.error_message)
+    const outcome = wizardRunOutcomeDetails(run)
     const failedAtStep = run.status === 'failed' && wizardRunFailureStage(run)
     const stepStates = wizardRunProgressStates(run)
     const steps = [
@@ -98,7 +113,9 @@ export function WizardRunProgress({
             title: 'Finishing up',
             detail:
                 run.status === 'completed'
-                    ? 'Changes and artifacts are ready'
+                    ? outcome
+                        ? 'No changes to save'
+                        : 'Changes and artifacts are ready'
                     : wizardRunProgressStep(run) === WizardRunProgressStep.CreatingArtifacts
                       ? 'Saving changes and artifacts'
                       : 'Starts after the program finishes',
@@ -160,7 +177,7 @@ export function WizardRunProgress({
                     </div>
                 )
             })}
-            {(run.status === 'cancelled' || (run.status === 'failed' && !failedAtStep)) && (
+            {(run.status === 'cancelled' || (run.status === 'failed' && !failedAtStep) || outcome) && (
                 <div className="border-t border-primary pt-3">
                     <RunLevelOutcome run={run} />
                 </div>

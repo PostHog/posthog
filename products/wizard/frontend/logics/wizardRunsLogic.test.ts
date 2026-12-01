@@ -42,6 +42,8 @@ function makeRun(id = 'run-1'): WizardRunApi {
         started_at: '2026-08-26T10:00:30Z',
         finished_at: null,
         deadline_at: '2026-08-26T11:00:00Z',
+        outcome: null,
+        outcome_reason: null,
     }
 }
 

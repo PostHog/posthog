@@ -21,6 +21,12 @@ The Wizard writes a final `phw-error:` record to standard error when a program f
 
 The backend stores only the code. The UI owns the user message and recovery steps. If the record is absent or invalid, use the platform error for the failed stage.
 
+A record with the code `PHW_DETECT_NOTHING_TO_SET_UP` is not a failure.
+The Wizard found no project that the program can work in, so the run made no change.
+The worker completes that run with the outcome `nothing_to_set_up`, whatever the exit code, and stores the record's `detail.reason` as the outcome reason.
+The run has no diff and no pull request.
+Do not count it as a platform failure or as a failed run.
+
 The execution activity also logs a `wizard_execution_failed` warning with the run ID, Wizard version, exit code, and the record's code and message.
 The worker redacts credential-shaped values in the message, such as PostHog and GitHub tokens, URL credentials, and `Authorization` values. It then cuts the message to 500 characters.
 It does not enter Temporal workflow history, run metadata, or analytics events.

@@ -3,6 +3,7 @@ import { elapsedSecondsFrom } from 'lib/utils/datetime'
 import { WizardRunApi, WizardRunStageEnumApi } from '../generated/api.schemas'
 import type { WizardRunTaskApi } from '../generated/api.schemas'
 import { wizardRunErrorDetails } from './wizardRunErrorCatalog'
+import { wizardRunOutcomeDetails } from './wizardRunOutcomeCatalog'
 
 export const MAX_RENDERED_WIZARD_DIFF_BYTES = 2 * 1024 * 1024
 // Byte size does not bound DOM nodes: many short lines can pass the byte cap and still stall the page.
@@ -188,7 +189,7 @@ export function formatArtifactSize(sizeBytes: number): string {
 
 export function wizardRunCurrentState(run: WizardRunApi): string {
     if (run.status === 'completed') {
-        return 'Completed successfully'
+        return wizardRunOutcomeDetails(run)?.title ?? 'Completed successfully'
     }
     if (run.status === 'failed') {
         return wizardRunErrorDetails(run.error_code, run.error_message).title

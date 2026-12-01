@@ -92350,6 +92350,16 @@ export namespace Schemas {
       CreatingArtifacts: 'creating_artifacts',
     } as const;
 
+    /**
+     * * `nothing_to_set_up` - nothing_to_set_up
+     */
+    export type WizardRunOutcomeEnum = typeof WizardRunOutcomeEnum[keyof typeof WizardRunOutcomeEnum];
+
+
+    export const WizardRunOutcomeEnum = {
+      NothingToSetUp: 'nothing_to_set_up',
+    } as const;
+
     export interface WizardRun {
       /** Unique ID of the Wizard run. */
       readonly id: string;
@@ -92419,6 +92429,15 @@ export namespace Schemas {
          * @nullable
          */
       readonly deadline_at: string | null;
+      /** Why a completed run made no change, or null for a run that did work or has not completed.
+       *
+       * * `nothing_to_set_up` - nothing_to_set_up */
+      readonly outcome: WizardRunOutcomeEnum | null;
+      /**
+         * What the outcome came from, such as `no-projects` or `has-posthog`, or null without an outcome.
+         * @nullable
+         */
+      readonly outcome_reason: string | null;
     }
 
     export interface PaginatedWizardRunList {
@@ -104245,6 +104264,17 @@ export namespace Schemas {
          * @nullable
          */
       error_code?: string | null;
+      /** Why a completed run made no change, such as `nothing_to_set_up`. Omit it for a run that did work.
+       *
+       * * `nothing_to_set_up` - nothing_to_set_up */
+      outcome?: WizardRunOutcomeEnum | null;
+      /**
+         * What the outcome came from, such as `no-projects`, `has-posthog` or `unsupported-framework`.
+         * @maxLength 50
+         * @nullable
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      outcome_reason?: string | null;
     }
 
     export interface PatchedWorkflowSendingRules {

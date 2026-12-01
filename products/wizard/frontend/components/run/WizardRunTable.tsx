@@ -163,7 +163,7 @@ const columns: DataTableProps<WizardRunApi, unknown>['columns'] = [
         header: 'Status',
         cell: ({ row }) => {
             const run = row.original
-            return <WizardRunStatusTag status={run.status} />
+            return <WizardRunStatusTag status={run.status} outcome={run.outcome} />
         },
     },
     {

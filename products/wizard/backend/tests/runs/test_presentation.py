@@ -99,6 +99,8 @@ class TestWizardRunViewSet(APIBaseTest):
                 "started_at": response.json()["started_at"],
                 "finished_at": None,
                 "deadline_at": None,
+                "outcome": None,
+                "outcome_reason": None,
             },
         )
 
@@ -732,6 +734,62 @@ class TestWizardRunViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["status"], expected_status.value)
         self.assertEqual(response.json()["error_code"], expected_error_code)
+
+    def test_local_run_completes_with_nothing_to_set_up(self) -> None:
+        created = self.client.post(
+            self._url(),
+            {
+                "program_id": "posthog-integration",
+                "environment": "local",
+                "workspace": {"type": "local_folder", "project_name": "example-project"},
+            },
+            format="json",
+        ).json()
+
+        response = self.client.patch(
+            self._url(created["id"]),
+            {"status": "completed", "outcome": "nothing_to_set_up", "outcome_reason": "has-posthog"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["status"], "completed")
+        self.assertEqual(response.json()["error_code"], None)
+        self.assertEqual(response.json()["outcome"], "nothing_to_set_up")
+        self.assertEqual(response.json()["outcome_reason"], "has-posthog")
+        self.assertEqual(self.client.get(self._url(created["id"])).json()["outcome_reason"], "has-posthog")
+
+    @parameterized.expand(
+        (
+            ("outcome_on_failed_run", {"status": "failed", "outcome": "nothing_to_set_up"}),
+            ("outcome_on_cancelled_run", {"status": "cancelled", "outcome": "nothing_to_set_up"}),
+            ("reason_without_outcome", {"status": "completed", "outcome_reason": "no-projects"}),
+            ("unknown_outcome", {"status": "completed", "outcome": "skipped"}),
+            (
+                "reason_not_kebab_case",
+                {"status": "completed", "outcome": "nothing_to_set_up", "outcome_reason": "No Projects"},
+            ),
+            (
+                "reason_too_long",
+                {"status": "completed", "outcome": "nothing_to_set_up", "outcome_reason": "a" * 51},
+            ),
+        )
+    )
+    def test_transition_rejects_an_outcome_that_does_not_fit(self, _name: str, payload: dict[str, str]) -> None:
+        created = self.client.post(
+            self._url(),
+            {
+                "program_id": "posthog-integration",
+                "environment": "local",
+                "workspace": {"type": "local_folder", "project_name": "example-project"},
+            },
+            format="json",
+        ).json()
+
+        response = self.client.patch(self._url(created["id"]), payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.client.get(self._url(created["id"])).json()["status"], "running")
 
     def test_transition_rejects_invalid_error_code(self) -> None:
         created = self.client.post(

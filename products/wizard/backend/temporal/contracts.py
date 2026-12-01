@@ -27,6 +27,12 @@ class WizardRunFinalizationActivityInput:
 
 
 @frozen
+class WizardExecutionActivityResult:
+    # True when the execution activity already completed the run, so no artifact step follows.
+    run_completed: bool = False
+
+
+@frozen
 class ProvisionedWizardWorker:
     team_id: int
     run_id: UUID

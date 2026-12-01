@@ -223,6 +223,8 @@ describe('WizardInstallStep with wizardOverrides', () => {
             started_at: null,
             finished_at: null,
             deadline_at: null,
+            outcome: null,
+            outcome_reason: null,
         }
         await act(async () => {
             sync.actions.runsLoaded([run])

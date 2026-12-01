@@ -16,6 +16,7 @@ from products.wizard.backend.facade.enums import (
     WizardRunArtifactType,
     WizardRunDispatchStatus,
     WizardRunEnvironment,
+    WizardRunOutcome,
     WizardRunStage,
     WizardRunStatus,
     WizardSessionRunPhase,
@@ -141,6 +142,15 @@ class WizardRun(UUIDModel, TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     # latest and most correct snapshot of the task list
     tasks_snapshot = models.JSONField(null=True, blank=True)
     tasks_snapshot_updated_at = models.DateTimeField(null=True, blank=True)
+
+    # Why a completed run made no change. Null on every other run.
+    outcome = models.CharField(
+        max_length=30,
+        choices=WizardRunOutcome.choices,
+        null=True,
+        blank=True,
+    )
+    outcome_reason = models.CharField(max_length=50, null=True, blank=True)
 
     class Meta(TeamScopedRootMixin.Meta):
         constraints = [

@@ -32,6 +32,7 @@ from products.wizard.backend.temporal.constants import EXECUTE_WIZARD_RUN_WORKFL
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
     ProvisionedWizardWorker,
+    WizardExecutionActivityResult,
     WizardRunActivityInput,
     WizardRunFinalizationActivityInput,
 )
@@ -75,7 +76,7 @@ class ExecuteWizardRunWorkflow(PostHogWorkflow):
 
             workspace = await self._prepare_workspace(worker)
 
-            await workflow.execute_activity(
+            execution: WizardExecutionActivityResult | None = await workflow.execute_activity(
                 execute_wizard,
                 workspace,
                 start_to_close_timeout=EXECUTION_TIMEOUT,
@@ -83,13 +84,16 @@ class ExecuteWizardRunWorkflow(PostHogWorkflow):
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             )
 
-            await workflow.execute_activity(
-                create_run_artifacts,
-                workspace,
-                start_to_close_timeout=HANDOFF_TIMEOUT,
-                retry_policy=HANDOFF_RETRY_POLICY,
-                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-            )
+            # A run with nothing to set up is already completed and has no change to hand off.
+            # A worker on an older release returns no result, and its run still needs its artifacts.
+            if execution is None or not execution.run_completed:
+                await workflow.execute_activity(
+                    create_run_artifacts,
+                    workspace,
+                    start_to_close_timeout=HANDOFF_TIMEOUT,
+                    retry_policy=HANDOFF_RETRY_POLICY,
+                    cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                )
         except asyncio.CancelledError:
             await self._destroy_worker(worker)
 

@@ -94,3 +94,7 @@ class WizardPullRequestState(LabeledStrEnum):
     DRAFT = "draft", "draft"
     MERGED = "merged", "merged"
     CLOSED = "closed", "closed"
+
+
+class WizardRunOutcome(LabeledStrEnum):
+    NOTHING_TO_SET_UP = "nothing_to_set_up", "nothing_to_set_up"

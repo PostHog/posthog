@@ -25,6 +25,7 @@ from products.wizard.backend.facade.contracts import (
 from products.wizard.backend.facade.enums import (
     WizardRunEnvironment,
     WizardRunErrorCode,
+    WizardRunOutcome,
     WizardRunStage,
     WizardRunStatus,
     WizardTaskStatus,
@@ -235,12 +236,27 @@ def transition_run(
     next_status: WizardRunStatus,
     *,
     error_code: str | None = None,
+    outcome: WizardRunOutcome | None = None,
+    outcome_reason: str | None = None,
 ) -> WizardRunDTO:
     with database_transaction.atomic():
         run = store.get_run_for_update(team_id, run_id)
         previous = run
-        next_status = transition(run.status, next_status, error_code=error_code)
-        run = store.set_run_status(team_id, run_id, next_status, error_code)
+        next_status = transition(
+            run.status,
+            next_status,
+            error_code=error_code,
+            outcome=outcome,
+            outcome_reason=outcome_reason,
+        )
+        run = store.set_run_status(
+            team_id,
+            run_id,
+            next_status,
+            error_code,
+            outcome=outcome,
+            outcome_reason=outcome_reason,
+        )
 
     run_observability.run_transitioned(previous, run)
     return run

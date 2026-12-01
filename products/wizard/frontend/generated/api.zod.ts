@@ -92,6 +92,10 @@ export const WizardRunsCreateBody = /* @__PURE__ */ zod.object({
  */
 export const wizardRunsPartialUpdateBodyErrorCodeMax = 50
 
+export const wizardRunsPartialUpdateBodyOutcomeReasonMax = 50
+
+export const wizardRunsPartialUpdateBodyOutcomeReasonRegExp = new RegExp('^[a-z0-9]+(?:-[a-z0-9]+)\*$')
+
 export const WizardRunsPartialUpdateBody = /* @__PURE__ */ zod.object({
     status: zod
         .enum(['completed', 'failed', 'cancelled'])
@@ -105,6 +109,18 @@ export const WizardRunsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .max(wizardRunsPartialUpdateBodyErrorCodeMax)
         .nullish()
         .describe('Machine-readable reason the Wizard run failed.'),
+    outcome: zod
+        .union([zod.enum(['nothing_to_set_up']).describe('\* `nothing_to_set_up` - nothing_to_set_up'), zod.null()])
+        .optional()
+        .describe(
+            'Why a completed run made no change, such as `nothing_to_set_up`. Omit it for a run that did work.\n\n\* `nothing_to_set_up` - nothing_to_set_up'
+        ),
+    outcome_reason: zod
+        .string()
+        .max(wizardRunsPartialUpdateBodyOutcomeReasonMax)
+        .regex(wizardRunsPartialUpdateBodyOutcomeReasonRegExp)
+        .nullish()
+        .describe('What the outcome came from, such as `no-projects`, `has-posthog` or `unsupported-framework`.'),
 })
 
 /**

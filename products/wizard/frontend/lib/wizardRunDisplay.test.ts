@@ -3,6 +3,7 @@ import {
     WizardRunProgressStep,
     wizardGithubRepositoryUrl,
     wizardRunCanCancel,
+    wizardRunCurrentState,
     selectWizardInstallRun,
     wizardRunFailureStage,
     wizardRunProgressFraction,
@@ -217,5 +218,18 @@ describe('wizardRunCanCancel', () => {
         })
 
         expect(wizardRunCanCancel(run, currentUserId)).toBe(expected)
+    })
+})
+
+describe('wizardRunCurrentState', () => {
+    test.each([
+        [
+            'a completed run with nothing to set up',
+            { status: 'completed', outcome: 'nothing_to_set_up', outcome_reason: 'no-projects' },
+            'Nothing to set up',
+        ],
+        ['a completed run that changed code', { status: 'completed', outcome: null }, 'Completed successfully'],
+    ] as const)('labels %s', (_label, overrides, expected) => {
+        expect(wizardRunCurrentState(makeRun(overrides))).toBe(expected)
     })
 })

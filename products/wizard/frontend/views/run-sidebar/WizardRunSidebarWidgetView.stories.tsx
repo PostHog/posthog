@@ -32,6 +32,8 @@ const baseRun: WizardRunApi = {
     started_at: '2026-09-23T10:00:30Z',
     finished_at: null,
     deadline_at: null,
+    outcome: null,
+    outcome_reason: null,
 }
 
 const localRun: WizardRunApi = {

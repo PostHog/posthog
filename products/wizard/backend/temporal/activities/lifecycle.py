@@ -6,7 +6,7 @@ from posthog.temporal.common.utils import asyncify
 
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import WizardRunDTO
-from products.wizard.backend.facade.enums import WizardRunEnvironment, WizardRunStatus
+from products.wizard.backend.facade.enums import WizardRunEnvironment, WizardRunOutcome, WizardRunStatus
 from products.wizard.backend.facade.errors import IllegalStatusTransitionError
 from products.wizard.backend.observability.tracing import annotate_run_span
 from products.wizard.backend.temporal.activities.errors import sanitize_activity_errors
@@ -32,6 +32,8 @@ def transition_cloud_run(
     status: WizardRunStatus,
     *,
     error_code: str | None = None,
+    outcome: WizardRunOutcome | None = None,
+    outcome_reason: str | None = None,
 ) -> None:
     current = _get_cloud_run(team_id, run_id)
 
@@ -39,7 +41,14 @@ def transition_cloud_run(
         return
 
     try:
-        wizard_facade.update_run_status(team_id, run_id, status, error_code=error_code)
+        wizard_facade.update_run_status(
+            team_id,
+            run_id,
+            status,
+            error_code=error_code,
+            outcome=outcome,
+            outcome_reason=outcome_reason,
+        )
     except IllegalStatusTransitionError:
         current = _get_cloud_run(team_id, run_id)
 

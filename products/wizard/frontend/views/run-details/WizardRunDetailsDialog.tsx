@@ -127,7 +127,7 @@ export function WizardRunDetailsDialog({
                 <DialogHeader className="pr-8">
                     <DialogTitle className="flex items-center justify-between gap-2">
                         <span>{run?.program.name ?? 'Wizard run'}</span>
-                        {run && <WizardRunStatusTag status={run.status} />}
+                        {run && <WizardRunStatusTag status={run.status} outcome={run.outcome} />}
                     </DialogTitle>
                 </DialogHeader>
 

@@ -16,6 +16,7 @@ from products.wizard.backend.temporal.activities.workspace import clone_reposito
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
     ProvisionedWizardWorker,
+    WizardExecutionActivityResult,
     WizardRunActivityInput,
     WizardRunFinalizationActivityInput,
 )
@@ -96,6 +97,36 @@ async def test_cloud_workflow_completes_after_worker_execution(
     assert execute_activity.await_args_list[3].kwargs["retry_policy"].maximum_attempts == 5
     assert execute_activity.await_args_list[0].kwargs["retry_policy"].maximum_attempts == 1
     assert execute_activity.await_args_list[4].kwargs["retry_policy"].maximum_attempts == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("execution", "hands_off_artifacts"),
+    (
+        (WizardExecutionActivityResult(), True),
+        (WizardExecutionActivityResult(run_completed=True), False),
+    ),
+)
+async def test_cloud_workflow_hands_off_artifacts_only_for_a_run_that_changed_code(
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_input: WizardRunActivityInput,
+    worker: ProvisionedWizardWorker,
+    workspace: PreparedGitRepositoryWorkspace,
+    execution: WizardExecutionActivityResult,
+    hands_off_artifacts: bool,
+) -> None:
+    execute_activity = AsyncMock(side_effect=[worker, workspace, execution, None, None])
+    monkeypatch.setattr(execute_run_workflow_module.workflow, "execute_activity", execute_activity)
+
+    await ExecuteWizardRunWorkflow().run(workflow_input)
+
+    assert [call.args[0] for call in execute_activity.await_args_list] == [
+        provision_worker,
+        clone_repository,
+        execute_wizard,
+        *([create_run_artifacts] if hands_off_artifacts else []),
+        destroy_worker,
+    ]
 
 
 @pytest.mark.asyncio

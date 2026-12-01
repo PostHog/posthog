@@ -22,6 +22,8 @@ from products.tasks.backend.facade.sandbox import (
     get_sandbox_class,
     sandbox_repo_path,
 )
+from products.wizard.backend.facade.config import WIZARD_NOTHING_TO_SET_UP_CODE
+from products.wizard.backend.facade.enums import WizardRunOutcome
 from products.wizard.backend.logic.artifacts.config import (
     PULL_REQUEST_BODY,
     PULL_REQUEST_COMMIT_MESSAGE,
@@ -95,6 +97,13 @@ class WizardExecutionRequest:
     program_command: tuple[str, ...]
     use_local_wizard_source: bool = False
     context_mill_version: str | None = None
+
+
+@frozen
+class WizardExecutionResult:
+    # Set when the Wizard ended without a change to hand off. None when it did its work.
+    outcome: WizardRunOutcome | None = None
+    outcome_reason: str | None = None
 
 
 @frozen
@@ -247,7 +256,7 @@ def prepare_local_wizard(sandbox_id: str, source_root: Path) -> None:
 
 
 @wizard_span("wizard.cli.execute")
-def execute_wizard(request: WizardExecutionRequest) -> None:
+def execute_wizard(request: WizardExecutionRequest) -> WizardExecutionResult:
     sandbox = get_sandbox_class().get_by_id(request.sandbox_id)
 
     wizard_result = sandbox.execute(
@@ -267,12 +276,23 @@ def execute_wizard(request: WizardExecutionRequest) -> None:
     if wizard_result.exit_code == WIZARD_TIMEOUT_EXIT_CODE:
         raise WizardWorkerTimeoutError
 
+    # The Wizard reports a run with nothing to set up through its error record. That run made no change
+    # and did not fail, so the exit code does not decide it.
+    wizard_error = stderr_to_wizard_error(wizard_result.stderr)
+    if wizard_error is not None and wizard_error.code == WIZARD_NOTHING_TO_SET_UP_CODE:
+        return WizardExecutionResult(
+            outcome=WizardRunOutcome.NOTHING_TO_SET_UP,
+            outcome_reason=wizard_error.reason,
+        )
+
     _raise_for_failure(
         "execution",
         wizard_result.exit_code,
         stdout=wizard_result.stdout,
         stderr=wizard_result.stderr,
     )
+
+    return WizardExecutionResult()
 
 
 @wizard_span("wizard.repository.handoff")

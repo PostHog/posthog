@@ -16,6 +16,7 @@ from .enums import (
     WizardPullRequestState,
     WizardRunArtifactType,
     WizardRunEnvironment,
+    WizardRunOutcome,
     WizardRunStage,
     WizardRunStatus,
     WizardSessionRunPhase,
@@ -232,6 +233,8 @@ class WizardRunDTO:
     deadline_at: datetime | None
     created_by: WizardRunCreatorDTO | None = None
     tasks: tuple[WizardRunTaskDTO, ...] = ()
+    outcome: WizardRunOutcome | None = None
+    outcome_reason: str | None = None
 
 
 @frozen

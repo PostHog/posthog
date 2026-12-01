@@ -221,6 +221,8 @@ class WizardRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     current.id,
                     next_status,
                     error_code=serializer.to_error_code(),
+                    outcome=serializer.to_outcome(),
+                    outcome_reason=serializer.to_outcome_reason(),
                 )
 
         except IllegalStatusTransitionError:
