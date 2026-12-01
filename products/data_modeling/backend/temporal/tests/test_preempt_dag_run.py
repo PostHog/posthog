@@ -92,7 +92,7 @@ async def _run_activity(
 
 
 async def _run_with_stub_temporal(
-    activity_and_inputs: tuple[typing.Any, typing.Any],
+    activity_and_inputs: tuple[typing.Callable[[typing.Any], typing.Awaitable[typing.Any]], typing.Any],
     workflow_status: dict[str, WorkflowExecutionStatus | Exception] | None = None,
 ) -> list[str]:
     """Run an activity against a stubbed Temporal client, returning the workflows it cancelled.
@@ -131,7 +131,8 @@ async def _run_with_stub_temporal(
         "products.data_modeling.backend.temporal.activities.preempt_dag_run.async_connect",
         unittest.mock.AsyncMock(return_value=client),
     ):
-        await ActivityEnvironment().run(*activity_and_inputs)
+        activity_fn, activity_inputs = activity_and_inputs
+        await ActivityEnvironment().run(activity_fn, activity_inputs)
     return cancelled
 
 
