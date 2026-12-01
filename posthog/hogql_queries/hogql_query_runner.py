@@ -54,6 +54,7 @@ from posthog.hogql_queries.sql_freshness.classifier import (
 from posthog.hogql_queries.sql_freshness.rules import FreshnessReason, Reject
 from posthog.models import User
 from posthog.models.activity_logging.retention import get_activity_log_lookback_restriction
+from posthog.query_cache.failures import BUDGET_EXTENDED, Budget
 from posthog.utils import relative_date_parse
 
 from products.managed_warehouse.backend.facade import query_labels as managed_warehouse_query_labels
@@ -261,14 +262,16 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         self._trino_canary = self._decide_trino_canary(user if user is not None else self.user)
         self._direct_connection_validated = True
 
+    def _runs_on_managed_trino(self) -> bool:
+        return self.query.executionTarget == ExecutionTarget.MANAGED_TRINO or (
+            self._managed_warehouse_sql_mode == ManagedWarehouseSQLMode.BUILT_IN and self._direct_engine == "trino"
+        )
+
     def _decide_trino_canary(self, user: Optional[User]) -> bool:
         """Decide the Trino lane once per validation. The cache key and the connection both read the result, so
         a flag change between the two steps cannot store a result under the key of the other lane."""
-        runs_on_managed_trino = self.query.executionTarget == ExecutionTarget.MANAGED_TRINO or (
-            self._managed_warehouse_sql_mode == ManagedWarehouseSQLMode.BUILT_IN and self._direct_engine == "trino"
-        )
         return (
-            runs_on_managed_trino
+            self._runs_on_managed_trino()
             and user is not None
             and use_trino_canary(user.distinct_id, str(self.team.organization_id), limit_context=self.limit_context)
         )
@@ -419,6 +422,10 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
 
     def to_actors_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
         return self.to_query()
+
+    def single_flight_budget(self) -> Budget:
+        # A managed Trino statement can run for 10 minutes, longer than the interactive lock lifetime.
+        return BUDGET_EXTENDED if self._runs_on_managed_trino() else super().single_flight_budget()
 
     def single_flight_variant(self) -> str:
         # The API key cap and custom settings change the execution time without reaching the cache key.

@@ -2962,7 +2962,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
         flight: Optional[QuerySingleFlight] = None
         if self._joins_single_flight():
-            flight = cache_manager.flight(budget_for_limit_context(self.limit_context), self.single_flight_variant())
+            flight = cache_manager.flight(self.single_flight_budget(), self.single_flight_variant())
             if flight.acquire():
                 QUERY_SINGLE_FLIGHT_COUNTER.labels(action="leader").inc()
             else:
@@ -3805,6 +3805,11 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
 
     def _refresh_frequency(self) -> timedelta:
         return timedelta(minutes=1)
+
+    def single_flight_budget(self) -> Budget:
+        """The budget that sets how long a leader may hold the flight lock. Runners whose queries run longer than
+        the interactive budget override this."""
+        return budget_for_limit_context(self.limit_context)
 
     def single_flight_variant(self) -> str:
         """Separates single flights of runs that share a cache key but not their limits or results.
