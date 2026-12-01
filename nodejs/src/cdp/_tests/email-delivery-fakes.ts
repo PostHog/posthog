@@ -294,6 +294,10 @@ export class PostgresProxy {
         }
     }
 
+    recover(): void {
+        this.refusalsLeft = 0
+    }
+
     releaseAll(): void {
         this.waiting.splice(0)
         for (const held of this.holding) {

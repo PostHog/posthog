@@ -683,7 +683,7 @@ export class CyclotronV2Worker {
                         if (!retriesUntilLimit || !isRetriable(retryError) || Date.now() >= deadline) {
                             giveUp(retryError)
                         }
-                        await delay(Math.min(backoffMs * (0.5 + Math.random() / 2), deadline - Date.now()))
+                        await delay(Math.min(backoffMs * (0.5 + Math.random() / 2), (deadline - Date.now()) / 2))
                         if (Date.now() >= deadline) {
                             giveUp(retryError)
                         }

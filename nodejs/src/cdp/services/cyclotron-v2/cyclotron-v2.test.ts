@@ -5583,6 +5583,20 @@ describe('Cyclotron V2', () => {
                 10_000
             )
 
+            it('tries a writer that recovers between the last full backoff and the heartbeat limit', async () => {
+                const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
+                stops.push(() => Promise.resolve(fullBackoff.mockRestore()))
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
+
+                proxy.failOver(Infinity)
+                const recovery = setTimeout(() => proxy.recover(), 850)
+                stops.push(() => Promise.resolve(clearTimeout(recovery)))
+
+                await expect(job.ack()).resolves.toBeUndefined()
+                expect((await queryJob(id)).status).toBe('completed')
+            })
+
             it('leaves the job to the janitor when a writer failover outlasts the heartbeat limit, and the next worker runs it once', async () => {
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
