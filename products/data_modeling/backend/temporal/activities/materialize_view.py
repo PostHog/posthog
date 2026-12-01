@@ -265,8 +265,10 @@ def _adaptive_retry_base_delay(error: Exception) -> dt.timedelta | None:
 KILL_SWITCH_MAX_THREADS: dict[KillSwitchLevel, int] = {KillSwitchLevel.LIGHT: 16, KillSwitchLevel.FULL: 8}
 
 # Above this many files, the per-run compaction is worth its full-table rewrite. Below it, skipping
-# keeps an incremental run's cost proportional to the rows it changed rather than the table's size.
-INCREMENTAL_COMPACT_FILE_THRESHOLD = 200
+# keeps an incremental run's cost proportional to the rows it changed, and spares a full refresh a
+# second pass over files that are already about one batch each.
+COMPACT_FILE_THRESHOLD = 200
+FULL_REFRESH_WRITER_PROPERTIES = deltalake.WriterProperties(compression="ZSTD", compression_level=4)
 
 # how often the producer/consumer wake from a blocking queue op to re-check the
 # stop flag
@@ -1177,6 +1179,7 @@ async def _materialize_fully(
                         mode="overwrite",
                         schema_mode="overwrite",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
                     delta_table = await _open_delta_table(table_uri, storage_options)
                 else:
@@ -1187,6 +1190,7 @@ async def _materialize_fully(
                         mode="append",
                         schema_mode="merge",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
             # Staged only once the batch is committed: a run that announces rows it then fails to write
             # cannot take the announcement back.
@@ -1207,9 +1211,7 @@ async def _materialize_fully(
     await logger.ainfo(f"Finished writing to delta table. row_count={row_count}")
     files = LiveFiles(uris=[], sizes_by_relative_path={})
     if delta_table is not None:
-        await logger.ainfo("Compacting delta table")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+        await _compact_when_fragmented(delta_table, logger, progress)
         progress.enter("vacuuming the Delta table")
         await _vacuum(delta_table, logger)
         files = live_files(delta_table)
@@ -1351,17 +1353,55 @@ async def _materialize_incrementally(
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
 
-    file_uris = delta_table.file_uris()
-    if len(file_uris) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
-        await logger.ainfo(f"Compacting delta table ({len(file_uris)} files)")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+    await _compact_when_fragmented(delta_table, logger, progress)
     progress.enter("vacuuming the Delta table")
     await _vacuum(delta_table, logger)
 
     # Re-listed after maintenance: compaction rewrites files, so the pre-compaction list would
     # name parquet the publish can no longer copy.
     return row_count, live_files(delta_table)
+
+
+async def _compact_when_fragmented(
+    delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger, progress: _AttemptProgress
+) -> None:
+    file_count = len(delta_table.file_uris())
+    if file_count <= COMPACT_FILE_THRESHOLD:
+        return
+    await logger.ainfo(f"Compacting delta table ({file_count} files)")
+    progress.enter("compacting the Delta table")
+    await _compact(delta_table)
+
+
+@tracer.start_as_current_span("materialize_view.compact")
+async def _compact(delta_table: deltalake.DeltaTable) -> None:
+    await asyncio.to_thread(delta_table.optimize.compact)
+
+
+@tracer.start_as_current_span("materialize_view.vacuum")
+async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
+    """Full vacuum, not the delta-rs 1.x default of lite.
+
+    A killed upsert leaves parquet that was never committed, so it carries no tombstone, and lite
+    vacuum only reclaims tombstoned files. Those orphans would otherwise accumulate forever and
+    inflate every later publish copy and folder-size read.
+
+    The vacuum commits to the delta log, so it can lose a commit race with a concurrent writer. The
+    run's data and watermark are already committed when this runs, and the next run vacuums again,
+    so a conflict here only logs a warning. It must not fail the run and make Temporal redo all the
+    work.
+    """
+    await logger.ainfo("Vacuuming delta table")
+    try:
+        await asyncio.to_thread(
+            delta_table.vacuum,
+            retention_hours=DELTA_TABLE_RETENTION_HOURS,
+            enforce_retention_duration=False,
+            dry_run=False,
+            full=True,
+        )
+    except deltalake.exceptions.CommitFailedError as e:
+        await logger.awarning(f"Skipped the delta table vacuum because of a commit conflict: {e}")
 
 
 KEY_RANGE_ALIAS = "__ph_key_range"
@@ -1950,7 +1990,7 @@ async def _materialize_in_windows(
 
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
-    if windows.rebuilds or len(delta_table.file_uris()) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
+    if windows.rebuilds or len(delta_table.file_uris()) > COMPACT_FILE_THRESHOLD:
         progress.enter("compacting the Delta table")
         await _compact(delta_table)
     progress.enter("vacuuming the Delta table")
@@ -1964,37 +2004,6 @@ async def _materialize_in_windows(
     if windows.rebuilds:
         await database_sync_to_async_pool(finish_first_build)(objects.saved_query)
     return written.row_count, files
-
-
-@tracer.start_as_current_span("materialize_view.compact")
-async def _compact(delta_table: deltalake.DeltaTable) -> None:
-    await asyncio.to_thread(delta_table.optimize.compact)
-
-
-@tracer.start_as_current_span("materialize_view.vacuum")
-async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
-    """Full vacuum, not the delta-rs 1.x default of lite.
-
-    A killed upsert leaves parquet that was never committed, so it carries no tombstone, and lite
-    vacuum only reclaims tombstoned files. Those orphans would otherwise accumulate forever and
-    inflate every later publish copy and folder-size read.
-
-    The vacuum commits to the delta log, so it can lose a commit race with a concurrent writer. The
-    run's data and watermark are already committed when this runs, and the next run vacuums again,
-    so a conflict here only logs a warning. It must not fail the run and make Temporal redo all the
-    work.
-    """
-    await logger.ainfo("Vacuuming delta table")
-    try:
-        await asyncio.to_thread(
-            delta_table.vacuum,
-            retention_hours=DELTA_TABLE_RETENTION_HOURS,
-            enforce_retention_duration=False,
-            dry_run=False,
-            full=True,
-        )
-    except deltalake.exceptions.CommitFailedError as e:
-        await logger.awarning(f"Skipped the delta table vacuum because of a commit conflict: {e}")
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
