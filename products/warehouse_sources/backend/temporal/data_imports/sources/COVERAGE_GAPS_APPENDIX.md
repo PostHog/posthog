@@ -2126,10 +2126,10 @@ Diffed against: <https://bird.com/openapi.json>
 - [x] `Preferences (GET /v1/preferences)` — contact subscription preferences per channel and handle, for consent and opt-out analysis (high) → `preferences` (full refresh)
 - [x] `Apple Messages conversations and messages (GET /v1/amb/conversations; GET /v1/amb/messages)` — the Apple Messages for Business channel next to email, SMS and WhatsApp (medium) → `amb_conversations`, `amb_messages` (full refresh)
 - [x] `SMS suppressions (GET /v1/sms/suppressions); WhatsApp suppressions (GET /v1/whatsapp/suppressions)` — opt-out lists for SMS and WhatsApp, matching the email suppressions table (medium) → `sms_suppressions`, `whatsapp_suppressions` (full refresh)
-- [ ] `Email message events (GET /v1/email/messages/{message_id}/events)` — per-message delivery, open and click events, finer than the message row (medium)
-- [ ] `SMS senders (GET /v1/sms/senders); SMS messaging profiles (GET /v1/sms/messaging-profiles)` — sender IDs and profiles that explain the originators on SMS messages (low)
-- [ ] `Labels (GET /v1/labels)` — label lookup used for tagging contacts and conversations (low)
-- [ ] `Email mailboxes (GET /v1/email/mailboxes); Email threads (GET /v1/email/threads)` — inbound mailbox and thread data next to the inbound messages we sync (low)
+- [x] `Email message events (GET /v1/email/messages/{message_id}/events)` — per-message delivery, open and click events, finer than the message row (medium) → `email_message_events` (full refresh, fan-out over `email_messages`)
+- [x] `SMS senders (GET /v1/sms/senders); SMS messaging profiles (GET /v1/sms/messaging-profiles)` — sender IDs and profiles that explain the originators on SMS messages (low) → `sms_senders`, `sms_messaging_profiles` (full refresh)
+- [x] `Labels (GET /v1/labels)` — label lookup used for tagging contacts and conversations (low) → `labels` (full refresh, one unpaginated list; the labels tag email threads, not contacts)
+- [x] `Email mailboxes (GET /v1/email/mailboxes); Email threads (GET /v1/email/threads)` — inbound mailbox and thread data next to the inbound messages we sync (low) → `email_mailboxes`, `email_threads` (full refresh, threads read from every folder)
 - [ ] `eSIM subscriptions (GET /v1/esim/subscriptions); eSIM orders (GET /v1/esim/orders)` — eSIM products usage and orders (low)
 - [ ] `Billing wallets (GET /v1/organization/billing/wallets)` — wallet balances for spend monitoring (low)
 
@@ -2266,18 +2266,18 @@ Note (2026-11-19): Parsed the OpenAPI file and listed every collection GET. User
 
 ## Blueshift — gaps
 
-Today (8): `campaign_stats`, `campaigns`, `email_templates`, `push_templates`, `segments`, `sms_templates`, `subscription_groups`, `tags`
+Today (11): `campaign_stats`, `campaigns`, `catalogs`, `cloud_app_templates`, `email_templates`, `push_templates`, `recommendation_schemes`, `segments`, `sms_templates`, `subscription_groups`, `tags`
 
 Diffed against: <https://developer.blueshift.com/llms.txt>
 
-- [ ] `Catalogs (GET /api/v1/catalogs)` — product catalog definitions used for recommendations and personalized campaigns (medium)
-- [ ] `Cloud App templates (GET /api/v1/webhook_templates.json)` — the fourth template type next to email, push and SMS templates, used by campaigns (medium)
-- [ ] `Customers search (GET /api/v1/customers)` — customer profiles to join with campaign results (medium)
+- [x] `Catalogs (GET /api/v1/catalogs)` — product catalog definitions used for recommendations and personalized campaigns (medium) → `catalogs` (full refresh, single page; feed passwords and access keys left out)
+- [x] `Cloud App templates (GET /api/v1/webhook_templates.json)` — the fourth template type next to email, push and SMS templates, used by campaigns (medium) → `cloud_app_templates` (full refresh)
+- [ ] `Customers search (GET /api/v1/customers)` — customer profiles to join with campaign results (medium). Skipped: the endpoint takes one `email` and returns the profiles for that address; it has no list mode or pagination to walk every customer.
 - [ ] `Shared assets (GET /api/v1/shared_assets.json)` — reusable content blocks referenced by templates (low)
 - [ ] `Live content slots (GET /api/v1/onsite_slots.json)` — onsite slot definitions for live content (low)
 - [ ] `External fetch templates (GET /api/v1/external_fetches.json)` — external data fetch templates used inside content (low)
 - [ ] `Seed lists (GET /api/v1/custom_user_lists/seed_lists)` — seed and test list inventory (low)
-- [ ] `Recommendation schemes (GET /api/v1/account_algorithms.json)` — recommendation algorithm definitions (low)
+- [x] `Recommendation schemes (GET /api/v1/account_algorithms.json)` — recommendation algorithm definitions (low) → `recommendation_schemes` (full refresh, active and archived passes)
 - [ ] `Adapters (GET /api/v1/account_adapters)` — channel adapter configuration by account (low)
 
 Note: Read the reference index in llms.txt and each candidate .md page for the real path. The developer site rate limits with 429, so fetch slowly. Event history, customer events, campaign activity and segment membership are per-customer or per-segment lookups, so they were left out. Customer search can be very large and may need a filter. Write calls, trigger calls and email validation are excluded.
@@ -2339,14 +2339,14 @@ Diffed against: <https://storage.googleapis.com/cdn-bolddesk/api-docs/v1.0/opena
 
 - [x] `Ticket statuses (GET /api/v1/ticket_collections/statuses); priorities (GET /api/v1/ticket_collections/priorities); sources (GET /api/v1/ticket_collections/sources)` — lookups that resolve the status, priority and source IDs on the tickets we sync (high)
 - [x] `Ticket metrics (GET /api/v1/tickets/ticket_metrics)` — first response and resolution times per ticket, the headline support metrics (high)
-- [ ] `Ticket fields (GET /api/v1/ticket_fields)` — custom field definitions that explain custom values on tickets (medium)
-- [ ] `Ticket histories (GET /api/v1/tickets/histories)` — status, assignee and field change history across tickets (medium)
+- [x] `Ticket fields (GET /api/v1/ticket_fields)` — custom field definitions that explain custom values on tickets (medium)
+- [x] `Ticket histories (GET /api/v1/tickets/histories)` — status, assignee and field change history across tickets (medium)
 - [x] `SLAs (GET /api/v1/slas)` — SLA policy lookup for breach and compliance analysis (medium)
 - [x] `Knowledge base articles (GET /api/v1/kb/articles); categories (GET /api/v1/kb/categories); sections (GET /api/v1/kb/sections)` — help center content for deflection and article usage analysis (medium)
-- [ ] `Chat conversations (GET /api/v1/chat/conversations)` — the live chat channel, next to tickets (medium)
+- [x] `Chat conversations (GET /api/v1/chat/conversations)` — the live chat channel, next to tickets (medium)
 - [ ] `Roles (GET /api/v1/roles)` — agent role lookup for the agents we sync (low)
 - [ ] `Canned responses (GET /api/v1/canned_responses)` — saved reply library (low)
-- [ ] `Archived tickets (GET /api/v1/archived_tickets)` — older tickets that the live list no longer returns (low)
+- [x] `Archived tickets (GET /api/v1/archived_tickets)` — older tickets that the live list no longer returns (low)
 
 Note: The spec URL was found in the developer portal JavaScript, since the docs site has no llms.txt or sitemap. Parsed 223 operations. The ticket collections lookups, metrics and fields are the main missing pieces. Most list routes use Page, PerPage and RequiresCounts. Webhooks, integrations, locales, approvals, activities, deleted and spam tickets and per-id sub-resources were left out.
 
@@ -2386,7 +2386,7 @@ Note: Source uses the Braintree GraphQL API (payments.braintree-api.com/graphql)
 
 ## Braintrust — **thin**
 
-Today (9): `dataset_events`, `datasets`, `experiment_events`, `experiments`, `functions`, `project_logs`, `projects`, `prompts`, `users`
+Today (11): `dataset_events`, `dataset_snapshots`, `datasets`, `experiment_events`, `experiment_summaries`, `experiments`, `functions`, `project_logs`, `projects`, `prompts`, `users`
 
 Diffed against: <https://www.braintrust.dev/docs/openapi.json>
 
@@ -2394,8 +2394,8 @@ Diffed against: <https://www.braintrust.dev/docs/openapi.json>
 - [x] `Experiment events (GET /v1/experiment/{experiment_id}/fetch)` — compare evaluation results, scores, and model behavior for individual test cases (high)
 - [x] `Dataset events (GET /v1/dataset/{dataset_id}/fetch)` — analyze evaluation inputs, expected outputs, and dataset contents beyond metadata (high)
 - [x] `Users (GET /v1/user)` — resolve user_id in projects, experiments, and datasets to identify their creators (high)
-- [ ] `Experiment summaries (GET /v1/experiment/{experiment_id}/summarize)` — report aggregate scores and metrics with comparisons against baseline experiments (medium)
-- [ ] `Dataset snapshots (GET /v1/dataset_snapshot)` — track named dataset versions and connect evaluations to reproducible test data (medium)
+- [x] `Experiment summaries (GET /v1/experiment/{experiment_id}/summarize)` — report aggregate scores and metrics with comparisons against baseline experiments (medium)
+- [x] `Dataset snapshots (GET /v1/dataset_snapshot)` — track named dataset versions and connect evaluations to reproducible test data (medium)
 
 Note: The OpenAPI specification lists metadata resources and separate event collections. The event tables fan out over each parent and page through the POST form of fetch with its body cursor. API keys, secrets, permissions, and saved views are excluded.
 
@@ -2488,7 +2488,7 @@ Re-audited 2026-11-19 against <https://docs.browse.ai/api/llms.txt>: no new gaps
 
 ## Browserbase — **thin**
 
-Today (6): `agent_runs`, `agents`, `project_usage`, `projects`, `session_logs`, `sessions`
+Today (10): `agent_run_messages`, `agent_runs`, `agents`, `downloads`, `function_invocations`, `functions`, `project_usage`, `projects`, `session_logs`, `sessions`
 
 Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 
@@ -2496,15 +2496,15 @@ Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 - [x] `GET /v1/sessions/{id}/logs` — per-session request/action log lines; the event-grain data behind every session (high)
 - [x] `GET /v1/agents/runs` — agent run outcomes, status and duration — the core analytical object of the agent platform (high)
 - [x] `GET /v1/agents` — lookup resolving the agentId referenced by every run (high)
-- [ ] `GET /v1/agents/runs/{runId}/messages` — per-run message transcript, the step-level detail under a run (medium)
-- [ ] `GET /v1/contexts` — lookup resolving the contextId (persistent browser profile) attached to sessions (medium)
-- [ ] `GET /v1/functions and GET /v1/functions/versions/{id}/invocations` — deployed function inventory plus per-invocation records for reliability and cost analysis (medium)
-- [ ] `GET /v1/downloads` — artifacts produced by sessions, joinable to the session table (medium)
+- [x] `GET /v1/agents/runs/{runId}/messages` — per-run message transcript, the step-level detail under a run (medium)
+- [ ] `GET /v1/contexts` — lookup resolving the contextId (persistent browser profile) attached to sessions (medium). Skipped: the v1 spec has no list route, only `GET /v1/contexts/{id}`, and a per-session fetch would repeat the same context once for every session that uses it.
+- [x] `GET /v1/functions and GET /v1/functions/versions/{id}/invocations` — deployed function inventory plus per-invocation records for reliability and cost analysis (medium)
+- [x] `GET /v1/downloads` — artifacts produced by sessions, joinable to the session table (medium)
 - [ ] `GET /v1/sessions/{id}/replays and /v1/sessions/{id}/recording` — per-page replay metadata and timings for a session (low)
 - [ ] `GET /v1/functions/builds and /v1/functions/builds/{id}/logs` — build history and failure diagnostics for deployed functions (low)
 - [ ] `GET /v1/sessions/{id}/uploads` — files pushed into a session, completing the session artifact picture (low)
 
-Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents and /v1/agents/runs), per-project usage and per-session logs are now synced. What remains is the functions control plane, session artifacts (downloads, uploads, replays) and the contexts lookup. Every Browserbase endpoint is full refresh: only the agent endpoints accept a time filter, and it filters on creation time while the rows keep changing afterwards.
+Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents, /v1/agents/runs and run messages), per-project usage, per-session logs and downloads, functions and function invocations are now synced. What remains is function builds, session uploads and replays, and the contexts lookup, which has no list route. Every Browserbase endpoint is full refresh: the agent endpoints filter on creation time while the rows keep changing afterwards, and the downloads filter applies per session, so it saves no requests.
 
 ## BrowserUse — adequate
 
@@ -2658,7 +2658,7 @@ Note: Bunny splits its API across several specs, all fetched this run: Core (cor
 
 ## Buttondown — gaps
 
-Today (14): `automation_attempts`, `automations`, `comments`, `emails`, `events`, `forms`, `notes`, `prices`, `referrals`, `stripe_subscriptions`, `subscribers`, `survey_responses`, `surveys`, `tags`
+Today (16): `automation_attempts`, `automations`, `comments`, `coupons`, `emails`, `events`, `forms`, `notes`, `prices`, `referrals`, `segments`, `stripe_subscriptions`, `subscribers`, `survey_responses`, `surveys`, `tags`
 
 Diffed against: <https://docs.buttondown.com/openapi.json>
 
@@ -2666,8 +2666,8 @@ Diffed against: <https://docs.buttondown.com/openapi.json>
 - [x] `Referrals (GET /v1/subscribers/{id_or_email}/referrals)` — attribute subscriber growth to specific referring subscribers (medium)
 - [x] `Subscriber automation attempts (GET /v1/subscribers/{id_or_email}/automations)` — analyze automation completion, skipped attempts, errors, and scheduled execution for each subscriber (medium)
 - [x] `Notes (GET /v1/notes)` — track dated notes attached to subscribers, emails, and other analytical objects (medium)
-- [ ] `Segments (GET /v1/segments)` — analyze saved audiences and compare their targeting rules with email performance (medium)
-- [ ] `Coupons (GET /v1/coupons)` — analyze the complete discount catalog alongside paid subscriptions and subscriber promotions (medium)
+- [x] `Segments (GET /v1/segments)` — analyze saved audiences and compare their targeting rules with email performance (medium)
+- [x] `Coupons (GET /v1/coupons)` — analyze the complete discount catalog alongside paid subscriptions and subscriber promotions (medium)
 
 Note: The official OpenAPI defines all listed collections, including subscriber sub-resources. Events already cover email engagement, and emails embed analytics, so duplicate reporting routes are excluded. Subscription history, referrals, and automation attempts need calls for each subscriber. Newsletter settings, keys, uploads, exports, and webhook operations are excluded.
 
@@ -2705,7 +2705,7 @@ Note (2026-11-19): Read the README and every section file in the vendor repo (se
 
 ## CalCom — gaps
 
-Today (12): `booking_attendees`, `bookings`, `event_types`, `me`, `organization_memberships`, `organization_users`, `routing_form_responses`, `routing_forms`, `schedules`, `team_memberships`, `teams`, `webhooks`
+Today (18): `booking_attendees`, `bookings`, `event_type_history`, `event_types`, `me`, `organization_attribute_options`, `organization_attributes`, `organization_memberships`, `organization_out_of_office`, `organization_teams`, `organization_users`, `out_of_office`, `routing_form_responses`, `routing_forms`, `schedules`, `team_memberships`, `teams`, `webhooks`
 
 Diffed against: <https://cal.com/docs/api-reference/v2/openapi.json>
 
@@ -2714,10 +2714,10 @@ Diffed against: <https://cal.com/docs/api-reference/v2/openapi.json>
 - [x] `/v2/bookings/{bookingUid}/attendees` — attendee-level rows for each booking — the grain needed for no-show and guest analysis (high)
 - [x] `/v2/organizations/{orgId}/routing-forms/{routingFormId}/responses` — routing form submissions, the lead-qualification data that explains which bookings came from which route (high)
 - [x] `/v2/organizations/{orgId}/routing-forms` — lookup resolving the routing form IDs on responses and routed bookings (medium)
-- [ ] `/v2/organizations/{orgId}/teams` — org-level team list; the existing teams table is the personal-scope one and misses org teams (medium)
-- [ ] `/v2/organizations/{orgId}/attributes and /attributes/{attributeId}/options` — lookup tables for the org attributes used to segment and route users (medium)
-- [ ] `/v2/me/ooo and /v2/organizations/{orgId}/users/{userId}/ooo` — out-of-office entries, needed to interpret availability and booking gaps (medium)
-- [ ] `/v2/event-types/{eventTypeId}/history` — state/transition history for event types, so config changes can be correlated with booking volume shifts (low)
+- [x] `/v2/organizations/{orgId}/teams` — org-level team list; the existing teams table is the personal-scope one and misses org teams (medium)
+- [x] `/v2/organizations/{orgId}/attributes and /attributes/{attributeId}/options` — lookup tables for the org attributes used to segment and route users (medium)
+- [x] `/v2/me/ooo and /v2/organizations/{orgId}/users/{userId}/ooo` — out-of-office entries, needed to interpret availability and booking gaps (medium)
+- [x] `/v2/event-types/{eventTypeId}/history` — state/transition history for event types, so config changes can be correlated with booking volume shifts (low)
 - [ ] `/v2/bookings/{bookingUid}/recordings and /transcripts` — meeting artifacts per booking for content analysis (low)
 
 Note: Full OpenAPI 3 spec for Cal.com API v2 (1.4 MB) fetched and parsed directly; api.cal.com/v2/docs-json returns the HTML docs shell, not JSON, so use the cal.com/docs path.
@@ -2734,7 +2734,7 @@ Note: Fetched the official reference and read its complete list of three GET end
 
 ## Calendly — gaps
 
-Today (14): `activity_log_entries`, `contacts`, `event_type_memberships`, `event_types`, `group_relationships`, `groups`, `invitees`, `meeting_recap_transcripts`, `meeting_recaps`, `organization_memberships`, `outgoing_communications`, `routing_form_submissions`, `routing_forms`, `scheduled_events`
+Today (16): `activity_log_entries`, `contacts`, `event_type_memberships`, `event_types`, `group_relationships`, `groups`, `invitees`, `meeting_recap_transcripts`, `meeting_recaps`, `organization_invitations`, `organization_memberships`, `outgoing_communications`, `routing_form_submissions`, `routing_forms`, `scheduled_events`, `user_availability_schedules`
 
 Diffed against: <https://stoplight.io/api/v1/projects/cHJqOjY4NTM/table-of-contents>
 
@@ -2746,9 +2746,9 @@ Diffed against: <https://stoplight.io/api/v1/projects/cHJqOjY4NTM/table-of-conte
 - [x] `List activity log entries (/activity_log_entries)` — state/transition history for org and user changes; the audit trail for who changed what (medium)
 - [x] `List Recaps and Get Transcript (Notetaker)` — meeting recaps and transcripts tied to scheduled events, for content analysis of calls (medium)
 - [x] `List outgoing communications (/outgoing_communications)` — SMS and email sent per event — reminder/notification delivery data (medium)
-- [ ] `List User Availability Schedules (/user_availability_schedules)` — availability rules per user, needed to compute utilization against bookable hours (medium)
-- [ ] `Get Invitee No Show (/invitee_no_shows)` — no-show records; a headline meeting-quality metric (also surfaced on the invitee object) (medium)
-- [ ] `List Organization Invitations (/organizations/{uuid}/invitations)` — seat onboarding funnel — who was invited, when, and whether they accepted (low)
+- [x] `List User Availability Schedules (/user_availability_schedules)` — availability rules per user, needed to compute utilization against bookable hours (medium)
+- [ ] `Get Invitee No Show (/invitee_no_shows)` — no-show records; a headline meeting-quality metric (also surfaced on the invitee object) (medium) — skipped: the API has no list operation, only get, create and delete by UUID, and the synced `invitees` table already carries `no_show`
+- [x] `List Organization Invitations (/organizations/{uuid}/invitations)` — seat onboarding funnel — who was invited, when, and whether they accepted (low)
 
 Note: developer.calendly.com is a Gatsby shell with no fetchable spec; the real resource list is the Stoplight project it renders (project id cHJqOjY4NTM, browsable at https://calendly.stoplight.io/docs/api-docs). The table-of-contents JSON above lists every operation and model and is what I diffed against. Biggest issue: scheduled_events are synced without their invitees, so the source has meetings but no attendees.
 
@@ -10543,10 +10543,10 @@ Diffed against: <https://nuntly.com/docs/llms-full.txt>
 - [x] `List Inbox Threads (GET /inboxes/{inboxId}/threads)` — resolve threadId on synced messages and analyze conversation activity, unread states, and assigned agents (high)
 - [x] `List Namespaces (GET /namespaces)` — resolve namespaceId on synced inboxes to external customer identifiers for tenant-level reporting (high)
 - [x] `List Contacts (GET /contacts)` — build the audience dimension for recipient, subscription, and broadcast analysis (medium)
-- [ ] `List Broadcasts (GET /broadcasts)` — analyze broadcast lifecycle, audience targeting, scheduling, and failures beyond transactional email delivery (medium)
-- [ ] `List Broadcast Recipients (GET /broadcasts/{broadcastId}/recipients)` — measure recipient-level broadcast delivery outcomes and connect campaigns to contacts and sent emails (medium)
-- [ ] `List Segments and Segment Members (GET /segments; GET /segments/{segmentId}/members)` — analyze audience membership and compare campaign outcomes across customer segments (medium)
-- [ ] `List Topics and Contact Topic Memberships (GET /topics; GET /contacts/{contactId}/topics)` — analyze subscription preferences and unsubscribe states by contact and topic (medium)
+- [x] `List Broadcasts (GET /broadcasts)` — analyze broadcast lifecycle, audience targeting, scheduling, and failures beyond transactional email delivery (medium)
+- [x] `List Broadcast Recipients (GET /broadcasts/{broadcastId}/recipients)` — measure recipient-level broadcast delivery outcomes and connect campaigns to contacts and sent emails (medium)
+- [x] `List Segments and Segment Members (GET /segments; GET /segments/{segmentId}/members)` — analyze audience membership and compare campaign outcomes across customer segments (medium)
+- [x] `List Topics and Contact Topic Memberships (GET /topics; GET /contacts/{contactId}/topics)` — analyze subscription preferences and unsubscribe states by contact and topic (medium)
 - [ ] `List Templates and Template Versions (GET /templates; GET /templates/{templateId}/versions)` — resolve broadcast template references and compare engagement across published content versions (medium)
 - [ ] `Retrieve Organization Usage (GET /organizations/{id}/usage)` — track sending and receiving usage against daily and monthly plan limits (medium)
 
