@@ -606,7 +606,7 @@ jobs:
                         # posthog/test/repo_invariants/ reads every agent instruction file, and the semgrep
                         # rule ids and repo paths they name. The backend filter drops markdown and does not list
                         # .semgrep, so without these lines a change would skip repo-checks and leave a stale reference.
-                        # An instruction file can name any path, so deleting or renaming any file can strand one.
+                        # An instruction file can name any path, so deleting or renaming any file can break a reference.
                         - deleted: '**'
                         - '**/AGENTS.md'
                         - '**/CLAUDE.md'

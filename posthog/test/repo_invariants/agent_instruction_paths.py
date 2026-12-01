@@ -61,7 +61,7 @@ def dead_reference(doc: str, token: str, is_link: bool, paths: RepoPaths) -> str
         return None
     if is_link:
         return relative
-    # A code span is flagged only when its first two segments exist. Otherwise it more often names a
+    # The scan flags a code span only when its first two segments exist. Otherwise it more often names a
     # path in another repository, or one relative to a directory the prose names. This misses a
     # reference into a product or package that was renamed as a whole.
     return target if "/".join(target.split("/")[:2]) in paths.dirs else None
@@ -82,7 +82,7 @@ def scan() -> set[str]:
     found: set[str] = set()
     for doc in filter(_is_instruction_file, tracked):
         file = REPO_ROOT / doc
-        # Each symlinked CLAUDE.md shares its text with an AGENTS.md. A deleted but unstaged file is still listed.
+        # Each symlinked CLAUDE.md shares its text with an AGENTS.md, and git still lists a deleted but unstaged file.
         if file.is_symlink() or not file.exists():
             continue
         for pattern, is_link in ((CODE_SPAN, False), (LINK_TARGET, True)):

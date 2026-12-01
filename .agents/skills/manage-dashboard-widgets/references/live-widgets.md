@@ -57,4 +57,4 @@ On top of the normal [new-type checklist](checklist-new-widget-type.md):
 5. Components: `useLiveWidgetSeed(payload, seedAction)`, render from selectors, `LiveWidgetEmptyState` when the window is empty.
 6. `hogli build:widget-types` (regenerates the manifest the FE catalog reads `live` from), then the normal verify suite.
 
-Web analytics live widgets are planned as the first consumer to follow this recipe end to end.
+The first planned consumer of this recipe is web analytics live widgets.
