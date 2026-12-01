@@ -181,8 +181,8 @@ export interface signalTeamConfigLogicMeta {
         githubIssueWritebackEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         pullRequestLabelEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         pullRequestLabel: (teamConfig: SignalTeamConfig | null) => string
-        anomalyScoringEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         autoCloseInactiveReports: (teamConfig: SignalTeamConfig | null) => boolean
+        anomalyScoringEnabled: (teamConfig: SignalTeamConfig | null) => boolean
         anomalyScoringAvailable: (teamConfig: SignalTeamConfig | null) => boolean
         issueTrackerIntegrationId: (teamConfig: SignalTeamConfig | null) => number | null
         issueTrackerConfig: (teamConfig: SignalTeamConfig | null) => Record<string, string>
