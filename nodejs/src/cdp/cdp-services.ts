@@ -33,6 +33,7 @@ import { ConversionWatchersService } from './services/conversion-watchers/conver
 import { HogExecutorAsyncService } from './services/hog-executor-async.service'
 import { HogExecutorService } from './services/hog-executor.service'
 import { HogInputsService } from './services/hog-inputs.service'
+import { PostgresABTestStore } from './services/hogflows/actions/ab_test'
 import { HogFlowDuplicateObserverService } from './services/hogflows/hogflow-duplicate-observer.service'
 import { HogFlowExecutorService } from './services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.service'
@@ -688,6 +689,7 @@ export function createCdpCoreServices(
         cdpUsageReporter,
         {
             awaitedStepsEnabled: config.CDP_HOGFLOW_AWAITED_STEPS_ENABLED,
+            abTestStore: new PostgresABTestStore(deps.postgres),
             sandboxEmail: {
                 enabled: config.WORKFLOWS_SANDBOX_SENDER_ENABLED,
                 send: deps.sandboxEmail

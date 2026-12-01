@@ -169,6 +169,15 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
         }),
     }),
 
+    z.object({
+        ..._commonActionFields,
+        type: z.literal('ab_test'),
+        // Arms, weights and the winner live on the test record, so a promotion needs no flow edit.
+        config: z.object({
+            test_id: z.string().nullable(),
+        }),
+    }),
+
     // Time based
     z.object({
         ..._commonActionFields,

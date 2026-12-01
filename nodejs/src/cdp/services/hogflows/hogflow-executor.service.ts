@@ -35,6 +35,7 @@ import { EmailStatusService } from '../messaging/email-status.service'
 import { EmailValidationService } from '../messaging/email-validation.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
+import { ABTestHandler, ABTestStore } from './actions/ab_test'
 import { ActionHandler } from './actions/action.interface'
 import { ConditionalBranchHandler, counterHogflowCohortLookupFailure } from './actions/conditional_branch'
 import { DelayHandler } from './actions/delay'
@@ -179,6 +180,7 @@ export class HogFlowExecutorService {
         usageReporter?: CdpUsageReporterService,
         options: {
             awaitedStepsEnabled?: boolean
+            abTestStore?: ABTestStore | null
             sandboxEmail?: {
                 enabled: boolean
                 send?: SandboxEmailStep | null
@@ -231,6 +233,7 @@ export class HogFlowExecutorService {
             delay: new DelayHandler(),
             wait_until_time_window: new WaitUntilTimeWindowHandler(),
             random_cohort_branch: new RandomCohortBranchHandler(),
+            ab_test: new ABTestHandler(options.abTestStore ?? null),
             function: hogFunctionHandler,
             function_sms: hogFunctionSmsHandler,
             function_push: hogFunctionPushHandler,

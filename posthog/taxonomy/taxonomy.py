@@ -602,6 +602,10 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "Workflow email unsubscribed",
             "description": "Fires when a recipient unsubscribes from workflow emails, through the one-click unsubscribe link or the preferences page. The `category` property holds the message category they left, or `$all` when they opted out of everything.",
         },
+        "$workflows_ab_test_assigned": {
+            "label": "Workflow A/B test assigned",
+            "description": "Fires the first time a workflow's A/B test step puts a person in an arm. A person keeps that arm, so later runs that reach the step don't fire it again. The `$workflow_ab_test_arm` property holds the arm.",
+        },
         "$workflows_email_tracking_consent_updated": {
             "label": "Workflow email tracking consent updated",
             "description": "Fires when a recipient changes whether workflow emails can track their opens and clicks, on the email preferences page.",
