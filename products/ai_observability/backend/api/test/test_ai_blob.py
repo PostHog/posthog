@@ -2,12 +2,9 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
-from django.urls import resolve
 
 from parameterized import parameterized
 from rest_framework import status
-
-from posthog.api import api_not_found
 
 HASH = "a" * 64
 
@@ -15,8 +12,9 @@ HASH = "a" * 64
 class TestAIBlobRouting(SimpleTestCase):
     @parameterized.expand([("non_hex", "zz" * 32), ("too_short", "abc")])
     def test_bad_hash_is_404_via_routing(self, _name: str, hash: str) -> None:
-        match = resolve(f"/api/projects/1/ai_blob/v1/sha256/{hash}")
-        assert match.func is api_not_found
+        with patch("posthog.rate_limit.is_rate_limit_enabled", return_value=False):
+            response = self.client.get(f"/api/projects/1/ai_blob/v1/sha256/{hash}")
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 class TestAIBlobEndpoint(APIBaseTest):
