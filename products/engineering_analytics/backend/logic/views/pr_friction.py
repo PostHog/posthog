@@ -65,8 +65,9 @@ FIELDS: dict[str, FieldOrTable] = {
     "pushes_after_approval": IntegerDatabaseField(name="pushes_after_approval", nullable=True),
     # Both queue columns are NULL when the pull request never entered the merge queue.
     "queue_seconds": FloatDatabaseField(name="queue_seconds", nullable=True),
-    # Gate attempts with any failed workflow run or job. The GitHub source does not say which checks the queue
-    # requires, so a failed optional check also counts, and the figure is an upper bound on queue removals.
+    # Gate attempts with a failed gate run (``merge_queue.gate_run_failed_expr``). The GitHub source does not
+    # say which checks the queue requires, so a failed optional check also counts, and the figure is an upper
+    # bound on queue removals.
     # Saved queries over the view select the column by this name.
     "kickout_count": IntegerDatabaseField(name="kickout_count", nullable=True),
     # The view unions every source and a member can be denied some, so a read must filter on its own source.
@@ -110,11 +111,7 @@ def build_query(
     # A re-run's run row carries only its newest start, so the jobs of its earlier attempts are older.
     job_floor_days = run_days + 7
     proximity_hours = int(MASTER_FAILURE_PROXIMITY.total_seconds() // 3600)
-    gate_run_failed = gate_run_failed_expr(
-        "r",
-        has_failed_job="arrayExists(a -> length(a.5) > 0, ja.jas)",
-        decisive_failure_conclusions_sql=DECISIVE_FAILURE_CONCLUSIONS_SQL,
-    )
+    gate_run_failed = gate_run_failed_expr("r", has_failed_job="arrayExists(a -> length(a.5) > 0, ja.jas)")
 
     prs = f"({pull_requests.build_query(pull_requests_table)})"
     runs = workflow_runs.build_query(

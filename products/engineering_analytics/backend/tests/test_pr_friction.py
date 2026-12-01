@@ -182,6 +182,8 @@ class TestPRFrictionView(_WarehouseMixin):
                 _job(15, 4401, "build", "failure", 0, 10),
                 _job(16, 4502, "Frontend Tests Pass", "failure", 60, 20, head_branch="trunk-merge/pr-45/first"),
                 _job(17, 4502, "Backend Tests Pass", "cancelled", 60, 30, head_branch="trunk-merge/pr-45/first"),
+                # A job that continues on error failed, but its gate run succeeded, so the attempt is no kickout.
+                _job(18, 4503, "Optional Check", "failure", 120, 10, head_branch="trunk-merge/pr-45/second"),
             ],
         )
         self._create_table(

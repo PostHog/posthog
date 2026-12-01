@@ -499,24 +499,34 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("failed_gate_run", "failure", False),
+            ("failed_gate_run", "failure", "cancelled", 0.5),
             # The queue removes the PR on the first failed required job and cancels the rest of the gate run.
-            ("cancelled_gate_run_with_failed_job", "cancelled", True),
+            ("cancelled_gate_run_with_failed_job", "cancelled", "failure", 0.5),
+            ("cancelled_gate_run_without_failed_job", "cancelled", "cancelled", 0.0),
         ]
     )
     def test_repo_overview_merge_queue_landing_stats(
-        self, _name: str, failed_attempt_conclusion: str, has_failed_job: bool
+        self, _name: str, failed_attempt_conclusion: str, failed_attempt_job_conclusion: str, failed_gate_share: float
     ) -> None:
-        if has_failed_job:
-            gate_job = {"started": _ago(4), "completed": _ago(4), "head_branch": "trunk-merge/pr-80/aaaa"}
-            self._create_table(
-                "github_workflow_jobs",
-                WORKFLOW_JOBS_COLUMNS,
-                [
-                    _job_row(1, 9700, "Frontend Tests Pass", "failure", **gate_job),
-                    _job_row(2, 9700, "Backend Tests Pass", "cancelled", **gate_job),
-                ],
-            )
+        gate_80 = {"started": _ago(4), "completed": _ago(4), "head_branch": "trunk-merge/pr-80/aaaa"}
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                _job_row(1, 9700, "Frontend Tests Pass", failed_attempt_job_conclusion, **gate_80),
+                _job_row(2, 9700, "Backend Tests Pass", "cancelled", **gate_80),
+                # A job that continues on error can fail while its gate run succeeds, so PR 81 has no failed attempt.
+                _job_row(
+                    3,
+                    9703,
+                    "Optional Check",
+                    "failure",
+                    started=_ago(4),
+                    completed=_ago(4),
+                    head_branch="trunk-merge/pr-81/cccc",
+                ),
+            ],
+        )
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -596,7 +606,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         # PR 80 took two attempts because its bisection probe folds into the failed one.
         assert overview.merge_queue_avg_attempts_per_merge == pytest.approx(1.5)
         assert overview.merge_queue_multi_attempt_merge_share == pytest.approx(0.5)
-        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(0.5)
+        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(failed_gate_share)
         # PR 80: first gate at -4d, merged -2d (2 days); PR 81: -4d to -3d (1 day).
         assert overview.merge_queue_median_first_gate_to_merge_seconds == pytest.approx(1.5 * 86400)
         assert overview.merge_queue_p90_first_gate_to_merge_seconds == pytest.approx(1.9 * 86400)
