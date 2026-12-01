@@ -62,13 +62,15 @@ class _FakeClock:
 class TestThrottle(SimpleTestCase):
     @parameterized.expand(
         [
-            ("first_batch_waits_its_share", 50, [(0, 100)], [2.0]),
-            ("time_already_spent_counts", 50, [(0, 100), (1, 100)], [2.0, 1.0]),
-            ("slow_enqueue_never_waits", 50, [(0, 10), (5, 10)], [0.2]),
-            ("fractional_rate", 0.5, [(0, 1)], [2.0]),
+            ("first_batch_uses_one_second_of_burst", 50, [(0, 100)], [1.0]),
+            ("time_already_spent_counts", 50, [(0, 100), (1, 100)], [1.0, 1.0]),
+            ("back_to_back_waits_its_full_share", 50, [(0, 100), (0, 100)], [1.0, 2.0]),
+            ("slow_enqueue_never_waits", 50, [(0, 10), (5, 10)], []),
+            ("idle_time_saves_at_most_one_second", 50, [(0, 100), (1200, 100), (0, 100)], [1.0, 1.0, 2.0]),
+            ("fractional_rate", 0.5, [(0, 1)], [1.0]),
         ]
     )
-    def test_waits_to_hold_the_average_rate(
+    def test_waits_to_hold_the_rate(
         self, _name: str, rate: float, calls: list[tuple[float, int]], sleeps: list[float]
     ) -> None:
         clock = _FakeClock()
@@ -193,9 +195,35 @@ class TestBackfill(_BackfillTest):
 
         assert len(mine) == 125
         enqueued = self._enqueued()
-        assert [ids for team_id, _, ids in enqueued if team_id == self.team.id] == [mine[:100], mine[100:]]
-        assert [ids for team_id, _, ids in enqueued if team_id == other_team.id] == [theirs]
-        assert (summary.kinds["slack"].enqueued, summary.kinds["slack"].tasks) == (150, 3)
+        assert all(len(ids) <= 100 for _, _, ids in enqueued)
+        assert [i for team_id, _, ids in enqueued if team_id == self.team.id for i in ids] == mine
+        assert [i for team_id, _, ids in enqueued if team_id == other_team.id for i in ids] == theirs
+        assert (summary.kinds["slack"].enqueued, summary.kinds["slack"].tasks) == (150, len(enqueued))
+        if page_size == 1000:
+            assert [ids for team_id, _, ids in enqueued if team_id == self.team.id] == [mine[:100], mine[100:]]
+            assert len(enqueued) == 3
+
+    def test_enqueues_each_page_before_reading_the_next(self) -> None:
+        self.enrolled[self.team.id] = ["slack"]
+        legacy_ids = [self._row().id for _ in range(5)]
+        seen: list[tuple[int | None, int]] = []
+
+        def progress(kind: str, counts: backfill_module.KindCounts, summary: backfill_module.BackfillSummary) -> None:
+            seen.append((counts.last_id, len(self.task.delay.call_args_list)))
+
+        with patch.object(backfill_module, "PAGE_SIZE", 2):
+            self._backfill(progress=progress)
+
+        assert seen == [(legacy_ids[1], 1), (legacy_ids[3], 2), (legacy_ids[4], 3)]
+
+    def test_after_id_reads_only_later_rows(self) -> None:
+        self.enrolled[self.team.id] = ["slack"]
+        first, second, third = (self._row().id for _ in range(3))
+
+        summary = self._backfill(after_id=first)
+
+        assert self._enqueued() == [(self.team.id, "slack", [second, third])]
+        assert (summary.kinds["slack"].scanned, summary.kinds["slack"].last_id) == (2, third)
 
     def test_team_filter_selects_only_those_teams(self) -> None:
         other_team = self._team()
@@ -216,7 +244,7 @@ class TestBackfill(_BackfillTest):
         self._backfill()
 
         assert [len(ids) for _, _, ids in self._enqueued()] == [100, 100, 50]
-        assert self.clock.sleeps == [2.0, 2.0, 1.0]
+        assert self.clock.sleeps == [1.0, 2.0, 1.0]
 
     def test_dry_run_counts_without_enqueuing_or_waiting(self) -> None:
         other_team = self._team()
@@ -262,7 +290,9 @@ class TestBackfill(_BackfillTest):
             [str(self.team.id), str(blob.id), "slack", "__all__"],
         ]
         verb = "would enqueue" if dry_run else "enqueued"
+        last_id = Integration.objects.order_by("id").values_list("id", flat=True).last()
         assert out.getvalue().splitlines() == [
+            f"slack: through id {last_id}, scanned 4, {verb} 3 rows so far",
             f"slack: scanned 4, {verb} 3 rows in 1 tasks, skipped 1 (team not enrolled), 2 with unreadable keys",
             f"Total: {verb} 3 rows, skipped 1 rows",
             f"Rows with unreadable keys: {path}",
@@ -271,14 +301,16 @@ class TestBackfill(_BackfillTest):
 
     def test_command_reports_counts_per_kind(self) -> None:
         self.enrolled[self.team.id] = ["github"]
-        self._row()
-        self._row(kind="github")
+        slack = self._row().id
+        github = self._row(kind="github").id
         out = StringIO()
 
         with patch.object(backfill_module, "Throttle", return_value=self.throttle):
             call_command("backfill_integrations_to_service", "--kind=slack", "--kind=github", stdout=out)
 
         assert out.getvalue().splitlines() == [
+            f"slack: through id {slack}, scanned 1, enqueued 0 rows so far",
+            f"github: through id {github}, scanned 1, enqueued 1 rows so far",
             "slack: scanned 1, enqueued 0 rows in 0 tasks, skipped 1 (team not enrolled)",
             "github: scanned 1, enqueued 1 rows in 1 tasks, skipped 0 (team not enrolled)",
             "Total: enqueued 1 rows, skipped 1 rows",
@@ -290,7 +322,7 @@ class TestBackfill(_BackfillTest):
         self.enrolled[other_team.id] = ["slack"]
         self.flag_failures[other_team.id] = 1
         mine = self._row().id
-        self._row(other_team)
+        theirs = self._row(other_team).id
         out = StringIO()
 
         with patch.object(backfill_module, "Throttle", return_value=self.throttle), self.assertRaises(CommandError):
@@ -298,9 +330,32 @@ class TestBackfill(_BackfillTest):
 
         assert self._enqueued() == [(self.team.id, "slack", [mine])]
         assert out.getvalue().splitlines() == [
+            f"slack: through id {theirs}, scanned 2, enqueued 1 rows so far",
             "slack: scanned 2, enqueued 1 rows in 1 tasks, skipped 0 (team not enrolled), 1 not checked (flag evaluation failed)",
             "Total: enqueued 1 rows, skipped 0 rows",
         ]
+
+    def test_command_reports_counts_and_where_to_resume_when_interrupted(self) -> None:
+        self.enrolled[self.team.id] = ["slack"]
+        first, second = self._row().id, self._row().id
+        self.task.delay.side_effect = [None, KeyboardInterrupt()]
+        out, err = StringIO(), StringIO()
+
+        with (
+            patch.object(backfill_module, "PAGE_SIZE", 1),
+            patch.object(backfill_module, "Throttle", return_value=self.throttle),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            call_command("backfill_integrations_to_service", "--kind=slack", stdout=out, stderr=err)
+
+        assert [call.args[2] for call in self.task.delay.call_args_list] == [[first], [second]]
+        assert out.getvalue().splitlines() == [f"slack: through id {first}, scanned 1, enqueued 1 rows so far"]
+        assert "So far: enqueued 2 rows, skipped 0 rows, 0 not checked." in err.getvalue()
+        assert f"--kind=slack and the kinds after it, and --after-id={first}" in err.getvalue()
+
+    def test_command_refuses_a_negative_after_id(self) -> None:
+        with self.assertRaises(CommandError):
+            call_command("backfill_integrations_to_service", "--kind=slack", "--after-id=-1")
 
     @parameterized.expand(
         [("zero", "0"), ("negative", "-5"), ("nan", "nan"), ("infinity", "inf"), ("overflow", "1e309")]

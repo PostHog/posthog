@@ -300,6 +300,7 @@ def mirror_integration_rows_batch(self: Task, team_id: int, kind: str, legacy_id
         logger.warning(
             "integration_mirror_batch_failed",
             **ids,
+            legacy_ids=list(legacy_ids),
             error_type=type(error).__name__,
             error_code=getattr(error, "code", None),
         )

@@ -27,6 +27,10 @@ UNREADABLE_CSV_HEADER = ("team_id", "legacy_id", "kind", "keys")
 KEY_SEPARATOR = ";"
 
 
+# Most unused send quota, in seconds of rows, that the throttle carries over to a later burst.
+THROTTLE_BURST_SECONDS = 1.0
+
+
 @frozen(frozen=False)
 class KindCounts:
     scanned: int = 0
@@ -36,6 +40,8 @@ class KindCounts:
     unreadable: int = 0
     # Rows of teams whose flag evaluation failed. They are neither enqueued nor skipped, so a rerun picks them up.
     unchecked: int = 0
+    # The last id scanned. Every row up to it is enqueued, so a run that stops can resume after it.
+    last_id: int | None = None
 
 
 @frozen
@@ -57,7 +63,11 @@ class BackfillSummary:
 
 
 class Throttle:
-    """Holds the average rate at or below `rows_per_second`, counted from the first call."""
+    """Holds the send rate at or below `rows_per_second`.
+
+    Time without sends saves up at most `THROTTLE_BURST_SECONDS` of quota, so a long scan does not let a
+    large burst go out at once.
+    """
 
     def __init__(
         self,
@@ -70,14 +80,15 @@ class Throttle:
         self._rows_per_second = rows_per_second
         self._clock = clock
         self._sleep = sleep
-        self._started: float | None = None
-        self._rows = 0
+        # When the rows sent so far have used up their quota.
+        self._quota_used_until: float | None = None
 
     def sent(self, rows: int) -> None:
-        if self._started is None:
-            self._started = self._clock()
-        self._rows += rows
-        ahead = self._rows / self._rows_per_second - (self._clock() - self._started)
+        now = self._clock()
+        floor = now - THROTTLE_BURST_SECONDS
+        start = floor if self._quota_used_until is None else max(self._quota_used_until, floor)
+        self._quota_used_until = start + rows / self._rows_per_second
+        ahead = self._quota_used_until - now
         if ahead > 0:
             self._sleep(ahead)
 
@@ -88,9 +99,9 @@ class _PagedRow:
     team_id: int
 
 
-def _pages(kind: str, team_ids: Sequence[int] | None) -> Iterator[list[_PagedRow]]:
-    """The rows of `kind`, in id order, `PAGE_SIZE` rows at a time."""
-    after = 0
+def _pages(kind: str, team_ids: Sequence[int] | None, after_id: int) -> Iterator[list[_PagedRow]]:
+    """The rows of `kind` with an id above `after_id`, in id order, `PAGE_SIZE` rows at a time."""
+    after = after_id
     while True:
         rows = Integration._base_manager.filter(kind=kind, id__gt=after)
         if team_ids is not None:
@@ -117,7 +128,10 @@ def _unreadable_keys(legacy_ids: Iterable[int]) -> dict[int, tuple[str, ...]]:
 
 
 class _Enqueuer:
-    """Collects the ids of each team and enqueues a task for every `ROWS_PER_TASK` ids of one team."""
+    """Collects the ids of each team and enqueues a task for every `ROWS_PER_TASK` ids of one team.
+
+    The caller flushes at the end of each page, so a run that stops loses no more than the page it was on.
+    """
 
     def __init__(self, kind: str, counts: KindCounts, throttle: Throttle, dry_run: bool) -> None:
         self._kind = kind
@@ -153,8 +167,14 @@ def backfill(
     dry_run: bool = False,
     unreadable_csv: TextIO | None = None,
     throttle: Throttle | None = None,
+    after_id: int = 0,
+    progress: Callable[[str, KindCounts, BackfillSummary], None] | None = None,
 ) -> BackfillSummary:
-    """Enqueues the mirror of every row of `kinds` whose team is enrolled for the kind. A dry run only counts."""
+    """Enqueues the mirror of every row of `kinds` whose team is enrolled for the kind. A dry run only counts.
+
+    Only rows with an id above `after_id` are read. `progress` is called after each page, once its rows
+    are enqueued, with the kind, its counts and the summary so far.
+    """
     throttle = throttle or Throttle(rows_per_second)
     writer = csv.writer(unreadable_csv) if unreadable_csv is not None else None
     if writer is not None:
@@ -163,7 +183,7 @@ def backfill(
     for kind in dict.fromkeys(kinds):
         counts = summary.kinds[kind] = KindCounts()
         enqueuer = _Enqueuer(kind, counts, throttle, dry_run)
-        for page in _pages(kind, team_ids):
+        for page in _pages(kind, team_ids, after_id):
             counts.scanned += len(page)
             team_kinds = dual_write_kinds_or_unknown_for_teams(row.team_id for row in page)
             enrolled: list[_PagedRow] = []
@@ -185,5 +205,8 @@ def backfill(
                         )
             for row in enrolled:
                 enqueuer.add(team_id=row.team_id, legacy_id=row.legacy_id)
-        enqueuer.flush()
+            enqueuer.flush()
+            counts.last_id = page[-1].legacy_id
+            if progress is not None:
+                progress(kind, counts, summary)
     return summary

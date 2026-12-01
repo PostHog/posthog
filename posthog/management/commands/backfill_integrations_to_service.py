@@ -3,7 +3,7 @@ from contextlib import ExitStack
 
 from django.core.management.base import BaseCommand, CommandError
 
-from posthog.integrations.mirror.backfill import DEFAULT_ROWS_PER_SECOND, BackfillSummary, backfill
+from posthog.integrations.mirror.backfill import DEFAULT_ROWS_PER_SECOND, BackfillSummary, KindCounts, backfill
 
 
 class Command(BaseCommand):
@@ -33,23 +33,63 @@ class Command(BaseCommand):
             "--unreadable-csv",
             help="Write team_id, legacy_id, kind and the key names of rows with unreadable secrets to this CSV file",
         )
+        parser.add_argument(
+            "--after-id",
+            type=int,
+            default=0,
+            help="Read only rows with an id above this one, for every kind. To resume a run that stopped, "
+            "pass the last id it printed, with the kind it was on and the kinds after it.",
+        )
 
     def handle(self, *args, **options):
         rows_per_second = options["rows_per_second"]
         if not math.isfinite(rows_per_second) or rows_per_second <= 0:
             raise CommandError("--rows-per-second must be a finite number greater than 0")
+        if options["after_id"] < 0:
+            raise CommandError("--after-id must not be negative")
+        self._summary: BackfillSummary | None = None
+        self._after_id: int = options["after_id"]
         with ExitStack() as stack:
             unreadable_csv = None
             if options["unreadable_csv"]:
                 unreadable_csv = stack.enter_context(open(options["unreadable_csv"], "w", newline=""))
-            summary = backfill(
-                kinds=options["kind"],
-                team_ids=options["teams"],
-                rows_per_second=rows_per_second,
-                dry_run=options["dry_run"],
-                unreadable_csv=unreadable_csv,
-            )
+            try:
+                summary = backfill(
+                    kinds=options["kind"],
+                    team_ids=options["teams"],
+                    rows_per_second=rows_per_second,
+                    dry_run=options["dry_run"],
+                    unreadable_csv=unreadable_csv,
+                    after_id=options["after_id"],
+                    progress=self._progress,
+                )
+            except BaseException:
+                self._report_interrupted()
+                raise
         self._report(summary, options["unreadable_csv"])
+
+    def _progress(self, kind: str, counts: KindCounts, summary: BackfillSummary) -> None:
+        self._summary = summary
+        verb = "would enqueue" if summary.dry_run else "enqueued"
+        self.stdout.write(
+            f"{kind}: through id {counts.last_id}, scanned {counts.scanned}, {verb} {counts.enqueued} rows so far"
+        )
+
+    def _report_interrupted(self) -> None:
+        if self._summary is None:
+            self.stderr.write("Stopped before the first page was done. Nothing was enqueued.")
+            return
+        verb = "would enqueue" if self._summary.dry_run else "enqueued"
+        self.stderr.write(
+            f"Stopped. The rows up to the last id printed for a kind are done. "
+            f"So far: {verb} {self._summary.enqueued} rows, skipped {self._summary.skipped} rows, "
+            f"{self._summary.unchecked} not checked."
+        )
+        kind, counts = next(reversed(self._summary.kinds.items()))
+        resume_after = counts.last_id if counts.last_id is not None else self._after_id
+        self.stderr.write(
+            f"To resume, run again with --kind={kind} and the kinds after it, and --after-id={resume_after}"
+        )
 
     def _report(self, summary: BackfillSummary, unreadable_csv: str | None) -> None:
         verb = "would enqueue" if summary.dry_run else "enqueued"
