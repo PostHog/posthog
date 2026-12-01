@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Literal, cast
 
 from django.conf import settings
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 import structlog
@@ -57,7 +57,17 @@ POLL_INTERVAL_TOLERANCE = timedelta(seconds=1)
 POST_CLAIM_ACCESS_TOKEN_LIFETIME = timedelta(hours=1)
 TERMS_OF_SERVICE_URL = "https://posthog.com/terms"
 PRIVACY_POLICY_URL = "https://posthog.com/privacy"
-CLOUD_REGION_HOSTS: dict[str, str] = {"us": "https://us.posthog.com", "eu": "https://eu.posthog.com"}
+
+
+class CloudRegion(models.TextChoices):
+    US = "us"
+    EU = "eu"
+
+
+CLOUD_REGION_HOSTS: dict[str, str] = {
+    CloudRegion.US: "https://us.posthog.com",
+    CloudRegion.EU: "https://eu.posthog.com",
+}
 RECENT_EVENT_NAMES_LIMIT = 20
 
 

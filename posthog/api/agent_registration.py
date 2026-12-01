@@ -24,10 +24,10 @@ from posthog.agent_registration.authentication import AgentRegistrationAuthentic
 from posthog.agent_registration.capabilities import POST_CLAIM_SCOPES, PRE_CLAIM_SCOPES, capability_list
 from posthog.agent_registration.registration import (
     CLAIM_POLL_INTERVAL_SECONDS,
-    CLOUD_REGION_HOSTS,
     PRIVACY_POLICY_URL,
     TERMS_OF_SERVICE_URL,
     AgentAuthError,
+    CloudRegion,
     approve_claim,
     claim_verification_uri,
     current_region,
@@ -58,7 +58,7 @@ class AgentAuthErrorSerializer(serializers.Serializer):
 
 
 class AgentCapabilitySerializer(serializers.Serializer):
-    capability = serializers.ChoiceField(choices=list(ProductKey), help_text="The product this capability turns on.")
+    capability = serializers.CharField(help_text="The product key this capability turns on, such as `error_tracking`.")
     granted = serializers.BooleanField(help_text="Whether the agent can turn this product on before the claim.")
     reason = serializers.CharField(
         required=False,
@@ -239,7 +239,7 @@ class AnonymousRegistrationSerializer(serializers.Serializer):
         help_text="Whether the operator of the agent accepts PostHog's terms of service and privacy policy.",
     )
     region = serializers.ChoiceField(
-        choices=sorted(CLOUD_REGION_HOSTS), required=False, help_text="The PostHog Cloud region for the project."
+        choices=CloudRegion.choices, required=False, help_text="The PostHog Cloud region for the project."
     )
 
     def validate_products(self, value: str) -> list[ProductKey]:
