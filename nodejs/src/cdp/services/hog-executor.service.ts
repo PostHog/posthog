@@ -5,6 +5,7 @@ import { ExecResult, convertHogToJS } from '@posthog/hogvm'
 
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
+import { scrubUrlForLogs } from '~/common/utils/scrub-url-for-logs'
 
 import type {
     CyclotronJobInvocationHogFunction,
@@ -17,7 +18,6 @@ import {
     createAddLogFunction,
     getConfiguredSensitiveValues,
     getSensitiveValues,
-    loggableEventUrl,
     redactSensitiveValues,
     sanitizeLogMessage,
 } from '../utils'
@@ -396,7 +396,7 @@ export class HogExecutorService {
                     messages.push(`Sync: ${formatNumber(execRes.state.syncDuration)}ms.`)
                     messages.push(`Mem: ${formatNumber(execRes.state.maxMemUsed / 1024)}kb.`)
                     messages.push(`Ops: ${execRes.state.ops}.`)
-                    messages.push(`Event: '${loggableEventUrl(globals.event.url)}'`)
+                    messages.push(`Event: '${scrubUrlForLogs(globals.event.url)}'`)
 
                     hogFunctionStateMemory.observe(execRes.state.maxMemUsed / 1024)
 
@@ -406,7 +406,7 @@ export class HogExecutorService {
                             hogFunctionId: invocation.hogFunction.id,
                             hogFunctionName: invocation.hogFunction.name,
                             teamId: invocation.teamId,
-                            eventId: invocation.state.globals.event.url,
+                            eventId: scrubUrlForLogs(invocation.state.globals.event.url),
                             memoryUsedKb: execRes.state.maxMemUsed / 1024,
                         })
                     }

@@ -296,21 +296,18 @@ describe('Hog Executor', () => {
             expect(result.error).toBeUndefined()
         })
 
-        it.each([
-            [
-                'https://user:hunter2@app.example.com/api/event/?personal_api_key=phx_fake#frag',
-                'https://app.example.com/api/event/',
-            ],
-            ['/api/event/?personal_api_key=phx_fake', '/api/event/'],
-        ])('logs the event url without its query string or user info (case %#)', async (eventUrl, logged) => {
+        it('logs the event url through the url scrubber', async () => {
             const fn = createHogFunction({ ...HOG_EXAMPLES.input_printer, ...HOG_INPUTS_EXAMPLES.secret_inputs })
             const invocation = createExampleInvocation(fn)
-            invocation.state.globals.event.url = eventUrl
+            invocation.state.globals.event.url =
+                'https://user:hunter2@app.example.com/api/event/?personal_api_key=phx_fake&page=2#frag'
 
             const result = await executor.execute(invocation)
 
             const completion = result.logs.map((x) => x.message).find((m) => m.startsWith('Function completed in'))
-            expect(completion).toContain(`Event: '${logged}'`)
+            expect(completion).toContain(
+                `Event: 'https://app.example.com/api/event/?personal_api_key=[REDACTED]&page=2'`
+            )
             expect(completion).not.toContain('phx_fake')
             expect(completion).not.toContain('hunter2')
         })

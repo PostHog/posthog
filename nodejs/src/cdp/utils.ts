@@ -528,21 +528,6 @@ export const sanitizeLogMessage = (args: any[], sensitiveValues?: string[], maxL
     return message
 }
 
-// A transformation's event URL is the event's `$current_url`, which the customer's own client sets. That URL can carry
-// a credential in its query string, such as `?personal_api_key=`, or in its user info. The log keeps the page only.
-export const loggableEventUrl = (url: unknown): string => {
-    const text = String(url ?? '')
-    if (!URL.canParse(text)) {
-        return text.split(/[?#]/, 1)[0]
-    }
-    const parsed = new URL(text)
-    parsed.username = ''
-    parsed.password = ''
-    parsed.search = ''
-    parsed.hash = ''
-    return parsed.toString()
-}
-
 export const logEntry = (level: 'debug' | 'warn' | 'error' | 'info', ...args: any[]) => {
     return {
         level,
