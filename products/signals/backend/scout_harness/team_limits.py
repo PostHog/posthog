@@ -120,8 +120,9 @@ TEAM_CONFIG_WITHHELD_SKILLS = "withheld_skills"
 # Key inside `default_team_config` only: a `{skill_name: percent}` map that releases a fleet-withheld
 # scout to a stable share of projects (see `withheld_release_bucket`). It applies only when the
 # team's list came from `default_team_config.withheld_skills`, so a team's own `withheld_skills`
-# list still decides for that team. A skill absent from the map, or a malformed value, reads as 0,
-# so a typo cannot release a scout, and setting the percent back to 0 withholds it again.
+# list still decides for that team. A skill absent from the map, or a value that is not an integer
+# from 0 to 100, reads as 0, so a typo cannot release a scout, and setting the percent back to 0
+# withholds it again.
 TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT = "withheld_release_rollout"
 
 # Canonical scouts Inbox quick setup enables, as an ordered list of skill names. Resolves like
@@ -821,10 +822,12 @@ def _parse_withheld_release_rollout(default_team_config: dict) -> dict[str, int]
     raw = default_team_config.get(TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT)
     if not isinstance(raw, dict):
         return {}
+    # An out-of-range percent is dropped rather than clamped, because clamping a typo such as 500
+    # to 100 would release the withheld scout to every project.
     return {
-        name: max(0, min(100, percent))
+        name: percent
         for name, percent in raw.items()
-        if isinstance(name, str) and isinstance(percent, int) and not isinstance(percent, bool)
+        if isinstance(name, str) and isinstance(percent, int) and not isinstance(percent, bool) and 0 <= percent <= 100
     }
 
 

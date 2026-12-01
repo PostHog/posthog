@@ -2711,7 +2711,6 @@ def test_resolve_max_runs_per_day(team_configs, default_cfg, expected):
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 76}}, set()),
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 75}}, {_DREAMING}),
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 0}}, {_DREAMING}),
-        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 500}}, set()),
         (
             {},
             {
@@ -2733,6 +2732,7 @@ def test_resolve_max_runs_per_day(team_configs, default_cfg, expected):
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": [_DREAMING]}, {_DREAMING}),
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: "100"}}, {_DREAMING}),
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 99.9}}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 500}}, {_DREAMING}),
     ],
 )
 def test_resolve_withheld_skills(team_configs, default_cfg, expected):
