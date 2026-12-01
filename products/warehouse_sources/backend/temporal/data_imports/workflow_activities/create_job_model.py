@@ -235,10 +235,15 @@ def _build_schema_snapshot(schema: ExternalDataSchema) -> dict[str, Any]:
     }
 
 
-def _create_sink_runs_without_failing(job: ExternalDataJob, source_type: str, logger: Any) -> None:
+def _create_sink_runs_without_failing(
+    job: ExternalDataJob, schema: ExternalDataSchema, source_type: str, logger: Any
+) -> None:
     """Record the run's sinks when the flag is on. A run left without them loads as it did before sinks."""
     try:
-        if not is_sinks_enabled(job.team_id, source_type):
+        # A CDC run resumes from the position the warehouse table reached, so another sink that
+        # fails behind it would never get those changes again. Its single queue row delivers to
+        # every destination before the warehouse write.
+        if schema.is_cdc or not is_sinks_enabled(job.team_id, source_type):
             return
         create_sink_runs(
             job_id=str(job.id),
@@ -491,7 +496,7 @@ def create_external_data_job_model_activity(
                 updated_at=timezone.now(),
             )
             raise JobCreationTimedOutError("The activity timed out while it created the job")
-        _create_sink_runs_without_failing(job, source.source_type, logger)
+        _create_sink_runs_without_failing(job, schema, source.source_type, logger)
         # Persist the Running status only after the job row exists: a Running schema with no job
         # behind it can never be finalized, so it would stay stuck on Running forever. With the job
         # committed first, the workflow's finalizer can always resolve it and repaint the schema.

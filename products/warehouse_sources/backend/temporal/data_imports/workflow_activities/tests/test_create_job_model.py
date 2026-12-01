@@ -555,16 +555,20 @@ class TestCreateJobActivitySinks:
 
     @parameterized.expand(
         [
-            ("flag_off", False, True, 0),
-            ("one_per_destination", True, True, 2),
-            ("warehouse_only_run", True, False, 1),
+            ("flag_off", False, True, False, 0),
+            ("one_per_destination", True, True, False, 2),
+            ("warehouse_only_run", True, False, False, 1),
+            ("cdc_table", True, True, True, 0),
         ]
     )
     def test_records_one_sink_run_per_destination(
-        self, _name: str, sinks_enabled: bool, multi_destination: bool, expected: int
+        self, _name: str, sinks_enabled: bool, multi_destination: bool, cdc: bool, expected: int
     ) -> None:
         team = _team()
         schema = _schema(team, None)
+        if cdc:
+            schema.sync_type = ExternalDataSchema.SyncType.CDC
+            schema.save(update_fields=["sync_type"])
         for destination_type in (ExternalDataDestination.Type.POSTHOG_WAREHOUSE, ExternalDataDestination.Type.POSTGRES):
             destination = ExternalDataDestination.objects.for_team(team.id).create(
                 team_id=team.id, type=destination_type, name=destination_type
@@ -576,7 +580,7 @@ class TestCreateJobActivitySinks:
         job = self._run(schema, sinks_enabled=sinks_enabled, multi_destination=multi_destination)
 
         assert len(self._sink_destinations(job)) == expected
-        if multi_destination and sinks_enabled:
+        if expected > 1:
             assert self._sink_destinations(job) == sorted(job.destination_ids)
 
     def test_a_failure_to_record_the_sinks_leaves_the_run_without_them(self) -> None:
