@@ -119,7 +119,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "description": "Persistent volumes of the team.",
         "docs_url": "https://e2b.dev/docs",
         "columns": {
-            "volumeID": "Identifier of the volume.",
+            "volume_id": "Identifier of the volume.",
             "name": "Name of the volume.",
         },
     },
