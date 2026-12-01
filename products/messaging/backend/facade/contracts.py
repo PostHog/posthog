@@ -277,6 +277,7 @@ class CodeEmail:
     attachments: tuple[EmailAttachment, ...] = ()
     reply_headers: ReplyHeaders | None = None
     category: EmailCategory | None = None
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 class DeliveryUnavailable(Exception):

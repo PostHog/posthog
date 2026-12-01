@@ -161,6 +161,7 @@ rules:
                               |DAG
                               |TodayHighlights
                               |TodayPulsePins
+                              |TodaySeasonalProgress
                               |UserInterfaceFragment
                               |Dashboard
                               |DashboardTemplate
@@ -735,6 +736,7 @@ rules:
                         |DAG
                         |TodayHighlights
                         |TodayPulsePins
+                        |TodaySeasonalProgress
                         |UserInterfaceFragment
                         |Dashboard
                         |DashboardTemplate

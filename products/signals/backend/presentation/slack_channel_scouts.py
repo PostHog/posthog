@@ -89,10 +89,6 @@ class SlackChannelScoutCreateSerializer(serializers.Serializer):
             "Occurrences must be at least 30 minutes apart. Omit for the daily default."
         ),
     )
-    emit = serializers.BooleanField(
-        default=True,
-        help_text="Whether the scout files reports in the inbox. False is a dry run: it runs and logs only.",
-    )
 
 
 class SlackChannelScoutCreateResponseSerializer(serializers.Serializer):
@@ -169,7 +165,7 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         except SlackChannelSelectionError as error:
             raise exceptions.ValidationError({"channel_ids": str(error)})
-        config_options: dict[str, Any] = {"emit": validated["emit"], "precheck_query": definition.precheck_query}
+        config_options: dict[str, Any] = {"precheck_query": definition.precheck_query}
         if validated.get("run_cron_schedule"):
             config_options["run_cron_schedule"] = validated["run_cron_schedule"]
         # The facade checks the skill-authoring bar a scout needs, so this view only adds the warehouse read check.
@@ -193,7 +189,6 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 "channel_count": len(dict.fromkeys(validated["channel_ids"])),
                 "has_steer": bool(validated.get("steer", "").strip()),
                 "has_cron_schedule": bool(validated.get("run_cron_schedule")),
-                "emit": validated["emit"],
             },
             team=self.team,
             request=request,
