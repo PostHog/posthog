@@ -27,6 +27,7 @@ from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.logs.backend.models import LogsAlertConfiguration, LogsAlertEvent
 from products.logs.backend.platform_ownership import NATIVE_CREATE_FLAG
 from products.logs.backend.platform_source_config import logs_source_config
+from products.logs.backend.presentation.views.alerts_api import LogsAlertViewSet
 from products.logs.backend.test.platform_handover import hand_over_team
 
 _NOW = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
@@ -416,6 +417,21 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
 
         assert read.status_code == status.HTTP_200_OK, read.json()
         assert self.client.get(url).json()["managed_via"] == expected
+
+    def test_a_failed_access_lookup_never_fails_a_terraform_request(self, *_: object) -> None:
+        url = f"{self.base_url}{self._create_without_logs_row()}/"
+        terraform = {
+            "User-Agent": "posthog/terraform-provider; version: 1.0.40",
+            "Authorization": f"Bearer {self._api_key(['logs:write'])}",
+        }
+
+        with patch.object(LogsAlertViewSet, "_token_can_write", side_effect=RuntimeError("statement timeout")):
+            read = self.client.get(url, headers=terraform)
+            stamp_after_read = self.client.get(url).json()["managed_via"]
+            edited = self.client.patch(url, {"threshold_count": 20}, format="json", headers=terraform)
+
+        assert (read.status_code, stamp_after_read, edited.status_code) == (status.HTTP_200_OK, {}, status.HTTP_200_OK)
+        assert self.client.get(url).json()["managed_via"] == {"terraform": "2026-11-06T12:00:00Z"}
 
     def test_an_anonymous_request_for_the_current_project_is_refused_not_failed(self, *_: object) -> None:
         self.client.logout()

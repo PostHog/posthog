@@ -2278,6 +2278,14 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             return response
         alert_id = str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None
         event_source = get_event_source(request).value
+        token_can_write = False
+        # Only a read uses it. The response already succeeded, so a failed lookup drops the stamp
+        # rather than failing a create or edit that Terraform would then retry.
+        if alert_id is not None and event_source in _MANAGED_CLIENT_SOURCES and request.method in ("GET", "HEAD"):
+            try:
+                token_can_write = self._token_can_write(request, alert_id)
+            except Exception as error:
+                capture_exception(error, additional_properties={"team_id": self.team_id, "action": self.action})
         record_managed_request(
             team_id=self.team_id,
             action=self.action,
@@ -2286,9 +2294,7 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             event_source=event_source,
             method=request.method,
             managed_read_header=request.headers.get(MANAGED_READ_HEADER),
-            token_can_write=alert_id is not None
-            and event_source in _MANAGED_CLIENT_SOURCES
-            and self._token_can_write(request, alert_id),
+            token_can_write=token_can_write,
         )
         return response
 
