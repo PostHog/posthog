@@ -14,6 +14,7 @@ import { isSelfDrivingCapOpen, selfDrivingCapKeys } from './self-driving-cap'
 
 const STATUS_TOOL = 'self-driving-status-get'
 const STATUS_TTL_SECONDS = 60
+const FAILED_LOOKUP_TTL_SECONDS = 30
 const LOOKUP_BUDGET_MS = 1000
 
 function statusNote(subject: string): string {
@@ -43,9 +44,10 @@ async function lookupNoteDue(
     distinctId: string,
     signal: AbortSignal
 ): Promise<boolean | undefined> {
+    let key: string | undefined
     try {
         const projectId = String(await context.stateManager.getProjectId())
-        const key = statusKey(context, projectId)
+        key = statusKey(context, projectId)
         const [cached, capOpen] = await Promise.all([
             redis.get(key),
             isSelfDrivingCapOpen(redis, selfDrivingCapKeys(context, projectId, distinctId)),
@@ -56,6 +58,9 @@ async function lookupNoteDue(
         if (cached === 'not_started' || cached === 'other') {
             return cached === 'not_started'
         }
+        if (cached === 'failed') {
+            return undefined
+        }
         const notStarted = await fetchSelfDrivingSetupNotStarted(context, projectId, signal)
         if (notStarted === undefined) {
             return undefined
@@ -63,6 +68,10 @@ async function lookupNoteDue(
         await redis.set(key, notStarted ? 'not_started' : 'other', 'EX', STATUS_TTL_SECONDS)
         return notStarted
     } catch {
+        // Every request waits for this lookup, so a failed or timed-out inbox status read is remembered briefly. Otherwise each request pays the full budget and sends another read to a struggling endpoint. A timeout aborts the read, so it also ends here.
+        if (key) {
+            await redis.set(key, 'failed', 'EX', FAILED_LOOKUP_TTL_SECONDS).catch(() => undefined)
+        }
         return undefined
     }
 }
