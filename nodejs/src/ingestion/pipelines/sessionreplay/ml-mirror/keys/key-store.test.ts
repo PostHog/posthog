@@ -26,7 +26,15 @@ import { MlDataKey, MlKeyEncryption } from './crypto'
 import { DynamoItem, MlKeyDynamoDB, encodeKey } from './dynamodb'
 import { MlSessionKeyStore } from './key-store'
 import { MlKeyReader } from './reader'
-import { MlSessionIdentity, TableKey, imageKeyId, monthKeyIndexId, sessionKeyId, tableKeyString } from './schema'
+import {
+    MlKeyIdentity,
+    MlSessionIdentity,
+    TableKey,
+    imageKeyId,
+    monthKeyIndexId,
+    sessionKeyId,
+    tableKeyString,
+} from './schema'
 import { MlKafkaTransport, mlKafkaRecord } from './transport'
 
 const session: MlSessionIdentity = {
@@ -842,6 +850,32 @@ describe('ML session key batches', () => {
         expect(generated).toBe(1)
         // Both rows come from the cache, so a batch that repeats a session reads nothing.
         expect(keysRead).toBe(0)
+    })
+
+    it.each([
+        [
+            'a key it generated',
+            async (identity: MlKeyIdentity): Promise<Buffer> => {
+                const key = await encryption.generate(identity)
+                encryption.rememberCommitted(key)
+                return key.wrapped
+            },
+        ],
+        [
+            'a key KMS unwrapped',
+            async (identity: MlKeyIdentity): Promise<Buffer> => {
+                const key = await encryption.generate(identity)
+                await encryption.decrypt(identity, key.wrapped)
+                return key.wrapped
+            },
+        ],
+    ])('caches %s in memory of its own, not in a shared Buffer pool slab', async (_label, cacheKey) => {
+        const identity = { teamId: session.teamId, sessionMonth: '2025-09' }
+        const wrapped = await cacheKey(identity)
+
+        const cached = await encryption.decrypt(identity, wrapped)
+
+        expect(cached.plaintext.buffer.byteLength).toBe(32)
     })
 
     it('publishes only after key writes commit and hands delivery acks to the scheduler', async () => {

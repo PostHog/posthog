@@ -103,7 +103,7 @@ class TestApiKeySearchTool(BaseTest):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Feature flags secure API key", response.content)
         self.assertEqual(b"(backup)" in response.content, is_backup)
-        self.assertIn(f"/admin/console/teams/{self.team.pk}/".encode(), response.content)
+        self.assertIn(f"/admin/console/projects/{self.team.pk}/".encode(), response.content)
 
     def test_unknown_token_shows_no_results(self):
         response = self._search("not-a-real-key-at-all-1234567890")
