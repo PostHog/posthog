@@ -79,87 +79,19 @@ ACCOUNT_VIEW_NATIVE_PROPERTY_KEYS = {
 ACCOUNT_VIEW_MAX_PROPERTIES = 50
 
 
-def is_account_sql_query_filter(
-    expression: ast.Expr | None, aliases: set[str], allowed_fields: set[tuple[str | int, ...]] | None = None
-) -> bool:
-    if isinstance(expression, ast.And):
-        return any(is_account_sql_query_filter(item, aliases, allowed_fields) for item in expression.exprs)
-    if isinstance(expression, ast.Or):
-        return bool(expression.exprs) and all(
-            is_account_sql_query_filter(item, aliases, allowed_fields) for item in expression.exprs
-        )
-    if isinstance(expression, ast.CompareOperation) and expression.op == ast.CompareOperationOp.Eq:
-        for field, placeholder in [(expression.left, expression.right), (expression.right, expression.left)]:
-            if (
-                isinstance(field, ast.Field)
-                and (allowed_fields is None or tuple(field.chain) in allowed_fields)
-                and not any(
-                    ".".join(str(part) for part in field.chain[:length]) in aliases
-                    for length in range(1, len(field.chain) + 1)
-                )
-                and isinstance(placeholder, ast.Placeholder)
-                and placeholder.chain == ["account_external_id"]
-            ):
-                return True
-    return False
-
-
-class AccountSqlQueryAliasCollector(TraversingVisitor):
+# Table functions such as numbers() and query tags such as <HogQLQuery /> can make every viewer of a saved
+# tile run a large scan. Query tags also expand only at compile time, so validation never sees their SQL.
+class AccountSqlQueryUnsupportedSourceFinder(TraversingVisitor):
     def __init__(self) -> None:
         super().__init__()
-        self.aliases: set[str] = set()
-
-    def visit_alias(self, node: ast.Alias) -> None:
-        self.aliases.add(node.alias)
-        super().visit_alias(node)
-
-    def visit_select_query(self, node: ast.SelectQuery) -> None:
-        self.aliases.update(node.ctes or {})
-        super().visit_select_query(node)
-
-
-class AccountSqlQueryScopeValidator(TraversingVisitor):
-    def __init__(self, aliases: set[str]) -> None:
-        super().__init__()
-        self.aliases = aliases
-
-    def visit_select_query(self, node: ast.SelectQuery) -> None:
-        if node.select_from and node.select_from.next_join:
-            raise InvalidAccountViewContent(
-                ["SQL account widgets do not support joins. Use a single table per SELECT."]
-            )
-        allowed_fields: set[tuple[str | int, ...]] | None = None
-        if (
-            node.select_from
-            and isinstance(node.select_from.table, ast.Field)
-            and ".".join(str(part) for part in node.select_from.table.chain) == "system.accounts"
-        ):
-            allowed_fields = {("external_id",), ("accounts", "external_id"), ("system", "accounts", "external_id")}
-            if node.select_from.alias:
-                allowed_fields.add((node.select_from.alias, "external_id"))
-        reads_validated_subquery = node.select_from is not None and isinstance(
-            node.select_from.table, ast.SelectQuery | ast.SelectSetQuery
-        )
-        if not node.select_from or (
-            not reads_validated_subquery and not is_account_sql_query_filter(node.where, self.aliases, allowed_fields)
-        ):
-            if allowed_fields is not None:
-                raise InvalidAccountViewContent(
-                    ["SQL queries on system.accounts must filter external_id by {account_external_id}."]
-                )
-            raise InvalidAccountViewContent(["SQL query must filter by {account_external_id} in every SELECT's WHERE."])
-        super().visit_select_query(node)
-
-    def visit_placeholder(self, node: ast.Placeholder) -> None:
-        if not isinstance(node.expr, ast.Field) or node.expr.chain != ["account_external_id"]:
-            raise InvalidAccountViewContent(["SQL account widgets only support the {account_external_id} placeholder."])
+        self.found = False
 
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
-        if node.column_aliases:
-            raise InvalidAccountViewContent(["SQL account widgets do not support table column aliases."])
-        if not isinstance(node.table, ast.Field | ast.SelectQuery | ast.SelectSetQuery) or node.table_args:
-            raise InvalidAccountViewContent(["SQL account widgets require a table name or scoped subquery in FROM."])
+        self.found = self.found or bool(node.table_args)
         super().visit_join_expr(node)
+
+    def visit_hogqlx_tag(self, node: ast.HogQLXTag) -> None:
+        self.found = True
 
 
 class InvalidAccountViewContent(ValueError):
@@ -329,12 +261,23 @@ def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
         select = parse_select(query)
     except ExposedHogQLError:
         return ["Enter a valid SQL query."]
-    try:
-        aliases = AccountSqlQueryAliasCollector()
-        aliases.visit(select)
-        AccountSqlQueryScopeValidator(aliases.aliases).visit(select)
-    except InvalidAccountViewContent as error:
-        return error.errors
+    from posthog.hogql.placeholders import find_placeholders  # noqa: PLC0415 -- keep the HogVM stdlib off startup
+
+    placeholders = find_placeholders(select)
+    # Placeholder expressions run at save time against an empty value and at view time against the real one,
+    # so they could make the authorized query differ from the one viewers run.
+    if (
+        placeholders.has_filters
+        or placeholders.placeholder_expressions
+        or any(field != ["account_external_id"] for field in placeholders.placeholder_fields)
+    ):
+        return ["SQL account widgets only support the {account_external_id} placeholder."]
+    if not placeholders.placeholder_fields:
+        return ["SQL query must use {account_external_id} to filter results to the current account."]
+    unsupported_sources = AccountSqlQueryUnsupportedSourceFinder()
+    unsupported_sources.visit(select)
+    if unsupported_sources.found:
+        return ["SQL account widgets do not support table functions or query tags."]
     if "visualization" in config:
         from pydantic import ValidationError
 
