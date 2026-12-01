@@ -4,6 +4,7 @@ import api from './api'
 import auth from './auth'
 import ci from './ci'
 import commands from './commands'
+import completion from './completion'
 import config from './config'
 import endpoints from './endpoints'
 import errorTracking from './error-tracking'
@@ -29,6 +30,7 @@ export const COMMANDS: CommandTree = {
     schema,
     config,
     commands,
+    completion,
     upgrade,
     feedback,
     say,

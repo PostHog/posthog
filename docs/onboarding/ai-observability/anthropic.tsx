@@ -194,7 +194,7 @@ export const getAnthropicSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                         start = time.time()
                                         result = run_tool(block.name, block.input)
 
-                                        posthog.capture(
+                                        posthog.capture_ai(
                                             distinct_id="user_123",
                                             event="$ai_span",
                                             properties={
@@ -219,7 +219,7 @@ export const getAnthropicSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                       const start = Date.now()
                                       const result = await runTool(block.name, block.input)
 
-                                      posthog.capture({
+                                      posthog.captureAi({
                                         distinctId: 'user_123',
                                         event: '$ai_span',
                                         properties: {

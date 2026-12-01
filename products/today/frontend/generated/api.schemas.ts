@@ -793,23 +793,59 @@ export const SeasonalItemIconEnumApi = {
 
 /**
  * * `ask_ai` - Do it with PostHog AI
+ * * `open_page` - Open a page in PostHog
+ * * `open_url` - Open a PostHog guide in a new tab
  */
 export type SeasonalActionKindEnumApi = (typeof SeasonalActionKindEnumApi)[keyof typeof SeasonalActionKindEnumApi]
 
 export const SeasonalActionKindEnumApi = {
     AskAi: 'ask_ai',
+    OpenPage: 'open_page',
+    OpenUrl: 'open_url',
 } as const
 
 export interface SeasonalActionApi {
-    /** What the item's button does. ask_ai starts PostHog AI with the prompt.
+    /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.
      *
-     * * `ask_ai` - Do it with PostHog AI */
+     * * `ask_ai` - Do it with PostHog AI
+     * * `open_page` - Open a page in PostHog
+     * * `open_url` - Open a PostHog guide in a new tab */
     kind: SeasonalActionKindEnumApi
     /**
      * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
      * @nullable
      */
     prompt?: string | null
+    /**
+     * For open_page, the path inside the project to open, such as /error_tracking. Null for other actions.
+     * @nullable
+     */
+    path?: string | null
+    /**
+     * For open_page and open_url, the button text. Null for other actions.
+     * @nullable
+     */
+    button_text?: string | null
+    /**
+     * For open_url, the posthog.com page to open in a new tab. Null for other actions.
+     * @nullable
+     */
+    url?: string | null
+}
+
+export interface SeasonalChoiceApi {
+    /** Stable key of the choice within its item, such as insight:abc123. */
+    key: string
+    /** Name of the thing to act on, such as an insight or a flag. */
+    title: string
+    /** Short note on why it is listed or its state, such as Pinned. */
+    detail: string
+    /** The path inside the project to open for this choice. */
+    path: string
+    /** The button text, or the state to show when the choice is done. */
+    button_text: string
+    /** Whether this choice is already done, such as an insight with an alert. */
+    done: boolean
 }
 
 export interface SeasonalChecklistItemApi {
@@ -844,6 +880,13 @@ export interface SeasonalChecklistItemApi {
      * @nullable
      */
     done: boolean | null
+    /** Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action. */
+    choices: SeasonalChoiceApi[]
+    /**
+     * Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.
+     * @nullable
+     */
+    choices_title: string | null
 }
 
 export interface SeasonalChecklistApi {
@@ -877,6 +920,26 @@ export interface SeasonalChecklistApi {
     lights: boolean
     /** Items in order. Items with a broken action are left out. */
     items: SeasonalChecklistItemApi[]
+    /** Keys of the items the person ticked in this campaign, saved for them in this project. */
+    completed_keys: string[]
+    /** Whether the person chose not to see this checklist again. */
+    dismissed: boolean
+}
+
+export interface SeasonalProgressApi {
+    /**
+     * Key of the active campaign. A request for another campaign returns 404.
+     * @maxLength 100
+     */
+    campaign: string
+    /**
+     * Keys of every item the person ticked. Replaces the saved ticks; keys of items the campaign does not have are dropped. At most 20 keys.
+     * @maxItems 20
+     * @items.maxLength 100
+     */
+    completed_keys: string[]
+    /** Whether the person chose not to see the checklist again. */
+    dismissed: boolean
 }
 
 export type TodayHighlightsRetrieveParams = {

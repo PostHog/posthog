@@ -44,7 +44,6 @@ import { capitalizeFirstLetter, humanList, slugify } from 'lib/utils/strings'
 import { showApprovalRequiredToast } from 'scenes/approvals/ApprovalRequiredBanner'
 import { dispatchChangeRequestCreated } from 'scenes/approvals/utils'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { percentageDistribution } from 'scenes/experiments/utils'
 import {
     FeatureFlagsTab,
     carriedListFilterParams,
@@ -100,6 +99,7 @@ import { cohortsList, cohortsRetrieve } from 'products/cohorts/frontend/generate
 import { cohortsActivityRetrieve } from 'products/cohorts/frontend/generated/api'
 import type { CohortApi } from 'products/cohorts/frontend/generated/api.schemas'
 import { NEW_EARLY_ACCESS_FEATURE } from 'products/early_access_features/frontend/earlyAccessFeatureLogic'
+import { percentageDistribution } from 'products/experiments/frontend/utils'
 import { deletedCohortFilters, withCohortAnnotationsFrom } from 'products/feature_flags/frontend/deletedCohortFilters'
 import {
     FeatureFlagConfigFormat,
@@ -772,7 +772,7 @@ function getVariantRolloutSum(variants: MultivariateFlagVariant[] = []): number 
 
 // Absorbs float drift (0.01/64.04/35.95 adds up to 100.00000000000001) while staying below the
 // 0.01 this form can express. Mirrored by products/feature_flags/backend/variant_rollout.py.
-const ROLLOUT_SUM_TOLERANCE = 1e-9
+export const ROLLOUT_SUM_TOLERANCE = 1e-9
 
 /** Reason string when variant rollouts do not add up, otherwise undefined.
  * Boolean flags carry no variants and are exempt. */
@@ -1346,6 +1346,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1400,6 +1401,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1900,6 +1902,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -1939,6 +1942,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2107,6 +2111,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2147,6 +2152,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2290,6 +2296,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2329,6 +2336,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2369,6 +2377,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2408,6 +2417,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2475,6 +2485,7 @@ export interface featureFlagLogicActions {
         via?: FeatureFlagArchivedSource
     }) => {
         archived: boolean
+        /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
         via?: FeatureFlagArchivedSource
     }
     updateFeatureFlagArchivedFailure: (
@@ -2488,12 +2499,14 @@ export interface featureFlagLogicActions {
         featureFlagActiveUpdate: FeatureFlagType,
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     ) => {
         featureFlagActiveUpdate: FeatureFlagType
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     }

@@ -11,6 +11,7 @@ registerAsyncFunction('sendEmail', {
         const {
             attachments: _onlyAnAcceptedSendHasFiles,
             thread: _onlyAnAcceptedSendThreads,
+            headers: _onlyAnAcceptedSendSetsHeaders,
             ...stepEmail
         } = args[0] ?? {}
         result.invocation.queueParameters = CyclotronInvocationQueueParametersEmailSchema.parse({

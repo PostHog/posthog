@@ -26,7 +26,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql.database.database import get_data_warehouse_table_name
-from posthog.hogql.database.postgres_table import PostgresTable
+from posthog.hogql.database.models import Table
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.parser import parse_select
 
@@ -492,8 +492,8 @@ class TestHiddenSystemTableCachePartitioning(SimpleTestCase):
             name
             for name, node in SystemTables().children.items()
             if node.hidden
-            and isinstance(node.table, PostgresTable)
-            and node.table.access_scope is None
+            and isinstance(node.table, Table)
+            and getattr(node.table, "access_scope", None) is None
             and not _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(f"system.{name}")
         )
         assert not unpartitioned, (

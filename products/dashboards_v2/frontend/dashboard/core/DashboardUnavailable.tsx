@@ -1,26 +1,21 @@
 import clsx from 'clsx'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 
-import * as magnifyingGlass from '@posthog/brand/hoggies/png/magnifying-glass'
+import * as errorHoggie from '@posthog/brand/hoggies/png/error'
+import * as rocket from '@posthog/brand/hoggies/png/rocket'
 import * as stampDenied from '@posthog/brand/hoggies/png/stamp-denied'
-import { IconWarning } from '@posthog/icons'
-import {
-    Empty,
-    EmptyContent,
-    EmptyDescription,
-    EmptyHeader,
-    EmptyMedia,
-    EmptyTitle,
-    IconStack,
-    IconStackItem,
-} from '@posthog/quill'
+import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
 
 import { pngHoggie } from 'lib/brand/hoggies'
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
-const HedgehogSearching = pngHoggie(magnifyingGlass)
+import type { LocatedProblem } from '../document/validateDashboard'
+
 const HedgehogDenied = pngHoggie(stampDenied)
+const HedgehogError = pngHoggie(errorHoggie)
+const HedgehogRocket = pngHoggie(rocket)
 
-export type UnavailableReason = 'notFound' | 'noAccess' | 'error'
+export type UnavailableReason = 'notFound' | 'noAccess' | 'invalid' | 'error'
 
 type ProblemView = {
     illustration: ReactNode
@@ -30,7 +25,7 @@ type ProblemView = {
 
 const DEFAULT_VIEWS: Record<UnavailableReason, ProblemView> = {
     notFound: {
-        illustration: <HedgehogSearching />,
+        illustration: <HedgehogRocket />,
         title: 'Dashboard not found',
         description: 'It may have been deleted, or the link is wrong. Check the link or go back to your dashboards.',
     },
@@ -39,14 +34,14 @@ const DEFAULT_VIEWS: Record<UnavailableReason, ProblemView> = {
         title: "You don't have access to this dashboard",
         description: 'Ask the dashboard owner or a project admin to give you access.',
     },
+    invalid: {
+        illustration: <HedgehogError />,
+        title: "This dashboard's saved document isn't valid",
+        description:
+            "Its saved definition has errors, so it can't load. Go back to your dashboards, or open the details to see what to fix.",
+    },
     error: {
-        illustration: (
-            <IconStack>
-                <IconStackItem color="var(--destructive-foreground)">
-                    <IconWarning />
-                </IconStackItem>
-            </IconStack>
-        ),
+        illustration: <HedgehogError />,
         title: "This dashboard couldn't be shown",
         description: 'Refresh the page, and if it keeps happening contact support.',
     },
@@ -56,7 +51,53 @@ export type DashboardUnavailableProps = Partial<ProblemView> & {
     problem: UnavailableReason
     /** Buttons or links for the next step, such as going back to a list. The default view has none. */
     actions?: ReactNode
+    problems?: LocatedProblem[]
     className?: string
+}
+
+function ProblemDetails({ problems }: { problems: LocatedProblem[] }): JSX.Element {
+    const [open, setOpen] = useState(false)
+    const count = problems.length === 1 ? '1 problem' : `${problems.length} problems`
+    return (
+        <div className="flex w-full max-w-xl flex-col items-center gap-2">
+            <Button
+                variant="link"
+                size="sm"
+                aria-expanded={open}
+                onClick={() => setOpen(!open)}
+                data-attr="dashboard-v2-unavailable-details"
+            >
+                {open ? `Hide details (${count})` : `Show details (${count})`}
+            </Button>
+            {open && (
+                <div className="flex w-full flex-col gap-3 rounded-md border bg-surface-primary p-3 text-left">
+                    <ul className="flex flex-col gap-2 text-sm">
+                        {problems.map((problem, index) => (
+                            <li key={index} className="flex flex-col">
+                                <span>{problem.message}</span>
+                                {(problem.location || problem.path) && (
+                                    <span className="text-xs text-muted-foreground">
+                                        {problem.location}
+                                        {problem.location && problem.path && ' · '}
+                                        {problem.path && <code className="font-mono">{problem.path}</code>}
+                                    </span>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        className="self-start"
+                        onClick={() => void copyToClipboard(JSON.stringify(problems, null, 2), 'problems')}
+                        data-attr="dashboard-v2-unavailable-copy-problems"
+                    >
+                        Copy problems
+                    </Button>
+                </div>
+            )}
+        </div>
+    )
 }
 
 /**
@@ -69,6 +110,7 @@ export function DashboardUnavailable({
     title,
     description,
     actions,
+    problems,
     className,
 }: DashboardUnavailableProps): JSX.Element {
     const defaults = DEFAULT_VIEWS[problem]
@@ -80,6 +122,7 @@ export function DashboardUnavailable({
                 <EmptyDescription>{description ?? defaults.description}</EmptyDescription>
             </EmptyHeader>
             {actions && <EmptyContent>{actions}</EmptyContent>}
+            {problems && problems.length > 0 && <ProblemDetails problems={problems} />}
         </Empty>
     )
 }
