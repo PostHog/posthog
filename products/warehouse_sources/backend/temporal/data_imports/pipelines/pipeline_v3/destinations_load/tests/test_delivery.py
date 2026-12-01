@@ -9,6 +9,8 @@ from django.db import OperationalError
 import structlog.testing
 from parameterized import parameterized
 
+from posthog.models.team import Team
+
 from products.warehouse_sources.backend.destination_health import TRANSIENT_DELIVERY_ERROR
 from products.warehouse_sources.backend.models.external_data_destination import (
     ExternalDataDestination,
@@ -505,6 +507,26 @@ class TestWarehousePresence(DeliveryTestCase):
         a = self._destination("warehouse a")
 
         assert delivery.warehouse_is_a_destination(self._signal([str(a.id)])) is False
+
+
+class TestEnvironmentTeam(DeliveryTestCase):
+    """An environment's job carries the environment id, and its destinations belong to the project."""
+
+    def _environment_signal(self, destination_ids: list[str]) -> ExportSignalMessage:
+        environment = Team.objects.create(organization=self.organization, name="env", parent_team=self.team)
+        return dataclasses.replace(self._signal(destination_ids), team_id=environment.pk)
+
+    def test_the_projects_warehouse_is_recognized(self) -> None:
+        warehouse = get_or_create_warehouse_destination(self.team.pk)
+
+        assert delivery.warehouse_is_a_destination(self._environment_signal([str(warehouse.id)])) is True
+
+    def test_the_projects_destinations_receive_the_batch(self) -> None:
+        redshift = self._destination("customer redshift")
+
+        delivery.deliver_batch_to_destinations(self._environment_signal([str(redshift.id)]))
+
+        assert self._writes() == ["customer redshift"]
 
 
 class TestDestinationHealth(DeliveryTestCase):
