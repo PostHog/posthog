@@ -15,6 +15,8 @@ import unittest
 from parameterized import parameterized
 from test_granian_shared_socket import count_listen_sockets
 
+from bin.product_reload_paths import product_reload_paths
+
 LAUNCHER = Path(__file__).resolve().parents[1] / "granian_preload.py"
 
 APP = """
@@ -58,6 +60,46 @@ def get(port: int) -> str | None:
         return None
     finally:
         conn.close()
+
+
+class TestProductReloadPaths(unittest.TestCase):
+    def test_watches_source_and_metadata_without_registering_dependency_trees(self) -> None:
+        with TemporaryDirectory() as tmp:
+            products = Path(tmp) / "products"
+            for filename in [
+                "__init__.py",
+                "example/__init__.py",
+                "example/product.yaml",
+                "example/backend/apps.py",
+                "example/backend/templates/index.html",
+                "example/mcp/tools.yaml",
+                "example/skills/example/SKILL.md",
+                "example/frontend/Scene.tsx",
+                "example/node_modules/library/unused.py",
+                "example/packages/tool/app.py",
+                "example/packages/tool/config.yaml",
+                "example/packages/tool/nested/module.py",
+                "example/packages/tool/.venv/lib/dependency.py",
+                "desktop/node_modules/library/unused.py",
+            ]:
+                path = products / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+            self.assertEqual(
+                {path.relative_to(products).as_posix() for path in product_reload_paths(products)},
+                {
+                    "__init__.py",
+                    "example/__init__.py",
+                    "example/product.yaml",
+                    "example/backend",
+                    "example/mcp",
+                    "example/skills",
+                    "example/packages/tool/app.py",
+                    "example/packages/tool/config.yaml",
+                    "example/packages/tool/nested",
+                },
+            )
 
 
 @unittest.skipUnless(sys.platform == "linux", "hobby runs granian on Linux")
