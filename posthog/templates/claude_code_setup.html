@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta name="robots" content="noindex">
+        <title>Opening Claude Code</title>
+        <style>
+            body {
+                font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'Roboto', 'Helvetica Neue', helvetica, arial, sans-serif;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                min-height: 100vh;
+                margin: 0;
+                background: #fafaf9;
+                color: #1d1f27;
+            }
+
+            main {
+                max-width: 28rem;
+                padding: 1.5rem;
+                text-align: center;
+                line-height: 1.5;
+            }
+
+            h1 {
+                font-size: 1.5rem;
+            }
+
+            a {
+                color: inherit;
+            }
+
+            .open-app {
+                display: inline-block;
+                margin: 0.5rem 0 1rem;
+                padding: 0.625rem 1.25rem;
+                border-radius: 0.375rem;
+                background: #f1a82c;
+                color: #000;
+                font-weight: 600;
+                text-decoration: none;
+            }
+
+            @media (prefers-color-scheme: dark) {
+                body {
+                    background: #1d1f27;
+                    color: #fff;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>Opening Claude Code</h1>
+            <p>Claude Code opens with a prompt that sets up PostHog in your app.</p>
+            <a id="open-app" class="open-app" href="{{ links.app }}">Open Claude Code</a>
+            <p>Don't have Claude Code? <a id="use-web" href="{{ links.web }}">Use Claude on the web</a> instead.</p>
+        </main>
+        <script nonce="{{ request.csp_nonce }}">
+            const appLink = document.getElementById('open-app').getAttribute('href')
+            const webLink = document.getElementById('use-web').getAttribute('href')
+            let leftPage = false
+            const noteLeftPage = () => {
+                leftPage = true
+            }
+            window.addEventListener('blur', noteLeftPage)
+            window.addEventListener('pagehide', noteLeftPage)
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') {
+                    noteLeftPage()
+                }
+            })
+            window.location.href = appLink
+            // A browser reports no error when no app handles claude:// links. Opening the app, or the browser's
+            // prompt to open it, takes focus from this page, so a page that keeps focus falls back to Claude on the web.
+            setTimeout(() => {
+                if (!leftPage) {
+                    window.location.replace(webLink)
+                }
+            }, 3000)
+        </script>
+    </body>
+</html>

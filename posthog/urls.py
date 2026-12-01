@@ -21,6 +21,7 @@ from posthog.api import (
     uploaded_media,
     user,
 )
+from posthog.api.claude_code_setup import claude_code_setup, claude_code_setup_web
 from posthog.api.cli_catalog import cli_catalog
 from posthog.api.github_callback.views import github_oauth_callback, github_setup_callback
 from posthog.api.integration_connect import integration_connect_redirect
@@ -344,6 +345,8 @@ urlpatterns = [
     re_path(r"^api.+", api_not_found),
     path("authorize_and_redirect/", login_required(authorize_and_redirect)),
     path("integrations/connect/<str:kind>/", login_required(integration_connect_redirect)),
+    path("setup/claude-code/", claude_code_setup, name="claude_code_setup"),
+    path("setup/claude-code/web/", claude_code_setup_web, name="claude_code_setup_web"),
     path(
         "shared_dashboard/<str:access_token>",
         sharing.SharingViewerPageViewSet.as_view({"get": "retrieve", "post": "retrieve"}),
