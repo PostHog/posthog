@@ -145,7 +145,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_path_breakdown_query",
+                "stats_table_no_join_simple_breakdown_query",
             ),
             (
                 "preaggregated_entry_bounce",
@@ -153,7 +153,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 True,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_entry_bounce_query",
+                "stats_table_entry_bounce_query",
             ),
             (
                 "preaggregated_generic",
@@ -161,7 +161,7 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 False,
                 False,
                 HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True),
-                "stats_table_preaggregated_query",
+                "stats_table_channel_type_query",
             ),
         ]
     )
@@ -183,10 +183,19 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
         )
         runner = WebStatsTableQueryRunner(team=self.team, query=query, modifiers=modifiers)
 
-        if modifiers and modifiers.useWebAnalyticsPreAggregatedTables:
-            self.team.web_analytics_pre_aggregated_tables_version = "v2"
-
         self.assertEqual(runner.clickhouse_query_type(), expected_query_type)
+
+    def test_team_with_legacy_pre_aggregated_setting_is_not_served_from_legacy_tables(self) -> None:
+        self.team.modifiers = {"useWebAnalyticsPreAggregatedTables": True}
+        self.team.save()
+        query = WebStatsTableQuery(
+            dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"),
+            properties=[],
+            breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE,
+        )
+        runner = WebStatsTableQueryRunner(team=self.team, query=query)
+
+        self.assertEqual(runner.clickhouse_query_type(), "stats_table_channel_type_query")
 
     def test_bypass_run_does_not_share_cache_or_single_flight_with_user_run(self) -> None:
         query = WebOverviewQuery(dateRange=DateRange(date_from="2023-12-08", date_to="2023-12-15"), properties=[])
