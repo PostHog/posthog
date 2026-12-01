@@ -301,5 +301,7 @@ pub struct PropertyDefinition {
     verified: Option<bool>,
     verified_at: Option<DateTime<Utc>>,
     verified_by_id: Option<i64>,
+    // Tags live in Django's tagged items, which this query doesn't read
+    #[sqlx(default)]
     tags: Option<Vec<String>>,
 }

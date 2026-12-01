@@ -1,9 +1,9 @@
 use crate::{
     api::v1::{
         constants::{
-            extract_aliases, ENTERPRISE_PROP_DEFS_TABLE, ENTERPRISE_PROP_DEFS_TABLE_COLUMNS,
-            EVENTS_HIDDEN_PROPERTY_DEFINITIONS, EVENT_PROPERTY_TABLE, EVENT_PROPERTY_TABLE_ALIAS,
-            PROPERTY_DEFS_TABLE, PROPERTY_DEFS_TABLE_COLUMNS, SEARCH_SCREEN_WORD,
+            extract_aliases, EVENTS_HIDDEN_PROPERTY_DEFINITIONS, EVENT_PROPERTY_TABLE,
+            EVENT_PROPERTY_TABLE_ALIAS, PROPERTY_DEFS_TABLE, PROPERTY_DEFS_TABLE_COLUMNS,
+            PROP_DEFS_METADATA_TABLE, PROP_DEFS_METADATA_TABLE_COLUMNS, SEARCH_SCREEN_WORD,
         },
         routing::Params,
     },
@@ -185,9 +185,8 @@ impl Manager {
         // ORDER BY clauses
         qb.push(" ORDER BY is_seen_on_filtered_events DESC, ");
         if params.use_enterprise_taxonomy {
-            // "verified" col only exists on the enterprise prop defs table!
             qb.push(format!(
-                " {ENTERPRISE_PROP_DEFS_TABLE}.\"verified\" DESC NULLS LAST, "
+                " {PROP_DEFS_METADATA_TABLE}.\"verified\" DESC NULLS LAST, "
             ));
         }
         qb.push(format!(" {PROPERTY_DEFS_TABLE}.\"name\" ASC "));
@@ -214,10 +213,9 @@ impl Manager {
             selections.push(format!("{PROPERTY_DEFS_TABLE}.\"{col_name}\""));
         }
 
-        // if we're JOINing in the enterprise property def, select ee-specific cols too
         if use_enterprise_taxonomy {
-            for col_name in ENTERPRISE_PROP_DEFS_TABLE_COLUMNS {
-                selections.push(format!("{ENTERPRISE_PROP_DEFS_TABLE}.\"{col_name}\""));
+            for col_name in PROP_DEFS_METADATA_TABLE_COLUMNS {
+                selections.push(format!("{PROP_DEFS_METADATA_TABLE}.\"{col_name}\""));
             }
         }
 
@@ -225,11 +223,10 @@ impl Manager {
     }
 
     fn gen_from_clause(&self, qb: &mut QueryBuilder<Postgres>, use_enterprise_taxonomy: bool) {
-        // conditionally apply JOIN on enterprise prop defs if request param flag is set
         // https://github.com/PostHog/posthog/blob/master/posthog/taxonomy/property_definition_api.py#L505-L506
         let from_clause = if use_enterprise_taxonomy {
             format!(
-                " FROM {PROPERTY_DEFS_TABLE} FULL OUTER JOIN {ENTERPRISE_PROP_DEFS_TABLE} ON {PROPERTY_DEFS_TABLE}.\"id\"={ENTERPRISE_PROP_DEFS_TABLE}.\"propertydefinition_ptr_id\" "
+                " FROM {PROPERTY_DEFS_TABLE} FULL OUTER JOIN {PROP_DEFS_METADATA_TABLE} ON {PROPERTY_DEFS_TABLE}.\"id\"={PROP_DEFS_METADATA_TABLE}.\"property_definition_id\" "
             )
         } else {
             // this is the default if enterprise taxonomy is not requested

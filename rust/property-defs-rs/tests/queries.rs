@@ -993,16 +993,15 @@ async fn bootstrap_seed_data(test_pool: PgPool) -> Result<(), sqlx::Error> {
         .await?;
     }
 
-    // enterprise prop defs rows are a bit different - these mostly serve to join in metadata
-    // on popsthog_propertydefinition rows we defined above, so we seed using those rows
     for (ndx, row) in pd_rows.iter().enumerate() {
-        // for now, only assign joinable enterprise prop rows for
+        // for now, only assign joinable metadata rows for
         // PropertyParentType(s) of Event and Person
         if row.5 > 2 {
             continue;
         }
         let mut args = PgArguments::default();
         args.add(row.0).unwrap();
+        args.add(row.3).unwrap();
         args.add("a fine property indeed").unwrap();
         args.add(Utc::now()).unwrap();
         args.add(ndx as i64).unwrap();
@@ -1010,18 +1009,16 @@ async fn bootstrap_seed_data(test_pool: PgPool) -> Result<(), sqlx::Error> {
             args.add(true).unwrap();
             args.add(Some(Utc::now())).unwrap();
             args.add(Some(ndx as i64)).unwrap();
-            args.add(Some(vec!["foo", "bar"])).unwrap();
         } else {
             args.add(false).unwrap();
             args.add(None::<DateTime<Utc>>).unwrap();
             args.add(None::<i64>).unwrap();
-            args.add(None::<Vec<&str>>).unwrap();
         }
 
         sqlx::query_with(
             r#"
-            INSERT INTO ee_enterprisepropertydefinition
-                (propertydefinition_ptr_id, description, updated_at, updated_by_id, verified, verified_at, verified_by_id, tags)
+            INSERT INTO event_definitions_propertydefinitionmetadata
+                (property_definition_id, team_id, description, updated_at, updated_by_id, verified, verified_at, verified_by_id)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
             args,
