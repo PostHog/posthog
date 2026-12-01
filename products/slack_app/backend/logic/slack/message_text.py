@@ -149,12 +149,13 @@ def _render_rich_text_part(part: Any) -> str:
             return ""
 
 
+_SLACK_ID = re.compile(r"[A-Z0-9]+")
 _INLINE_TOKENS = {
-    "user": ("<@{}>", "user_id"),
-    "usergroup": ("<!subteam^{}>", "usergroup_id"),
-    "channel": ("<#{}>", "channel_id"),
-    "broadcast": ("<!{}>", "range"),
-    "emoji": (":{}:", "name"),
+    "user": ("<@{}>", "user_id", _SLACK_ID),
+    "usergroup": ("<!subteam^{}>", "usergroup_id", _SLACK_ID),
+    "channel": ("<#{}>", "channel_id", _SLACK_ID),
+    "broadcast": ("<!{}>", "range", re.compile(r"here|channel|everyone")),
+    "emoji": (":{}:", "name", re.compile(r"[\w+'-]+")),
 }
 
 
@@ -167,8 +168,13 @@ def _render_inline_element(element: dict[str, Any]) -> str:
     mrkdwn, so it is escaped: unescaped, a literal `<!channel>` in a code span would become live."""
     element_type = element.get("type")
     if element_type in _INLINE_TOKENS:
-        token, field = _INLINE_TOKENS[element_type]
-        return token.format(element.get(field, ""))
+        # An app writes these fields itself, so a value that is not a real id could close the
+        # token and open a live mention after it. Such a value is shown escaped instead.
+        token, field, valid = _INLINE_TOKENS[element_type]
+        value = element.get(field)
+        if isinstance(value, str) and valid.fullmatch(value):
+            return token.format(value)
+        return _plain(value)
     match element_type:
         case "text":
             raw = element.get("text")
@@ -198,28 +204,33 @@ def _render_table_row(row: Any) -> str:
 def _render_attachment(attachment: Any) -> list[str]:
     """A legacy attachment, the pre-Block Kit card format that alerting tools still send.
 
-    Slack parses links and mentions in `pretext`, `text`, a field's `value` and `fallback`, so
-    those stay wire mrkdwn. The author, title, field titles and footer show as typed.
+    Only the fields named in `mrkdwn_in` (`pretext`, `text`, `fields`) are wire mrkdwn. Every
+    other value shows as typed, so it is escaped.
     """
     if not isinstance(attachment, dict):
         return []
+    markdown_keys = set(_as_list(attachment.get("mrkdwn_in")))
+
+    def value_of(key: str, value: Any) -> str:
+        return _clean(value) if key in markdown_keys else _plain(value)
+
     out = [
-        *_non_empty(_clean(attachment.get("pretext"))),
+        *_non_empty(value_of("pretext", attachment.get("pretext"))),
         *_non_empty(_link(_clean(attachment.get("author_link")), _plain(attachment.get("author_name")))),
         *_non_empty(_link(_clean(attachment.get("title_link")), _plain(attachment.get("title")))),
-        *_non_empty(_clean(attachment.get("text"))),
+        *_non_empty(value_of("text", attachment.get("text"))),
     ]
     for field in _as_list(attachment.get("fields")):
         if not isinstance(field, dict):
             continue
-        title, value = _plain(field.get("title")), _clean(field.get("value"))
+        title, value = _plain(field.get("title")), value_of("fields", field.get("value"))
         out.extend(_non_empty(f"{title}: {value}" if title and value else title or value))
     out.extend(_render_blocks(attachment.get("blocks")))
     out.extend(line for action in _as_list(attachment.get("actions")) for line in _render_element(action))
     out.extend(_non_empty(_plain(attachment.get("footer"))))
     # `fallback` restates the attachment for clients that cannot render it, so it is the
     # content only when the attachment carries nothing else.
-    return out or _non_empty(_clean(attachment.get("fallback")))
+    return out or _non_empty(_plain(attachment.get("fallback")))
 
 
 def _fallback_text(node: Any) -> list[str]:

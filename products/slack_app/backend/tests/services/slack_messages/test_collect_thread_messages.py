@@ -177,6 +177,9 @@ class TestLabeledMentionsToDisplayNames:
         assert labeled_mentions_to_display_names("just some text") == "just some text"
 
 
+_CONFIGURE_A1 = "<slack://app?team=T1&id=A1&tab=home|Configure>"
+
+
 def _rich_text(*parts: dict) -> dict:
     return {"type": "rich_text", "elements": list(parts)}
 
@@ -427,7 +430,7 @@ class TestCollectThreadMessages:
                 {"user": "U_ANDY", "text": "why did the push fail?"},
                 {
                     "bot_id": "B_OTHER_POSTHOG",
-                    "bot_profile": {"name": "PostHog"},
+                    "bot_profile": {"name": "PostHog", "app_id": "A1"},
                     "text": "It failed with **403**, see [the PR](<https://example.com/pr/1>).",
                     "blocks": [
                         _rich_text(
@@ -453,13 +456,14 @@ class TestCollectThreadMessages:
 
     @parameterized.expand(
         [
-            ("person_not_an_app", {"user": "U_ANDY"}, "<https://example.com/tasks/1|View session> · read this"),
+            ("person_not_an_app", {"user": "U_ANDY"}, f"read this · {_CONFIGURE_A1}"),
+            ("session_link_only", {"bot_id": "B1", "app_id": "A1"}, "<https://e.com/tasks/1|View session> · read this"),
+            ("configure_link_names_another_app", {"bot_id": "B2", "app_id": "A2"}, f"read this · {_CONFIGURE_A1}"),
             (
                 "link_between_the_footer_links",
-                {"bot_id": "B_OTHER"},
-                "<https://example.com/tasks/1|View session> · <https://example.com/x|read this>",
+                {"bot_id": "B1", "app_id": "A1"},
+                f"<https://e.com|read this> · {_CONFIGURE_A1}",
             ),
-            ("session_link_not_to_a_task", {"bot_id": "B_OTHER"}, "<https://example.com/x|View session> · read this"),
         ]
     )
     def test_context_that_only_looks_like_the_footer_is_kept(self, _name: str, author: dict, context: str) -> None:

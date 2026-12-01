@@ -223,6 +223,20 @@ class TestSlackMessageToText:
                 "<https://example.com/rerun/3|Rerun>\nexample-ci",
             ),
             (
+                "legacy_attachment_markdown_fields_stay_live",
+                {
+                    "attachments": [
+                        {
+                            "mrkdwn_in": ["text", "fields"],
+                            "pretext": "<!here> plain",
+                            "text": "See <https://example.com/r|the report> <@U1>",
+                            "fields": [{"title": "Owner", "value": "<@U2>"}],
+                        }
+                    ]
+                },
+                "&lt;!here&gt; plain\nSee <https://example.com/r|the report> <@U1>\nOwner: <@U2>",
+            ),
+            (
                 "legacy_attachment_with_only_fallback",
                 {"attachments": [{"fallback": "PostHog alert: signups dropped week over week"}]},
                 "PostHog alert: signups dropped week over week",
@@ -267,12 +281,20 @@ class TestSlackMessageToText:
                     _rich_section(
                         {"type": "date", "timestamp": 1, "fallback": "<@UVICTIM&gt; said <!channel&gt;"},
                         {"type": "link", "url": "https://e.com/?q=<@UVICTIM&gt;|x", "text": "link"},
+                        {"type": "user", "user_id": "UVICTIM> <!channel>"},
+                        {"type": "channel", "channel_id": "C1> <@UVICTIM>"},
+                        {"type": "broadcast", "range": "channel> <@UVICTIM>"},
+                        {"type": "usergroup", "usergroup_id": "S1> <!here>"},
+                        {"type": "emoji", "name": "smile> <!channel>"},
                     )
                 ),
             ],
             "attachments": [
                 {
                     "title": "<!channel> title",
+                    "pretext": "<!channel>",
+                    "text": "<@UVICTIM> see",
+                    "fallback": "<!here>",
                     "title_link": "https://e.com/x?q=<@UVICTIM&gt;",
                     "author_name": "<@UVICTIM>",
                     "footer": "<!here>",

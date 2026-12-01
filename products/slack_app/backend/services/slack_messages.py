@@ -884,16 +884,17 @@ _FOOTER_SESSION_LABEL = "View session"
 _FOOTER_CONFIGURE_LABEL = "Configure"
 _RE_FOOTER_SESSION = re.compile(rf"<https?://[^|<>\s]+/tasks/[^|<>\s]+\|{_FOOTER_SESSION_LABEL}>")
 _RE_FOOTER_CONFIGURE = re.compile(
-    rf"<slack://app\?team=\w+&(?:amp;)?id=\w+&(?:amp;)?tab=home\|{_FOOTER_CONFIGURE_LABEL}>"
+    rf"<slack://app\?team=\w+&(?:amp;)?id=(\w+)&(?:amp;)?tab=home\|{_FOOTER_CONFIGURE_LABEL}>"
 )
 
 
-def _is_reply_footer_block(block: Any) -> bool:
-    """Whether ``block`` has the exact shape ``reply_footer_block`` builds.
+def _is_reply_footer_block(block: Any, app_id: str) -> bool:
+    """Whether ``block`` has the exact shape ``reply_footer_block`` builds, for the app that posted it.
 
-    The session link opens it, the Configure link closes it, and the segments between them
-    (model, cost, plan, project) hold no link or mention. A context block with any other
-    content is kept, so the match cannot hide arbitrary text from the agent.
+    The optional session link opens it, and the Configure link to the posting app's own Home tab
+    closes it. The segments between them (model, cost, plan, project) hold no link or mention.
+    Another app can only match by naming itself, so it cannot hide a PostHog-shaped block it
+    did not post, and a context block with any other content is kept.
     """
     if not isinstance(block, dict) or block.get("type") != "context":
         return False
@@ -904,10 +905,11 @@ def _is_reply_footer_block(block: Any) -> bool:
     if not isinstance(text, str):
         return False
     segments = text.split(" · ")
-    head = 1 if _RE_FOOTER_SESSION.fullmatch(segments[0]) else 0
-    tail = 1 if len(segments) > head and _RE_FOOTER_CONFIGURE.fullmatch(segments[-1]) else 0
-    middle = segments[head : len(segments) - tail]
-    return bool(head or tail) and not any("<" in segment or ">" in segment for segment in middle)
+    configure = _RE_FOOTER_CONFIGURE.fullmatch(segments[-1])
+    if configure is None or configure.group(1) != app_id:
+        return False
+    head = 1 if len(segments) > 1 and _RE_FOOTER_SESSION.fullmatch(segments[0]) else 0
+    return not any("<" in segment or ">" in segment for segment in segments[head:-1])
 
 
 def _without_reply_footer(msg: dict[str, Any]) -> dict[str, Any]:
@@ -916,10 +918,13 @@ def _without_reply_footer(msg: dict[str, Any]) -> dict[str, Any]:
     Our own replies are skipped before this, except a thread root. A reply from another PostHog
     app (another region, or a test app in the same channel) is not skipped and has the same footer.
     """
+    bot_profile = msg.get("bot_profile")
+    app_id = msg.get("app_id") or (bot_profile.get("app_id") if isinstance(bot_profile, dict) else None)
     blocks = msg.get("blocks")
-    if not msg.get("bot_id") or not isinstance(blocks, list) or not any(map(_is_reply_footer_block, blocks)):
+    if not isinstance(app_id, str) or not app_id or not isinstance(blocks, list):
         return msg
-    return {**msg, "blocks": [block for block in blocks if not _is_reply_footer_block(block)]}
+    kept = [block for block in blocks if not _is_reply_footer_block(block, app_id)]
+    return msg if len(kept) == len(blocks) else {**msg, "blocks": kept}
 
 
 TURN_FEEDBACK_ACTION_ID = "slack_app_turn_feedback"
