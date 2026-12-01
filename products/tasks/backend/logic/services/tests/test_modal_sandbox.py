@@ -3194,15 +3194,20 @@ class TestModalSandboxCreateSnapshot:
         [(None, False), (ModalNotFoundError("gone"), False), (ModalServiceError("unavailable"), True)],
     )
     def test_delete_snapshot_only_tolerates_a_missing_image(self, error: Exception | None, raises: bool) -> None:
+        deleted: list[str] = []
+
+        def image_delete(image_id: str) -> None:
+            deleted.append(image_id)
+            if error is not None:
+                raise error
+
         with (
-            patch(
-                "products.tasks.backend.logic.services.modal_sandbox.modal_image_delete", side_effect=error
-            ) as image_delete,
+            patch("products.tasks.backend.logic.services.modal_sandbox.modal_image_delete", image_delete),
             pytest.raises(ModalServiceError) if raises else nullcontext(),
         ):
             ModalSandbox.delete_snapshot("im-123")
 
-        image_delete.assert_called_once_with("im-123")
+        assert deleted == ["im-123"]
 
 
 class TestSessionInitProbeHosts:
