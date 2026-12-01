@@ -71,18 +71,20 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
             ) : accounts === null ? (
                 <Skeleton className="h-32" />
             ) : (
-                <DataTable
-                    data={filteredAccounts}
-                    columns={columns}
-                    fullWidth
-                    getRowId={(account) => account.id}
-                    pageSize={20}
-                    empty={
-                        <Text size="xs">
-                            {search.trim() ? 'No service accounts match your search.' : 'No service accounts yet.'}
-                        </Text>
-                    }
-                />
+                <div aria-busy={accountsLoading}>
+                    <DataTable
+                        data={filteredAccounts}
+                        columns={columns}
+                        fullWidth
+                        getRowId={(account) => account.id}
+                        pageSize={20}
+                        empty={
+                            <Text size="xs">
+                                {search.trim() ? 'No service accounts match your search.' : 'No service accounts yet.'}
+                            </Text>
+                        }
+                    />
+                </div>
             )}
             <QuillCreateServiceAccountModal {...props} />
         </div>
