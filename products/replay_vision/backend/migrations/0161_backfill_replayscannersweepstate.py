@@ -1,6 +1,10 @@
-from django.db import migrations, transaction
+import time
+
+from django.db import OperationalError, migrations, transaction
 
 _BATCH_SIZE = 1000
+_DEADLOCK_ATTEMPTS = 5
+_DEADLOCK_DETECTED = "40P01"
 
 # Copied rather than imported: the migration must keep naming the columns as they were when it was written.
 _FIELDS = (
@@ -57,9 +61,22 @@ def backfill_sweep_state(apps, schema_editor):
         if not ids:
             return
         last_pk = ids[-1]
-        # Each batch commits alone, so the row locks it takes are held for one batch only.
-        with transaction.atomic(using=alias), schema_editor.connection.cursor() as cursor:
-            cursor.execute(_COPY_BATCH, [ids])
+        _copy_batch(schema_editor, alias, ids)
+
+
+def _copy_batch(schema_editor, alias, ids):
+    for attempt in range(_DEADLOCK_ATTEMPTS):
+        try:
+            # Each batch commits alone, so the row locks it takes are held for one batch only.
+            with transaction.atomic(using=alias), schema_editor.connection.cursor() as cursor:
+                cursor.execute(_COPY_BATCH, [ids])
+            return
+        except OperationalError as error:
+            # A writer that holds locks across several statements can still deadlock with a batch; the batch is safe to run again.
+            deadlocked = getattr(error.__cause__, "sqlstate", None) == _DEADLOCK_DETECTED
+            if not deadlocked or attempt == _DEADLOCK_ATTEMPTS - 1:
+                raise
+            time.sleep(1 + attempt)
 
 
 class Migration(migrations.Migration):
