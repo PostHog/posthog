@@ -107,8 +107,13 @@ static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the url in text pattern is valid")
 });
 
+static AUTHORITY_ENDED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[^:]*:(?:[/\\]{2}[^/\\?#]*|[/\\][^/\\?#]+)[/\\?#]")
+        .expect("the authority ended pattern is valid")
+});
+
 static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#@]*@)+")
+    Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#@']*@)+")
         .expect("the nested user info pattern is valid")
 });
 
@@ -136,22 +141,25 @@ pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
     replace_if_changed(with_bearer, redact_secret_shapes)
 }
 
-// A quote ends a URL in text, but a credential value can hold an apostrophe, so after a redacted
-// last value the redaction runs on to the next space, quote, backslash or control character. That
-// can drop a closing quote, which is safer than keeping a password tail, and keeps a JSON line valid.
+// An apostrophe often closes a quoted URL, but a path or a credential value can also hold one. Once
+// the authority has ended, the URL runs on to the next space, double quote, angle bracket, backtick,
+// backslash or control character, so a JSON line stays valid. Scrubbing changes only credentials,
+// so a closing quote and the fields after it stay, unless they follow a credential value, which has
+// no end marker.
 fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     let mut scrubbed = String::new();
     let mut kept_until = 0;
     while let Some(found) = URL_IN_TEXT.find_at(text, kept_until) {
-        let url = scrub_url(found.as_str(), true);
         let mut end = found.end();
-        if text[end..].starts_with('\'') && url.ends_with(&format!("={REDACTED}")) {
+        if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(found.as_str()) {
             end = text[end..]
-                .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'))
+                .find(|c: char| {
+                    c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '\\')
+                })
                 .map_or(text.len(), |offset| end + offset);
         }
         scrubbed.push_str(&text[kept_until..found.start()]);
-        scrubbed.push_str(&url);
+        scrubbed.push_str(&scrub_url(&text[found.start()..end], true));
         kept_until = end;
     }
     if kept_until == 0 {
@@ -509,6 +517,9 @@ mod tests {
             ("query_of_a_comma_joined_url", "hosts https://a.example.com/?page=1,https://b.example.com/?token=fake done", "hosts https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done"),
             ("at_sign_in_nested_password", "GET https://example.com/cb?next=https://user:first@second@example.org/a&page=2 failed", "GET https://example.com/cb?next=https://example.org/a&page=2 failed"),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
+            ("apostrophe_in_path", "GET https://example.com/O'Brien?token=fake&page=2 failed", "GET https://example.com/O'Brien?token=[REDACTED]&page=2 failed"),
+            ("quoted_url_then_fields_kept", "Event: 'https://example.com/p?event=signup',status=500 done", "Event: 'https://example.com/p?event=signup',status=500 done"),
+            ("apostrophe_path_in_json", r#"{"url":"https://example.com/O'Brien?token=fake","status":500}"#, r#"{"url":"https://example.com/O'Brien?token=[REDACTED]","status":500}"#),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
