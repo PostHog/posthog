@@ -1400,13 +1400,12 @@ filters:
         - products/today/backend/logic/pinned.py
         - products/today/backend/logic/pulse_pins.py
         - products/today/backend/logic/highlight_registry.py
-        - products/today/backend/logic/highlight_rules.py
         - products/today/backend/logic/highlight_series.py
         - products/today/backend/logic/highlight_trends.py
         - products/today/backend/logic/highlight_types.py
         - 'products/today/backend/logic/today_highlights/**'
         - products/today/backend/models.py
-        - products/today/backend/facade/highlight_helpers.py
+        - 'products/highlights/backend/**'
         - products/today/backend/facade/contracts.py
         - products/today/backend/facade/enums.py
         - 'products/*/backend/facade/today_highlights.py'
