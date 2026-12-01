@@ -97,6 +97,7 @@ class PreparedSlackAttachments:
     artifacts: list[dict[str, Any]]
     skipped_messages: list[str]
     requested_count: int
+    missing_file_read_scope: bool = False
 
     @property
     def has_files(self) -> bool:
@@ -326,6 +327,7 @@ def merge_prepared_attachments(*parts: PreparedSlackAttachments) -> PreparedSlac
         artifacts=[artifact for part in parts for artifact in part.artifacts],
         skipped_messages=[message for part in parts for message in part.skipped_messages],
         requested_count=sum(part.requested_count for part in parts),
+        missing_file_read_scope=any(part.missing_file_read_scope for part in parts),
     )
 
 
@@ -361,6 +363,7 @@ def _prepare_files(
                 "then post the files again."
             ],
             requested_count=requested_count,
+            missing_file_read_scope=True,
         )
 
     artifacts: list[dict[str, Any]] = []
