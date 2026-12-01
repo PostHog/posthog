@@ -1283,8 +1283,6 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 scanner = super().update(instance, validated_data)
             except IntegrityError as e:
                 self._reraise_unique_name_violation(e)
-        # The save rewrote sweep-state values that a row loaded before it does not show.
-        scanner._state.fields_cache.pop("sweep_state", None)
         if limit_changed:
             # A changed limit starts a fresh notification cycle: reaching the new limit is news.
             # Targeted update because the model save deliberately never writes this sweep-owned column.

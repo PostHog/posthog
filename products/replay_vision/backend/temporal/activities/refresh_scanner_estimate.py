@@ -31,10 +31,8 @@ def refresh_scanner_estimate_activity(inputs: RefreshScannerEstimateInputs) -> b
     )
     if scanner is None:
         return False
-    if (
-        scanner.sweep_state.estimated_at is not None
-        and timezone.now() - scanner.sweep_state.estimated_at < ESTIMATE_STALE_AFTER
-    ):
+    estimated_at = scanner.sweep_state.estimated_at
+    if estimated_at is not None and timezone.now() - estimated_at < ESTIMATE_STALE_AFTER:
         return False
     if filter_error_pending(scanner):
         # Stamped like a failed attempt, so the stale-estimate batch stops picking this scanner first.

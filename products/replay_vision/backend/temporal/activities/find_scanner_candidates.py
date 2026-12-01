@@ -141,8 +141,9 @@ def stop_variant_analysis(scanner: ReplayScanner) -> bool:
 
 def _swept_past(scanner: ReplayScanner, end: dt.datetime) -> bool:
     """Whether both passes have covered everything up to `end`."""
-    deep_done = scanner.sweep_state.deep_swept_through is None or scanner.sweep_state.deep_swept_through >= end
-    return scanner.sweep_state.last_swept_at >= end and deep_done
+    state = scanner.sweep_state
+    deep_done = state.deep_swept_through is None or state.deep_swept_through >= end
+    return state.last_swept_at >= end and deep_done
 
 
 def _seconds_left(started_at: float) -> float:
@@ -466,23 +467,22 @@ def _deep_sweep(
     `DEEP_SWEEP_INTERVAL`, excluding sessions the scanner already observed. Bounded above by
     `last_swept_at` so it never overlaps the fast keyset's territory.
     """
-    assert scanner.sweep_state.deep_swept_through is not None  # seeded by the caller before the first pass runs
-    swept_through = scanner.sweep_state.deep_swept_through
+    state = scanner.sweep_state
+    assert state.deep_swept_through is not None  # seeded by the caller before the first pass runs
+    swept_through = state.deep_swept_through
     now = timezone.now()
-    if swept_through >= scanner.sweep_state.last_swept_at:
+    if swept_through >= state.last_swept_at:
         return [], None
     # Cadence runs off the last attempt, not the progress watermark: the watermark deliberately stays
     # put when a pass is cut short, and gating on it would let every such pass re-run on the next tick.
-    last_attempt = scanner.sweep_state.deep_attempted_at or swept_through
+    last_attempt = state.deep_attempted_at or swept_through
     # The factor is >= 1, so the unstretched interval is a sound pre-filter that skips pricing the
     # spend buckets on the ~143 of 144 ticks where the pass is not remotely due.
     if now - last_attempt < DEEP_SWEEP_INTERVAL:
         return [], None
     factor = deep_sweep_throttle_factor(
         deep_spend_bytes_per_day(
-            buckets_or_pre_split(
-                scanner.sweep_state.deep_read_bytes_by_hour, scanner.sweep_state.sweep_read_bytes_by_hour
-            ),
+            buckets_or_pre_split(state.deep_read_bytes_by_hour, state.sweep_read_bytes_by_hour),
             now,
         )
     )
@@ -493,16 +493,13 @@ def _deep_sweep(
     # this pass would only re-find what the fast pass already dispatched — advance and skip the query.
     # `updated_at` is compared against the attempt stamp (both wall-clock) and is safe to read as
     # "query may have changed" because watermarks advance through queryset updates, which skip it.
-    settled_since_last_edit = (
-        scanner.sweep_state.deep_attempted_at is not None
-        and scanner.updated_at <= scanner.sweep_state.deep_attempted_at
-    )
+    settled_since_last_edit = state.deep_attempted_at is not None and scanner.updated_at <= state.deep_attempted_at
     if settled_since_last_edit and not fast_query.matches_on_events():
-        return [], _DeepProgress(swept_through=scanner.sweep_state.last_swept_at)
+        return [], _DeepProgress(swept_through=state.last_swept_at)
     # An edit invalidates the cursor: it points partway into a window the new filters have never walked.
-    cursor_session_id = (scanner.sweep_state.deep_seen_session_id if settled_since_last_edit else None) or None
+    cursor_session_id = (state.deep_seen_session_id if settled_since_last_edit else None) or None
 
-    window_end = min(scanner.sweep_state.last_swept_at, swept_through + DEEP_SWEEP_MAX_WINDOW)
+    window_end = min(state.last_swept_at, swept_through + DEEP_SWEEP_MAX_WINDOW)
 
     budget = _deep_execution_budget(seconds_remaining)
     if budget == 0:

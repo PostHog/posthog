@@ -1,12 +1,13 @@
 import hashlib
 import datetime as dt
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import F
 from django.db.models.fields.json import KeyTransform
+from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -673,15 +674,22 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
             ReplayScannerSweepState,
         )
 
+        loaded = cast(ForeignObjectRel, self._meta.get_field("sweep_state"))
         if adding:
             values = {name: getattr(self, name) for name in SWEEP_STATE_FIELDS}
-            ReplayScannerSweepState(scanner_id=self.pk, team_id=self.team_id, **values).save(force_insert=True)
+            state = ReplayScannerSweepState(scanner_id=self.pk, team_id=self.team_id, **values)
+            state.save(force_insert=True)
+            loaded.set_cached_value(self, state)
             return
         written = SWEEP_STATE_FIELDS if update_fields is None else [f for f in SWEEP_STATE_FIELDS if f in update_fields]
         if not written:
             return
         values = {name: getattr(self, name) for name in written}
         copied = ReplayScannerSweepState.objects.unscoped().filter(pk=self.pk).update(**values)
+        if loaded.is_cached(self):
+            # A row loaded before this save would otherwise keep showing the values the save replaced.
+            for name, value in values.items():
+                setattr(loaded.get_cached_value(self), name, value)
         if not copied and update_fields is None:
             # A full save re-inserts a scanner that a concurrent delete removed, and that scanner needs its row back.
             ReplayScannerSweepState.objects.unscoped().get_or_create(

@@ -38,7 +38,8 @@ def list_stale_scanner_estimates_activity() -> list[RefreshScannerEstimateInputs
     )
     with bounded_queries(LIST_STALE_ESTIMATES_TIMEOUT):
         rows = list(
-            ReplayScanner.objects.filter(stale, backoff)
+            # A scanner with no sweep-state row would read as never estimated and take the first slot of every run.
+            ReplayScanner.objects.filter(stale, backoff, sweep_state__isnull=False)
             .order_by(
                 "-enabled",
                 Coalesce("sweep_state__estimated_at", "sweep_state__estimate_attempted_at").asc(nulls_first=True),

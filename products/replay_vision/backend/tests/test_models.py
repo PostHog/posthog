@@ -312,6 +312,18 @@ class TestSweepStateMirror(BaseTest):
         assert moved == 0
         assert self._state(scanner).last_swept_at == scanner.last_swept_at
 
+    def test_a_save_updates_the_sweep_state_row_already_loaded_on_the_scanner(self) -> None:
+        # Readers go through `scanner.sweep_state`, so a row loaded before the save must not keep the old estimate.
+        scanner = make_scanner(self.team)
+        ReplayScanner.objects.filter(pk=scanner.pk).update(estimated_at=timezone.now())
+        loaded = ReplayScanner.objects.select_related("sweep_state").get(pk=scanner.pk)
+        assert loaded.sweep_state.estimated_at is not None
+
+        loaded.sampling_rate = 0.5
+        loaded.save()
+
+        assert loaded.sweep_state.estimated_at is None
+
     def test_a_full_save_restores_a_missing_sweep_state_row(self) -> None:
         # A save racing a delete re-inserts the scanner after the cascade removed its row.
         scanner = make_scanner(self.team)

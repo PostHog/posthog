@@ -87,6 +87,8 @@ def meter_scanner_read_bytes_activity() -> MeterScannerReadsResult:
     # Throttled scanners that read nothing lately are included too, so their stored factor decays.
     scanners = list(
         ReplayScanner.objects.filter(Q(pk__in=by_scanner.keys()) | Q(sweep_state__sweep_throttle_factor__gt=1))
+        # A scanner with no sweep-state row has nothing to meter into, and must not fail the run for the rest.
+        .filter(sweep_state__isnull=False)
         .select_related("sweep_state")
         .only(
             "id",
