@@ -605,7 +605,12 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
-            [_pr_row(80, "alice", "open", 0, _ago(1), head_sha="sha80")],
+            [
+                _pr_row(80, "alice", "open", 0, _ago(1), head_sha="sha80"),
+                _pr_row(81, "bob", "closed", 0, _ago(5), merged_at=_ago(2), head_sha="sha81"),
+                _pr_row(82, "carol", "open", 0, _ago(4), head_sha="sha82"),
+                _pr_row(83, "dave", "open", 0, _ago(4), head_sha="sha83"),
+            ],
         )
         self._create_table(
             "github_workflow_runs",
@@ -614,10 +619,22 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(9400, "CI", "sha80", "completed", "cancelled", _ago(1), _ago(1), pr_number=80),
                 _run_row(9401, "Lint", "sha80", "completed", "skipped", _ago(1), _ago(1), pr_number=80),
                 _run_row(9402, "Deploy", "sha80", "completed", None, _ago(1), _ago(1), pr_number=80),
+                _run_row(9403, "Build", "sha80", "in_progress", None, _ago(0), _ago(0), pr_number=80),
+                _run_row(9410, "CI", "sha81", "completed", "success", _ago(3), _ago(3), pr_number=81),
+                _run_row(9411, "Lint", "sha81", "in_progress", None, _ago(3), _ago(3), pr_number=81),
+                _run_row(9420, "Lint", "sha82", "completed", "failure", _ago(3), _ago(3), pr_number=82),
+                _run_row(9421, "Lint", "sha82", "completed", None, _ago(2), _ago(2), pr_number=82),
+                _run_row(9430, "CI", "sha83", "queued", None, "", ""),
             ],
         )
-        [item] = api.list_pull_requests(team=self.team).items
-        assert item.ci == CIStatusRollup(runs=3, passing=0, failing=0, pending=0, inconclusive=3)
+        by_number = {item.number: item for item in api.list_pull_requests(team=self.team).items}
+        assert by_number[80].ci == CIStatusRollup(runs=4, passing=0, failing=0, pending=1, inconclusive=3)
+        assert [sample.pending for sample in by_number[80].push_history] == [True]
+        assert by_number[81].ci == CIStatusRollup(runs=2, passing=1, failing=0, pending=0, inconclusive=1)
+        assert [sample.pending for sample in by_number[81].push_history] == [False]
+        assert by_number[82].ci == CIStatusRollup(runs=1, passing=0, failing=0, pending=0, inconclusive=1)
+        assert [sample.failed for sample in by_number[82].push_history] == [False]
+        assert by_number[83].ci == CIStatusRollup(runs=1, passing=0, failing=0, pending=1, inconclusive=0)
 
     def test_push_wall_time_spans_only_runs_that_did_ci_work(self) -> None:
         early_skip_start, early_skip_end = _ago_offset_with_duration(6, 0, 3)

@@ -34,9 +34,9 @@ export interface CIStatusRollupApi {
     passing: number
     /** Latest runs that ended in failure, timeout, startup failure, or staleness. */
     failing: number
-    /** Latest runs not yet completed (queued or in progress). */
+    /** Latest runs not yet completed (queued or in progress), except runs that stopped reporting. */
     pending: number
-    /** Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, neutral, or action required. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
+    /** Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action required, or stopped reporting. A run stops reporting when it has not completed and has had no update for a day. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
     inconclusive: number
     /** The workflow names behind `failing`, sorted - names what is failing instead of leaving a bare count. */
     failing_workflows?: string[]
@@ -54,7 +54,7 @@ export interface PushCISampleApi {
     wall_seconds: number | null
     /** True when any latest-per-workflow run on this push ended in a decisive failure. */
     failed: boolean
-    /** True when any latest-per-workflow run on this push hasn't completed yet. */
+    /** True when any latest-per-workflow run on this push hasn't completed yet and hasn't stopped reporting. A run stops reporting after a day with no update. */
     pending: boolean
 }
 
