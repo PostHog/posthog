@@ -1,6 +1,5 @@
-# Depot mirror of .github/actions/setup-python-cached. The tool cache restore sets timeout-minutes
-# and continue-on-error, and GitHub Actions rejects timeout-minutes in a composite step. A run started
-# with `depot ci run` (event `api`) never saves the cache.
+# Depot mirror of .github/actions/setup-python-cached. Only the tool cache restore differs. It sets
+# timeout-minutes, which GitHub Actions rejects in a composite step.
 name: Set up Python
 description: |
     Wraps actions/setup-python with a pre-seeded tool cache
@@ -57,8 +56,9 @@ runs:
               python-version: ${{ inputs.python-version }}
               token: ${{ inputs.token }}
 
-        # Save only on the default branch, for the same reasons as the pnpm
-        # store save in pnpm-install.
+        # Save only on the default branch, for the same reasons as the Node tool
+        # cache save in setup-pnpm. `depot ci run` (event `api`) runs a local patch
+        # on the master ref, so it must not save.
         - name: Save Python tool cache
           if: github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.python-version.outputs.version != '' && steps.python-toolcache.outputs.cache-hit != 'true'
           uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
