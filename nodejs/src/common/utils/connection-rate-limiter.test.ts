@@ -36,6 +36,18 @@ describe('ConnectionRateLimiter', () => {
         expect(await podA.tryTake(['limiter-test:1.1.1.1'])).toEqual([false])
     })
 
+    it('counts a check whose reply lands while a busy event loop lags', async () => {
+        const limiter = new ConnectionRateLimiter(redis, { perSecond: 1, burst: 1 })
+
+        const check = limiter.tryTake(['limiter-test:1.1.1.1'])
+        setImmediate(() => {
+            const until = performance.now() + 200
+            while (performance.now() < until) {}
+        })
+
+        expect(await check).toEqual([true])
+    })
+
     it('keeps one pipeline in flight and sends the checks made meanwhile in the next', async () => {
         const pipelines: number[] = []
         let release: () => void = () => {}
