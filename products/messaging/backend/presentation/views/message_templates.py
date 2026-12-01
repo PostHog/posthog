@@ -128,6 +128,7 @@ from products.messaging.backend.presentation.views.code_send_fields import (
     AddressListField,
     AttachmentListField,
     CustomHeadersField,
+    EmailTagsField,
     EmailTrackingField,
     NullableOmittableBooleanField,
     attachment_size,
@@ -882,6 +883,15 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         "`In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` "
         "headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the "
         "`List-Unsubscribe` of a marketing email, keeps PostHog's value.",
+    )
+    tags = EmailTagsField(
+        required=False,
+        allow_null=True,
+        help_text="Tags for the email your code rendered, as an object of name and value, such as "
+        '`{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, '
+        "with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to "
+        "the email's sent, delivered, opened, clicked and bounced events. Break down by one with "
+        "`properties.$email_tags.plan`.",
     )
     scheduled_at = ScheduledAtField(
         required=False,
@@ -2050,6 +2060,7 @@ def code_email(data: Mapping[str, Any], category: EmailCategory | None = None) -
         attachments=tuple(EmailAttachment(**attachment) for attachment in data.get("attachments") or ()),
         category=category,
         headers=tuple((data.get("headers") or {}).items()),
+        tags=tuple((data.get("tags") or {}).items()),
     )
 
 

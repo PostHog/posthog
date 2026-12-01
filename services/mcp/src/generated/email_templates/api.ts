@@ -183,6 +183,12 @@ export const MessagingSendEmailCreateBody = () => zod.strictObject({
         .describe(
             "Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value."
         ),
+    tags: zod
+        .record(zod.string(), zod.string())
+        .nullish()
+        .describe(
+            'Tags for the email your code rendered, as an object of name and value, such as `{\"plan\": \"pro\"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email\'s sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.'
+        ),
     scheduled_at: zod.iso
         .datetime({ offset: true })
         .nullish()

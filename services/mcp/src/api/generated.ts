@@ -1366,6 +1366,29 @@ export namespace Schemas {
       is_target: boolean;
     }
 
+    export interface AEORankedTopicBrand {
+      /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+      topic: string;
+      /** The brand's registrable domain, matching a row in 'brands'. */
+      domain: string;
+      /** Answered checks in the current window for this topic: the denominator of 'visibility'. */
+      answers: number;
+      /** Of those, the answers that named the brand or cited its domain. */
+      answers_mentioning: number;
+      /**
+         * Share (0-1) of the topic's answers that named the brand or cited its domain.
+         * @nullable
+         */
+      visibility: number | null;
+      /** Answers whose text names the brand: the base of 'average_place'. */
+      answers_placed: number;
+      /**
+         * Average mention order of the brand in the answers whose text names it, counting only the ranked brands: 1 means it was named before every other ranked brand. Lower is better. Null when no answer names it in its text.
+         * @nullable
+         */
+      average_place: number | null;
+    }
+
     export interface AEOPromptSetRankings {
       /** The project's brand and up to 10 competitors, most visible first. Competitors are the ones confirmed in the brand catalog, matched by name and aliases. Until any are confirmed, they are the competitors setup suggested, and without those the brands behind the domains the engines cite most, leaving out the project's own brand on any domain and a fixed list of review sites, forums and social networks, and a common-word domain name can over-count. */
       brands: AEORankedBrand[];
@@ -1375,6 +1398,8 @@ export namespace Schemas {
       top_domains: AEORankedDomain[];
       /** The 20 pages the engines cited most in the window, most cited first. */
       top_pages: AEORankedPage[];
+      /** Visibility and mention order per topic and ranked brand in the current window: a cell for every topic with answers and every brand in 'brands'. Topics are ordered by name, with the prompts that have no topic last. */
+      topic_brands: AEORankedTopicBrand[];
       /** Length of each window in days. */
       days: number;
       /** First day of the current window, in the project's timezone. */
@@ -1442,6 +1467,69 @@ export namespace Schemas {
       target_rank: number | null;
       /** The project's tracked keywords that appear in the search, alphabetical. */
       keywords: string[];
+    }
+
+    export interface AEOTopicBrandPrompt {
+      /** ID of the tracked prompt. */
+      prompt_id: string;
+      /** The prompt's current text. */
+      prompt: string;
+      /** Answered checks of the prompt in the window, under this topic. */
+      answers: number;
+      /** Answers that named the project's brand or cited its site. */
+      target_answers_mentioning: number;
+      /**
+         * Share (0-1) of the answers that named the project's brand or cited its site.
+         * @nullable
+         */
+      target_visibility: number | null;
+      /**
+         * The project's average mention order. Average mention order of the brand in the answers whose text names it, counting only the ranked brands: 1 means it was named before every other ranked brand. Lower is better. Null when no answer names it in its text.
+         * @nullable
+         */
+      target_average_place: number | null;
+      /** Answers that named the compared brand or cited its domain. */
+      brand_answers_mentioning: number;
+      /**
+         * Share (0-1) of the answers that named the compared brand or cited its domain.
+         * @nullable
+         */
+      brand_visibility: number | null;
+      /**
+         * The compared brand's average mention order. Average mention order of the brand in the answers whose text names it, counting only the ranked brands: 1 means it was named before every other ranked brand. Lower is better. Null when no answer names it in its text.
+         * @nullable
+         */
+      brand_average_place: number | null;
+    }
+
+    export interface AEOPromptSetTopicBrandPrompts {
+      /** Every prompt with answers under the topic, the ones naming the compared brand most first. */
+      prompts: AEOTopicBrandPrompt[];
+      /** Length of the window in days. */
+      days: number;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+       *
+       * * `all` - All
+       * * `branded` - Branded
+       * * `non_branded` - Non-branded */
+      branded: BrandedSegmentEnum;
+      /**
+         * The answer engine every count covers, as requested. Null when every engine counts.
+         * @nullable
+         */
+      engine: string | null;
+      /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+      topic: string;
+      /** The compared brand's registrable domain, as requested. */
+      domain: string;
+      /** The compared brand's name, as in the rankings. */
+      name: string;
+      /** Whether the compared brand is the project's own, so both sides are the same. */
+      is_target: boolean;
     }
 
     export interface AEOPromptStats {
@@ -36672,11 +36760,8 @@ export namespace Schemas {
     }
 
     export interface CustomerioSegment {
-      /**
-         * The segment's id.
-         * @maxLength 200
-         */
-      id: string;
+      /** The segment's id. */
+      id: string | number;
       /** The segment's name. */
       name: string;
       /** The segment's type: `dynamic`, or `static` for a hand-made list. */
@@ -36687,7 +36772,7 @@ export namespace Schemas {
 
     export interface CustomerioSenderIdentity {
       /** The sender identity's id, which templates name in `from_identity_id`. */
-      id: string;
+      id: string | number;
       /** The address the sender sends from. */
       email: string;
       /** The sender's display name. */
@@ -41582,7 +41667,7 @@ export namespace Schemas {
       before_first_approval_share: ScopeRepoFigure;
       /** Mean pushes after the first approval per merged PR, over PRs with an approval. */
       pushes_after_approval_per_merged_pr: ScopeRepoFigure;
-      /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe folds into its attempt. */
+      /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe counts as its own attempt. */
       merge_queue_attempts_per_merged_pr: ScopeRepoFigure;
       /** Share (0 to 1) of queue-landed merged PRs with at least one failed gate attempt. A failure caused by another PR ahead in the queue also counts, because the queue history is not in the warehouse. */
       failed_merge_queue_share: ScopeRepoFigure;
@@ -42837,6 +42922,11 @@ export namespace Schemas {
       L2Distance: 'L2Distance',
       CosineDistance: 'cosineDistance',
     } as const;
+
+    export interface DistributedTraceLink {
+      /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+      traceId: string;
+    }
 
     export interface DixaConversationSignalExtra {
       status: string | null;
@@ -46240,6 +46330,11 @@ export namespace Schemas {
       readonly group_type_index: number | null;
       /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
       readonly query_usage: QueryUsage | null;
+      /**
+         * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+         * @nullable
+         */
+      readonly example_values: readonly string[] | null;
     }
 
     export interface ErrorDetail {
@@ -64057,6 +64152,11 @@ export namespace Schemas {
     export interface HogFunctionRevisionRestoreRequest {
       /** Replace the open staged draft with this revision's config. Without it, restoring while a draft is open returns 409. */
       overwrite?: boolean;
+      /**
+         * The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft exists with a different stamp (it was staged or edited since the confirmation was shown), the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally.
+         * @nullable
+         */
+      expected_draft_updated_at?: string | null;
     }
 
     /**
@@ -72751,10 +72851,10 @@ export namespace Schemas {
     }
 
     /**
-     * * `personal_api_key` - Personal Api Key
-     * * `project_secret_api_key` - Project Secret Api Key
-     * * `oauth_access_token` - Oauth Access Token
-     * * `oauth_refresh_token` - Oauth Refresh Token
+     * * `personal_api_key` - Personal API key
+     * * `project_secret_api_key` - Project secret API key
+     * * `oauth_access_token` - OAuth access token
+     * * `oauth_refresh_token` - OAuth refresh token
      */
     export type LeakedKeyTypeEnum = typeof LeakedKeyTypeEnum[keyof typeof LeakedKeyTypeEnum];
 
@@ -72771,10 +72871,10 @@ export namespace Schemas {
       found: boolean;
       /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
        *
-       * * `personal_api_key` - Personal Api Key
-       * * `project_secret_api_key` - Project Secret Api Key
-       * * `oauth_access_token` - Oauth Access Token
-       * * `oauth_refresh_token` - Oauth Refresh Token */
+       * * `personal_api_key` - Personal API key
+       * * `project_secret_api_key` - Project secret API key
+       * * `oauth_access_token` - OAuth access token
+       * * `oauth_refresh_token` - OAuth refresh token */
       type: LeakedKeyTypeEnum | null;
     }
 
@@ -76739,6 +76839,24 @@ export namespace Schemas {
       SyncPaused: 'sync_paused',
     } as const;
 
+    /**
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused
+     */
+    export type ManagedWarehouseLandingStateEnum = typeof ManagedWarehouseLandingStateEnum[keyof typeof ManagedWarehouseLandingStateEnum];
+
+
+    export const ManagedWarehouseLandingStateEnum = {
+      InSync: 'in_sync',
+      Behind: 'behind',
+      Failing: 'failing',
+      NotInWarehouse: 'not_in_warehouse',
+      Paused: 'paused',
+    } as const;
+
     export interface ManagedWarehouseDatasetStatus {
       /** Warehouse dataset represented by this status.
        *
@@ -76773,6 +76891,44 @@ export namespace Schemas {
          * @nullable
          */
       last_updated_at: string | null;
+      /** Whether this dataset's data has landed in the warehouse: in_sync, behind, failing or not_in_warehouse.
+       *
+       * * `in_sync` - in_sync
+       * * `behind` - behind
+       * * `failing` - failing
+       * * `not_in_warehouse` - not_in_warehouse
+       * * `paused` - paused */
+      landing_state: ManagedWarehouseLandingStateEnum;
+      /** Number of backfill partitions whose latest run failed. */
+      failed_partitions: number;
+      /**
+         * Error from the failed partition named in current_partition, when one failed.
+         * @nullable
+         */
+      last_error: string | null;
+      /**
+         * When a backfill partition most recently completed, or null if none completed.
+         * @nullable
+         */
+      last_completed_at: string | null;
+      /**
+         * Most recent day covered by a completed daily backfill partition, or null if none completed.
+         * @nullable
+         */
+      latest_day_loaded: string | null;
+    }
+
+    export interface ManagedWarehouseLandingCounts {
+      /** Schemas whose latest import is applied to the warehouse. */
+      in_sync: number;
+      /** Schemas with an import waiting or being applied. */
+      behind: number;
+      /** Schemas whose latest warehouse workflow failed. */
+      failing: number;
+      /** Schemas never applied to the warehouse. */
+      not_in_warehouse: number;
+      /** Schemas with sync paused. */
+      paused: number;
     }
 
     export interface ManagedWarehouseSourceSummary {
@@ -76807,6 +76963,23 @@ export namespace Schemas {
          * @nullable
          */
       last_synced_at: string | null;
+      /** Rolled-up landing state across this source's schemas, worst first: failing, behind, not_in_warehouse, in_sync, paused.
+       *
+       * * `in_sync` - in_sync
+       * * `behind` - behind
+       * * `failing` - failing
+       * * `not_in_warehouse` - not_in_warehouse
+       * * `paused` - paused */
+      landing_state: ManagedWarehouseLandingStateEnum;
+      /** Number of this source's schemas in each landing state. */
+      landing_counts: ManagedWarehouseLandingCounts;
+      /**
+         * Oldest time an upstream import started waiting for the warehouse, or null if nothing is waiting.
+         * @nullable
+         */
+      pending_since: string | null;
+      /** Number of active schemas whose upstream source sync is currently failing. */
+      sync_failed_schemas: number;
     }
 
     export interface ManagedWarehouseSourcesStatus {
@@ -76843,6 +77016,26 @@ export namespace Schemas {
       sources: ManagedWarehouseSourcesStatus;
       /** When this status snapshot was generated. */
       generated_at: string;
+    }
+
+    export interface ManagedWarehouseLandingHistoryBucket {
+      /** Calendar day in the project timezone. */
+      date: string;
+      /** Copy or register workflow attempts for imported sources that completed on this day. */
+      source_succeeded: number;
+      /** Copy or register workflow attempts for imported sources that failed on this day. */
+      source_failed: number;
+      /** Events and persons backfill partitions whose latest outcome was completed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+      backfill_succeeded: number;
+      /** Events and persons backfill partitions whose latest outcome was failed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+      backfill_failed: number;
+    }
+
+    export interface ManagedWarehouseLandingHistoryResponse {
+      /** Number of days covered by the buckets. */
+      days: number;
+      /** One bucket per calendar day, oldest first, zero filled. */
+      buckets: ManagedWarehouseLandingHistoryBucket[];
     }
 
     export interface ManagedWarehouseMonitoringCoverage {
@@ -77143,6 +77336,44 @@ export namespace Schemas {
          * @nullable
          */
       last_synced_at: string | null;
+      /** Whether the latest upstream import has landed in the warehouse: in_sync, behind, failing, not_in_warehouse or paused.
+       *
+       * * `in_sync` - in_sync
+       * * `behind` - behind
+       * * `failing` - failing
+       * * `not_in_warehouse` - not_in_warehouse
+       * * `paused` - paused */
+      landing_state: ManagedWarehouseLandingStateEnum;
+      /**
+         * When an upstream import started waiting for the warehouse to apply it, or null if nothing is waiting.
+         * @nullable
+         */
+      pending_since: string | null;
+      /**
+         * When the latest copy or register workflow finished, or null if it has not.
+         * @nullable
+         */
+      workflow_finished_at: string | null;
+      /**
+         * Error from the latest copy or register workflow, only when that workflow failed.
+         * @nullable
+         */
+      workflow_error: string | null;
+      /**
+         * Status of the upstream source sync for this table.
+         * @nullable
+         */
+      sync_status: string | null;
+      /**
+         * Error from the upstream source sync, only when that sync is failing.
+         * @nullable
+         */
+      sync_error: string | null;
+      /**
+         * Rows imported by the most recent completed upstream sync, or null if none.
+         * @nullable
+         */
+      last_sync_rows: number | null;
     }
 
     export interface ManagedWarehouseSourceSchemasResponse {
@@ -83791,7 +84022,7 @@ export namespace Schemas {
       /** Billable CI minutes: each costed (self-hosted) job's elapsed time, summed. Parallel jobs add up, so this is compute time spent, not wall-clock run duration. */
       billable_minutes: number;
       /**
-         * Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x reference rate). Null when no job was costable.
+         * Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.
          * @nullable
          */
       estimated_cost_usd: number | null;
@@ -90942,6 +91173,20 @@ export namespace Schemas {
       results: TicketMessage[];
     }
 
+    export interface TicketTag {
+      /** Tag name, as it appears on tickets. */
+      name: string;
+    }
+
+    export interface PaginatedTicketTagList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: TicketTag[];
+    }
+
     /**
      * * `widget` - widget
      * * `email` - email
@@ -95829,6 +96074,11 @@ export namespace Schemas {
       readonly group_type_index?: number | null;
       /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
       readonly query_usage?: QueryUsage | null;
+      /**
+         * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+         * @nullable
+         */
+      readonly example_values?: readonly string[] | null;
     }
 
     export interface PatchedEnvironmentMappingUpdate {
@@ -110089,7 +110339,7 @@ export namespace Schemas {
          */
       queue_seconds: number | null;
       /**
-         * Merge queue attempts where at least one workflow run failed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
+         * Merge queue attempts where a workflow run failed, or where a job failed in a run that did not succeed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
          * @nullable
          */
       kickout_count: number | null;
@@ -110911,8 +111161,8 @@ export namespace Schemas {
     export interface QueryBatchQuery {
       /** What to run. */
       target: QueryBatchTarget;
-      /** The panel's time range. Relative expressions keep the cache key the same across reloads. */
-      time: QueryBatchTime;
+      /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
+      time?: QueryBatchTime | null;
       /**
          * SQL variable values by variable ID, as `/query` takes in `variables_override`.
          * @nullable
@@ -110961,6 +111211,95 @@ export namespace Schemas {
          * @nullable
          */
       dashboard?: number | null;
+    }
+
+    /**
+     * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestVariables = { [key: string]: unknown } | null;
+
+    /**
+     * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestFilters = { [key: string]: unknown } | null;
+
+    export interface QueryEstimateRequest {
+      /**
+         * The SQL editor query to estimate, HogQL or raw Trino SQL.
+         * @maxLength 100000
+         */
+      query: string;
+      /** True when the query is raw Trino SQL. False when it is HogQL. */
+      send_raw_query?: boolean;
+      /**
+         * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+         * @nullable
+         */
+      variables?: QueryEstimateRequestVariables;
+      /**
+         * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+         * @nullable
+         */
+      filters?: QueryEstimateRequestFilters;
+    }
+
+    export interface QueryEstimateTable {
+      /** Trino catalog the query reads. */
+      catalog: string;
+      /** Schema the table lives in. */
+      schema: string;
+      /** Table name. */
+      table: string;
+      /**
+         * Bytes of live data files, or null when the table is not in the storage listing.
+         * @nullable
+         */
+      size_bytes: number | null;
+      /** Whether the query limits at least one column of this table. */
+      has_filter: boolean;
+    }
+
+    /**
+     * * `no_filter_on_large_table` - No filter on a large table
+     * * `exceeds_cap` - Exceeds the per-query cap
+     * * `size_unknown` - Size unknown
+     */
+    export type QueryEstimateWarningEnum = typeof QueryEstimateWarningEnum[keyof typeof QueryEstimateWarningEnum];
+
+
+    export const QueryEstimateWarningEnum = {
+      NoFilterOnLargeTable: 'no_filter_on_large_table',
+      ExceedsCap: 'exceeds_cap',
+      SizeUnknown: 'size_unknown',
+    } as const;
+
+    export interface QueryEstimateResponse {
+      /** Tables the query reads. */
+      tables: QueryEstimateTable[];
+      /**
+         * Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.
+         * @nullable
+         */
+      upper_bound_bytes: number | null;
+      /**
+         * Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.
+         * @nullable
+         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+         */
+      estimated_cost_usd: string | null;
+      /**
+         * The organization's per-query scan cap, or null for no cap.
+         * @nullable
+         */
+      cap_bytes: number | null;
+      /** Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure. */
+      exceeds_cap: boolean;
+      /** False when a table has an unknown size, so upper_bound_bytes may be too low. */
+      complete: boolean;
+      /** Things to check before running the query. */
+      warnings: QueryEstimateWarningEnum[];
     }
 
     /**
@@ -115391,7 +115730,7 @@ export namespace Schemas {
          */
       merge_queue_p99_first_gate_to_merge_seconds_prev: number | null;
       /**
-         * Mean distinct gate attempts (distinct gate branches, flake-bisection branches collapsed) per queue-landed merge. Null when no queue-landed merges.
+         * Mean gate attempts (distinct gate branches, each bisection probe included) per queue-landed merge. Null when no queue-landed merges.
          * @nullable
          */
       merge_queue_avg_attempts_per_merge: number | null;
@@ -115411,7 +115750,7 @@ export namespace Schemas {
          */
       merge_queue_multi_attempt_merge_share_prev: number | null;
       /**
-         * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no queue-landed merges.
+         * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no queue-landed merges.
          * @nullable
          */
       merge_queue_failed_gate_merge_share: number | null;
@@ -120994,6 +121333,35 @@ export namespace Schemas {
       task_id: string;
     }
 
+    export interface SlackScoutChat {
+      /** Id of the Slack data warehouse source the scout reads. */
+      source_id: string;
+      /**
+         * Ids of the channels the scout reads, at most 20. Every channel must already have synced its message table.
+         * @minItems 1
+         * @maxItems 20
+         * @items.maxLength 64
+         */
+      channel_ids: string[];
+      /**
+         * What the person typed in the form's 'What to look for' field, if anything.
+         * @maxLength 4000
+         */
+      steer?: string;
+      /**
+         * The scout name the person typed in the form, if any.
+         * @maxLength 200
+         */
+      display_name?: string;
+      /**
+         * The schedule picked in the form, as a five-field cron expression. Null for the daily default.
+         * @maxLength 100
+         * @nullable
+         * @pattern ^[0-9*\/,\- ]+$
+         */
+      run_cron_schedule?: string | null;
+    }
+
     export interface ScoutChatTaskCreate {
       /** Which scout chat to start: `author_scout` (guided scout authoring), `fleet_overview` (health of the scout fleet), or `recent_signals` (walk through recently emitted signals). The prompt template is owned server-side.
        *
@@ -121011,6 +121379,8 @@ export namespace Schemas {
          * @maxLength 2000
          */
       user_prompt?: string;
+      /** Optional Slack source and channels from the Slack channel scout form. The chat then samples recent messages in those channels, drafts the scout with the user, and creates it with the Slack source as owner. `author_scout` only, and not together with `suggestion_id` or `user_prompt`. */
+      slack_channels?: SlackScoutChat;
     }
 
     /**
@@ -123272,6 +123642,12 @@ export namespace Schemas {
      */
     export type SendEmailHeaders = {[key: string]: string} | null;
 
+    /**
+     * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+     * @nullable
+     */
+    export type SendEmailTags = {[key: string]: string} | null;
+
     export interface SendEmail {
       /** Email address of the recipient. */
       to: string;
@@ -123324,6 +123700,11 @@ export namespace Schemas {
          * @nullable
          */
       headers?: SendEmailHeaders;
+      /**
+         * Tags for the email your code rendered, as an object of name and value, such as `{"plan": "pro"}`: up to 10, each a name of 1 to 64 and a value of 1 to 256 letters, numbers, `_` and `-`, with the name starting with a letter or digit. Needs a JSON body. PostHog adds them as `$email_tags` to the email's sent, delivered, opened, clicked and bounced events. Break down by one with `properties.$email_tags.plan`.
+         * @nullable
+         */
+      tags?: SendEmailTags;
       /**
          * When to send the email, as `YYYY-MM-DDThh:mm:ss.sss` followed by a UTC offset, such as `2026-11-20T09:00:00Z` or `2026-11-20T10:00:00+01:00`. Seconds and their fraction are optional. PostHog holds the email until then, at most 7 days after the request, and rounds a finer time up to the next millisecond. A time that has passed sends the email now. Leave it out or send null to send now. Send it once: a JSON body that repeats it keeps the last value, and a form body that repeats it gets a 400. Scheduling is on only in some projects so far, and a project without it refuses a time with a 400.
          * @nullable
@@ -126412,6 +126793,16 @@ export namespace Schemas {
          * @nullable
          */
       updated_at: string | null;
+      /**
+         * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+         * @nullable
+         */
+      approved_at: string | null;
+      /**
+         * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+         * @nullable
+         */
+      approved_by_name: string | null;
     }
 
     export interface SlackAppChannelSettingsList {
@@ -126677,10 +127068,20 @@ export namespace Schemas {
          */
       channel_ids: string[];
       /**
-         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints.
+         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
          * @maxLength 4000
          */
       steer?: string;
+      /**
+         * Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.
+         * @maxLength 20000
+         */
+      instructions?: string;
+      /**
+         * Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.
+         * @maxLength 1000
+         */
+      description?: string;
       /**
          * Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default.
          * @maxLength 100
@@ -128138,6 +128539,15 @@ export namespace Schemas {
        * * `chatgpt` - ChatGPT
        * * `other` - Other */
       agent: TranscriptAgentEnum;
+    }
+
+    export interface StepDistributedTraceLink {
+      /** The tree node of the step: its event uuid. */
+      nodeId: string;
+      /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+      traceId: string;
+      /** The step's span in that trace, as lowercase hex. Null when the step sent no valid span id. */
+      spanId: string | null;
     }
 
     /**
@@ -133081,6 +133491,13 @@ export namespace Schemas {
     export interface TraceClusters {
       /** The clusters that list the trace: for each clustering job, the newest scheduled run that lists it. Manual runs are left out. Clusters come before outliers, then newest first. */
       clusters: TraceCluster[];
+    }
+
+    export interface TraceDistributedTraces {
+      /** The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer cannot view Tracing. */
+      trace: DistributedTraceLink | null;
+      /** One link per step whose distributed trace Tracing stores, in time order. At most 20 distinct traces are checked per AI trace: the AI trace's own, its trace event's, then its steps' by time. */
+      steps: StepDistributedTraceLink[];
     }
 
     export type TraceEvaluationResultOutcomeEnum = typeof TraceEvaluationResultOutcomeEnum[keyof typeof TraceEvaluationResultOutcomeEnum];
@@ -144108,6 +144525,66 @@ export namespace Schemas {
       NonBranded: 'non_branded',
     } as const;
 
+    export type AeoPromptsTopicBrandPromptsParams = {
+    /**
+     * Registrable domain of a brand in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string;
+    /**
+     * The topic whose prompts to list, as in the rankings' 'topic_brands'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    brand_topic: string;
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsTopicBrandPromptsBranded;
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.
+     * @maxLength 200
+     * @nullable
+     */
+    topic?: string | null;
+    };
+
+    export type AeoPromptsTopicBrandPromptsBranded = typeof AeoPromptsTopicBrandPromptsBranded[keyof typeof AeoPromptsTopicBrandPromptsBranded];
+
+
+    export const AeoPromptsTopicBrandPromptsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
     export type AiObservabilityErrorsListParams = {
     /**
      * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
@@ -145204,6 +145681,13 @@ export namespace Schemas {
      * When the trace started, as the trace resource's createdAt. Bounds which clustering runs are read.
      */
     created_at: string;
+    };
+
+    export type AiObservabilityTracesDistributedTracesRetrieveParams = {
+    /**
+     * When the trace happened, as carried by links into it. Lets a trace older than the AI events retention load from the shared events table.
+     */
+    timestamp_hint?: string;
     };
 
     export type AiObservabilityTracesExportsContentRetrieveParams = {
@@ -147205,6 +147689,22 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string;
+    };
+
     export type ConversationsViewsListParams = {
     /**
      * Number of results to return per page.
@@ -148624,6 +149124,24 @@ export namespace Schemas {
 
     export const DataWarehouseJobStatsRetrieveDays = {
       Number1: 1,
+      Number7: 7,
+      Number30: 30,
+    } as const;
+
+    export type DataWarehouseManagedWarehouseLandingHistoryRetrieveParams = {
+    /**
+     * Number of calendar days to return, ending today in the project timezone.
+     *
+     * * `7` - 7
+     * * `30` - 30
+     */
+    days?: DataWarehouseManagedWarehouseLandingHistoryRetrieveDays;
+    };
+
+    export type DataWarehouseManagedWarehouseLandingHistoryRetrieveDays = typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays[keyof typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays];
+
+
+    export const DataWarehouseManagedWarehouseLandingHistoryRetrieveDays = {
       Number7: 7,
       Number30: 30,
     } as const;
@@ -156388,7 +156906,7 @@ export namespace Schemas {
      */
     group_type_index?: number;
     /**
-     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. `example_values` adds up to three values seen recently, for event properties on the list. Pass values as repeated or comma-separated parameters.
      */
     include?: PropertyDefinitionsListIncludeItem[];
     /**
@@ -156428,6 +156946,11 @@ export namespace Schemas {
      */
     search?: string;
     /**
+     * JSON-encoded list of tag names, at most 100 names of up to 255 characters each. Keeps properties that carry any of them.
+     * @minLength 1
+     */
+    tags?: string;
+    /**
      * What property definitions to return
      *
      * * `event` - event
@@ -156448,6 +156971,7 @@ export namespace Schemas {
 
 
     export const PropertyDefinitionsListIncludeItem = {
+      ExampleValues: 'example_values',
       QueryUsage: 'query_usage',
     } as const;
 

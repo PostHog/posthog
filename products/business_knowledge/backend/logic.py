@@ -2524,24 +2524,6 @@ def has_feature_flag(team: Team) -> bool:
     )
 
 
-DOCS_SHADOW_FLAG = "business-knowledge-docs-shadow"
-
-
-def has_docs_shadow_feature_flag(team: Team) -> bool:
-    """Org-keyed, same as `has_feature_flag`. Off in DEBUG so local docs search does not shadow."""
-    if settings.DEBUG:
-        return False
-    # Local evaluation only. A remote lookup would run on every docs search.
-    return feature_enabled_or_false(
-        DOCS_SHADOW_FLAG,
-        str(team.organization_id),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
-        only_evaluate_locally=True,
-        send_feature_flag_events=False,
-    )
-
-
 def is_available_for_team(team: Team) -> bool:
     """Feature flag + ready sources — the full "should agents use BK?" predicate.
 
@@ -2812,7 +2794,7 @@ def search_knowledge(
     Run one knowledge search, metered as one query when ``trace`` is given.
 
     Every product surface passes its ``RetrievalTrace``, so every retrieval is metered, whatever it
-    returns, except PostHog's internal docs-shadow comparison (see ``billing.UNMETERED_SURFACES``).
+    returns.
     Only offline evals and tests search without a trace. A search that raises meters nothing.
     The query is metered to ``usage_team_id`` (the canonical team) when given, else to ``team_id``.
     """
