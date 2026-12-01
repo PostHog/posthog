@@ -88,7 +88,7 @@ It is off by default.
 A slot is the connection that Linking holds to find or create an issue when the issue cache does not know the fingerprint.
 Linking takes it once for each distinct fingerprint in a batch, so a team's slot count follows its new fingerprints, not its exception volume.
 The slot is taken before the wait for a pool connection, so a call that waits for the pool also counts.
-The error tracking consumer sends each team to one Cymbal pod, so a pod's count is the team's count across the fleet.
+Pods do not share the count, so a team whose events reach N pods can hold N times its limit across the fleet.
 
 When a team goes over its limit, it is hot for a window.
 The exceptions that arrive for a hot team in that window are counted.

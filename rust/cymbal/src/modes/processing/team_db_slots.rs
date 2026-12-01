@@ -1,8 +1,8 @@
 //! A per-team count of the Postgres connections that a team's work holds, kept in each pod.
 //!
-//! The error tracking consumer hashes each team to one Cymbal pod, so the count in a pod is the
-//! team's count across the fleet. A slot is taken before the wait for a pool connection and is
-//! released with the connection, so the count includes calls that wait for the pool.
+//! Pods do not share the count, so a team whose events reach N pods can hold N times its limit
+//! across the fleet. A slot is taken before the wait for a pool connection and is released with the
+//! connection, so the count includes calls that wait for the pool.
 //!
 //! In `shadow` mode the count is only measured. A team whose count goes over its limit is marked hot
 //! for a short window, and the events that arrive for it in that window are counted.
