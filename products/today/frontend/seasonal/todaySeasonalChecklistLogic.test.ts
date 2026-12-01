@@ -100,12 +100,45 @@ describe('todaySeasonalChecklistLogic', () => {
         logic.actions.dismissChecklist()
 
         await waitFor(() => expect(saved).toHaveLength(2))
-        expect([startedDone, saved]).toEqual([
+        expect([startedDone, saved[saved.length - 1]]).toEqual([
             true,
-            [
-                { campaign: 'test-campaign', completed_keys: [], dismissed: false },
-                { campaign: 'test-campaign', completed_keys: [], dismissed: true },
-            ],
+            { campaign: 'test-campaign', completed_keys: [], dismissed: true },
+        ])
+        logic.unmount()
+    })
+
+    it('sends one save at a time and the last one carries every change', async () => {
+        const saved: unknown[] = []
+        let inFlight = 0
+        let mostInFlight = 0
+        useMocks({
+            put: {
+                '/api/projects/:team_id/today/seasonal_checklist/progress/': async ({ request }) => {
+                    inFlight += 1
+                    mostInFlight = Math.max(mostInFlight, inFlight)
+                    const body = await request.json()
+                    await new Promise((resolve) => setTimeout(resolve, 20))
+                    saved.push(body)
+                    inFlight -= 1
+                    return [200, body]
+                },
+            },
+        })
+        const logic = todaySeasonalChecklistLogic({
+            checklist: {
+                ...checklist,
+                items: [...checklist.items, { ...checklist.items[0], key: 'errors', title: 'Hear about errors' }],
+            },
+        })
+        logic.mount()
+
+        logic.actions.setItemDone('alerts', true, 'checkbox')
+        logic.actions.setItemDone('errors', true, 'checkbox')
+
+        await waitFor(() => expect(saved).toHaveLength(2))
+        expect([mostInFlight, saved[1]]).toEqual([
+            1,
+            { campaign: 'test-campaign', completed_keys: ['alerts', 'errors'], dismissed: false },
         ])
         logic.unmount()
     })

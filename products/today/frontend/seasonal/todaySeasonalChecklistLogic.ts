@@ -23,12 +23,18 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { todaySeasonalChecklistProgressUpdate } from '../generated/api'
 import type { SeasonalChecklistApi, SeasonalChecklistItemApi } from '../generated/api.schemas'
+import { todaySeasonalCampaignLogic } from './todaySeasonalCampaignLogic'
 
 export interface TodaySeasonalChecklistLogicProps {
     checklist: SeasonalChecklistApi
 }
 
 export type SeasonalItemSource = 'checkbox'
+
+interface SeasonalProgress {
+    completedKeys: string[]
+    dismissed: boolean
+}
 
 const EVENTS = {
     shown: 'today seasonal checklist shown',
@@ -220,25 +226,36 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     peekFeatureFlag(featureFlags, FEATURE_FLAGS.TODAY_SEASONAL_CHECKLIST) ?? null,
             ],
         }),
-        listeners(({ actions, values, props, selectors }) => {
+        listeners(({ values, props, cache }) => {
             const capture = (event: string, properties?: Record<string, unknown>): void =>
                 captureChecklistEvent(event, props, values, properties)
-            const saveProgress = async (previousState: any): Promise<void> => {
-                try {
-                    await todaySeasonalChecklistProgressUpdate(String(values.currentTeamId), {
-                        campaign: props.checklist.campaign,
-                        completed_keys: values.completedKeys,
-                        dismissed: values.dismissed,
-                    })
-                } catch {
-                    actions.progressNotSaved(selectors.completedKeys(previousState), selectors.dismissed(previousState))
-                    toast.error({ title: "Couldn't save your checklist. Try again." })
-                }
+            const send = (teamId: string, progress: SeasonalProgress): Promise<void> => {
+                cache.latest = progress
+                cache.saving = (cache.saving ?? Promise.resolve()).then(async () => {
+                    const latest: SeasonalProgress = cache.latest
+                    try {
+                        await todaySeasonalChecklistProgressUpdate(teamId, {
+                            campaign: props.checklist.campaign,
+                            completed_keys: latest.completedKeys,
+                            dismissed: latest.dismissed,
+                        })
+                        cache.saved = latest
+                    } catch {
+                        cache.latest = cache.saved
+                        todaySeasonalChecklistLogic
+                            .findMounted(props)
+                            ?.actions.progressNotSaved(cache.saved.completedKeys, cache.saved.dismissed)
+                        toast.error({ title: "Couldn't save your checklist. Try again." })
+                    }
+                })
+                return cache.saving
             }
+            const saveProgress = (): Promise<void> =>
+                send(String(values.currentTeamId), { completedKeys: values.completedKeys, dismissed: values.dismissed })
             return {
                 openChecklist: () => capture(EVENTS.opened),
-                setItemDone: async ({ key, done, source }, _, __, previousState) => {
-                    await saveProgress(previousState)
+                setItemDone: ({ key, done, source }) => {
+                    void saveProgress()
                     if (!done) {
                         return
                     }
@@ -270,29 +287,37 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                         choice_position: position,
                     })
                 },
-                dismissChecklist: async (_, __, ___, previousState) => {
-                    void saveProgress(previousState)
+                dismissChecklist: () => {
+                    void saveProgress()
                     capture(EVENTS.dismissed)
+                    const teamId = String(values.currentTeamId)
+                    const completedKeys = values.completedKeys
                     toast({
                         title: 'Checklist hidden',
                         action: {
                             label: 'Undo',
                             onClick: () => {
-                                const logic = todaySeasonalChecklistLogic(props)
-                                const unmount = logic.mount()
-                                logic.actions.restoreChecklist()
-                                unmount()
+                                const mounted = todaySeasonalChecklistLogic.findMounted(props)
+                                if (mounted) {
+                                    mounted.actions.restoreChecklist()
+                                    return
+                                }
+                                void send(teamId, { completedKeys, dismissed: false }).then(() =>
+                                    todaySeasonalCampaignLogic.findMounted()?.actions.loadCampaign()
+                                )
                             },
                         },
                     })
                 },
-                restoreChecklist: async (_, __, ___, previousState) => {
-                    void saveProgress(previousState)
+                restoreChecklist: () => {
+                    void saveProgress()
                     capture(EVENTS.restored)
                 },
             }
         }),
-        afterMount(({ values, props }) => {
+        afterMount(({ values, props, cache }) => {
+            cache.saved = { completedKeys: props.checklist.completed_keys, dismissed: props.checklist.dismissed }
+            cache.latest = cache.saved
             if (!values.dismissed) {
                 captureChecklistEvent(EVENTS.shown, props, values)
             }

@@ -342,6 +342,44 @@ class TestSeasonalChecklistAPI(APIBaseTest):
 
         assert self._progress("put", **body).status_code == expected
 
+    def test_a_key_scoped_only_to_an_environment_cannot_reach_the_project_progress(self) -> None:
+        self._progress("put", campaign="winter-2026", completed_keys=["first"], dismissed=True)
+        environment = self._environment()
+        raw_key = "today_environment_key"
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="Today",
+            secure_value=hash_key_value(raw_key),
+            scopes=["today:read", "today:write"],
+            scoped_teams=[environment.id],
+        )
+        self.client.logout()
+        url = f"/api/projects/{environment.id}/today/seasonal_checklist/"
+        auth = f"Bearer {raw_key}"
+
+        with (
+            patch(
+                "products.today.backend.feature_flags.feature_enabled_or_false",
+                side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
+            ),
+            serve(item("first"), item("second")),
+        ):
+            body = self.client.get(url, HTTP_AUTHORIZATION=auth).json()
+            put = self.client.put(
+                f"{url}progress/",
+                {"campaign": "winter-2026", "completed_keys": [], "dismissed": False},
+                format="json",
+                HTTP_AUTHORIZATION=auth,
+            )
+            delete = self.client.delete(f"{url}progress/", HTTP_AUTHORIZATION=auth)
+
+        assert (body["completed_keys"], body["dismissed"], put.status_code, delete.status_code) == (
+            [],
+            False,
+            status.HTTP_403_FORBIDDEN,
+            status.HTTP_403_FORBIDDEN,
+        )
+
     def test_a_read_only_token_cannot_save_progress(self) -> None:
         raw_key = "today_read_only_key"
         PersonalAPIKey.objects.create(

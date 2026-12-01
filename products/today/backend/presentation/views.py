@@ -115,6 +115,12 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise NotFound()
         return user
 
+    def _project_owner_access(self, request: Request) -> bool:
+        credential = get_authenticator_user_credential(request.successful_authenticator)
+        return has_canonical_team_access(
+            self.team, self.user_permissions, credential.scoped_teams if credential is not None else None
+        )
+
     def _check_report_access(self, user: User) -> None:
         if not signals.may_read_reports(user=user, team=self.team):
             raise PermissionDenied()
@@ -150,14 +156,11 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(detail=False, methods=["get"], url_path="seasonal_checklist")
     def seasonal_checklist(self, request: Request, **kwargs) -> Response:
         scopes = get_authenticator_scopes(request.successful_authenticator)
-        credential = get_authenticator_user_credential(request.successful_authenticator)
         found = api.get_seasonal_checklist(
             team=self.team,
             user=cast(User, request.user),
             scopes=None if scopes is None else frozenset(scopes),
-            project_owner_access=has_canonical_team_access(
-                self.team, self.user_permissions, credential.scoped_teams if credential is not None else None
-            ),
+            project_owner_access=self._project_owner_access(request),
         )
         if found is None:
             raise NotFound()
@@ -170,10 +173,12 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             404: OpenApiResponse(description="No checklist for this person, or the campaign is not the active one."),
         },
         summary="Save the person's seasonal checklist progress",
-        description="Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.",
+        description="Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.",
     )
     @action(detail=False, methods=["put"], url_path="seasonal_checklist/progress")
     def set_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        if not self._project_owner_access(request):
+            raise PermissionDenied()
         data = request.validated_data
         saved = api.set_seasonal_progress(
             team=self.team,
@@ -192,10 +197,12 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             404: OpenApiResponse(description="No checklist for this person."),
         },
         summary="Reset the person's seasonal checklist progress",
-        description="Forgets the items the person ticked and whether they hid the checklist, for the active campaign. Items PostHog sees as done stay done. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
+        description="Forgets the items the person ticked and whether they hid the checklist, for the active campaign. Items PostHog sees as done stay done. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
     )
     @set_seasonal_progress.mapping.delete
     def reset_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        if not self._project_owner_access(request):
+            raise PermissionDenied()
         if not api.reset_seasonal_progress(team=self.team, user=cast(User, request.user)):
             raise NotFound()
         return Response(status=204)

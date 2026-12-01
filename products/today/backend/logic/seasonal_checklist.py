@@ -11,7 +11,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from ..facade.contracts import SeasonalChecklist, SeasonalChecklistItem, SeasonalProgress
 from ..facade.enums import SeasonalItemRule
 from .seasonal_campaigns import Campaign, active_campaign, resolve_action, resolve_choices
-from .seasonal_progress import Progress, get_progress, reset_progress, set_progress
+from .seasonal_progress import EMPTY, Progress, get_progress, reset_progress, set_progress
 from .seasonal_rules import HIDDEN, RULES, Facts, Rule, RuleResult, evaluate, select
 
 
@@ -86,7 +86,7 @@ def seasonal_checklist(
     picked = select(candidates)
     if picked is None:
         return None
-    progress = get_progress(team=team, user_id=user.pk, campaign=campaign.key)
+    progress = get_progress(team=team, user_id=user.pk, campaign=campaign.key) if project_owner_access else EMPTY
     return SeasonalChecklist(
         campaign=campaign.key,
         title=campaign.title,

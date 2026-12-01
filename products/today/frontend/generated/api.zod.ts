@@ -83,7 +83,7 @@ export const TodayPulsePinsHiddenUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
- * Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.
+ * Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.
  * @summary Save the person's seasonal checklist progress
  */
 export const todaySeasonalChecklistProgressUpdateBodyCampaignMax = 100
