@@ -306,7 +306,7 @@ class TestShadowReport:
 
     def test_the_summary_lists_what_a_person_reviews_apart_from_what_blocks(self) -> None:
         # The fixture predates limit sites and has no unwatched file. These two rows follow
-        # Hoglint 0.2.6's format strings: `LimitSite.row` and `stopped_watching` in watched.py.
+        # Hoglint 0.2.6's format strings: `LimitSite.row` in model.py and `stopped_watching` in watched.py.
         limit = "  limit-12 products/visual_review/backend/logic/shadow_probe.py:4 in run: call: an outer wrapper is not read"
         unwatched = "  visual_review: products/visual_review/backend/admin.py (was: reached from posthog.admin)"
         limits_title = "new or changed limit sites: the reading does not follow them (a person's review; never blocks)"
@@ -319,6 +319,11 @@ class TestShadowReport:
         rows = ["  visual_review event_definitions import prod", limit, unwatched]
         assert all(row in review.splitlines() for row in rows)
         assert not any(row in before for row in rows)
+
+    def test_the_summary_leaves_out_a_review_section_with_no_rows(self) -> None:
+        summary = report(fixture("compare.out"), fixture("compare.diff")).summary()
+        assert "new group edges (pair, kind, context) (2)" in summary
+        assert "files that stop being watched" not in summary
 
     @parameterized.expand(
         [
