@@ -146,7 +146,7 @@ class PropertyFiltersOrGroupField(serializers.Field):
 
 class HogFlowFiltersSerializer(HogFunctionFiltersSerializer):
     # filter_group is for log transformations only; dropping it keeps it out of the workflow schemas.
-    filter_group = None
+    filter_group = None  # type: ignore[assignment]
 
 
 class HogFlowConditionFiltersSerializer(HogFlowFiltersSerializer):
