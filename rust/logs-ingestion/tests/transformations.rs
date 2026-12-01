@@ -46,6 +46,7 @@ fn function(bytecode: &str, inputs: &str, encrypted_inputs: Option<&str>) -> Arc
         bytecode: js(bytecode),
         inputs: js(inputs),
         encrypted_inputs: encrypted_inputs.map(js),
+        filters: JsValue::Null,
     }))
 }
 
