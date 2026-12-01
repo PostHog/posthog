@@ -134,7 +134,8 @@ If the session was saved, the run ends as soon as the agent is idle and no messa
 Directory resume snapshots cover `/tmp/workspace`, including nested Git worktrees
 and agent state. Paths outside that directory are not included.
 Modal deletes a resume snapshot after the task profile's `resume_snapshot_ttl_days`, which defaults to 30 days.
-A resume after that starts from a fresh sandbox and the run-log history, so uncommitted workspace files are lost.
+A resume after that starts from a fresh sandbox and the run-log history, and checks out the run's branch again.
+Work that was not pushed is lost.
 Cloud launches set `POSTHOG_AGENT_STATE_DIR=/tmp/workspace/.posthog/agent-state`.
 The agent server links Claude's projects, session environment, plans and todos, and
 Codex's sessions and shell snapshots into that directory before starting a session.
