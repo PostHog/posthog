@@ -15,6 +15,8 @@ const pgError = (code: string): DatabaseError => {
 const refusedTable = (): Error => pgError('42P01')
 const connectionLost = (): Error => new Error('Connection terminated unexpectedly')
 const queueFull = (): Error => new CyclotronEnqueueRefusedError('Cyclotron V2 queue is full')
+const connectRefused = (): Error =>
+    Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' })
 
 const invocationsOf = (count: number): CyclotronJobInvocation[] =>
     Array.from({ length: count }, (_, index) => ({ id: `run-${index}` }) as CyclotronJobInvocation)
@@ -62,6 +64,7 @@ describe('queueWithinBudget', () => {
     it.each([
         { name: 'a refused table', first: refusedTable },
         { name: 'a full queue', first: queueFull },
+        { name: 'a refused connect', first: connectRefused },
     ])('queues a chunk that a retry inserts after $name', async ({ first }) => {
         const result = await run(invocationsOf(2), (attempt) => (attempt === 0 ? first() : undefined))
 

@@ -289,9 +289,10 @@ export class CyclotronEnqueueRefusedError extends Error {
     }
 }
 
-export const isDefiniteDatabaseAnswer = (error: unknown): boolean =>
+export const isDefiniteRefusal = (error: unknown): boolean =>
     error instanceof CyclotronEnqueueRefusedError ||
-    (error instanceof DatabaseError && !/^(08|57P)/.test(error.code ?? '08'))
+    (error instanceof DatabaseError && !/^(08|57P)/.test(error.code ?? '08')) ||
+    (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ECONNREFUSED')
 
 // The operation keeps running past the deadline, so its late result goes to `onLate`.
 function beforeDeadline<T>(operation: Promise<T>, deadline: number, onLate: (value: T) => void = () => {}): Promise<T> {

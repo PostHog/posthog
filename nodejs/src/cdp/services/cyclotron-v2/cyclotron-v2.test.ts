@@ -25,7 +25,7 @@ import {
 } from '../monitoring/hog-invocation-results.service'
 import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
-import { CyclotronEnqueueRefusedError, CyclotronV2Manager } from './manager'
+import { CyclotronEnqueueRefusedError, CyclotronV2Manager, isDefiniteRefusal } from './manager'
 import { createCyclotronPool } from './pg-pool'
 import {
     CYCLOTRON_COUNTER_MAX,
@@ -439,6 +439,22 @@ describe('Cyclotron V2', () => {
             const ids = await manager.bulkCreateJobs(jobs)
             expect(ids).toHaveLength(5)
             expect(await totalJobCount()).toBe(5)
+        })
+
+        it('refuses an enqueue that cannot reach Postgres, so a retry can never queue it twice', async () => {
+            const unreachable = createManager({
+                pool: { dbUrl: 'postgres://posthog:posthog@127.0.0.1:1/test_cyclotron_node' },
+            })
+
+            try {
+                const error = await unreachable
+                    .bulkCreateJobs([{ teamId: 1, queueName: QUEUE }])
+                    .catch((rejection: unknown) => rejection)
+
+                expect(isDefiniteRefusal(error)).toBe(true)
+            } finally {
+                await unreachable.disconnect()
+            }
         })
 
         it('bulkCreateJobs with empty array is a no-op', async () => {

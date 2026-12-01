@@ -1,6 +1,6 @@
 import { chunk } from 'lodash'
 
-import { isDefiniteDatabaseAnswer } from '../services/cyclotron-v2/manager'
+import { isDefiniteRefusal } from '../services/cyclotron-v2/manager'
 import { CyclotronJobInvocation } from '../types'
 
 const FIRST_RETRY_DELAY_MS = 100
@@ -74,7 +74,7 @@ async function queueChunk(
             await queue(invocations)
             return { status: 'queued' }
         } catch (error) {
-            if (!isDefiniteDatabaseAnswer(error)) {
+            if (!isDefiniteRefusal(error)) {
                 return { status: 'unknown', error }
             }
             const outcome: ChunkOutcome = { status: 'refused', error }
