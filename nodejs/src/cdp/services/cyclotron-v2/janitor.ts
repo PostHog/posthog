@@ -195,7 +195,6 @@ export class CyclotronV2Janitor {
     async runOnce(): Promise<CyclotronV2CleanupResult> {
         await this.sweepExpiredConversionWatchers()
         await this.sweepExpiredIdempotencyKeys()
-        await this.sweepExpiredEmailDeliveries()
 
         // Each stage is isolated, so a failure on one query (a statement timeout on cyclotron_jobs) never
         // skips stalled recovery or freezes the depth gauges.
@@ -229,6 +228,7 @@ export class CyclotronV2Janitor {
         // When the poison stage failed, leave its jobs running rather than hand known poison pills back to workers.
         const stalled = await stage('stalled', () => this.resetStalledJobs(poisonedIds === null), 0)
         const depths = await stage('depths', () => this.measureQueueDepths(), new Map<string, number>())
+        await this.sweepExpiredEmailDeliveries()
 
         if (succeeded > 0) {
             janitorLastSuccessGauge.setToCurrentTime()
@@ -560,7 +560,6 @@ export class CyclotronV2Janitor {
         )
     }
 
-    // Keeps a delivery while its job exists, so a later attempt of that job still finds the email it sent.
     sweepExpiredEmailDeliveries(): Promise<number> {
         return this.sweepExpiredRows(
             { name: 'cyclotron_email_deliveries', key: 'message_id' },

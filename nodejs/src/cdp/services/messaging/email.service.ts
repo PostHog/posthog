@@ -69,6 +69,7 @@ import { WorkflowRunTag } from './helpers/utm'
 import { parseWorkflowEmailPause } from './helpers/workflow-email-pause'
 import {
     AttachmentsNotAdmittedError,
+    abortedLaterBy,
     callsSettledBefore,
     declaredFileBytes,
     exceedsLargestSend,
@@ -200,12 +201,12 @@ class EmailSendDeadlineError extends Error {
 
 export type EmailDeliveryGate = (attempt: MessageDeliveryAttempt, call: ProviderCall) => Promise<DeliveryResult>
 
-type SendOnce = (call: ProviderCall) => Promise<SesSendOutcome>
+type SendOnce = (call: (gateWaitMs: number) => Promise<SesSendOutcome>) => Promise<SesSendOutcome>
 
 const PLAIN_SEND_DEADLINE_MS = 60_000
-const DELIVERY_CLAIM_TIMEOUT_MS = 5_000
+const DELIVERY_CLAIM_TIMEOUT_MS = 1_000
 
-const callDirectly: SendOnce = (call) => call()
+const callDirectly: SendOnce = (call) => call(0)
 
 class MessageTooLargeError extends Error {
     constructor() {
@@ -731,14 +732,12 @@ export class EmailService {
             teamId: invocation.teamId,
             jobId: invocation.id,
             lockId,
-            callDeadlineAt: new Date(callDeadlineAt),
-            claimTimeoutMs: Math.min(
-                DELIVERY_CLAIM_TIMEOUT_MS,
-                Math.max(1, Math.floor((callDeadlineAt - Date.now()) / 2))
-            ),
+            callDeadlineAt: new Date(callDeadlineAt + DELIVERY_CLAIM_TIMEOUT_MS),
+            claimTimeoutMs: DELIVERY_CLAIM_TIMEOUT_MS,
         }
         return async (call) => {
-            const delivery = await this.deliverOnce(attempt, call)
+            const enteredAt = Date.now()
+            const delivery = await this.deliverOnce(attempt, () => call(Date.now() - enteredAt))
             if (delivery.kind !== 'attempted') {
                 throw new Error(
                     `Email delivery stopped this send (${delivery.kind}), which only shadow mode may record`
@@ -1837,21 +1836,24 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
-        if (queueWait) {
-            emailQueueToSendMs
-                .labels({
-                    source: queueWait.source,
-                    priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
-                    team_capped: queueWait.teamCapped ? 'true' : 'false',
-                    with_files: withFiles,
-                })
-                .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
-        }
-
         const sesTransport = this.sesTransport
-        const outcome = await sendOnce(() =>
-            sesTransport.send(deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams })
-        )
+        const outcome = await sendOnce((gateWaitMs) => {
+            if (queueWait) {
+                emailQueueToSendMs
+                    .labels({
+                        source: queueWait.source,
+                        priority_class: getEmailQueuePriorityClass(result.invocation.hogFunction.metadata),
+                        team_capped: queueWait.teamCapped ? 'true' : 'false',
+                        with_files: withFiles,
+                    })
+                    .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
+            }
+            return sesTransport.send(
+                deadline
+                    ? { email: sendEmailParams, files, deadline: abortedLaterBy(deadline, gateWaitMs) }
+                    : { email: sendEmailParams }
+            )
+        })
         return messageIdOrSendError(outcome, from.email)
     }
 

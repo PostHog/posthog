@@ -407,6 +407,31 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
         }
     )
 
+    it.each([
+        ['records the send of a shadow team before the provider call', true],
+        ['records nothing for a team outside shadow mode', false],
+    ])('%s', async (_name, shadow) => {
+        const send = transactionalSend(null)
+        await enqueue(send)
+        await startWorker(null, undefined, undefined, {
+            CDP_EMAIL_DELIVERY_SHADOW_TEAMS: shadow ? String(team.id) : '',
+        })
+
+        try {
+            expect(await ended(send.id)).toBe('completed')
+            expect(delivered()).toHaveLength(1)
+            const { rows } = await db.query(
+                'SELECT state, job_id, provider_message_id FROM cyclotron_email_deliveries WHERE message_id = $1',
+                [send.id]
+            )
+            expect(rows).toEqual(
+                shadow ? [{ state: 'sent', job_id: send.id, provider_message_id: expect.any(String) }] : []
+            )
+        } finally {
+            await db.query('DELETE FROM cyclotron_email_deliveries WHERE message_id = $1', [send.id])
+        }
+    })
+
     it('counts a deleted sender separately in Prometheus and retains the workflow failure metric', async () => {
         await posthogDb.query('DELETE FROM posthog_integration WHERE id = $1 AND team_id = $2', [
             integration.id,

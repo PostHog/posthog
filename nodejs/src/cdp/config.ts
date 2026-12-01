@@ -283,8 +283,6 @@ export type CdpConfig = ClickhouseConfig & {
     // Comma-separated team ids, or "*", whose tracked sends add ph_workflow_run=<invocation id> to links
     // on the sender's own domain, so a landing page visit can be joined to the email that led to it.
     CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS: string
-    // Comma-separated team ids, or "*", whose sends record each attempt in cyclotron_email_deliveries and
-    // count the sends that recording would stop, while every send still goes out.
     CDP_EMAIL_DELIVERY_SHADOW_TEAMS: string
     CDP_EMAIL_TEMPLATE_TAGS_TEAMS: string
     // Comma-separated team ids, or "*", whose sends without text get a text/plain part made from their html.

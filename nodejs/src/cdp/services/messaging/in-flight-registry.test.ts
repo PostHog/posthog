@@ -10,6 +10,7 @@ import {
     InFlightLimits,
     InFlightRegistry,
     MachineMemory,
+    abortedLaterBy,
     deferralDelayMs,
     estimateSend,
     filesOf,
@@ -291,4 +292,33 @@ describe('deferralDelayMs', () => {
             expect(deferralDelayMs(earlier, () => random)).toBe(ms)
         }
     )
+})
+
+describe('abortedLaterBy', () => {
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    it.each([
+        ['aborts after it', false],
+        ['was already aborted', true],
+    ])('aborts the given time after a deadline that %s', (_name, abortedFirst) => {
+        const deadline = new AbortController()
+        if (abortedFirst) {
+            deadline.abort('send deadline')
+        }
+        const later = abortedLaterBy(deadline.signal, 300)
+        deadline.abort('send deadline')
+
+        jest.advanceTimersByTime(299)
+        expect(later.aborted).toBe(false)
+        jest.advanceTimersByTime(1)
+        expect(later.aborted).toBe(true)
+        expect(later.reason).toBe('send deadline')
+    })
+
+    it('hands back the deadline itself when there was no wait', () => {
+        const deadline = new AbortController()
+
+        expect(abortedLaterBy(deadline.signal, 0)).toBe(deadline.signal)
+    })
 })

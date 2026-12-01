@@ -183,6 +183,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         this.emailDelivery = new MessageDelivery({
             pool: this.worker.dbPool,
             modeOf: (teamId) => (shadowsTeam(teamId) ? 'shadow' : 'off'),
+            settleTimeoutMs: 2_000,
         })
 
         await this.worker.connect(async (jobs) => {

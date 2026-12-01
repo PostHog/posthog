@@ -298,3 +298,19 @@ export class InFlightRegistry {
         reservedBytesInFlight.set(this.reservedBytes)
     }
 }
+
+export function abortedLaterBy(signal: AbortSignal, delayMs: number): AbortSignal {
+    if (delayMs <= 0) {
+        return signal
+    }
+    const later = new AbortController()
+    const abortLater = (): void => {
+        setTimeout(() => later.abort(signal.reason), delayMs).unref()
+    }
+    if (signal.aborted) {
+        abortLater()
+    } else {
+        signal.addEventListener('abort', abortLater, { once: true })
+    }
+    return later.signal
+}
