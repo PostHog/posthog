@@ -8,7 +8,12 @@ from products.warehouse_sources.sources.brex.brex import (
     brex_source,
     validate_credentials as validate_brex_credentials,
 )
-from products.warehouse_sources.sources.brex.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.brex.settings import (
+    DESCRIPTIONS,
+    ENDPOINTS,
+    INCREMENTAL_FIELDS,
+    SHOULD_SYNC_DEFAULT,
+)
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -97,7 +102,13 @@ Note: Brex tokens expire after 90 days without API activity, so a token that has
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            descriptions=DESCRIPTIONS,
+            should_sync_default=SHOULD_SYNC_DEFAULT,
+        )
 
     def validate_credentials(
         self, config: BrexSourceConfig, team_id: int, schema_name: Optional[str] = None, api_version: str | None = None

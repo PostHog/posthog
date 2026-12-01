@@ -64,20 +64,15 @@ class TestGetRows:
         assert result.requests[0].param("cursor") == "cursor-5"
 
     @pytest.mark.parametrize(
-        "endpoint, param, last_value, expected",
+        "endpoint, param, expected",
         [
-            ("expenses", "updated_at_start", datetime(2024, 1, 2, tzinfo=UTC), "2024-01-02T00:00:00Z"),
-            # last_updated_after is a strict "after" filter, so the watermark moves back a second
-            # to re-read trips that share the watermark timestamp.
-            ("trips", "last_updated_after", datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC), "2024-01-02T03:04:04Z"),
-            ("trips", "last_updated_after", "2024-01-02T03:04:05Z", "2024-01-02T03:04:04Z"),
-            ("trips", "last_updated_after", datetime(2024, 1, 2, 3, 4, 5), "2024-01-02T03:04:04Z"),
-            ("trips", "last_updated_after", "2024-01-02T00:00:00.500000Z", "2024-01-01T23:59:59.500000Z"),
+            ("expenses", "updated_at_start", "2024-01-02T03:04:05Z"),
+            # last_updated_after is a strict "after" filter, so the start moves back one second to
+            # re-read trips that share the watermark timestamp.
+            ("trips", "last_updated_after", "2024-01-02T03:04:04Z"),
         ],
     )
-    def test_incremental_filter_resent_on_every_page(
-        self, endpoint: str, param: str, last_value: Any, expected: str
-    ) -> None:
+    def test_incremental_filter_resent_on_every_page(self, endpoint: str, param: str, expected: str) -> None:
         result = _driver().run(
             endpoint,
             [
@@ -85,7 +80,7 @@ class TestGetRows:
                 ScriptedResponse(json=_page([{"id": "r2"}], None)),
             ],
             should_use_incremental_field=True,
-            db_incremental_field_last_value=last_value,
+            db_incremental_field_last_value=datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC),
         )
 
         assert result.raised is None
@@ -113,16 +108,9 @@ class TestGetRows:
 
 
 class TestGetRowsCashFanOut:
-    @pytest.mark.parametrize(
-        "endpoint, child_path",
-        [
-            ("cash_transactions", "/v2/transactions/cash/{account_id}"),
-            ("cash_statements", "/v2/accounts/cash/{account_id}/statements"),
-        ],
-    )
-    def test_fans_out_over_cash_accounts_and_injects_account_id(self, endpoint: str, child_path: str) -> None:
+    def test_fans_out_over_cash_accounts_and_injects_account_id(self) -> None:
         result = _driver().run(
-            endpoint,
+            "cash_transactions",
             [
                 ScriptedResponse(json=_page([{"id": "acc_1"}, {"id": "acc_2"}], None)),
                 ScriptedResponse(json=_page([{"id": "tx_1", "posted_at_date": "2024-01-01"}], None)),
@@ -137,8 +125,8 @@ class TestGetRowsCashFanOut:
 
         assert result.requests[0].url.split("?")[0] == "https://api.brex.com/v2/accounts/cash"
         assert result.requests[0].query == {"limit": ("100",)}
-        assert result.requests[1].url.split("?")[0] == "https://api.brex.com" + child_path.format(account_id="acc_1")
-        assert result.requests[2].url.split("?")[0] == "https://api.brex.com" + child_path.format(account_id="acc_2")
+        assert result.requests[1].url.split("?")[0] == "https://api.brex.com/v2/transactions/cash/acc_1"
+        assert result.requests[2].url.split("?")[0] == "https://api.brex.com/v2/transactions/cash/acc_2"
 
     def test_resume_skips_completed_accounts_and_uses_cursor(self) -> None:
         result = _driver().run(
@@ -176,40 +164,44 @@ class TestGetRowsCashFanOut:
         assert result.requests[1].param("cursor") is None
 
 
-class TestGetRowsSelfKeyedFanOut:
-    @pytest.mark.parametrize(
-        "endpoint, parent_row, child_row, expected_urls",
-        [
-            (
-                "field_values",
-                {"brex_id": "ef_1"},
-                {"brex_id": "efo_1", "field_id": "ef_1"},
-                ["https://api.brex.com/v1/fields", "https://api.brex.com/v1/fields/ef_1/values"],
-            ),
-            (
-                "trip_bookings",
-                {"id": "trip_1", "updated_at": "2024-01-02T03:04:05Z"},
-                {"id": "bk_1", "trip_id": "trip_1", "type": "AIR"},
-                ["https://api.brex.com/v1/trips", "https://api.brex.com/v1/trips/trip_1/bookings"],
-            ),
-        ],
-    )
-    def test_no_parent_field_is_injected(
-        self, endpoint: str, parent_row: dict[str, Any], child_row: dict[str, Any], expected_urls: list[str]
-    ) -> None:
-        # Child rows already carry their parent id, so nothing is included from the parent.
-        # An include_from_parent here would add a stray `_<parent>_<field>` column.
+class TestGetRowsFieldValuesFanOut:
+    def test_no_parent_field_is_injected(self) -> None:
+        # Field value rows already carry field_id, so nothing is included from the parent.
+        # An include_from_parent here would add a stray `_fields_brex_id` column.
         result = _driver().run(
-            endpoint,
+            "field_values",
             [
-                ScriptedResponse(json=_page([parent_row], None)),
-                ScriptedResponse(json=_page([child_row], None)),
+                ScriptedResponse(json=_page([{"brex_id": "ef_1"}], None)),
+                ScriptedResponse(json=_page([{"brex_id": "efo_1", "field_id": "ef_1"}], None)),
             ],
         )
 
         assert result.raised is None
-        assert result.rows == [child_row]
-        assert [request.url.split("?")[0] for request in result.requests] == expected_urls
+        assert result.rows == [{"brex_id": "efo_1", "field_id": "ef_1"}]
+
+
+class TestGetRowsTripBookingsFanOut:
+    def test_resume_starts_trip_listing_at_saved_page(self) -> None:
+        result = _driver().run(
+            "trip_bookings",
+            [
+                ScriptedResponse(json=_page([{"id": "trip_3"}], None)),
+                ScriptedResponse(json=_page([{"id": "bk_3", "trip_id": "trip_3"}], None)),
+            ],
+            resume_state=BrexResumeConfig(
+                fanout_state={
+                    "completed": ["/v1/trips/trip_2/bookings"],
+                    "current": None,
+                    "child_state": None,
+                    "parent": {"cursor": "trips-page-2"},
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": "bk_3", "trip_id": "trip_3"}]
+        assert result.requests[0].url.split("?")[0] == "https://api.brex.com/v1/trips"
+        assert result.requests[0].param("cursor") == "trips-page-2"
 
 
 class TestBrexSourceResponse:

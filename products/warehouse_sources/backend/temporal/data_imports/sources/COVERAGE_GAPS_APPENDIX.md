@@ -2469,11 +2469,10 @@ fine to sync today. /v1/fields/{field_id}/values is a fan-out over /v1/fields, k
 (field_id, brex_id) because Brex documents no uniqueness for brex_id across fields. Every
 endpoint added here is full refresh: none of the four accepts a server-side timestamp filter.
 
-Trips, trip bookings, card and cash statements, and linked accounts were added later from the Travel,
-Transactions and Payments OpenAPI bundles (https://developer.brex.com/_bundle/openapi/<api>.yaml).
-`trips` is incremental on `updated_at` through `last_updated_after`, a strict "after" filter, so the
-watermark is moved back one second. `trip_bookings` fans out over trips and `cash_statements` over
-cash accounts; both are full refresh.
+Trips, trip bookings, card and cash statements, and linked accounts were added later from the Travel, Transactions and Payments OpenAPI bundles (https://developer.brex.com/_bundle/openapi/<api>.yaml).
+`trips` is incremental on `updated_at` through `last_updated_after`, a strict "after" filter, so the start moves back one second.
+`trip_bookings` fans out over every trip with one request each, so it is off by default and resumes the trip listing from its saved page.
+`cash_statements` fans out over cash accounts. Both fan-outs are full refresh.
 
 ## Browse AI — adequate
 

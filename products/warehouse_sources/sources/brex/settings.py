@@ -17,6 +17,9 @@ class BrexFanOutConfig:
     # Parent field -> the key it lands under on child rows. Empty when the child response
     # already carries the parent identifier, so nothing needs injecting.
     parent_field_renames: dict[str, str] = field(default_factory=dict)
+    # Resume the parent listing from its saved page, so the checkpoint keeps only the last two pages
+    # of finished parents. Set for parents with many rows.
+    resume_parent_pagination: bool = False
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,10 @@ class BrexEndpointConfig:
     # already targets the current path for its API — so this stays empty until a specific
     # Brex API ships a new path under a new version.
     versioned_paths: dict[str, str] = field(default_factory=dict)
+    # False for tables that cost one request per parent row on every sync; users opt in.
+    sync_by_default: bool = True
+    # Shown in the table picker.
+    description: Optional[str] = None
 
 
 # Brex splits its data across sub-APIs (Transactions, Expenses, Team, Payments, Budgets, Travel) that
@@ -242,11 +249,24 @@ BREX_ENDPOINTS: dict[str, BrexEndpointConfig] = {
             parent_name="trips",
             resolve_param="trip_id",
             parent_field="id",
+            resume_parent_pagination=True,
         ),
+        # Brex has no booking listing across trips and no booking timestamp filter, so every sync
+        # sends one request per trip ever booked. The table is opt-in for that reason.
+        sync_by_default=False,
+        description="Sends one request for each trip on every sync, so a long travel history makes this table slow to sync.",
     ),
 }
 
 ENDPOINTS = tuple(BREX_ENDPOINTS.keys())
+
+SHOULD_SYNC_DEFAULT: dict[str, bool] = {
+    name: False for name, config in BREX_ENDPOINTS.items() if not config.sync_by_default
+}
+
+DESCRIPTIONS: dict[str, str] = {
+    name: config.description for name, config in BREX_ENDPOINTS.items() if config.description is not None
+}
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in BREX_ENDPOINTS.items() if config.incremental_fields
