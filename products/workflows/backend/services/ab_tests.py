@@ -3,6 +3,8 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from typing import Any, Final, Optional
 
+from django.utils import timezone
+
 from rest_framework import serializers
 
 from posthog.models.team.team import Team
@@ -147,8 +149,9 @@ def refuse_ab_test_start(
     conversion: Optional[Mapping[str, Any]],
     team: Team,
 ) -> None:
-    """Refuse to put a workflow live with an A/B test that couldn't be judged."""
+    """Refuse to put a workflow live with an A/B test that couldn't be judged, else start its draft tests."""
     steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
+    tests: list[HogFlowABTest] = []
     if not steps:
         return
     actions_by_id = {action.get("id"): action for action in actions}
@@ -167,6 +170,7 @@ def refuse_ab_test_start(
         )
         if test is None:
             raise serializers.ValidationError({"actions": f'The "{name}" step has no A/B test. Create one first.'})
+        tests.append(test)
         if (
             test.metric == HogFlowABTest.Metric.CONVERSION
             and not (conversion or {}).get("filters")
@@ -191,8 +195,11 @@ def refuse_ab_test_start(
                             "click tracking off, so the test couldn't count its clicks. Turn click tracking on."
                         }
                     )
-    # Remove once the worker runs ab_test steps: an older worker fails every run that reaches one.
-    raise serializers.ValidationError({"actions": "Workflows with an A/B test step can't go live yet."})
+    # The judge counts days from here. A status save validates before its write, so a write that then fails
+    # starts the clock early.
+    HogFlowABTest.objects.unscoped().filter(
+        id__in=[test.id for test in tests], status=HogFlowABTest.Status.DRAFT
+    ).update(status=HogFlowABTest.Status.RUNNING, started_at=timezone.now())
 
 
 def create_ab_test(

@@ -143,26 +143,24 @@ class TestABTestSteps(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert message in str(response.json())
 
-    @parameterized.expand(
-        [
-            ("engagement_events_off", False, "Turn on engagement events"),
-            ("handler_not_shipped", True, "can't go live yet"),
-        ]
-    )
-    def test_going_live_with_a_test_is_refused(self, _name: str, engagement: bool, message: str) -> None:
+    @parameterized.expand([("engagement_events_off", False, 400, "draft"), ("ready", True, 200, "running")])
+    def test_going_live_starts_a_test_only_when_it_can_be_judged(
+        self, _name: str, engagement: bool, expected: int, test_status: str
+    ) -> None:
         TeamWorkflowsConfig.objects.update_or_create(
             team=self.team, defaults={"capture_workflows_engagement_events": engagement}
         )
         flow = self._flow()
-        flow.actions = _graph(self._test(flow).id)["actions"]
+        test = self._test(flow)
+        flow.actions = _graph(test.id)["actions"]
         flow.save()
 
         with _flag(True):
             response = self._save(flow, status="active")
 
-        assert response.status_code == 400, response.json()
-        assert message in str(response.json())
-        assert HogFlow.objects.get(id=flow.id).status == "draft"
+        assert response.status_code == expected, response.json()
+        test.refresh_from_db()
+        assert (test.status, test.started_at is not None) == (test_status, test_status == "running")
 
     @parameterized.expand(
         [
