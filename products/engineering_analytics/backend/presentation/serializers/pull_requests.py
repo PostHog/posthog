@@ -290,8 +290,9 @@ class PushCISampleSerializer(DataclassSerializer):
             "head_sha": {"help_text": "Head commit SHA of this push (CI round)."},
             "started_at": {"help_text": "Earliest workflow-run start on this push."},
             "wall_seconds": {
-                "help_text": "Wall-clock CI seconds for this push: earliest run start to latest completed "
-                "run end. Null while nothing has completed.",
+                "help_text": "Wall-clock CI seconds for this push, from the earliest start to the latest completed "
+                "end among runs that did CI work. A run that settled in seconds without a failure sets neither "
+                "end. Null until a run that did CI work completes.",
                 "allow_null": True,
             },
             "failed": {
