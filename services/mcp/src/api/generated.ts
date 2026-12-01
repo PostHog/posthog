@@ -11096,6 +11096,7 @@ export namespace Schemas {
       GooglePubsub: 'google-pubsub',
       GoogleCloudServiceAccount: 'google-cloud-service-account',
       GoogleCloudStorage: 'google-cloud-storage',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
@@ -31024,6 +31025,20 @@ export namespace Schemas {
       owners_file: OwnersFileStatusEnum;
     }
 
+    export interface CodeReviewApprovalProjectSettings {
+      /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+      broadcast_slack_channel_id?: string;
+      /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
+      broadcast_slack_channel_name?: string;
+      /**
+         * When a manager last saved the settings. Null while the defaults apply.
+         * @nullable
+         */
+      updated_at?: string | null;
+    }
+
     /**
      * * `off` - Off
      * * `always` - Always
@@ -31206,9 +31221,12 @@ export namespace Schemas {
       readonly routing_fork_labels: CodeReviewApprovalRepositoryRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       readonly review_on_clean_external_review: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      readonly broadcast_enabled: boolean;
-      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+      /**
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      readonly broadcast_enabled: boolean | null;
+      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
       readonly broadcast_slack_channel_id: string;
       /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
       readonly broadcast_slack_channel_name: string;
@@ -31264,10 +31282,13 @@ export namespace Schemas {
       routing_fork_labels?: CodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      broadcast_enabled?: boolean;
       /**
-         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      broadcast_enabled?: boolean | null;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
          * @maxLength 64
          */
       broadcast_slack_channel_id?: string;
@@ -47131,6 +47152,18 @@ export namespace Schemas {
       Suppressed: 'suppressed',
     } as const;
 
+    /**
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release
+     */
+    export type ResolvedUntilEnum = typeof ResolvedUntilEnum[keyof typeof ResolvedUntilEnum];
+
+
+    export const ResolvedUntilEnum = {
+      NextOccurrence: 'next_occurrence',
+      NewRelease: 'new_release',
+    } as const;
+
     export interface ErrorTrackingIssueBulkRequest {
       /** Which mutation to apply to every listed issue.
        *
@@ -47147,6 +47180,11 @@ export namespace Schemas {
       status?: ErrorTrackingIssueWritableStatusEnum;
       /** Assignment target. Required when action is assign; null unassigns. */
       assignee?: ErrorTrackingIssueAssigneeWrite | null;
+      /** What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssueCohortRead {
@@ -47689,6 +47727,17 @@ export namespace Schemas {
       source: string;
     }
 
+    export interface ErrorTrackingIssueReleaseRead {
+      /** ID of the release. */
+      id: string;
+      /** Version of the release, as the build reported it. */
+      version: string;
+      /** Project the release belongs to. */
+      project: string;
+      /** When the release was created. Releases are ordered by it. */
+      created_at: string;
+    }
+
     /**
      * Read-only serializer for issue contract types returned by the facade.
      */
@@ -47708,6 +47757,18 @@ export namespace Schemas {
       cohort: ErrorTrackingIssueCohortRead | null;
       /** The enabled tags that are applied to the issue. Only issue detail returns it, and only while the project has an enabled tag. */
       tags?: ErrorTrackingIssueTagRead[];
+      /**
+         * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+         * @nullable
+         */
+      resolved_at: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until: ResolvedUntilEnum | null;
+      /** The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release. */
+      latest_release: ErrorTrackingIssueReleaseRead | null;
     }
 
     export interface ErrorTrackingIssueRedirectResponse {
@@ -48082,6 +48143,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssuesListQueryRequest {
@@ -70336,6 +70402,7 @@ export namespace Schemas {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -70394,6 +70461,7 @@ export namespace Schemas {
       Firebase: 'firebase',
       Github: 'github',
       Gitlab: 'gitlab',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
@@ -70452,6 +70520,7 @@ export namespace Schemas {
        * * `firebase` - Firebase
        * * `github` - Github
        * * `gitlab` - Gitlab
+       * * `google-admob` - Google Admob
        * * `google-ads` - Google Ads
        * * `google-analytics` - Google Analytics
        * * `google-calendar` - Google Calendar
@@ -70621,6 +70690,7 @@ export namespace Schemas {
        * * `firebase` - Firebase
        * * `github` - Github
        * * `gitlab` - Gitlab
+       * * `google-admob` - Google Admob
        * * `google-ads` - Google Ads
        * * `google-analytics` - Google Analytics
        * * `google-calendar` - Google Calendar
@@ -94427,6 +94497,21 @@ export namespace Schemas {
       source_url?: string | null;
     }
 
+    export interface PatchedCodeReviewApprovalProjectSettingsWrite {
+      /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * @maxLength 64
+         */
+      broadcast_slack_channel_id?: string;
+      /**
+         * Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go.
+         * @maxLength 255
+         */
+      broadcast_slack_channel_name?: string;
+    }
+
     /**
      * On fork pull requests, routing adds the mapped label instead of requesting a review from the team, so an outside author cannot notify it. Keys are owners.yaml team slugs such as 'team-devex', values are GitHub label names. A team with no entry gets a review request as usual. Sending the field replaces the whole map, and an empty object removes every label.
      */
@@ -94470,10 +94555,13 @@ export namespace Schemas {
       routing_fork_labels?: PatchedCodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      broadcast_enabled?: boolean;
       /**
-         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      broadcast_enabled?: boolean | null;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
          * @maxLength 64
          */
       broadcast_slack_channel_id?: string;
@@ -95934,6 +96022,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     /**
@@ -142861,6 +142954,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -142989,6 +143083,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -143103,6 +143198,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -143219,6 +143315,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -153409,6 +153506,7 @@ export namespace Schemas {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -153478,6 +153576,7 @@ export namespace Schemas {
       Firebase: 'firebase',
       Github: 'github',
       Gitlab: 'gitlab',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
