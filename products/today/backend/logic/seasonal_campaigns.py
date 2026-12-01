@@ -63,14 +63,6 @@ def _open_guide(url: str, button_text: str) -> SeasonalAction:
     return SeasonalAction(kind=SeasonalActionKind.OPEN_URL, url=url, button_text=button_text)
 
 
-def _key_insight_alerts(facts: Facts) -> SeasonalAction:
-    names = ", ".join(insight.name for insight in facts.key_trends_insights[:MAX_CHOICES])
-    return _ask_ai(
-        f"Help me add alerts to my key metrics: {names}. "
-        "Suggest a threshold or anomaly detection for each, and check it against past data."
-    )
-
-
 def _key_insight_choices(facts: Facts) -> list[SeasonalChoice]:
     return [
         SeasonalChoice(
@@ -81,7 +73,7 @@ def _key_insight_choices(facts: Facts) -> list[SeasonalChoice]:
             button_text="Alert on" if insight.id in facts.alerted_insight_ids else "Add an alert",
             done=insight.id in facts.alerted_insight_ids,
         )
-        for insight in facts.key_trends_insights[:MAX_CHOICES]
+        for insight in facts.key_trends_insights
     ]
 
 
@@ -179,7 +171,10 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 description="Pick the numbers you want to hear about while you're away.",
                 icon=SeasonalItemIcon.BELL,
                 rule=SeasonalItemRule.METRIC_ALERT,
-                action=_key_insight_alerts,
+                action=_ask_ai(
+                    "Help me add alerts to my key metrics: the trends insights I pinned in Today, then the ones on my "
+                    "home dashboard. Suggest a threshold or anomaly detection for each, and check it against past data."
+                ),
                 choices=_key_insight_choices,
                 choices_title="Your key insights",
             ),

@@ -474,6 +474,9 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
         F("updated_at").desc(nulls_last=True), "-id"
     )[:ROLLING_OUT_FLAGS_SCANNED]
     for flag in flags:
+        groups = (flag.filters or {}).get("groups") if isinstance(flag.filters, dict) else None
+        if not isinstance(groups, list) or not all(isinstance(group, dict) for group in groups):
+            continue
         summary = checker.get_rollout_summary(flag)
         if checker.rollout_state_and_variant(flag, summary)[0] != ROLLOUT_PARTIAL:
             continue

@@ -138,7 +138,11 @@ def _dashboard_insights(
     insight_tiles = DashboardTile.objects.filter(dashboard=dashboard, insight__isnull=False, insight__deleted=False)
     if short_id is not None:
         insight_tiles = insight_tiles.filter(insight__short_id=short_id)
-    tiles = DashboardTile.sort_tiles_by_layout(insight_tiles.select_related("insight"))
+    tiles = DashboardTile.sort_tiles_by_layout(
+        insight_tiles.select_related("insight").only(
+            "id", "layouts", "filters_overrides", "insight__id", "insight__short_id"
+        )
+    )
     return DashboardInsights(
         dashboard_id=dashboard.id,
         name=dashboard.name,

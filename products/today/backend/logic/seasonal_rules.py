@@ -83,7 +83,7 @@ class Facts:
             for short_id, source in candidates.items()
             if (definition := definitions.get(short_id)) is not None
             and (definition.query.get("source") or {}).get("kind") == TRENDS_QUERY
-        ]
+        ][:MAX_CHOICES]
 
     def _pinned_insights(self) -> list[str]:
         pins = get_choices(team=self.team, user_id=self.user.id, scopes=None).pins

@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_not_covered
 
@@ -10,7 +11,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from ..facade.contracts import SeasonalChecklist, SeasonalChecklistItem
 from ..facade.enums import SeasonalItemRule
 from .seasonal_campaigns import active_campaign, resolve_action, resolve_choices
-from .seasonal_rules import RULES, Facts, Rule, RuleResult, evaluate, select
+from .seasonal_rules import HIDDEN, RULES, Facts, Rule, RuleResult, evaluate, select
 
 
 def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owner_access: bool, rule: Rule) -> bool:
@@ -42,8 +43,18 @@ def _rule_results(
     project_owner_access: bool,
 ) -> dict[SeasonalItemRule, RuleResult]:
     return {
-        rule: evaluate(rule, facts) for rule in rules if _allowed(team, user, scopes, project_owner_access, RULES[rule])
+        rule: _evaluate(rule, facts)
+        for rule in rules
+        if _allowed(team, user, scopes, project_owner_access, RULES[rule])
     }
+
+
+def _evaluate(rule: SeasonalItemRule, facts: Facts) -> RuleResult:
+    try:
+        return evaluate(rule, facts)
+    except Exception as error:
+        capture_exception(error, {"seasonal_rule": rule.value})
+        return HIDDEN
 
 
 def seasonal_checklist(
