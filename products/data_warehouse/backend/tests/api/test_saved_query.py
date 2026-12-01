@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import connection
+from django.http import Http404
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -17,6 +18,7 @@ from django.utils import timezone
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from prometheus_client import REGISTRY
+from rest_framework import exceptions
 from rest_framework.parsers import JSONParser
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
@@ -37,6 +39,12 @@ from posthog.rate_limit import ModelRenameBurstRateThrottle
 from products.access_control.backend.models.access_control import AccessControl
 from products.data_modeling.backend.facade.api import (
     TRINO_INCREMENTAL_SCOPE,
+    ModelRenameBlocked,
+    ModelRenameBlockedError,
+    ModelRenamePlan,
+    ModelRenamePlanStaleError,
+    ModelRenameRefusedError,
+    ModelRenameTooLargeError,
     UnsatisfiableFrequencyError,
     definition_fingerprint,
     get_incremental_config,
@@ -69,6 +77,7 @@ from products.data_warehouse.backend.presentation.views.saved_query.editing impo
     DataWarehouseSavedQuerySerializer,
     _capture_unless_user_error,
 )
+from products.data_warehouse.backend.presentation.views.saved_query.rename_reporting import RenameReport, rename_outcome
 from products.data_warehouse.backend.presentation.views.saved_query.viewset import (
     DataWarehouseSavedQueryViewSet,
     SavedQueryMaterializeSerializer,
@@ -3133,6 +3142,64 @@ class TestSavedQuery(APIBaseTest):
         assert DataWarehouseSavedQuery.objects.get(id=dependent.id).query == dependent.query
         assert self._rename_outcomes(report_rename) == [("plan", "ok"), ("plan", "forbidden"), ("apply", "forbidden")]
 
+    @parameterized.expand(
+        [
+            (action, case, expected_status, outcome)
+            for action in ("rename_plan", "rename")
+            for case, expected_status, outcome in (
+                ("name_already_in_use", 400, "invalid"),
+                ("model_does_not_exist", 404, "not_found"),
+                ("viewer_of_the_model", 403, "forbidden"),
+            )
+        ]
+    )
+    def test_a_rename_refused_before_the_planner_runs_is_reported(
+        self, action: str, case: str, expected_status: int, outcome: str
+    ) -> None:
+        renamed, _ = self._model_with_a_dependent()
+        report_rename = self._patch_rename_reporting()
+        saved_query_id = uuid.uuid4() if case == "model_does_not_exist" else renamed.id
+        if case == "viewer_of_the_model":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            viewer = self._create_user("viewer@example.com")
+            AccessControl.objects.create(
+                team=self.team,
+                resource="warehouse_view",
+                resource_id=str(renamed.pk),
+                organization_member=OrganizationMembership.objects.get(user=viewer, organization=self.organization),
+                access_level="viewer",
+            )
+            self.client.force_login(viewer)
+        name = "stg_signups" if case == "name_already_in_use" else "staging.signups"
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query_id}/{action}/",
+            {"name": name, "plan_token": "not-a-real-token"},
+        )
+
+        assert response.status_code == expected_status, response.content
+        stage = "plan" if action == "rename_plan" else "apply"
+        assert self._rename_outcomes(report_rename) == [(stage, outcome)]
+        assert report_rename.call_args.args[2]["saved_query_id"] == str(saved_query_id)
+        assert DataWarehouseSavedQuery.objects.get(id=renamed.id).name == "stg_signups"
+
+    def test_a_rename_is_reported_when_the_referer_header_cannot_be_parsed(self) -> None:
+        renamed, _ = self._model_with_a_dependent()
+
+        with patch("posthoganalytics.capture") as capture:
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{renamed.id}/rename_plan/",
+                {"name": "staging.signups"},
+                HTTP_REFERER="http://[",
+            )
+
+        assert response.status_code == 200, response.content
+        sent = [call.kwargs for call in capture.call_args_list if call.kwargs.get("event") == "view rename requested"]
+        assert [(event["properties"]["stage"], event["properties"]["outcome"]) for event in sent] == [("plan", "ok")]
+
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     def test_rename_plan_and_rename_share_one_rate_limit_for_a_session(self, _enabled) -> None:
         cache.clear()
@@ -3902,6 +3969,80 @@ class TestResumeSchedulesRequestBody(SimpleTestCase):
         serializer = SavedQueryResumeSchedulesRequestSerializer(data=payload)
 
         assert not serializer.is_valid()
+
+
+def _plan(*, blocked: bool) -> ModelRenamePlan:
+    blocked_models = (ModelRenameBlocked(saved_query_id=uuid.uuid4(), name="m", reason="r"),) if blocked else ()
+    return ModelRenamePlan(rewrites=(), blocked=blocked_models, joins=(), token="token")
+
+
+def _converted(domain_error: Exception, api_error: Exception) -> Exception:
+    # The way the rename actions turn a domain error into an API error: inside its `except` block.
+    try:
+        try:
+            raise domain_error
+        except Exception:
+            raise api_error
+    except Exception as error:
+        return error
+
+
+class TestRenameOutcome(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("too_large_before_refused", ModelRenameTooLargeError("big"), "too_large"),
+            ("refused", ModelRenameRefusedError("no"), "refused"),
+            ("stale", ModelRenamePlanStaleError(), "stale"),
+            ("blocked", ModelRenameBlockedError(_plan(blocked=True)), "blocked"),
+            ("forbidden", exceptions.PermissionDenied(), "forbidden"),
+            ("model_missing", DataWarehouseSavedQuery.DoesNotExist(), "not_found"),
+            ("lookup_404", Http404(), "not_found"),
+            ("api_not_found", exceptions.NotFound(), "not_found"),
+            ("invalid_body", exceptions.ValidationError("bad"), "invalid"),
+            ("unparseable_body", exceptions.ParseError(), "invalid"),
+            (
+                "too_large_as_validation_error",
+                _converted(ModelRenameTooLargeError("big"), exceptions.ValidationError()),
+                "too_large",
+            ),
+            (
+                "refused_as_validation_error",
+                _converted(ModelRenameRefusedError("no"), exceptions.ValidationError()),
+                "refused",
+            ),
+            (
+                "blocked_as_validation_error",
+                _converted(ModelRenameBlockedError(_plan(blocked=True)), exceptions.ValidationError()),
+                "blocked",
+            ),
+            ("stale_as_conflict", _converted(ModelRenamePlanStaleError(), exceptions.APIException()), "stale"),
+            (
+                "missing_as_not_found",
+                _converted(DataWarehouseSavedQuery.DoesNotExist(), exceptions.NotFound()),
+                "not_found",
+            ),
+            ("unexpected_error", ValueError("boom"), None),
+        ]
+    )
+    def test_error_outcome(self, _name: str, error: Exception, expected: str | None) -> None:
+        assert rename_outcome(error, None) == expected
+
+    @parameterized.expand([("no_blocked_models", False, "ok"), ("a_blocked_model", True, "blocked")])
+    def test_a_plan_that_lists_blocked_models_is_blocked(self, _name: str, blocked: bool, expected: str) -> None:
+        assert rename_outcome(None, _plan(blocked=blocked)) == expected
+
+    def test_the_blocked_error_carries_the_plan_counts(self) -> None:
+        report = RenameReport(stage="apply", saved_query_id=None)
+
+        properties = report.properties(ModelRenameBlockedError(_plan(blocked=True)))
+
+        assert properties == {
+            "stage": "apply",
+            "outcome": "blocked",
+            "dependents_count": 0,
+            "blocked_count": 1,
+            "joins_count": 0,
+        }
 
 
 class TestSavedQueryRun(APIBaseTest):
