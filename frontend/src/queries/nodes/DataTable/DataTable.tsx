@@ -14,6 +14,7 @@ import { LemonTable, Sorting } from 'lib/lemon-ui/LemonTable'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { retryImport } from 'lib/utils/retryImport'
+import { ChunkLoadErrorBoundary } from 'scenes/ChunkLoadErrorBoundary'
 import { InsightEmptyState, InsightErrorState } from 'scenes/insights/EmptyStates'
 import { createMarketingAnalyticsOrderBy } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/utils'
 
@@ -819,17 +820,22 @@ export function DataTable({
                 expectedTotalRows={context?.dataTableExpectedTotalRows}
             />
         ) : null
-    const rowClassName = ({ result, label }: DataTableRow): string =>
-        clsx('DataTable__row', {
-            'DataTable__row--highlight_once': result && highlightedRows.has(result),
-            'DataTable__row--category_row': !!label,
-            'border border-x-danger-dark bg-danger-highlight':
-                sourceFeatures.has(QueryFeature.highlightExceptionEventRows) &&
-                result &&
-                (result as any[])[0] &&
-                (result as any[])[0]['event'] === '$exception',
-            DataTable__has_pinned_columns: (query.pinnedColumns ?? []).length > 0,
-        })
+    const hasPinnedColumns = (query.pinnedColumns ?? []).length > 0
+    // Stable between refreshes, because the quill table memoizes its rows on it.
+    const rowClassName = useCallback(
+        ({ result, label }: DataTableRow): string =>
+            clsx('DataTable__row', {
+                'DataTable__row--highlight_once': result && highlightedRows.has(result),
+                'DataTable__row--category_row': !!label,
+                'border border-x-danger-dark bg-danger-highlight':
+                    sourceFeatures.has(QueryFeature.highlightExceptionEventRows) &&
+                    result &&
+                    (result as any[])[0] &&
+                    (result as any[])[0]['event'] === '$exception',
+                DataTable__has_pinned_columns: hasPinnedColumns,
+            }),
+        [highlightedRows, sourceFeatures, hasPinnedColumns]
+    )
     const hogQLEditor =
         showHogQLEditor && isHogQLQuery(query.source) && !isReadOnly ? (
             <HogQLQueryEditor query={query.source} setQuery={setQuerySource} embedded={embedded} />
@@ -858,43 +864,46 @@ export function DataTable({
         return (
             <BindLogic logic={dataTableLogic} props={dataTableLogicProps}>
                 <BindLogic logic={dataNodeLogic} props={dataNodeLogicProps}>
-                    <Suspense fallback={null}>
-                        <QuillDataTableView
-                            key={[...(columnsInResponse ?? []), ...columnsInQuery].join('::')}
-                            hogQLEditor={hogQLEditor}
-                            compactToolbar={!!context?.compactDataTableToolbar}
-                            toolbarClassName={context?.dataTableToolbarClassName}
-                            firstRowLeft={firstRowLeft}
-                            firstRowRight={firstRowRight}
-                            secondRowLeft={secondRowLeft}
-                            secondRowRight={secondRowRight}
-                            showFirstRow={showFirstRow}
-                            showSecondRow={showSecondRow}
-                            savedFilters={savedFilters}
-                            belowToolbar={context?.dataTableBelowToolbar}
-                            floatingEditorButton={floatingEditorButton}
-                            showResultsTable={!!showResultsTable}
-                            allowContentScroll={context?.dataTableAllowContentScroll}
-                            badge={preAggregatedBadge}
-                            dataAttr={dataAttr}
-                            stickyHeader={!!context?.dataTableStickyHeader}
-                            embedded={embedded}
-                            loading={tableLoading}
-                            columns={lemonColumns}
-                            rows={dataTableRows ?? NO_ROWS}
-                            sorting={sorting}
-                            onSort={setSorting}
-                            expandable={expandableConfig}
-                            rowActions={rowActions}
-                            rowClassName={rowClassName}
-                            onRow={onRow}
-                            pinnedColumns={query.pinnedColumns}
-                            emptyState={emptyState}
-                            footer={footer}
-                            groupTypes={groupTypes}
-                            metadataSource={query.source}
-                        />
-                    </Suspense>
+                    {/* Query's own error boundary would catch a failed chunk first and keep its rejected import. */}
+                    <ChunkLoadErrorBoundary>
+                        <Suspense fallback={null}>
+                            <QuillDataTableView
+                                key={[...(columnsInResponse ?? []), ...columnsInQuery].join('::')}
+                                hogQLEditor={hogQLEditor}
+                                compactToolbar={!!context?.compactDataTableToolbar}
+                                toolbarClassName={context?.dataTableToolbarClassName}
+                                firstRowLeft={firstRowLeft}
+                                firstRowRight={firstRowRight}
+                                secondRowLeft={secondRowLeft}
+                                secondRowRight={secondRowRight}
+                                showFirstRow={showFirstRow}
+                                showSecondRow={showSecondRow}
+                                savedFilters={savedFilters}
+                                belowToolbar={context?.dataTableBelowToolbar}
+                                floatingEditorButton={floatingEditorButton}
+                                showResultsTable={!!showResultsTable}
+                                allowContentScroll={context?.dataTableAllowContentScroll}
+                                badge={preAggregatedBadge}
+                                dataAttr={dataAttr}
+                                stickyHeader={!!context?.dataTableStickyHeader}
+                                embedded={embedded}
+                                loading={tableLoading}
+                                columns={lemonColumns}
+                                rows={dataTableRows ?? NO_ROWS}
+                                sorting={sorting}
+                                onSort={setSorting}
+                                expandable={expandableConfig}
+                                rowActions={rowActions}
+                                rowClassName={rowClassName}
+                                onRow={onRow}
+                                pinnedColumns={query.pinnedColumns}
+                                emptyState={emptyState}
+                                footer={footer}
+                                groupTypes={groupTypes}
+                                metadataSource={query.source}
+                            />
+                        </Suspense>
+                    </ChunkLoadErrorBoundary>
                     <PersonDeleteModal />
                 </BindLogic>
             </BindLogic>

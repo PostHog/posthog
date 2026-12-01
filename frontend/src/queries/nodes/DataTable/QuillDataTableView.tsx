@@ -1,7 +1,7 @@
 import './DataTable.scss'
 
 import { type ColumnDef, type SortingState } from '@tanstack/react-table'
-import { isValidElement, useCallback, useMemo } from 'react'
+import { isValidElement, useCallback, useMemo, useRef } from 'react'
 
 import { Card, DataTable as QuillDataTable, Separator, cn } from '@posthog/quill'
 
@@ -13,6 +13,7 @@ import { DataTableColumnMenu } from '~/queries/nodes/DataTable/buildDataTableCol
 import { DataTableRow } from '~/queries/nodes/DataTable/dataTableLogic'
 import { AnyDataNode } from '~/queries/schema/schema-general'
 
+import { QuillDataTableCellActions } from './QuillDataTableCellActions'
 import { QuillDataTableColumnMenu } from './QuillDataTableColumnMenu'
 import { QuillDataTableToolbar } from './QuillDataTableToolbar'
 
@@ -62,6 +63,10 @@ function isCellRepresentation(value: unknown): value is CellRepresentation {
     return !!value && typeof value === 'object' && !isValidElement(value) && 'props' in value
 }
 
+function renderGroupRow(row: DataTableRow): React.ReactNode {
+    return row.label ?? null
+}
+
 /** The quill view of the shared query table. It renders the toolbar and rows that `DataTable` builds, with quill parts. */
 export function QuillDataTableView({
     hogQLEditor,
@@ -97,7 +102,10 @@ export function QuillDataTableView({
     groupTypes,
     metadataSource,
 }: QuillDataTableViewProps): JSX.Element {
-    const rowCount = rows.length
+    // TanStack mounts each cell renderer as a component, so a renderer that changes identity remounts its cells. The
+    // renderers read the row count through this ref, so loading more rows keeps the cells that are already there.
+    const rowCountRef = useRef(rows.length)
+    rowCountRef.current = rows.length
     // Only the first pinned column freezes: quill pins one column per side, and a second would cover the first.
     const pinnedColumn = pinnedColumns?.[0]
 
@@ -110,7 +118,7 @@ export function QuillDataTableView({
                 enableSorting: !!column.sorter,
                 enableResizing: false,
                 cell: ({ row }) => {
-                    const output = column.render?.(undefined, row.original, row.index, rowCount)
+                    const output = column.render?.(undefined, row.original, row.index, rowCountRef.current)
                     const content = isCellRepresentation(output) ? output.children : (output as React.ReactNode)
                     const actions = column.cellActions?.(undefined, row.original, row.index)
                     if (!actions) {
@@ -119,9 +127,7 @@ export function QuillDataTableView({
                     return (
                         <div className="group/cell flex min-w-0 items-center gap-1">
                             <div className="min-w-0 flex-1">{content}</div>
-                            <div className="opacity-0 group-hover/cell:opacity-100 focus-within:opacity-100">
-                                {actions}
-                            </div>
+                            <QuillDataTableCellActions>{actions}</QuillDataTableCellActions>
                         </div>
                     )
                 },
@@ -149,7 +155,7 @@ export function QuillDataTableView({
             })
         }
         return definitions
-    }, [columns, rowActions, rowCount, pinnedColumn, groupTypes, metadataSource])
+    }, [columns, rowActions, pinnedColumn, groupTypes, metadataSource])
 
     const quillSorting = useMemo<SortingState>(
         () => (sorting ? [{ id: sorting.columnKey, desc: sorting.order === -1 }] : []),
@@ -163,7 +169,18 @@ export function QuillDataTableView({
         [onSort]
     )
 
-    const rowIndexOf = useCallback((row: DataTableRow) => rows.indexOf(row), [rows])
+    const rowIndexByRow = useMemo(() => new Map(rows.map((row, index) => [row, index] as const)), [rows])
+    const rowIndexOf = useCallback((row: DataTableRow) => rowIndexByRow.get(row) ?? -1, [rowIndexByRow])
+    // The quill table memoizes its body on these callbacks, so each keeps its identity until what it reads changes.
+    const rowProps = useCallback((row: DataTableRow) => onRow(row) as React.ComponentProps<'tr'>, [onRow])
+    const renderExpandedRow = useCallback(
+        (row: DataTableRow) => expandable?.expandedRowRender?.(row, rowIndexOf(row)) ?? null,
+        [expandable, rowIndexOf]
+    )
+    const getRowCanExpand = useCallback(
+        (row: DataTableRow) => !!expandable?.rowExpandable?.(row, rowIndexOf(row)),
+        [expandable, rowIndexOf]
+    )
     const expanded = useMemo(() => {
         if (!expandable?.isRowExpanded) {
             return undefined
@@ -204,19 +221,16 @@ export function QuillDataTableView({
             sorting={quillSorting}
             onSortingChange={onSortingChange}
             rowClassName={rowClassName}
-            rowProps={(row) => onRow(row) as React.ComponentProps<'tr'>}
-            renderGroupRow={(row) => row.label ?? null}
-            renderExpandedRow={
-                expandable ? (row) => expandable.expandedRowRender?.(row, rowIndexOf(row)) ?? null : undefined
-            }
-            getRowCanExpand={
-                expandable?.rowExpandable ? (row) => !!expandable.rowExpandable?.(row, rowIndexOf(row)) : undefined
-            }
+            rowProps={rowProps}
+            renderGroupRow={renderGroupRow}
+            renderExpandedRow={expandable ? renderExpandedRow : undefined}
+            getRowCanExpand={expandable?.rowExpandable ? getRowCanExpand : undefined}
             expanded={expanded}
             onExpandedChange={onExpandedChange}
             footer={footer}
             loading={loading && rows.length > 0}
-            empty={loading ? <QuillTableSkeleton label="Loading results" /> : emptyState}
+            // The table shows this only without rows. A null keeps the memoized body from rendering rows again.
+            empty={rows.length > 0 ? null : loading ? <QuillTableSkeleton label="Loading results" /> : emptyState}
         />
     )
 
