@@ -4,8 +4,7 @@ from typing import Any
 
 from products.engineering_analytics.backend.facade.contracts import CIEngine, RepoRef, WorkflowRunDetail
 
-# to_run_detail unpacks rows by position, so keep this column order in sync with it. The runs source
-# keeps NULL-id rows for other reads, but a run detail needs an id. Callers append ``AND <filters>``.
+# to_run_detail unpacks rows by position, so keep this column order in sync with it.
 RUN_DETAIL_SELECT = """
     SELECT
         id, workflow_name, head_sha, head_branch, status, conclusion,
