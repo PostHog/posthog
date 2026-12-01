@@ -157,6 +157,7 @@ export interface messageTemplateTestSendLogicMeta {
             variables: string
         ) => CyclotronJobInvocationGlobals
         previewEmail: (
+            isModalOpen: boolean,
             template: MessageTemplate,
             testGlobals: CyclotronJobInvocationGlobals,
             variablesError: string | undefined,
@@ -371,14 +372,18 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
             },
         ],
         previewEmail: [
-            (s) => [s.template, s.testGlobals, s.variablesError, s.previewDistinctId, s.previewPerson],
+            (s) => [s.isModalOpen, s.template, s.testGlobals, s.variablesError, s.previewDistinctId, s.previewPerson],
             (
+                isModalOpen: boolean,
                 template: MessageTemplate,
                 globals: CyclotronJobInvocationGlobals,
                 variablesError: string | undefined,
                 distinctId: string | null,
                 person: PersonListRecordApi | null
             ): { subject: string; html: string; text: string; error?: string } => {
+                if (!isModalOpen) {
+                    return { subject: '', html: '', text: '' }
+                }
                 if (variablesError) {
                     return { subject: '', html: '', text: '', error: variablesError }
                 }
@@ -394,11 +399,10 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
                     return { subject: '', html: '', text: '', error: 'Use a test send to preview Hog templates.' }
                 }
                 try {
-                    const render = (value?: string): string => LiquidRenderer.render(value ?? '', globals)
                     return {
-                        subject: render(template.content.email?.subject),
-                        html: render(template.content.email?.html),
-                        text: render(template.content.email?.text),
+                        subject: LiquidRenderer.renderPlainText(template.content.email?.subject ?? '', globals),
+                        html: LiquidRenderer.render(template.content.email?.html ?? '', globals),
+                        text: LiquidRenderer.renderPlainText(template.content.email?.text ?? '', globals),
                     }
                 } catch {
                     return {

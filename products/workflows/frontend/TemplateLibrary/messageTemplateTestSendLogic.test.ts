@@ -108,6 +108,7 @@ describe('messageTemplateTestSendLogic', () => {
                 },
             },
         })
+        logic.actions.setModalOpen(true)
         templateLogic.actions.setTemplateValue('content.email.subject', 'Hello {{person.properties.name}}')
         templateLogic.actions.setTemplateValue('content.email.text', '{{variables.task_output.summary}}')
         logic.actions.setVariables('{"task_output":{"summary":"A sample result"}}')
@@ -131,6 +132,31 @@ describe('messageTemplateTestSendLogic', () => {
             cc: '',
             bcc: '',
         })
+    })
+
+    it('previews subject and text as plain text and escapes only the html body', () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi {{variables.team}}')
+        templateLogic.actions.setTemplateValue('content.email.text', 'Team: {{variables.team}}')
+        templateLogic.actions.setTemplateValue('content.email.html', '<p>{{variables.team}}</p>')
+        logic.actions.setVariables('{"team":"R&D <b>"}')
+        logic.actions.setModalOpen(true)
+
+        expect(logic.values.previewEmail).toMatchObject({
+            subject: 'Hi R&D <b>',
+            text: 'Team: R&D <b>',
+            html: '<p>R&amp;D &lt;b&gt;</p>',
+        })
+    })
+
+    it('renders no preview until the test modal opens', () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi {{variables.team}}')
+        logic.actions.setVariables('{"team":"Ops"}')
+
+        expect(logic.values.previewEmail).toMatchObject({ subject: '', html: '', text: '' })
+
+        logic.actions.setModalOpen(true)
+
+        expect(logic.values.previewEmail.subject).toBe('Hi Ops')
     })
 
     it.each(['{', 'null', '[]', '"text"'])('blocks invalid variables %s before sending', async (variables) => {

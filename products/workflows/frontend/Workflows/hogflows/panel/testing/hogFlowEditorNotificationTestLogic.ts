@@ -25,7 +25,7 @@ import {
 
 import { WorkflowLogicProps, workflowLogic } from '../../../workflowLogic'
 import { hogFlowEditorLogic } from '../../hogFlowEditorLogic'
-import { withSandboxRecipient } from '../../steps/email/emailStepVariants'
+import { withOwnSenderTestRecipient, withSandboxRecipient } from '../../steps/email/emailStepVariants'
 import { reportEmailTest } from '../../steps/email/emailTestReport'
 import { HogflowTestResult } from '../../steps/types'
 import { createExampleEvent } from '../../testEventFactory'
@@ -578,14 +578,15 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                 }
                 try {
                     posthog.capture('workflow step test started', properties)
+                    const recipient = testRecipient ?? undefined
                     const parsedGlobals = withRecipientEmail(JSON.parse(testInvocation.globals), testRecipient)
 
                     // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
                     const apiResponse = await api.hogFlows.createTestInvocation(values.workflow.id, {
-                        configuration: withSandboxRecipient(
-                            values.workflowSanitized,
+                        configuration: withOwnSenderTestRecipient(
+                            withSandboxRecipient(values.workflowSanitized, testedActionId, recipient),
                             testedActionId,
-                            testRecipient ?? undefined
+                            recipient
                         ),
                         globals: {
                             ...parsedGlobals,

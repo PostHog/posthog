@@ -565,6 +565,56 @@ describe('hogFlowEditorNotificationTestLogic', () => {
         })
     })
 
+    describe('own sender step test', () => {
+        it('sends only to the confirmed recipient even when overrides fill variable-backed delivery fields', async () => {
+            const submitted: { configuration: HogFlow }[] = []
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': async ({ request }) => {
+                        submitted.push((await request.json()) as { configuration: HogFlow })
+                        return [200, { status: 'success', logs: [], nextActionId: null }]
+                    },
+                },
+            })
+            const ownStep = {
+                ...SANDBOX_STEP,
+                type: 'function_email',
+                config: {
+                    inputs: {
+                        email: {
+                            templating: 'liquid',
+                            value: {
+                                to: { email: '{{ variables.recipient }}' },
+                                cc: '{{ variables.audit_copy }}',
+                                bcc: '{{ variables.audit_copy }}',
+                                subject: 'Hello',
+                            },
+                        },
+                    },
+                },
+            } as HogFlowAction
+            await expectLogic(workflowLogicInstance).toDispatchActions(['loadWorkflowSuccess'])
+            workflowLogicInstance.actions.setWorkflowValues({ actions: [ownStep] })
+            logic.actions.setTestInvocationValues({
+                globals: '{"person": {"properties": {"email": "lead@example.com"}}}',
+                variables: '{"recipient":"other@example.com","audit_copy":"copy@example.com"}',
+            })
+            logic.actions.setEmailAddressOverride('tester@example.com')
+            logic.actions.setSelectedNodeId('email')
+
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationSuccess',
+            ])
+
+            expect((submitted[0].configuration.actions[0].config as any).inputs.email.value).toMatchObject({
+                to: { email: 'tester@example.com' },
+                cc: '',
+                bcc: '',
+                subject: 'Hello',
+            })
+        })
+    })
+
     describe('sandbox step test', () => {
         let sentTo: string[]
         let personEmails: string[]

@@ -81,6 +81,32 @@ export function withSandboxRecipient(workflow: HogFlow, actionId: string | null,
     return { ...workflow, actions: workflow.actions.map((action) => (action === tested ? withRecipient : action)) }
 }
 
+export function withOwnSenderTestRecipient(
+    workflow: HogFlow,
+    actionId: string | null,
+    email: string | undefined
+): HogFlow {
+    const tested = workflow.actions?.find((action) => action.id === actionId)
+    if (!email || tested?.type !== 'function_email') {
+        return workflow
+    }
+    const value: EmailValue = tested.config.inputs?.email?.value ?? {}
+    const pinned = {
+        ...tested,
+        config: {
+            ...tested.config,
+            inputs: {
+                ...tested.config.inputs,
+                email: {
+                    ...tested.config.inputs?.email,
+                    value: { ...value, to: { ...value.to, email }, cc: '', bcc: '' },
+                },
+            },
+        },
+    } as OwnEmailAction
+    return { ...workflow, actions: workflow.actions.map((action) => (action === tested ? pinned : action)) }
+}
+
 export function toSandboxAction(action: OwnEmailAction): SandboxEmailAction {
     const { type: _type, config, ...graphFields } = action
     const email = config.inputs?.email ?? {}
