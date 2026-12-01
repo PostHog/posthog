@@ -4676,7 +4676,7 @@ describe('EmailService', () => {
                 thread: { inReplyTo: '<parent@mail.example.com>', references: [] },
                 headers: {
                     'X-Entity-Ref-ID': 'order-1',
-                    'X-Note': 'héllo',
+                    'X-Note': 'a café b',
                     'in-reply-to': '<caller@mail.example.com>',
                 },
             })
@@ -4686,7 +4686,7 @@ describe('EmailService', () => {
             expect(result.error).toBeUndefined()
             const { headers } = ses.sent[0]
             expect(headers['X-Entity-Ref-ID']).toEqual('order-1')
-            expect(headers['X-Note']).toEqual('=?UTF-8?Q?h=C3=A9llo?=')
+            expect(headers['X-Note']).toEqual('=?UTF-8?Q?a_caf=C3=A9_b?=')
             expect(headers['In-Reply-To']).toEqual('<parent@mail.example.com>')
             expect(headers['in-reply-to']).toBeUndefined()
             const names = Object.keys(headers)
