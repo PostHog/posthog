@@ -18,6 +18,7 @@
         "url": {
             "description": "Link to any message in the Slack thread, from Copy link in Slack, e.g. https://acme.slack.com/archives/C0123ABCDEF/p1767225636123456.",
             "maxLength": 2048,
+            "pattern": "^\\s*https:\\/\\/([A-Za-z0-9-]+\\.)*slack\\.com\\/archives\\/[A-Z0-9]+\\/p\\d{16}\\/?([?#]\\S*)?\\s*$",
             "type": "string"
         }
     },
