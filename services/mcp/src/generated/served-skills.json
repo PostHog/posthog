@@ -259,6 +259,9 @@
             "audience": "customer",
             "feature_flag": "engineering-analytics"
         },
+        "investigating-csp-violations": {
+            "audience": "customer"
+        },
         "investigating-error-issue": {
             "audience": "customer"
         },
