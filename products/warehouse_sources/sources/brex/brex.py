@@ -1,5 +1,5 @@
 import dataclasses
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
 from products.warehouse_sources.sources.brex.settings import BREX_ENDPOINTS, BrexEndpointConfig, BrexFanOutConfig
@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     make_tracked_session,
+    parse_datetime_value,
     rename_parent_fields,
     rest_api_resource,
     rest_api_resources,
@@ -64,6 +65,14 @@ def _to_rfc3339(value: Any) -> Optional[str]:
     return None
 
 
+def _incremental_start(value: Any, lookback: Optional[timedelta]) -> Optional[str]:
+    if lookback is not None:
+        parsed = parse_datetime_value(value)
+        if parsed is not None:
+            value = parsed - lookback
+    return _to_rfc3339(value)
+
+
 def _resolve_path(config: BrexEndpointConfig, api_version: str) -> str:
     """Path for the endpoint under the resolved vendor API version, honoring any per-version
     override. Falls back to the endpoint's default path when the version has none."""
@@ -101,7 +110,11 @@ def _endpoint_config(config: BrexEndpointConfig, path: str, should_use_increment
     if should_use_incremental_field and config.incremental_param is not None:
         # Brex docs don't state whether the cursor re-encodes the original filters, so the
         # timestamp filter is re-sent on every page to be safe.
-        endpoint["incremental"] = {"start_param": config.incremental_param, "convert": _to_rfc3339}
+        lookback = config.incremental_lookback
+        endpoint["incremental"] = {
+            "start_param": config.incremental_param,
+            "convert": lambda value: _incremental_start(value, lookback),
+        }
     return endpoint
 
 

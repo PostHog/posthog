@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
@@ -25,6 +26,9 @@ class BrexEndpointConfig:
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     # Server-side timestamp filter query param (RFC 3339 date-time, "on or after" semantics).
     incremental_param: Optional[str] = None
+    # Set when `incremental_param` is a strict "after" filter: the watermark is moved back by this
+    # much so rows that share the watermark timestamp are read again (merge dedupes them).
+    incremental_lookback: Optional[timedelta] = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     # Stable datetime field used for partitioning. Never an updated_at-style field, which
     # would rewrite partitions on every sync.
@@ -45,14 +49,15 @@ class BrexEndpointConfig:
     versioned_paths: dict[str, str] = field(default_factory=dict)
 
 
-# Brex splits its data across sub-APIs (Transactions, Expenses, Team, Payments, Budgets) that
+# Brex splits its data across sub-APIs (Transactions, Expenses, Team, Payments, Budgets, Travel) that
 # all share the same host, bearer auth, and cursor pagination (`cursor` + `limit` params,
 # `next_cursor` + `items` in the response body).
 #
 # Incremental sync is only advertised where Brex exposes a server-side timestamp filter:
 # transactions support `posted_at_start` (filters on `posted_at_date`) and expenses support
-# `updated_at_start` (filters on `updated_at`). The account, team, payments and budgets
-# endpoints have no such filter, so they are full refresh only.
+# `updated_at_start` (filters on `updated_at`), and trips support `last_updated_after` (filters on
+# `updated_at`). The account, statement, team, payments, budgets and trip booking endpoints have no
+# such filter, so they are full refresh only.
 BREX_ENDPOINTS: dict[str, BrexEndpointConfig] = {
     "card_transactions": BrexEndpointConfig(
         name="card_transactions",
@@ -188,6 +193,56 @@ BREX_ENDPOINTS: dict[str, BrexEndpointConfig] = {
         name="spend_limits",
         path="/v2/spend_limits",
         # No partition key: every date field on a spend limit is nullable.
+    ),
+    "card_statements": BrexEndpointConfig(
+        name="card_statements",
+        path="/v2/accounts/card/primary/statements",
+        # No partition key: the only dates are nested under `period`.
+    ),
+    "cash_statements": BrexEndpointConfig(
+        name="cash_statements",
+        path="/v2/accounts/cash/{account_id}/statements",
+        # Statement rows don't carry their cash account, and Brex documents no uniqueness for
+        # statement ids across accounts, so the injected account id is part of the key.
+        primary_keys=["account_id", "id"],
+        fan_out=BrexFanOutConfig(
+            parent_name="cash_accounts",
+            resolve_param="account_id",
+            parent_field="id",
+            parent_field_renames={"id": "account_id"},
+        ),
+    ),
+    "linked_accounts": BrexEndpointConfig(
+        name="linked_accounts",
+        path="/v1/linked_accounts",
+    ),
+    "trips": BrexEndpointConfig(
+        name="trips",
+        path="/v1/trips",
+        incremental_param="last_updated_after",
+        incremental_lookback=timedelta(seconds=1),
+        partition_key="created_at",
+        incremental_fields=[
+            {
+                "label": "updated_at",
+                "type": IncrementalFieldType.DateTime,
+                "field": "updated_at",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+    ),
+    "trip_bookings": BrexEndpointConfig(
+        name="trip_bookings",
+        path="/v1/trips/{trip_id}/bookings",
+        # Brex addresses a booking by trip and booking id, so the trip id is part of the key.
+        # Booking rows already carry `trip_id`, so nothing is injected.
+        primary_keys=["trip_id", "id"],
+        partition_key="created_at",
+        fan_out=BrexFanOutConfig(
+            parent_name="trips",
+            resolve_param="trip_id",
+            parent_field="id",
+        ),
     ),
 }
 

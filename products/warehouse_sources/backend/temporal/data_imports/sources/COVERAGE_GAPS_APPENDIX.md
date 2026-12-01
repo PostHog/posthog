@@ -2437,7 +2437,7 @@ Re-audited 2026-11-19 against <https://airquality.googleapis.com/$discovery/rest
 
 ## Brex — gaps
 
-Today (18): `budget_programs`, `budgets`, `card_accounts`, `card_transactions`, `cards`, `cash_accounts`, `cash_transactions`, `cost_centers`, `departments`, `expenses`, `field_values`, `fields`, `locations`, `spend_limits`, `titles`, `transfers`, `users`, `vendors`
+Today (23): `budget_programs`, `budgets`, `card_accounts`, `card_statements`, `card_transactions`, `cards`, `cash_accounts`, `cash_statements`, `cash_transactions`, `cost_centers`, `departments`, `expenses`, `field_values`, `fields`, `linked_accounts`, `locations`, `spend_limits`, `titles`, `transfers`, `trip_bookings`, `trips`, `users`, `vendors`
 
 Diffed against: <https://developer.brex.com/llms.txt>
 
@@ -2445,13 +2445,13 @@ Diffed against: <https://developer.brex.com/llms.txt>
 - [x] `GET /v2/accounts/card and GET /v2/accounts/cash (Transactions API)` — lookup resolving the account ids on both transaction tables; cash accounts are already fetched internally but not exposed (high)
 - [x] `GET /v1/transfers (Payments API)` — outbound bill-pay/ACH/wire transactions, entirely absent from card and cash transactions (high)
 - [x] `GET /v2/spend_limits (Budgets API v2)` — the limit objects budgets and cards are governed by; budgets alone do not show spend controls (high)
-- [ ] `GET /v3/accounting/records (Accounting API)` — the accounting ledger export — how finance teams reconcile Brex spend to the GL (high)
+- [ ] `GET /v3/accounting/records (Accounting API)` — the accounting ledger export — how finance teams reconcile Brex spend to the GL (high) Skipped: the Accounting API is an opt-in Alpha that Brex grants per customer.
 - [x] `GET /v1/fields and GET /v1/fields/{field_id}/values (Fields API)` — lookup resolving the custom field ids/values tagged on expenses and transactions (medium)
 - [x] `GET /v2/titles (Team API)` — lookup resolving the title id on users, alongside the departments and locations already synced (medium)
 - [x] `GET /v1/budget_programs (Budgets API)` — lookup grouping the budgets already synced into programs (medium)
-- [ ] `GET /v1/trips and GET /v1/trips/{trip_id}/bookings (Travel API)` — travel spend and per-booking line items, not derivable from card transactions (medium)
-- [ ] `GET /v2/accounts/card/primary/statements and GET /v2/accounts/cash/{id}/statements` — period-end statement balances for reconciliation against transactions (medium)
-- [ ] `GET /v1/linked_accounts (Payments API)` — lookup resolving the external bank accounts transfers move money to and from (medium)
+- [x] `GET /v1/trips and GET /v1/trips/{trip_id}/bookings (Travel API)` — travel spend and per-booking line items, not derivable from card transactions (medium)
+- [x] `GET /v2/accounts/card/primary/statements and GET /v2/accounts/cash/{id}/statements` — period-end statement balances for reconciliation against transactions (medium)
+- [x] `GET /v1/linked_accounts (Payments API)` — lookup resolving the external bank accounts transfers move money to and from (medium)
 - [ ] `GET /v2/legal_entities (Team API)` — lookup for multi-entity companies, needed to split spend by entity (low)
 - [x] `GET /v2/cost_centers (Team API)` — lookup resolving the cost_center_id carried on users and expenses (medium)
 
@@ -2468,6 +2468,12 @@ but explicitly "available for use. Customers do not need to explicitly opt-in", 
 fine to sync today. /v1/fields/{field_id}/values is a fan-out over /v1/fields, keyed on
 (field_id, brex_id) because Brex documents no uniqueness for brex_id across fields. Every
 endpoint added here is full refresh: none of the four accepts a server-side timestamp filter.
+
+Trips, trip bookings, card and cash statements, and linked accounts were added later from the Travel,
+Transactions and Payments OpenAPI bundles (https://developer.brex.com/_bundle/openapi/<api>.yaml).
+`trips` is incremental on `updated_at` through `last_updated_after`, a strict "after" filter, so the
+watermark is moved back one second. `trip_bookings` fans out over trips and `cash_statements` over
+cash accounts; both are full refresh.
 
 ## Browse AI — adequate
 
