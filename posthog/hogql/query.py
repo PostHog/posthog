@@ -1324,7 +1324,7 @@ class HogQLQueryExecutor:
         try:
             return self._execute()
         except (CHQueryErrorUnknownIdentifier, QueryError) as error:
-            if not _names_a_missing_column(error) or not self._refreshed_stale_view_columns(started_at):
+            if not names_a_missing_column(error) or not self._refreshed_stale_view_columns(started_at):
                 raise
             return self._with_fresh_database(query).execute()
 
@@ -1470,11 +1470,13 @@ def _debug_error_message(error: Exception) -> str:
     return "Unknown error"
 
 
-def _names_a_missing_column(error: Exception) -> bool:
+def names_a_missing_column(error: Exception) -> bool:
     return isinstance(error, CHQueryErrorUnknownIdentifier) or str(error).startswith(_MISSING_COLUMN_MESSAGES)
 
 
 def execute_hogql_query(*args, **kwargs) -> HogQLQueryResponse:
-    executor = HogQLQueryExecutor(*args, **kwargs)
-    override = hogql_execution_override.get()
-    return override(executor) if override is not None else executor.execute()
+    from posthog.hogql_client.execute import (  # noqa: PLC0415 — the client imports this module, so a module-level import is circular
+        execute_hogql_query as moved,
+    )
+
+    return moved(*args, **kwargs)
