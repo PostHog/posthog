@@ -4295,34 +4295,43 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         self.assertIsNotNone(updated_metadata)
         self.assertNotEqual(initial_metadata, updated_metadata)
 
-    def test_listing_insights_filtered_by_property_name(self):
-        def insight_with_properties(*names: str) -> Insight:
+    def test_listing_insights_filtered_by_query_metadata(self):
+        def insight_with_metadata(*names: str) -> Insight:
             # No query, so the save hook keeps the seeded metadata.
             return Insight.objects.create(
                 team=self.team,
                 created_by=self.user,
                 query_metadata={
-                    "events": [],
+                    "events": [f"event {name}" for name in names],
                     "properties": [{"type": "event", "name": name} for name in names],
                     "updated_at": "2026-01-01T00:00:00Z",
                 },
             )
 
-        browser_insight = insight_with_properties("$browser")
-        browser_and_os_insight = insight_with_properties("$browser", "$os")
-        os_insight = insight_with_properties("$os")
+        browser_insight = insight_with_metadata("$browser")
+        browser_and_os_insight = insight_with_metadata("$browser", "$os")
+        os_insight = insight_with_metadata("$os")
 
-        def listed_ids(properties_param: str) -> list[int]:
-            response = self.client.get(f"/api/projects/{self.team.id}/insights/", data={"properties": properties_param})
+        def listed_ids(param: str, value: str) -> list[int]:
+            response = self.client.get(f"/api/projects/{self.team.id}/insights/", data={param: value})
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             return [insight["id"] for insight in response.json()["results"]]
 
-        self.assertCountEqual(listed_ids(json.dumps(["$browser"])), [browser_insight.id, browser_and_os_insight.id])
-        self.assertCountEqual(listed_ids(json.dumps(["$browser", "$os"])), [browser_and_os_insight.id])
+        self.assertCountEqual(
+            listed_ids("properties", json.dumps(["$browser"])), [browser_insight.id, browser_and_os_insight.id]
+        )
+        self.assertCountEqual(listed_ids("properties", json.dumps(["$browser", "$os"])), [browser_and_os_insight.id])
         # Old clients sent property-filter dicts under this param; those must stay a no-op
         self.assertCountEqual(
-            listed_ids(json.dumps([{"key": "$browser"}])),
+            listed_ids("properties", json.dumps([{"key": "$browser"}])),
             [browser_insight.id, browser_and_os_insight.id, os_insight.id],
+        )
+
+        self.assertCountEqual(
+            listed_ids("events", json.dumps(["event $browser"])), [browser_insight.id, browser_and_os_insight.id]
+        )
+        self.assertCountEqual(
+            listed_ids("events", json.dumps(["event $browser", "event $os"])), [browser_and_os_insight.id]
         )
 
         response = self.client.get(f"/api/projects/{self.team.id}/insights/", data={"properties": "not json"})
