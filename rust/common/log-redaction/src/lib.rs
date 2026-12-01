@@ -107,10 +107,15 @@ static BEARER: LazyLock<Regex> = LazyLock::new(|| {
 // a closing quote, as in `'https://host:8080'someone@example.com`. A URL may also start right after an
 // ANSI colour code, which the scan keeps. The one-slash form takes only `/`, because in a JSON line
 // a backslash after a scheme starts an escape such as `\n`.
+const URL_START: &str = r"(?:(?-u:\b)|(?P<colour>\x1b\[[0-9;]*m))(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):/)";
+
+static URL_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(URL_START).expect("the url start pattern is valid"));
+
 static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?:(?-u:\b)|(?P<colour>\x1b\[[0-9;]*m))(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):/)(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#,
-    )
+    Regex::new(&format!(
+        r#"{URL_START}(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#
+    ))
     .expect("the url in text pattern is valid")
 });
 
@@ -131,7 +136,7 @@ static SCHEME_AHEAD: LazyLock<Regex> = LazyLock::new(|| {
 // not read as the end of user info.
 static HOST_THEN_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(?P<host>[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^/\\?#@:,\s]*),[A-Za-z_][A-Za-z0-9_.-]*=",
+        r#"^(?P<host>[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^/\\?#@:,\s'"<>`\x00-\x1f]*),[A-Za-z_][A-Za-z0-9_.-]*="#,
     )
     .expect("the host then field pattern is valid")
 });
@@ -186,22 +191,7 @@ fn starts_on_escape_letter(text: &str, start: usize) -> bool {
 fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     let mut scrubbed = String::new();
     let mut kept_until = 0;
-    while let Some(captures) = URL_IN_TEXT.captures_at(text, kept_until) {
-        let found = captures.get(0).expect("a match has a whole group");
-        let start = captures
-            .name("colour")
-            .map_or(found.start(), |colour| colour.end());
-        let mut end = extend_over_escaped_backslashes(text, found.end());
-        if let Some(host) = HOST_THEN_FIELD
-            .captures(&text[start..])
-            .and_then(|captures| captures.name("host"))
-            .filter(|host| start + host.end() < end)
-        {
-            end = start + host.end();
-        }
-        if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
-            end = end_of_quoted_url(text, start);
-        }
+    while let Some((start, end)) = next_url(text, kept_until) {
         scrubbed.push_str(&text[kept_until..start]);
         let closer = match text[..start].chars().next_back() {
             Some('(') => Some(')'),
@@ -217,6 +207,40 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     }
     scrubbed.push_str(&text[kept_until..]);
     Cow::Owned(scrubbed)
+}
+
+// The full URL match runs to the end of a run of comma-joined fields, so a host followed by a comma
+// and a field name is checked first, and a long run of such fields is read once.
+fn next_url(text: &str, from: usize) -> Option<(usize, usize)> {
+    let prefix = URL_PREFIX.captures_at(text, from)?;
+    let prefix_start = url_start(&prefix);
+    if let Some(host) = HOST_THEN_FIELD
+        .captures(&text[prefix_start..])
+        .and_then(|captures| captures.name("host"))
+    {
+        return Some((prefix_start, prefix_start + host.end()));
+    }
+    let captures = URL_IN_TEXT.captures_at(text, from)?;
+    let start = url_start(&captures);
+    let mut end = extend_over_escaped_backslashes(text, captures.get(0)?.end());
+    if let Some(host) = HOST_THEN_FIELD
+        .captures(&text[start..])
+        .and_then(|captures| captures.name("host"))
+        .filter(|host| start + host.end() < end)
+    {
+        end = start + host.end();
+    }
+    if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
+        end = end_of_quoted_url(text, start);
+    }
+    Some((start, end))
+}
+
+fn url_start(captures: &Captures) -> usize {
+    let found = captures.get(0).expect("a match has a whole group");
+    captures
+        .name("colour")
+        .map_or(found.start(), |colour| colour.end())
 }
 
 // A URL in text ends at a backslash, which in a JSON line starts an escape. An even run of

@@ -121,6 +121,10 @@ mod tests {
     fn scrubs_urls_in_formatted_lines() {
         for json in [false, true] {
             let output = emit(json);
+            assert_eq!(output.lines().count(), 3, "{output}");
+            for line in output.lines() {
+                assert!(line.contains("example.com/a?api_key=[REDACTED]"), "{line}");
+            }
             assert!(
                 output.contains("example.com/a?api_key=[REDACTED]&page=2"),
                 "{output}"
