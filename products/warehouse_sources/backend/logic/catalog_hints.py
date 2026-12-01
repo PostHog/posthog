@@ -81,9 +81,6 @@ class DescriptionHint:
     table_name: str
     column_name: str
     description: str
-    code_path: str
-    code_line: int | None
-    commit_sha: str
 
 
 @frozen
@@ -135,9 +132,7 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
         if hint.column_name and table.columns is not None and hint.column_name not in table.columns:
             reasons[index] = f"Column '{hint.column_name}' is not in table '{hint.table_name}'."
             continue
-        if any(
-            _looks_like_secret(text) for text in (hint.description, hint.code_path, hint.table_name, hint.column_name)
-        ):
+        if any(_looks_like_secret(text) for text in (hint.description, hint.table_name, hint.column_name)):
             reasons[index] = "The hint holds text that looks like a credential. Remove that text."
             continue
         key = (table.name, hint.column_name)
@@ -177,9 +172,6 @@ def save_description_hints(
             table_name=tables[hint.table_name].name,
             column_name=hint.column_name,
             description=hint.description,
-            code_path=hint.code_path,
-            code_line=hint.code_line,
-            commit_sha=hint.commit_sha,
         )
         for hint in hints
     ]
@@ -195,9 +187,6 @@ def save_description_hints(
             # A re-sent hint is pending again, so the next sync applies the new text.
             update_fields=[
                 "description",
-                "code_path",
-                "code_line",
-                "commit_sha",
                 "status",
                 "drop_reason",
                 "updated_at",

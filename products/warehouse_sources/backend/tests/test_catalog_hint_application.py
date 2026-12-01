@@ -68,8 +68,6 @@ class TestApplyHints(BaseTest):
                 table_name="public.orders",
                 column_name=column,
                 description=f"From code: {column or 'table'}",
-                code_path="app/models.py",
-                code_line=7,
             )
 
         apply_hints(self.team.pk, schema.id)
@@ -121,7 +119,6 @@ class TestApplyHints(BaseTest):
                 table_name="Customer",
                 column_name=column,
                 description="From code.",
-                code_path="app/billing.py",
             )
 
         apply_hints(self.team.pk, schema.id)
@@ -144,7 +141,7 @@ class TestApplyHints(BaseTest):
             source_type="Postgres",
         )
         hint = WarehouseCatalogHint.objects.for_team(self.team.pk).create(
-            team=self.team, source=source, table_name="orders", column_name="", description="Old.", code_path="a.py"
+            team=self.team, source=source, table_name="orders", column_name="", description="Old."
         )
         read_by_the_run = WarehouseCatalogHint.objects.for_team(self.team.pk).get(id=hint.id)
         WarehouseCatalogHint.objects.for_team(self.team.pk).filter(id=hint.id).update(
@@ -169,7 +166,6 @@ class TestApplyHints(BaseTest):
             table_name="orders",
             column_name="ssn",
             description="Social security number.",
-            code_path="a.py",
             status="dropped",
             drop_reason="column_not_synced",
         )

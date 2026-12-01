@@ -41,16 +41,8 @@ def _hint(
     table_name: str = "public.orders",
     column_name: str = "status",
     description: str = "1 is paid.",
-    path: str = "app/models.py",
 ) -> DescriptionHint:
-    return DescriptionHint(
-        table_name=table_name,
-        column_name=column_name,
-        description=description,
-        code_path=path,
-        code_line=12,
-        commit_sha="",
-    )
+    return DescriptionHint(table_name=table_name, column_name=column_name, description=description)
 
 
 # Built at runtime so that no credential-shaped literal sits in the repository.
@@ -90,8 +82,7 @@ FAKE_SECRETS = [
             for secret in FAKE_SECRETS
         ],
         pytest.param(_hint(description="token: refreshed hourly"), False, id="short value after a secret word"),
-        pytest.param(_hint(path="config/" + FAKE_SECRETS[0] + ".py"), True, id="secret in path"),
-        pytest.param(_hint(path="config/key_" + FAKE_SECRETS[0] + ".py"), True, id="secret after an underscore"),
+        pytest.param(_hint(description="See key_" + FAKE_SECRETS[0]), True, id="secret after an underscore"),
         pytest.param(
             _hint(table_name="public.events_raw", column_name=FAKE_SECRETS[0]), True, id="secret as a column name"
         ),
@@ -149,7 +140,6 @@ class TestCatalogHintsEndpoint(APIBaseTest):
             "table_name": "public.orders",
             "column_name": "status",
             "description": "1 is paid.",
-            "code_path": "a.py",
         }
         second = {**first, "description": "1 is paid, 2 is refunded."}
 
@@ -170,7 +160,6 @@ class TestCatalogHintsEndpoint(APIBaseTest):
             "table_name": "public.orders",
             "column_name": "status",
             "description": "1 is paid.",
-            "code_path": "a.py",
         }
 
         result = self._post(
@@ -187,15 +176,14 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         assert self._stored() == []
 
     def test_a_schema_qualified_name_is_stored_under_the_stored_table_name(self) -> None:
-        hint = {"table_name": "public.customers", "description": "People who pay.", "code_path": "a.py"}
+        hint = {"table_name": "public.customers", "description": "People who pay."}
 
         assert self._post([hint])["status"] == status.HTTP_200_OK
         assert self._stored() == [{"table_name": "customers", "column_name": "", "description": "People who pay."}]
 
     def test_a_batch_over_the_per_source_cap_stores_nothing(self) -> None:
         hints = [
-            {"table_name": "public.orders", "column_name": column, "description": "x", "code_path": "a.py"}
-            for column in ("", "status")
+            {"table_name": "public.orders", "column_name": column, "description": "x"} for column in ("", "status")
         ]
 
         with patch("products.warehouse_sources.backend.logic.catalog_hints.MAX_HINTS_PER_SOURCE", 1):
@@ -239,7 +227,7 @@ class TestCatalogHintsEndpoint(APIBaseTest):
 
         response = self.client.post(
             f"/api/projects/{self.team.pk}/external_data_sources/{self.source.pk}/catalog_hints/",
-            {"descriptions": [{"table_name": "public.orders", "description": "Orders.", "code_path": "a.py"}]},
+            {"descriptions": [{"table_name": "public.orders", "description": "Orders."}]},
             format="json",
             headers={"authorization": f"Bearer {key}"},
         )
@@ -299,7 +287,7 @@ class TestCatalogHintsTableAccess(APIBaseTest):
 
         response = self.client.post(
             f"/api/projects/{self.team.pk}/external_data_sources/{self.source.pk}/catalog_hints/",
-            {"descriptions": [{"table_name": "payroll", "description": "Net pay.", "code_path": "a.py"}]},
+            {"descriptions": [{"table_name": "payroll", "description": "Net pay."}]},
             format="json",
         )
 

@@ -25,9 +25,6 @@ class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     table_name = models.CharField(max_length=400)
     column_name = models.CharField(max_length=400, blank=True, default="")
     description = models.TextField()
-    code_path = models.CharField(max_length=512)
-    code_line = models.PositiveIntegerField(null=True, blank=True)
-    commit_sha = models.CharField(max_length=40, blank=True, default="")
     # Database defaults too, so an API pod still on the previous release can insert a hint after the migration.
     status = models.CharField(
         max_length=16,

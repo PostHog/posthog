@@ -852,16 +852,6 @@ export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemColumnName
 
 export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemDescriptionMax = 500
 
-export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCodePathMax = 512
-
-export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCodeLineMax = 2147483647
-
-export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaOneDefault = ``
-export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaOneRegExp = new RegExp(
-    '^[0-9a-f]{7,40}$'
-)
-export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaTwoMax = 0
-
 export const externalDataSourcesCatalogHintsCreateBodyDescriptionsMax = 500
 
 export const ExternalDataSourcesCatalogHintsCreateBody = /* @__PURE__ */ zod.object({
@@ -885,28 +875,6 @@ export const ExternalDataSourcesCatalogHintsCreateBody = /* @__PURE__ */ zod.obj
                     .describe(
                         'One or two sentences that state only what the code states, such as the meaning of each stored enum value, the unit of an amount, or a soft-delete filter. Do not guess. Do not copy values from .env files, fixtures or seed data.'
                     ),
-                code_path: zod
-                    .string()
-                    .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCodePathMax)
-                    .describe(
-                        'The repository-relative path of the file that states the fact, such as app\/models\/order.py.'
-                    ),
-                code_line: zod
-                    .number()
-                    .min(1)
-                    .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCodeLineMax)
-                    .nullish()
-                    .describe('The line in that file where the fact starts.'),
-                commit_sha: zod
-                    .union([
-                        zod
-                            .string()
-                            .regex(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaOneRegExp)
-                            .default(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaOneDefault),
-                        zod.string().max(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaTwoMax),
-                    ])
-                    .optional()
-                    .describe('The commit that the agent read, as a lowercase hex SHA of 7 to 40 characters.'),
             })
         )
         .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsMax)

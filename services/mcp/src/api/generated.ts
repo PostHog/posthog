@@ -28296,20 +28296,6 @@ export namespace Schemas {
          * @maxLength 500
          */
       description: string;
-      /**
-         * The repository-relative path of the file that states the fact, such as app/models/order.py.
-         * @maxLength 512
-         */
-      code_path: string;
-      /**
-         * The line in that file where the fact starts.
-         * @minimum 1
-         * @maximum 2147483647
-         * @nullable
-         */
-      code_line?: number | null;
-      /** The commit that the agent read, as a lowercase hex SHA of 7 to 40 characters. */
-      commit_sha?: string;
     }
 
     export interface CatalogUser {
