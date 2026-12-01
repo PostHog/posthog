@@ -6,7 +6,12 @@ from products.warehouse_sources.sources.safebase.safebase import (
     safebase_source,
     validate_credentials as validate_safebase_credentials,
 )
-from products.warehouse_sources.sources.safebase.settings import AUTH_ERROR, ENDPOINTS
+from products.warehouse_sources.sources.safebase.settings import (
+    ACCOUNTS_LIMIT_ERROR,
+    ACCOUNTS_LIMIT_MESSAGE,
+    AUTH_ERROR,
+    ENDPOINTS,
+)
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -102,6 +107,7 @@ Create an API key in SafeBase with the `accounts:view` scope. The source only re
         return {
             "401 Client Error: Unauthorized for url: https://app.safebase.io": AUTH_ERROR,
             "403 Client Error: Forbidden for url: https://app.safebase.io": AUTH_ERROR,
+            ACCOUNTS_LIMIT_ERROR: ACCOUNTS_LIMIT_MESSAGE,
         }
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[SafeBaseResumeConfig]:
@@ -119,4 +125,5 @@ Create an API key in SafeBase with the `accounts:view` scope. The source only re
             team_id=inputs.team_id,
             job_id=inputs.job_id,
             resumable_source_manager=resumable_source_manager,
+            logger=inputs.logger,
         )

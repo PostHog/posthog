@@ -1,6 +1,10 @@
 from typing import Any, Optional
 
+from requests import Response
+from structlog.types import FilteringBoundLogger
+
 from products.warehouse_sources.sources.safebase.settings import (
+    ACCOUNTS_LIMIT_ERROR,
     ACCOUNTS_MAX_PAGES,
     AUTH_ERROR,
     SAFEBASE_BASE_URL,
@@ -27,6 +31,38 @@ REQUEST_TIMEOUT_SECONDS = 60
 @frozen
 class SafeBaseResumeConfig:
     page: int
+
+
+class SafeBaseAccountsLimitError(Exception):
+    pass
+
+
+class SafeBaseAccountsPaginator(PageNumberPaginator):
+    def __init__(self, logger: FilteringBoundLogger) -> None:
+        super().__init__(
+            base_page=1,
+            page_param="pageNumber",
+            total_path="pagination.totalPages",
+            maximum_page=ACCOUNTS_MAX_PAGES,
+        )
+        self._logger = logger
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        super().update_state(response, data)
+        if self._has_next_page or self.page <= ACCOUNTS_MAX_PAGES:
+            return
+        total_pages = response.json().get("pagination", {}).get("totalPages")
+        # The API rejects a pageNumber above the cap, so the accounts past it can't be read. A full
+        # refresh that stopped here would replace the table with an incomplete copy.
+        if isinstance(total_pages, int | float) and total_pages > ACCOUNTS_MAX_PAGES:
+            self._logger.warning(
+                "SafeBase accounts listing hit the page cap",
+                max_pages=ACCOUNTS_MAX_PAGES,
+                total_pages=total_pages,
+            )
+            raise SafeBaseAccountsLimitError(
+                f"{ACCOUNTS_LIMIT_ERROR}: {total_pages} pages, the API allows {ACCOUNTS_MAX_PAGES}"
+            )
 
 
 def validate_credentials(api_key: str) -> tuple[bool, str | None]:
@@ -59,15 +95,10 @@ def _client_config(api_key: str) -> ClientConfig:
     }
 
 
-def _paginator(config: SafeBaseEndpointConfig) -> BasePaginator:
+def _paginator(config: SafeBaseEndpointConfig, logger: FilteringBoundLogger) -> BasePaginator:
     if not config.paginated:
         return SinglePagePaginator()
-    return PageNumberPaginator(
-        base_page=1,
-        page_param="pageNumber",
-        total_path="pagination.totalPages",
-        maximum_page=ACCOUNTS_MAX_PAGES,
-    )
+    return SafeBaseAccountsPaginator(logger)
 
 
 def safebase_source(
@@ -76,6 +107,7 @@ def safebase_source(
     team_id: int,
     job_id: str,
     resumable_source_manager: ResumableSourceManager[SafeBaseResumeConfig],
+    logger: FilteringBoundLogger,
 ) -> SourceResponse:
     config = SAFEBASE_ENDPOINTS[endpoint]
 
@@ -90,7 +122,7 @@ def safebase_source(
                     "params": config.params,
                     "data_selector": "result",
                     "data_selector_required": True,
-                    "paginator": _paginator(config),
+                    "paginator": _paginator(config, logger),
                 },
             }
         ],

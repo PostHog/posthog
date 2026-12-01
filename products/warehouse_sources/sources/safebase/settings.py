@@ -11,6 +11,11 @@ AUTH_ERROR = (
     "SafeBase didn't accept this API key, or the key is missing the `accounts:view` scope. "
     "Create a key with that scope in SafeBase, then reconnect the source."
 )
+ACCOUNTS_LIMIT_ERROR = "SafeBase account listing exceeds the API page limit"
+ACCOUNTS_LIMIT_MESSAGE = (
+    f"SafeBase has more than {ACCOUNTS_PAGE_SIZE * ACCOUNTS_MAX_PAGES:,} accounts, and its API can't list the rest. "
+    "PostHog stopped syncing the accounts table so that it doesn't keep an incomplete copy."
+)
 
 
 @frozen

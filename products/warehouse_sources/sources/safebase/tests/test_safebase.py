@@ -5,7 +5,11 @@ import pytest
 from requests.exceptions import HTTPError
 
 from products.warehouse_sources.sources.safebase._config import SafeBaseSourceConfig
-from products.warehouse_sources.sources.safebase.safebase import SafeBaseResumeConfig, validate_credentials
+from products.warehouse_sources.sources.safebase.safebase import (
+    SafeBaseAccountsLimitError,
+    SafeBaseResumeConfig,
+    validate_credentials,
+)
 from products.warehouse_sources.sources.safebase.settings import AUTH_ERROR
 from products.warehouse_sources.sources.safebase.source import SafeBaseSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
@@ -47,16 +51,30 @@ def test_accounts_walk_every_page_and_stop_at_the_last_one() -> None:
     assert all(request.headers["x-sb-api-key"] == API_KEY for request in result.requests)
 
 
-def test_accounts_resume_from_the_saved_page() -> None:
+@pytest.mark.parametrize(
+    ("page", "total_pages", "fails_at_cap"),
+    [
+        (3, 3, False),
+        (500, 500, False),
+        (500, 501, True),
+    ],
+)
+def test_accounts_resume_from_the_saved_page_and_fail_past_the_page_cap(
+    page: int, total_pages: int, fails_at_cap: bool
+) -> None:
     result = _driver().run(
         "accounts",
-        [ScriptedResponse(json=_accounts_page(["acc-5"], page=3, total_pages=3))],
-        resume_state=SafeBaseResumeConfig(page=3),
+        [ScriptedResponse(json=_accounts_page(["acc-5"], page=page, total_pages=total_pages))],
+        resume_state=SafeBaseResumeConfig(page=page),
     )
 
-    assert result.raised is None
-    assert result.params("pageNumber") == ["3"]
-    assert [row["id"] for row in result.rows] == ["acc-5"]
+    assert result.params("pageNumber") == [str(page)]
+    if fails_at_cap:
+        assert isinstance(result.raised, SafeBaseAccountsLimitError)
+        assert result.rows == []
+    else:
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["acc-5"]
 
 
 def test_access_requests_read_every_status_in_one_request() -> None:
