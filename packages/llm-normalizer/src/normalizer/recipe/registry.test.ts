@@ -1,7 +1,9 @@
+import { cases } from 'products/ai_observability/shared/normalizer_cases.json'
+
 import { RecipeNormalizer } from './recipeNormalizer'
 import { loadRecipes } from './registry'
 
-describe('loadRecipes', () => {
+describe('recipe registry', () => {
     it('loads the bundled recipes', () => {
         const recipes = loadRecipes()
         expect(recipes.length).toBeGreaterThan(0)
@@ -12,48 +14,23 @@ describe('loadRecipes', () => {
         const ids = loadRecipes().map((recipe) => recipe.id)
         expect(new Set(ids).size).toBe(ids.length)
     })
-})
 
-describe('Anthropic trace normalization', () => {
-    const message = {
-        role: 'assistant',
-        content: [
-            { type: 'text', text: 'I will check the current inventory.' },
-            { type: 'tool_use', id: 'toolu_inventory', name: 'inventory', input: { sku: 'abc' } },
-        ],
-    }
+    it.each(['Anthropic keeps embedded calls with an empty wrapper', 'Anthropic uses populated wrapper calls once'])(
+        '%s',
+        (name) => {
+            const fixture = cases.find((item) => item.name === name)
+            if (!fixture) {
+                throw new Error(`Missing shared normalizer case: ${name}`)
+            }
 
-    it('keeps an in-content tool call when the top-level list is empty', () => {
-        const { messages, recognized } = new RecipeNormalizer().normalizeMessage(
-            { ...message, tool_calls: [] },
-            'assistant'
-        )
+            expect(fixture.call).toBe('normalizeMessage')
+            const { messages, recognized } = new RecipeNormalizer().normalizeMessage(
+                fixture.input,
+                fixture.default_role
+            )
 
-        expect(recognized).toBe(true)
-        expect(messages.flatMap((item) => item.tool_calls ?? [])).toEqual([
-            {
-                type: 'function',
-                id: 'toolu_inventory',
-                function: { name: 'inventory', arguments: { sku: 'abc' } },
-            },
-        ])
-    })
-
-    it('uses just the enriched call when both fields contain the same call', () => {
-        const { messages } = new RecipeNormalizer().normalizeMessage(
-            {
-                ...message,
-                tool_calls: [{ id: 'toolu_inventory', name: 'inventory', args: { sku: 'abc', site: 'east' } }],
-            },
-            'assistant'
-        )
-
-        expect(messages.flatMap((item) => item.tool_calls ?? [])).toEqual([
-            {
-                type: 'function',
-                id: 'toolu_inventory',
-                function: { name: 'inventory', arguments: { sku: 'abc', site: 'east' } },
-            },
-        ])
-    })
+            expect(recognized).toBe(fixture.expected.recognized)
+            expect(messages).toEqual(fixture.expected.messages)
+        }
+    )
 })
