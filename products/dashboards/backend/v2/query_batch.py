@@ -318,11 +318,19 @@ def to_posthog_date(expression: str) -> Optional[str]:
 
 
 # A range query needs a range, so a telemetry target the batch gives none covers the last hour, as Grafana does.
-TELEMETRY_DEFAULT_RANGE = ("now-1h", "now")
+@frozen
+class TelemetryRange:
+    date_from: str
+    date_to: str
 
 
-def telemetry_range(item: QueryBatchInput) -> tuple[str, str]:
-    return (item.date_from, item.date_to or "now") if item.date_from else TELEMETRY_DEFAULT_RANGE
+TELEMETRY_DEFAULT_RANGE = TelemetryRange(date_from="now-1h", date_to="now")
+
+
+def telemetry_range(item: QueryBatchInput) -> TelemetryRange:
+    if not item.date_from:
+        return TELEMETRY_DEFAULT_RANGE
+    return TelemetryRange(date_from=item.date_from, date_to=item.date_to or "now")
 
 
 def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
@@ -331,7 +339,8 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
     date_to = to_posthog_date(item.date_to) if item.date_to else None
     target = item.target
     if target.language == QueryBatchLanguage.PROMQL:
-        telemetry_from, telemetry_to = telemetry_range(item)
+        telemetry = telemetry_range(item)
+        telemetry_from, telemetry_to = telemetry.date_from, telemetry.date_to
         if not has_time:
             date_from, date_to = to_posthog_date(telemetry_from), to_posthog_date(telemetry_to)
         try:
@@ -1223,8 +1232,8 @@ class QueryBatch:
                 response = run_logql(
                     team=self._team,
                     logql=item.target.query,
-                    date_from=telemetry_range(item)[0],
-                    date_to=telemetry_range(item)[1],
+                    date_from=telemetry_range(item).date_from,
+                    date_to=telemetry_range(item).date_to,
                     min_interval=item.interval,
                     max_data_points=item.max_data_points,
                     budget=budget,
