@@ -62,13 +62,19 @@ local times = {}
 for i = 2, #sent, 2 do
     times[#times + 1] = tonumber(sent[i])
 end
+local held = ahead > 0 and redis.call('ZRANGE', KEYS[2], 0, ahead - 1, 'WITHSCORES') or {}
 local slot = now
+local taken = count
 for k = 0, ahead do
     slot = now
-    if count + k >= max then
-        slot = math.max(now, times[count + k - max + 1 - first] + window)
+    if taken >= max then
+        slot = math.max(now, times[taken - max + 1 - first] + window)
     end
-    times[#times + 1] = slot
+    -- A send ahead whose slot comes after its deadline skips, so it takes no slot.
+    if k == ahead or slot < tonumber(held[2 * k + 2]) then
+        times[#times + 1] = slot
+        taken = taken + 1
+    end
 end
 if deadline > 0 and slot < deadline then
     local last = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')

@@ -880,6 +880,23 @@ describe('RecipientPreferencesService', () => {
                 })
             })
 
+            it('does not save a slot for a held send that will skip before it', async () => {
+                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 24 }
+                const hour = 60 * 60 * 1000
+                const [sent, expiring, newer] = [1, 2, 3].map(() => createFunctionStepInvocation(action))
+
+                await checkHeld(sent, start)
+                await checkHeld(expiring, start + hour)
+                // The email queue sends the first message late, which moves its slot past the held send's deadline.
+                await checkHeld(sent, start + 12 * hour)
+
+                expect(await checkHeld(newer, start + 13 * hour)).toMatchObject({
+                    capped: true,
+                    nextSlotAt: start + 36 * hour,
+                    hold: { deadlineAt: start + 37 * hour },
+                })
+            })
+
             it.each([
                 ['is released', 48, start + day + 1, true],
                 ['passes its deadline', 49, start + 1 + 49 * 60 * 60 * 1000, false],
