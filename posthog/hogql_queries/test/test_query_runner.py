@@ -3081,6 +3081,22 @@ class TestQuerySingleFlightRunner(BaseTest):
         mock_calculate.assert_not_called()
         assert getattr(ctx.exception, "served_from_query_single_flight", False)
 
+    def test_follower_denied_the_leaders_trace_rows_gets_the_access_error(self):
+        query = HogQLQuery(query="select name from posthog.trace_spans")
+        with (
+            mock.patch("posthog.hogql.query.sync_execute", return_value=([], [("name", "String")])),
+            # Stands in for an indirect read the name-based fingerprint misses, so both principals share one flight.
+            mock.patch("posthog.hogql_queries.query_runner.queried_access_controlled_resources", return_value=set()),
+        ):
+            get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+            self._become_follower(FlightWait(outcome="done", last_refresh=datetime(2026, 1, 1, tzinfo=UTC)))
+            with (
+                mock.patch("posthoganalytics.feature_enabled", side_effect=_single_flight_flag),
+                credential_denied_scopes(["tracing"]),
+                self.assertRaises(TableAccessDeniedError),
+            ):
+                get_query_runner(query, self.team, user=self.user).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+
     @parameterized.expand(
         [
             ("leader_failed_without_a_shareable_failure", FlightWait(outcome="failed")),
