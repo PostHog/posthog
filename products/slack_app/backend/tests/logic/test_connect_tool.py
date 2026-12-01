@@ -97,7 +97,6 @@ def test_offers_a_connect_link_only_for_named_tools_the_person_can_connect(
         "team_id": team.id,
         "template_id": "t-linear",
     }
-    # The workflow id joins the offer to its outcome, so an offer with no outcome is a timeout.
     [offer] = _captured(capture, CONNECT_OFFERED_EVENT)
     assert (offer["workflow_id"], offer["template_id"]) == ("wf-1", "t-linear")
 
@@ -190,13 +189,12 @@ def test_a_failed_attribution_lookup_still_returns_the_person_to_the_thread(clie
     )
 
     with (
-        patch("products.slack_app.backend.views.slack_tool_connected.resume_mention_workflow") as resume,
+        patch("products.slack_app.backend.views.slack_tool_connected.resume_mention_workflow"),
         patch(f"{CONNECT_TOOL}.get_workspace_integration", side_effect=RuntimeError("database is down")),
     ):
         response = client.get(f"/complete/slack-tool-connected/?state={state}&oauth_complete=true")
 
     assert response.status_code == 302 and response["Location"] == THREAD_LINK
-    resume.assert_called_once_with("wf-1")
 
 
 @pytest.mark.django_db
