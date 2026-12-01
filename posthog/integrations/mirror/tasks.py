@@ -5,6 +5,7 @@ and a late run sends the current row, not the one that was written.
 """
 
 import datetime as dt
+from collections import Counter
 from collections.abc import Sequence
 
 from django.conf import settings
@@ -15,7 +16,7 @@ from celery import Task, shared_task
 from celery.utils.time import get_exponential_backoff_interval
 
 from posthog.celery_queues import CeleryQueue
-from posthog.integrations.backend.service_transport import IntegrationServiceUnavailable
+from posthog.integrations.backend.service_transport import IntegrationServiceError, IntegrationServiceUnavailable
 from posthog.integrations.mirror.client import CONCURRENT_WRITE, MirrorClient, MirrorOrigin, MirrorOutcome, MirrorResult
 from posthog.integrations.mirror.metrics import (
     FAILED,
@@ -25,7 +26,7 @@ from posthog.integrations.mirror.metrics import (
     MIRROR_TASK_RETRIES,
 )
 from posthog.integrations.mirror.snapshot import MirrorRow, MirrorUpsert, RefusedRow, read_snapshot
-from posthog.integrations.rollout import dual_write_enabled
+from posthog.integrations.rollout import RolloutUnavailable, fresh_dual_write_enabled
 from posthog.scoping_audit import skip_team_scope_audit
 
 logger = structlog.get_logger(__name__)
@@ -176,6 +177,46 @@ def mirror_integration_row(
     raise self.retry(countdown=delay)
 
 
+# The rollout flag evaluation failed, so the task does not know whether the team dual writes the kind.
+FLAG_UNAVAILABLE = "flag_unavailable"
+# The service code for a request body that it refuses as invalid.
+VALIDATION = "validation"
+
+
+def _send_rows(
+    client: MirrorClient, team_id: int, rows: Sequence[MirrorRow], origin: MirrorOrigin, pending: dict[int, str]
+) -> list[tuple[MirrorRow, MirrorResult]]:
+    """Sends the rows in one request, with each answer. The service checks the whole body before it stores a row,
+    so when it refuses the request as invalid, each row goes alone and only the invalid rows are dropped.
+    """
+    try:
+        return list(zip(rows, client.mirror(team_id, rows, origin=origin), strict=True))
+    except IntegrationServiceError as error:
+        if isinstance(error, IntegrationServiceUnavailable) or error.code != VALIDATION or len(rows) == 1:
+            raise
+    logger.warning("integration_mirror_batch_invalid", team_id=team_id, rows=len(rows))
+    answered: list[tuple[MirrorRow, MirrorResult]] = []
+    for row in rows:
+        try:
+            [result] = client.mirror(team_id, [row], origin=origin)
+        except IntegrationServiceUnavailable:
+            MIRROR_ROWS.labels(kind=row.kind, outcome=UNAVAILABLE).inc()
+            pending[row.legacy_id] = UNAVAILABLE
+        except IntegrationServiceError as error:
+            # A retry sends the same row, so the row is not retried.
+            MIRROR_ROWS.labels(kind=row.kind, outcome=FAILED).inc()
+            logger.warning(
+                "integration_mirror_row_invalid",
+                team_id=team_id,
+                kind=row.kind,
+                legacy_id=row.legacy_id,
+                error_code=error.code,
+            )
+        else:
+            answered.append((row, result))
+    return answered
+
+
 def mirror_rows(
     *,
     team_id: int,
@@ -202,7 +243,7 @@ def mirror_rows(
         return {}
 
     pending: dict[int, str] = {}
-    for row, result in zip(rows, client.mirror(team_id, rows, origin=origin), strict=True):
+    for row, result in _send_rows(client, team_id, rows, origin, pending):
         MIRROR_ROWS.labels(kind=row.kind, outcome=result.outcome.value).inc()
         if result.outcome == MirrorOutcome.CONFLICT and (result.retryable or result.conflicting_legacy_id is not None):
             try:
@@ -211,6 +252,15 @@ def mirror_rows(
                 )
             except RefusedRow as error:
                 MIRROR_ROWS.labels(kind=row.kind, outcome=error.outcome).inc()
+                continue
+            except IntegrationServiceUnavailable:
+                # The other rows already have their answers, so only this row is retried.
+                MIRROR_ROWS.labels(kind=row.kind, outcome=UNAVAILABLE).inc()
+                pending[row.legacy_id] = UNAVAILABLE
+                continue
+            except (OperationalError, InterfaceError):
+                MIRROR_ROWS.labels(kind=row.kind, outcome=DATABASE).inc()
+                pending[row.legacy_id] = DATABASE
                 continue
         retry = _retry_reason(result, {"team_id": team_id, "kind": row.kind, "legacy_id": row.legacy_id})
         if retry is not None:
@@ -221,17 +271,24 @@ def mirror_rows(
 @shared_task(bind=True, ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value, max_retries=MAX_RETRIES)
 @skip_team_scope_audit
 def mirror_integration_rows_batch(self: Task, team_id: int, kind: str, legacy_ids: list[int]) -> None:
-    """Mirrors many rows of one team with origin `backfill`. A retry sends only the rows that are still pending."""
+    """Mirrors many rows of one team with origin `backfill`. A retry sends only the rows that are still pending.
+
+    It evaluates the rollout flag again past the cache, so a batch that waited in the queue does not send rows
+    after the flag was turned off. A failed evaluation retries the batch instead of reading "off".
+    """
     if not settings.CREDENTIALS_SERVICE_URL or not legacy_ids:
-        return
-    if not dual_write_enabled(team_id, kind):
-        MIRROR_ROWS.labels(kind=kind, outcome=MirrorOutcome.DUAL_WRITE_OFF.value).inc(len(legacy_ids))
         return
     attempt = self.request.retries
     ids = {"team_id": team_id, "kind": kind, "rows": len(legacy_ids), "attempt": attempt}
     code: str | None = None
     try:
+        if not fresh_dual_write_enabled(team_id, kind):
+            MIRROR_ROWS.labels(kind=kind, outcome=MirrorOutcome.DUAL_WRITE_OFF.value).inc(len(legacy_ids))
+            return
         pending = mirror_rows(team_id=team_id, kind=kind, legacy_ids=legacy_ids, origin=MirrorOrigin.BACKFILL)
+    except RolloutUnavailable:
+        MIRROR_ROWS.labels(kind=kind, outcome=FLAG_UNAVAILABLE).inc(len(legacy_ids))
+        pending = dict.fromkeys(legacy_ids, FLAG_UNAVAILABLE)
     except IntegrationServiceUnavailable as error:
         MIRROR_ROWS.labels(kind=kind, outcome=UNAVAILABLE).inc(len(legacy_ids))
         pending, code = dict.fromkeys(legacy_ids, UNAVAILABLE), error.code
@@ -250,11 +307,15 @@ def mirror_integration_rows_batch(self: Task, team_id: int, kind: str, legacy_id
     if not pending:
         return
 
-    reason = next(iter(pending.values()))
+    reasons = Counter(pending.values())
     if attempt >= self.max_retries:
-        MIRROR_TASK_GIVE_UPS.labels(reason=reason, kind=kind, operation=MirrorOrigin.BACKFILL.value).inc(len(pending))
-        logger.warning("integration_mirror_batch_gave_up", **ids, reason=reason, code=code, legacy_ids=list(pending))
+        for reason, rows in reasons.items():
+            MIRROR_TASK_GIVE_UPS.labels(reason=reason, kind=kind, operation=MirrorOrigin.BACKFILL.value).inc(rows)
+        logger.warning(
+            "integration_mirror_batch_gave_up", **ids, reasons=dict(reasons), code=code, legacy_ids=list(pending)
+        )
         return
+    [(reason, _)] = reasons.most_common(1)
     MIRROR_TASK_RETRIES.labels(reason=reason).inc()
     delay = get_exponential_backoff_interval(
         factor=RETRY_BACKOFF_SECONDS, retries=attempt, maximum=MAX_RETRY_DELAY_SECONDS, full_jitter=True

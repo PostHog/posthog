@@ -1,4 +1,5 @@
 import csv
+import math
 import tempfile
 from io import StringIO
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import OperationalError
 from django.test import SimpleTestCase, override_settings
 
 import requests
@@ -33,6 +35,15 @@ LOST_RACE = {"outcome": "conflict", "code": "concurrent_write"}
 
 def _rows_metric(outcome: str, kind: str = "slack") -> float:
     return REGISTRY.get_sample_value("integrations_mirror_rows_total", {"kind": kind, "outcome": outcome}) or 0.0
+
+
+def _retries_metric(reason: str) -> float:
+    return REGISTRY.get_sample_value("integrations_mirror_task_retries_total", {"reason": reason}) or 0.0
+
+
+def _give_ups(reason: str) -> float:
+    labels = {"reason": reason, "kind": "slack", "operation": "backfill"}
+    return REGISTRY.get_sample_value("integrations_mirror_task_give_ups_total", labels) or 0.0
 
 
 class _FakeClock:
@@ -69,8 +80,10 @@ class TestThrottle(SimpleTestCase):
 
         assert clock.sleeps == sleeps
 
-    @parameterized.expand([("zero", 0), ("negative", -1)])
-    def test_refuses_a_rate_that_is_not_positive(self, _name: str, rate: float) -> None:
+    @parameterized.expand(
+        [("zero", 0), ("negative", -1), ("nan", math.nan), ("infinity", math.inf), ("negative_infinity", -math.inf)]
+    )
+    def test_refuses_a_rate_that_is_not_finite_and_positive(self, _name: str, rate: float) -> None:
         with self.assertRaises(ValueError):
             Throttle(rate)
 
@@ -81,6 +94,8 @@ class _BackfillTest(BaseTest):
         rollout.reset_caches()
         self.addCleanup(rollout.reset_caches)
         self.enrolled: dict[int, list[str]] = {}
+        # Teams whose next flag evaluation fails, with the number of failures left.
+        self.flag_failures: dict[int, int] = {}
         for name, value in (
             ("setup", MagicMock(return_value=MagicMock(disabled=False))),
             ("get_feature_flag_result", MagicMock(side_effect=self._flag_result)),
@@ -91,7 +106,11 @@ class _BackfillTest(BaseTest):
             self.addCleanup(patcher.stop)
 
     def _flag_result(self, key: str, distinct_id: str, *, groups: dict[str, str], **kwargs: Any) -> FeatureFlagResult:
-        kinds = self.enrolled.get(int(groups["project"]))
+        team_id = int(groups["project"])
+        if self.flag_failures.get(team_id):
+            self.flag_failures[team_id] -= 1
+            raise requests.ConnectionError("flags endpoint unreachable")
+        kinds = self.enrolled.get(team_id)
         return FeatureFlagResult(
             key=key, enabled=kinds is not None, variant=None, payload={"kinds": kinds or []}, reason=None
         )
@@ -265,8 +284,28 @@ class TestBackfill(_BackfillTest):
             "Total: enqueued 1 rows, skipped 1 rows",
         ]
 
-    @parameterized.expand([("zero", "0"), ("negative", "-5")])
-    def test_command_refuses_a_rate_that_is_not_positive(self, _name: str, rate: str) -> None:
+    def test_command_does_not_skip_rows_whose_flag_evaluation_failed(self) -> None:
+        other_team = self._team()
+        self.enrolled[self.team.id] = ["slack"]
+        self.enrolled[other_team.id] = ["slack"]
+        self.flag_failures[other_team.id] = 1
+        mine = self._row().id
+        self._row(other_team)
+        out = StringIO()
+
+        with patch.object(backfill_module, "Throttle", return_value=self.throttle), self.assertRaises(CommandError):
+            call_command("backfill_integrations_to_service", "--kind=slack", stdout=out)
+
+        assert self._enqueued() == [(self.team.id, "slack", [mine])]
+        assert out.getvalue().splitlines() == [
+            "slack: scanned 2, enqueued 1 rows in 1 tasks, skipped 0 (team not enrolled), 1 not checked (flag evaluation failed)",
+            "Total: enqueued 1 rows, skipped 0 rows",
+        ]
+
+    @parameterized.expand(
+        [("zero", "0"), ("negative", "-5"), ("nan", "nan"), ("infinity", "inf"), ("overflow", "1e309")]
+    )
+    def test_command_refuses_a_rate_that_is_not_finite_and_positive(self, _name: str, rate: str) -> None:
         with self.assertRaises(CommandError):
             call_command("backfill_integrations_to_service", "--kind=slack", f"--rows-per-second={rate}")
         assert self.task.delay.call_args_list == []
@@ -341,6 +380,73 @@ class TestMirrorIntegrationRowsBatch(_StubTest):
         if outcome:
             assert _rows_metric(outcome) == before + 2
 
+    def test_reads_the_flag_past_the_cache(self) -> None:
+        self.enrolled[self.team.id] = ["slack"]
+        assert rollout.dual_write_enabled(self.team.id, "slack")
+        del self.enrolled[self.team.id]
+        before = _rows_metric("dual_write_off")
+
+        self._run([self._row().id])
+
+        assert self.stub.calls == []
+        assert _rows_metric("dual_write_off") == before + 1
+
+    @parameterized.expand([("flag_evaluation_failed", "flag_unavailable"), ("database_failover", "database")])
+    def test_a_failed_enrollment_check_retries_the_batch(self, name: str, reason: str) -> None:
+        self.enrolled[self.team.id] = ["slack"]
+        legacy_ids = [self._row().id, self._row().id]
+        retries_before = _retries_metric(reason)
+        if name == "flag_evaluation_failed":
+            self.flag_failures[self.team.id] = 1
+            self._run(legacy_ids)
+        else:
+            load_teams = rollout._load_teams
+            failures = [OperationalError("server closed the connection")]
+
+            def flaky_load_teams(team_ids: list[int]) -> Any:
+                if failures:
+                    raise failures.pop()
+                return load_teams(team_ids)
+
+            with patch.object(rollout, "_load_teams", side_effect=flaky_load_teams):
+                self._run(legacy_ids)
+
+        assert self._sent() == [legacy_ids]
+        assert _retries_metric(reason) == retries_before + 1
+
+    def test_an_invalid_row_does_not_hold_back_the_others(self) -> None:
+        self.enrolled[self.team.id] = ["slack"]
+        first, invalid, last = self._row().id, self._row(errors="x" * 10_001).id, self._row().id
+        failed_before = _rows_metric("failed")
+
+        self._run([first, invalid, last])
+
+        assert self._sent() == [[first], [last]]
+        assert invalid not in self.stub.mirrored
+        assert {first, last} <= set(self.stub.mirrored)
+        assert _rows_metric("failed") == failed_before + 1
+
+    def test_a_failed_repair_retries_only_that_row(self) -> None:
+        self.enrolled[self.team.id] = ["slack"]
+        holder, done, conflicted = self._row().id, self._row().id, self._row().id
+        self.stub.mirror_answers[conflicted] = [{"outcome": "conflict", "conflicting_legacy_id": holder}]
+        request = self.stub.request
+        mirror_requests = 0
+
+        def fail_the_repair(method: str, url: str, **kwargs: Any) -> requests.Response:
+            nonlocal mirror_requests
+            if url.endswith("/mirror"):
+                mirror_requests += 1
+                if mirror_requests == 2:
+                    raise requests.Timeout()
+            return request(method, url, **kwargs)
+
+        with patch.object(self.stub, "request", side_effect=fail_the_repair):
+            self._run([done, conflicted])
+
+        assert self._sent() == [[done, conflicted], [conflicted]]
+        assert {done, conflicted} <= set(self.stub.mirrored)
+
     def test_refused_row_is_skipped_and_the_others_are_sent(self) -> None:
         other_team = self._team()
         self.enrolled[self.team.id] = ["slack"]
@@ -395,17 +501,20 @@ class TestMirrorIntegrationRowsBatch(_StubTest):
             == (retries_before or 0.0) + 1
         )
 
-    def test_gives_up_on_the_last_attempt(self) -> None:
+    def test_gives_up_on_the_last_attempt_counting_each_reason(self) -> None:
         self.enrolled[self.team.id] = ["slack"]
-        raced = self._row().id
+        holder, raced, conflicted = self._row().id, self._row().id, self._row().id
         self.stub.mirror_answers[raced] = [LOST_RACE, LOST_RACE]
-        labels = {"reason": "concurrent_write", "kind": "slack", "operation": "backfill"}
-        before = REGISTRY.get_sample_value("integrations_mirror_task_give_ups_total", labels) or 0.0
+        self.stub.mirror_answers[conflicted] = [{"outcome": "conflict", "conflicting_legacy_id": holder}] * 3
+        before = {reason: _give_ups(reason) for reason in ("concurrent_write", "key_conflict")}
 
-        self._run([raced], retries=mirror_integration_rows_batch.max_retries)
+        self._run([raced, conflicted], retries=mirror_integration_rows_batch.max_retries)
 
-        assert self._sent() == [[raced], [raced]]
-        assert REGISTRY.get_sample_value("integrations_mirror_task_give_ups_total", labels) == before + 1
+        assert self._sent() == [[raced, conflicted], [raced], [conflicted], [holder], [conflicted]]
+        assert {reason: _give_ups(reason) - count for reason, count in before.items()} == {
+            "concurrent_write": 1,
+            "key_conflict": 1,
+        }
 
 
 class TestBackfillEndToEnd(_StubTest):

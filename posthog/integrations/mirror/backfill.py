@@ -5,16 +5,18 @@ enrolled teams, pages and throttles, and enqueues `mirror_integration_rows_batch
 """
 
 import csv
+import math
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import field
 from typing import TextIO
 
+from posthog.dataclasses import frozen
 from posthog.integrations.mirror.client import MAX_ROWS_PER_REQUEST
 from posthog.integrations.mirror.snapshot import split_unreadable
 from posthog.integrations.mirror.tasks import mirror_integration_rows_batch
-from posthog.integrations.rollout import ALL_KINDS, dual_write_kinds_for_teams
+from posthog.integrations.rollout import ALL_KINDS, dual_write_kinds_or_unknown_for_teams
 from posthog.models.integration.model import Integration
 
 PAGE_SIZE = 1000
@@ -25,16 +27,18 @@ UNREADABLE_CSV_HEADER = ("team_id", "legacy_id", "kind", "keys")
 KEY_SEPARATOR = ";"
 
 
-@dataclass
+@frozen(frozen=False)
 class KindCounts:
     scanned: int = 0
     enqueued: int = 0
     skipped: int = 0
     tasks: int = 0
     unreadable: int = 0
+    # Rows of teams whose flag evaluation failed. They are neither enqueued nor skipped, so a rerun picks them up.
+    unchecked: int = 0
 
 
-@dataclass
+@frozen
 class BackfillSummary:
     dry_run: bool
     kinds: dict[str, KindCounts] = field(default_factory=dict)
@@ -47,6 +51,10 @@ class BackfillSummary:
     def skipped(self) -> int:
         return sum(counts.skipped for counts in self.kinds.values())
 
+    @property
+    def unchecked(self) -> int:
+        return sum(counts.unchecked for counts in self.kinds.values())
+
 
 class Throttle:
     """Holds the average rate at or below `rows_per_second`, counted from the first call."""
@@ -57,8 +65,8 @@ class Throttle:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if rows_per_second <= 0:
-            raise ValueError("rows_per_second must be greater than 0")
+        if not math.isfinite(rows_per_second) or rows_per_second <= 0:
+            raise ValueError("rows_per_second must be a finite number greater than 0")
         self._rows_per_second = rows_per_second
         self._clock = clock
         self._sleep = sleep
@@ -74,18 +82,27 @@ class Throttle:
             self._sleep(ahead)
 
 
-def _pages(kind: str, team_ids: Sequence[int] | None) -> Iterator[list[tuple[int, int]]]:
-    """`(legacy_id, team_id)` of the rows of `kind`, in id order, `PAGE_SIZE` rows at a time."""
+@frozen
+class _PagedRow:
+    legacy_id: int
+    team_id: int
+
+
+def _pages(kind: str, team_ids: Sequence[int] | None) -> Iterator[list[_PagedRow]]:
+    """The rows of `kind`, in id order, `PAGE_SIZE` rows at a time."""
     after = 0
     while True:
         rows = Integration._base_manager.filter(kind=kind, id__gt=after)
         if team_ids is not None:
             rows = rows.filter(team_id__in=team_ids)
-        page = list(rows.order_by("id").values_list("id", "team_id")[:PAGE_SIZE])
+        page = [
+            _PagedRow(legacy_id=legacy_id, team_id=team_id)
+            for legacy_id, team_id in rows.order_by("id").values_list("id", "team_id")[:PAGE_SIZE]
+        ]
         if not page:
             return
         yield page
-        after = page[-1][0]
+        after = page[-1].legacy_id
 
 
 def _unreadable_keys(legacy_ids: Iterable[int]) -> dict[int, tuple[str, ...]]:
@@ -148,20 +165,25 @@ def backfill(
         enqueuer = _Enqueuer(kind, counts, throttle, dry_run)
         for page in _pages(kind, team_ids):
             counts.scanned += len(page)
-            enrolled_kinds = dual_write_kinds_for_teams(team_id for _, team_id in page)
-            enrolled = [
-                (legacy_id, team_id)
-                for legacy_id, team_id in page
-                if ALL_KINDS in enrolled_kinds[team_id] or kind in enrolled_kinds[team_id]
-            ]
-            counts.skipped += len(page) - len(enrolled)
+            team_kinds = dual_write_kinds_or_unknown_for_teams(row.team_id for row in page)
+            enrolled: list[_PagedRow] = []
+            for row in page:
+                kinds_of_team = team_kinds[row.team_id]
+                if kinds_of_team is None:
+                    counts.unchecked += 1
+                elif ALL_KINDS in kinds_of_team or kind in kinds_of_team:
+                    enrolled.append(row)
+                else:
+                    counts.skipped += 1
             if writer is not None and enrolled:
-                unreadable = _unreadable_keys(legacy_id for legacy_id, _ in enrolled)
-                for legacy_id, team_id in enrolled:
-                    if legacy_id in unreadable:
+                unreadable = _unreadable_keys(row.legacy_id for row in enrolled)
+                for row in enrolled:
+                    if row.legacy_id in unreadable:
                         counts.unreadable += 1
-                        writer.writerow((team_id, legacy_id, kind, KEY_SEPARATOR.join(unreadable[legacy_id])))
-            for legacy_id, team_id in enrolled:
-                enqueuer.add(team_id, legacy_id)
+                        writer.writerow(
+                            (row.team_id, row.legacy_id, kind, KEY_SEPARATOR.join(unreadable[row.legacy_id]))
+                        )
+            for row in enrolled:
+                enqueuer.add(team_id=row.team_id, legacy_id=row.legacy_id)
         enqueuer.flush()
     return summary

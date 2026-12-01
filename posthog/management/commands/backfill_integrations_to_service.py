@@ -1,3 +1,4 @@
+import math
 from contextlib import ExitStack
 
 from django.core.management.base import BaseCommand, CommandError
@@ -34,8 +35,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        if options["rows_per_second"] <= 0:
-            raise CommandError("--rows-per-second must be greater than 0")
+        rows_per_second = options["rows_per_second"]
+        if not math.isfinite(rows_per_second) or rows_per_second <= 0:
+            raise CommandError("--rows-per-second must be a finite number greater than 0")
         with ExitStack() as stack:
             unreadable_csv = None
             if options["unreadable_csv"]:
@@ -43,7 +45,7 @@ class Command(BaseCommand):
             summary = backfill(
                 kinds=options["kind"],
                 team_ids=options["teams"],
-                rows_per_second=options["rows_per_second"],
+                rows_per_second=rows_per_second,
                 dry_run=options["dry_run"],
                 unreadable_csv=unreadable_csv,
             )
@@ -58,7 +60,14 @@ class Command(BaseCommand):
             )
             if unreadable_csv:
                 line += f", {counts.unreadable} with unreadable keys"
+            if counts.unchecked:
+                line += f", {counts.unchecked} not checked (flag evaluation failed)"
             self.stdout.write(line)
         self.stdout.write(f"Total: {verb} {summary.enqueued} rows, skipped {summary.skipped} rows")
         if unreadable_csv:
             self.stdout.write(f"Rows with unreadable keys: {unreadable_csv}")
+        if summary.unchecked:
+            raise CommandError(
+                f"The rollout flag evaluation failed for the teams of {summary.unchecked} rows, so they were not "
+                "enqueued. Run the command again: the rows that were sent come back unchanged."
+            )
