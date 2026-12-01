@@ -5712,6 +5712,10 @@ export const workflowLogic = kea<workflowLogicType>([
             const newActions = values.workflow.actions.map((a) => (a.id === actionId ? action : a))
             actions.setWorkflowValues({ actions: newActions })
             actions.autoSaveWorkflow()
+            const templateId = 'template_id' in action.config ? action.config.template_id : undefined
+            if (templateId && !values.hogFunctionTemplatesById[templateId]) {
+                actions.loadMissingHogFunctionTemplates([templateId])
+            }
         },
         setWorkflowActionEdges: async ({ actionId, edges }) => {
             if (values.isViewOnly) {

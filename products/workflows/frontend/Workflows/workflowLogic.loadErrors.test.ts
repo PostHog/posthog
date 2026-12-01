@@ -71,4 +71,45 @@ describe('workflowLogic load errors', () => {
             'template-webhook',
         ])
     })
+
+    it('loads the template a step switches to when the template list leaves it out', async () => {
+        useMocks({
+            get: {
+                '/api/environments/:team_id/hog_flows/:id/': {
+                    id: 'slack-workflow',
+                    name: 'Slack',
+                    actions: [
+                        {
+                            id: 'slack',
+                            type: 'function',
+                            config: { template_id: 'template-slack', inputs: {} },
+                        },
+                    ],
+                },
+                '/api/projects/:team_id/hog_function_templates/': {
+                    results: [{ id: 'template-slack', name: 'Slack' }],
+                    count: 2,
+                },
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': {
+                    id: 'template-posthog-slack-dm-team-member',
+                    name: 'Message team member on Slack',
+                },
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'slack-workflow' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess', 'loadHogFunctionTemplatesByIdSuccess'])
+
+        const slackStep = logic.values.workflow.actions.find((action) => action.id === 'slack')!
+        logic.actions.setWorkflowAction('slack', {
+            ...slackStep,
+            config: { template_id: 'template-posthog-slack-dm-team-member', inputs: {} },
+        } as typeof slackStep)
+
+        await expectLogic(logic).toDispatchActions(['loadMissingHogFunctionTemplatesSuccess'])
+        expect(logic.values.hogFunctionTemplatesById['template-posthog-slack-dm-team-member']).toMatchObject({
+            name: 'Message team member on Slack',
+        })
+    })
 })
