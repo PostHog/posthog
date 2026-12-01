@@ -101,20 +101,23 @@ func (m *Manager) StartAll() {
 
 	m.samplerOnce.Do(func() { go m.sampleMetricsLoop() })
 	for _, p := range procs {
-		if !p.Cfg.ShouldAutostart() {
-			continue
+		if p.Cfg.ShouldAutostart() {
+			m.StartAfterDeps(p, send)
 		}
-		if deps := m.dependencies(p); len(deps) > 0 {
-			names := make([]string, len(deps))
-			for i, d := range deps {
-				names[i] = d.Name
-			}
-			p.awaitDeps(names, send)
-			go m.startWhenReady(p, deps, send)
-			continue
-		}
-		_ = p.Start(send)
 	}
+}
+
+// StartAfterDeps starts p, or shows it as pending until its depends_on
+// processes are ready. Add every process of a batch before calling it, because
+// a dependency that is not added yet does not hold p.
+func (m *Manager) StartAfterDeps(p *Process, send func(tea.Msg)) {
+	deps := m.dependencies(p)
+	if len(deps) == 0 {
+		_ = p.Start(send)
+		return
+	}
+	p.awaitDeps(deps, send)
+	go m.startWhenReady(p, deps, send)
 }
 
 // Bounds how long a dependent stays idle after its last dependency is ready.
@@ -139,13 +142,16 @@ func (m *Manager) startWhenReady(p *Process, deps []*Process, send func(tea.Msg)
 	ticker := time.NewTicker(dependencyPollInterval)
 	defer ticker.Stop()
 	for !allReady(deps) {
+		if !p.isAwaitingDeps() {
+			return
+		}
 		select {
 		case <-m.quitCh:
 			return
 		case <-ticker.C:
 		}
 	}
-	p.startIfAwaitingDeps(send)
+	_ = p.startInternal(send, startAfterDeps)
 }
 
 func allReady(procs []*Process) bool {

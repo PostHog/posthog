@@ -523,46 +523,58 @@ func (p *Process) buildCmd() *exec.Cmd {
 	return cmd
 }
 
+type startKind int
+
+const (
+	startManual startKind = iota
+	// Keeps the running crash count.
+	startAutoRestart
+	// Spawns only if the process still waits on its dependencies, because a
+	// manual start or a stop replaces the wait.
+	startAfterDeps
+)
+
 func (p *Process) Start(send func(tea.Msg)) error {
-	return p.startInternal(send, false)
+	return p.startInternal(send, startManual)
 }
 
 // awaitDeps shows the process as pending before it spawns, so `phrocs wait`
 // does not count it as ready while its dependencies start.
-func (p *Process) awaitDeps(names []string, send func(tea.Msg)) {
+func (p *Process) awaitDeps(deps []*Process, send func(tea.Msg)) {
 	p.mu.Lock()
 	p.status = StatusPending
 	p.awaitingDeps = true
 	p.mu.Unlock()
 	send(StatusMsg{Name: p.Name, Status: StatusPending})
+	names := make([]string, len(deps))
+	for i, d := range deps {
+		names[i] = d.Name
+	}
 	p.writeNotice(fmt.Sprintf("[phrocs] waiting for %s to be ready\r\n", strings.Join(names, ", ")), send)
 }
 
-// startIfAwaitingDeps starts the process unless a manual start or stop
-// replaced the wait.
-func (p *Process) startIfAwaitingDeps(send func(tea.Msg)) {
+func (p *Process) isAwaitingDeps() bool {
 	p.mu.Lock()
-	awaiting := p.awaitingDeps
-	p.mu.Unlock()
-	if awaiting {
-		_ = p.Start(send)
-	}
+	defer p.mu.Unlock()
+	return p.awaitingDeps
 }
 
-// startInternal starts the process. isAutoRestart distinguishes a backoff-driven
+// startInternal starts the process. kind distinguishes a backoff-driven
 // restart (which keeps the running crash count) from a manual start (which
 // resets it — the user has presumably fixed whatever was crashing). Passing it
 // as a parameter keeps the decision inside the same lock acquisition, avoiding a
-// race with a concurrent manual start.
-func (p *Process) startInternal(send func(tea.Msg), isAutoRestart bool) error {
+// race with a concurrent manual start or stop.
+func (p *Process) startInternal(send func(tea.Msg), kind startKind) error {
 	p.mu.Lock()
+	switch {
+	case p.awaitingDeps:
+		p.awaitingDeps = false
 	// A second start while pending would orphan the first child and its ports.
-	if p.status.IsRunning() && !p.awaitingDeps {
+	case kind == startAfterDeps || p.status.IsRunning():
 		p.mu.Unlock()
 		return nil
 	}
-	p.awaitingDeps = false
-	if !isAutoRestart {
+	if kind != startAutoRestart {
 		p.restartCount = 0
 	}
 	p.startGen++
@@ -883,7 +895,7 @@ func (p *Process) scheduleRestart(cmd *exec.Cmd, attempt int, send func(tea.Msg)
 		return
 	}
 
-	_ = p.startInternal(send, true)
+	_ = p.startInternal(send, startAutoRestart)
 }
 
 // restartBackoffFor returns the exponential backoff delay for a given 1-based
