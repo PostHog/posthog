@@ -289,7 +289,8 @@ def insight_url(
 
 
 def _saved_queries(team: Team, user: User, insights: Collection[ViewableInsight]) -> dict[str, dict[str, Any]]:
-    return viewable_saved_queries(team=team, user=user, short_ids={insight.short_id for insight in insights})
+    saved = viewable_saved_queries(team=team, user=user, short_ids={insight.short_id for insight in insights})
+    return {query.short_id: query.query for query in saved}
 
 
 def _flagged_starts(series: Sequence[SeriesSummary]) -> list[datetime.datetime]:
