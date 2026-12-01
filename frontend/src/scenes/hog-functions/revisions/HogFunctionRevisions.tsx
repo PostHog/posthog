@@ -78,8 +78,6 @@ export function HogFunctionRevisions({ id }: { id: string }): JSX.Element {
                         key: 'actions',
                         width: 0,
                         render: (_, revision) => (
-                            // The flex wrapper keeps the button at its intrinsic height instead of
-                            // stretching to the (avatar-driven) row height.
                             <div className="flex items-center">
                                 <LemonButton
                                     type="secondary"

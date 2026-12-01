@@ -212,7 +212,6 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
         },
     })),
     subscriptions(({ actions }) => ({
-        // A publish or a restore from another tab or from PostHog AI moves the live version.
         hogFunction: (hogFunction: HogFunctionType | null, previous: HogFunctionType | null | undefined) => {
             if (previous !== undefined && hogFunction?.version !== previous?.version) {
                 actions.loadRevisions()
