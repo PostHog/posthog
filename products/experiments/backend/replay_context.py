@@ -62,7 +62,7 @@ def launched_experiment_ids(team_id: int, experiment_ids: Collection[int]) -> se
     """The ids in ``experiment_ids`` of live experiments in the team that have launched."""
     return set(
         Experiment.objects.for_team(team_id)
-        .deleted_is_false()
+        .not_deleted()
         .filter(id__in=experiment_ids, start_date__isnull=False)
         .values_list("id", flat=True)
     )
@@ -71,7 +71,7 @@ def launched_experiment_ids(team_id: int, experiment_ids: Collection[int]) -> se
 def _live_experiment(team: Team, experiment_id: int) -> Experiment | None:
     return (
         Experiment.objects.on_exact_team(team.id)
-        .deleted_is_false()
+        .not_deleted()
         .filter(id=experiment_id)
         .select_related("feature_flag")
         .first()
