@@ -39,7 +39,9 @@ export function WelcomeHogSetupCallout(): JSX.Element {
                     >
                         Copy prompt for your agent
                     </LemonButton>
-                    <span className="text-xs text-secondary">or run this in your app's folder</span>
+                    <span className="text-xs text-secondary">
+                        or run this in your app's folder and follow its steps
+                    </span>
                     <CommandBlock
                         command={HOG_SETUP_COMMAND}
                         copyLabel="hog setup command"

@@ -650,7 +650,7 @@ export const FEATURE_FLAGS = {
     WEB_ANALYTICS_TILE_SKELETONS: 'web-analytics-tile-skeletons', // owner: @jordanm-posthog #team-analytics
     WEB_ANALYTICS_TILE_TOGGLES: 'web-analytics-tile-toggles', // owner: @lricoy #team-analytics
     WEB_GITLAB_INTEGRATION: 'web-gitlab-integration', // owner: #team-desktop
-    WELCOME_HOG_SETUP: 'welcome-hog-setup', // owner: @MattBro #team-growth multivariate=control,test, evaluated on the organization group; the welcome page offers hog setup and a coding agent prompt in test, and the Wizard command otherwise
+    WELCOME_HOG_SETUP: 'welcome-hog-setup', // owner: @MattBro #team-growth, evaluated on the organization group; the welcome page offers hog setup and a coding agent prompt in test, and the Wizard command otherwise. multivariate=control,test
     WIZARD_ONBOARDING_CLOUD_RUNS_ENABLED: 'wizard-onboarding-cloud-runs-enabled',
     WIZARD_UI_ENABLED: 'wizard-ui-enabled', // owner: @fercgomes #team-growth — gates the /wizard/runs interface and its sidebar entry
     WORKFLOW_ADD_TO_STATIC_COHORT_ACTION: 'workflow-add-to-static-cohort-action', // owner: #team-workflows

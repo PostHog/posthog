@@ -1,18 +1,19 @@
 import { useActions, useValues } from 'kea'
-
-import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
+import { useEffect } from 'react'
 
 import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 import { WelcomeHogSetupCallout } from './WelcomeHogSetupCallout'
 import { WelcomeWizardCallout } from './WelcomeWizardCallout'
 
 export function WelcomeInstallCallout(): JSX.Element | null {
-    const { installOption } = useValues(onboardingWelcomeLogic)
+    const { installOption, installVariant } = useValues(onboardingWelcomeLogic)
     const { reportInstallShown } = useActions(onboardingWelcomeLogic)
 
-    useOnMountEffect(() => {
-        reportInstallShown()
-    })
+    useEffect(() => {
+        if (installOption) {
+            reportInstallShown()
+        }
+    }, [installOption, installVariant, reportInstallShown])
 
     if (installOption === 'hog-setup') {
         return <WelcomeHogSetupCallout />

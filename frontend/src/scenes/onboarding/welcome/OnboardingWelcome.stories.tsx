@@ -1,6 +1,7 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import { Meta, StoryObj } from '@storybook/react'
+import { within } from '@testing-library/dom'
 import { useActions } from 'kea'
 import { router } from 'kea-router'
 
@@ -69,6 +70,9 @@ export const HogSetupVariant: Story = {
     parameters: {
         featureFlags: { [FEATURE_FLAGS.WELCOME_HOG_SETUP]: 'test' },
         testOptions: { waitForSelector: '[data-attr="onboarding-welcome-hog-setup"]', snapshotBrowsers: [] },
+    },
+    play: async ({ canvasElement }) => {
+        await within(canvasElement).findByText('Copy prompt for your agent', undefined, { timeout: 15000 })
     },
 }
 
