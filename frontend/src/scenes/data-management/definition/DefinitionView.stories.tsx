@@ -51,6 +51,36 @@ const MOCK_QUERY_USAGE = {
 
 type MockHandler = ({ request }: { request: Request }) => [number, Record<string, unknown>]
 
+const MOCK_EVENT_VOLUME_DAYS = MOCK_QUERY_USAGE_DAILY.map((day) => day.date)
+
+/** Answers the events stat's two trends queries: the daily counts, and the compared 30-day totals. */
+async function eventVolumeResponse({ request }: { request: Request }): Promise<[number, Record<string, unknown>]> {
+    const body = await request.json()
+    if (body.query?.kind !== 'TrendsQuery') {
+        return [200, { results: [] }]
+    }
+    if (body.query.trendsFilter?.display === 'BoldNumber') {
+        return [
+            200,
+            {
+                results: [
+                    { order: 0, compare_label: 'current', aggregated_value: 48210 },
+                    { order: 1, compare_label: 'current', aggregated_value: 6120 },
+                    { order: 0, compare_label: 'previous', aggregated_value: 44890 },
+                    { order: 1, compare_label: 'previous', aggregated_value: 6480 },
+                ],
+            },
+        ]
+    }
+    const events = MOCK_EVENT_VOLUME_DAYS.map((_, index) => (index === 29 ? 700 : 1500 + ((index * 67) % 400)))
+    return [
+        200,
+        {
+            results: [{ order: 0, days: MOCK_EVENT_VOLUME_DAYS, data: events }],
+        },
+    ]
+}
+
 /** Answers a definition retrieve, adding query usage when the request asks for it. */
 function definitionResponse(
     definition: Record<string, unknown>,
@@ -151,6 +181,9 @@ const meta: Meta = {
                 },
                 '/api/projects/:project_id/object_media_previews/': [],
                 '/api/projects/:project_id/experiments/': { count: 0, next: null, previous: null, results: [] },
+            },
+            post: {
+                '/api/environments/:team_id/query/:kind': eventVolumeResponse,
             },
         }),
     ],
