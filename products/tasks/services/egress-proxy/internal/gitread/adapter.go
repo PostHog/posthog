@@ -41,7 +41,10 @@ type ReadGrant struct {
 
 type Lookup func(context.Context, LookupRequest) (ReadGrant, error)
 
+type Authorize func(*http.Request) (identity.Authorization, error)
+
 type Config struct {
+	Authorize      Authorize
 	Lookup         Lookup
 	Transport      http.RoundTripper
 	LookupTimeout  time.Duration
@@ -54,15 +57,19 @@ type Adapter struct {
 
 type Operation struct {
 	CredentialVersion string
+	RenewalFailure    error
 	request           *http.Request
 	transport         http.RoundTripper
 	deadline          time.Time
+	leaseExpiresAt    time.Time
+	renewalBudget     time.Duration
+	renew             func(context.Context) (time.Time, error)
 	responseType      string
 	gzip              bool
 }
 
 func New(config Config) (*Adapter, error) {
-	if config.Lookup == nil || config.Transport == nil || config.LookupTimeout <= 0 || config.RequestTimeout <= 0 {
+	if config.Authorize == nil || config.Lookup == nil || config.Transport == nil || config.LookupTimeout <= 0 || config.RequestTimeout <= 0 {
 		return nil, errors.New("invalid Git adapter configuration")
 	}
 	return &Adapter{config: config}, nil
@@ -111,32 +118,21 @@ func sameIdentity(a, b identity.Registration) bool {
 		a.Authority == b.Authority
 }
 
-func (a *Adapter) Prepare(r *http.Request, registration identity.Registration) (*Operation, error) {
+func (a *Adapter) Prepare(r *http.Request, authorization identity.Authorization) (*Operation, error) {
+	registration := authorization.Registration
 	deadline := time.Now().Add(a.config.RequestTimeout)
 	repository, responseType, err := route(r)
 	if err != nil {
 		return nil, err
 	}
-	if !sameIdentity(registration, registration) || !time.Now().Before(registration.LeaseExpiresAt) {
+	if !sameIdentity(registration, registration) || !time.Now().Before(registration.LeaseExpiresAt) || !time.Now().Before(authorization.ExpiresAt) {
 		return nil, ErrDenied
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), a.config.LookupTimeout)
-	defer cancel()
-	grant, err := a.config.Lookup(ctx, LookupRequest{Identity: registration, Repository: repository})
-	if ctx.Err() != nil {
-		return nil, ErrUnavailable
-	}
-	if errors.Is(err, ErrDenied) {
-		return nil, ErrDenied
-	}
+	grant, err := a.lookup(r.Context(), registration, repository)
 	if err != nil {
-		return nil, ErrUnavailable
+		return nil, err
 	}
-	if !sameIdentity(registration, grant.Identity) || grant.Repository != repository || grant.Token == "" ||
-		len(grant.Token) > 8192 || strings.ContainsAny(grant.Token, " \t\r\n") || grant.CredentialVersion == "" {
-		return nil, ErrDenied
-	}
-	for _, expires := range []time.Time{registration.LeaseExpiresAt, grant.Identity.LeaseExpiresAt, grant.ExpiresAt} {
+	for _, expires := range []time.Time{authorization.ExpiresAt, grant.ExpiresAt} {
 		if expires.Before(deadline) {
 			deadline = expires
 		}
@@ -167,8 +163,58 @@ func (a *Adapter) Prepare(r *http.Request, registration identity.Registration) (
 	if out.Method == http.MethodGet {
 		out.Body = nil
 	}
+	lease := registration.LeaseExpiresAt
+	if grant.Identity.LeaseExpiresAt.Before(lease) {
+		lease = grant.Identity.LeaseExpiresAt
+	}
+	if !time.Now().Before(lease) {
+		return nil, ErrDenied
+	}
+	renew := func(ctx context.Context) (time.Time, error) {
+		request := r.Clone(ctx)
+		fresh, err := a.config.Authorize(request)
+		if errors.Is(err, identity.ErrUnauthorized) || (err == nil && !sameIdentity(registration, fresh.Registration)) {
+			return time.Time{}, ErrDenied
+		}
+		if err != nil {
+			return time.Time{}, ErrUnavailable
+		}
+		next, err := a.lookup(ctx, fresh.Registration, repository)
+		if err != nil {
+			return time.Time{}, err
+		}
+		expires := fresh.ExpiresAt
+		for _, bound := range []time.Time{fresh.LeaseExpiresAt, next.Identity.LeaseExpiresAt, next.ExpiresAt} {
+			if bound.Before(expires) {
+				expires = bound
+			}
+		}
+		return expires, nil
+	}
 	return &Operation{CredentialVersion: grant.CredentialVersion, request: out, transport: a.config.Transport,
-		deadline: deadline, responseType: responseType, gzip: r.Header.Get("Content-Encoding") == "gzip"}, nil
+		deadline: deadline, leaseExpiresAt: lease, renewalBudget: 2 * a.config.LookupTimeout,
+		renew: renew, responseType: responseType, gzip: r.Header.Get("Content-Encoding") == "gzip"}, nil
+}
+
+func (a *Adapter) lookup(parent context.Context, registration identity.Registration, repository string) (ReadGrant, error) {
+	ctx, cancel := context.WithTimeout(parent, a.config.LookupTimeout)
+	defer cancel()
+	grant, err := a.config.Lookup(ctx, LookupRequest{Identity: registration, Repository: repository})
+	if ctx.Err() != nil {
+		return ReadGrant{}, ErrUnavailable
+	}
+	if errors.Is(err, ErrDenied) {
+		return ReadGrant{}, ErrDenied
+	}
+	if err != nil {
+		return ReadGrant{}, ErrUnavailable
+	}
+	if !sameIdentity(registration, grant.Identity) || grant.Repository != repository || grant.Token == "" ||
+		len(grant.Token) > 8192 || strings.ContainsAny(grant.Token, " \t\r\n") || grant.CredentialVersion == "" ||
+		!time.Now().Before(grant.ExpiresAt) || !time.Now().Before(grant.Identity.LeaseExpiresAt) {
+		return ReadGrant{}, ErrDenied
+	}
+	return grant, nil
 }
 
 func requestBody(w http.ResponseWriter, body io.ReadCloser, compressed bool) ([]byte, error) {
@@ -191,8 +237,8 @@ func requestBody(w http.ResponseWriter, body io.ReadCloser, compressed bool) ([]
 	return payload, nil
 }
 
-func (o *Operation) Forward(w http.ResponseWriter) error {
-	if !time.Now().Before(o.deadline) {
+func (o *Operation) Forward(w http.ResponseWriter) (err error) {
+	if !time.Now().Before(o.deadline) || !time.Now().Before(o.leaseExpiresAt) {
 		return ErrDenied
 	}
 	ctx, cancel := context.WithDeadline(o.request.Context(), o.deadline)
@@ -200,13 +246,18 @@ func (o *Operation) Forward(w http.ResponseWriter) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
-	deadline, _ := ctx.Deadline()
-	controller := http.NewResponseController(w)
-	if controller.SetReadDeadline(deadline) != nil || controller.SetWriteDeadline(deadline) != nil {
-		return ErrUnavailable
-	}
 	out := o.request.Clone(ctx)
 	if out.Method == http.MethodPost {
+		// Ctx carries the earlier of the caller's deadline and the operation's own
+		// bound, so a stalled upload cannot outlive either by overwriting the socket
+		// deadline the caller set before this operation started.
+		readDeadline := o.leaseExpiresAt
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(readDeadline) {
+			readDeadline = deadline
+		}
+		if http.NewResponseController(w).SetReadDeadline(readDeadline) != nil {
+			return ErrUnavailable
+		}
 		payload, err := requestBody(w, out.Body, o.gzip)
 		if err != nil {
 			return err
@@ -217,7 +268,22 @@ func (o *Operation) Forward(w http.ResponseWriter) error {
 	if ctx.Err() != nil {
 		return ErrUnavailable
 	}
-	response, err := o.transport.RoundTrip(out)
+	ctx, stop, err := maintainLease(ctx, w, o.leaseExpiresAt, o.renewalBudget, o.renew)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	complete := false
+	defer func() {
+		if complete {
+			return
+		}
+		cause := context.Cause(ctx)
+		if errors.Is(cause, ErrDenied) || errors.Is(cause, ErrUnavailable) {
+			o.RenewalFailure, err = cause, cause
+		}
+	}()
+	response, err := o.transport.RoundTrip(out.WithContext(ctx))
 	if err != nil {
 		return ErrUpstream
 	}
@@ -229,8 +295,12 @@ func (o *Operation) Forward(w http.ResponseWriter) error {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", o.responseType)
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, response.Body); err != nil {
+	if err := http.NewResponseController(w).Flush(); err != nil {
 		panic(http.ErrAbortHandler)
 	}
+	if _, err := io.Copy(w, response.Body); err != nil || ctx.Err() != nil {
+		panic(http.ErrAbortHandler)
+	}
+	complete = true
 	return nil
 }
