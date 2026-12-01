@@ -127,6 +127,9 @@ def admit_evaluation_slots(
 
 
 _TURNED_AWAY_TTL_SECONDS = 10 * 60
+# Below the planning activity's timeout, so a stalled Redis costs the count rather than a retried plan
+# that already holds its admitted slots.
+_TURNED_AWAY_SOCKET_TIMEOUT_SECONDS = 1.0
 
 
 def first_turned_away(alert_ids: list[str], *, tick: str, key: str = INFLIGHT_KEY) -> int:
@@ -139,7 +142,12 @@ def first_turned_away(alert_ids: list[str], *, tick: str, key: str = INFLIGHT_KE
     if not alert_ids:
         return 0
     marks = f"{key}:turned-away:{tick}"
-    pipeline = redis.get_client().pipeline(transaction=False)
+    client = redis.get_client(
+        socket_timeout=_TURNED_AWAY_SOCKET_TIMEOUT_SECONDS,
+        socket_connect_timeout=_TURNED_AWAY_SOCKET_TIMEOUT_SECONDS,
+    )
+    # A set left without its expiry would never be removed, so both writes commit together.
+    pipeline = client.pipeline(transaction=True)
     pipeline.sadd(marks, *alert_ids)
     pipeline.expire(marks, _TURNED_AWAY_TTL_SECONDS)
     added, _ = pipeline.execute()
