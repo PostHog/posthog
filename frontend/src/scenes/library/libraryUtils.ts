@@ -83,7 +83,6 @@ function sceneForPath(path: string): string | null {
         if (wildcard ? segments.length <= fixedLength : segments.length !== fixedLength) {
             continue
         }
-        // oxlint-disable-next-line react-doctor/js-length-check-first
         if (!parts.slice(0, fixedLength).every((part, index) => part.startsWith(':') || part === segments[index])) {
             continue
         }
