@@ -56,15 +56,18 @@ const MOCK_EVENT_VOLUME_DAYS = MOCK_QUERY_USAGE_DAILY.map((day) => day.date)
 /** Answers the Events card's two trends queries: the daily lines, and the compared 30-day totals. */
 async function eventVolumeResponse({ request }: { request: Request }): Promise<[number, Record<string, unknown>]> {
     const body = await request.json()
-    if (body.query?.trendsFilter?.display === 'BoldNumber') {
+    if (body.query?.kind !== 'TrendsQuery') {
+        return [200, { results: [] }]
+    }
+    if (body.query.trendsFilter?.display === 'BoldNumber') {
         return [
             200,
             {
                 results: [
-                    { action: { math: 'total' }, compare_label: 'current', aggregated_value: 48210 },
-                    { action: { math: 'dau' }, compare_label: 'current', aggregated_value: 6120 },
-                    { action: { math: 'total' }, compare_label: 'previous', aggregated_value: 44890 },
-                    { action: { math: 'dau' }, compare_label: 'previous', aggregated_value: 6480 },
+                    { order: 0, compare_label: 'current', aggregated_value: 48210 },
+                    { order: 1, compare_label: 'current', aggregated_value: 6120 },
+                    { order: 0, compare_label: 'previous', aggregated_value: 44890 },
+                    { order: 1, compare_label: 'previous', aggregated_value: 6480 },
                 ],
             },
         ]
@@ -74,9 +77,9 @@ async function eventVolumeResponse({ request }: { request: Request }): Promise<[
         200,
         {
             results: [
-                { action: { math: 'total' }, days: MOCK_EVENT_VOLUME_DAYS, data: events },
+                { order: 0, days: MOCK_EVENT_VOLUME_DAYS, data: events },
                 {
-                    action: { math: 'dau' },
+                    order: 1,
                     days: MOCK_EVENT_VOLUME_DAYS,
                     data: events.map((count) => Math.round(count / 6)),
                 },

@@ -1,11 +1,11 @@
 import { BaseMathType } from '~/types'
 
-import { eventVolumeFromResults } from './eventVolume'
+import { EVENT_VOLUME_MATHS, eventVolumeFromResults } from './eventVolume'
 
 const DAYS = ['2026-03-30', '2026-03-31']
 
-function result(math: BaseMathType, extra: Record<string, unknown>): Record<string, unknown> {
-    return { action: { math }, ...extra }
+function result(math: (typeof EVENT_VOLUME_MATHS)[number], extra: Record<string, unknown>): Record<string, unknown> {
+    return { order: EVENT_VOLUME_MATHS.indexOf(math), ...extra }
 }
 
 describe('eventVolumeFromResults', () => {

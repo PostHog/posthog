@@ -14,15 +14,18 @@ export interface EventVolume {
 
 type TrendResult = Record<string, any>
 
+/** The card's trends series, in query order. Trends results identify a series by this order, not by its math. */
+export const EVENT_VOLUME_MATHS = [BaseMathType.TotalCount, BaseMathType.UniqueUsers] as const
+
 function resultFor(
     results: TrendResult[],
-    math: BaseMathType,
+    math: (typeof EVENT_VOLUME_MATHS)[number],
     compareLabel?: 'current' | 'previous'
 ): TrendResult | null {
+    const order = EVENT_VOLUME_MATHS.indexOf(math)
     return (
         results.find(
-            (result) =>
-                result.action?.math === math && (compareLabel === undefined || result.compare_label === compareLabel)
+            (result) => result.order === order && (compareLabel === undefined || result.compare_label === compareLabel)
         ) ?? null
     )
 }

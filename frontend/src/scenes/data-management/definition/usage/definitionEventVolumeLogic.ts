@@ -4,9 +4,9 @@ import { loaders } from 'kea-loaders'
 import { performQuery } from '~/queries/query'
 import { setLatestVersionsOnQuery } from '~/queries/schema/query-versions'
 import { EventsNode, NodeKind, TrendsQuery } from '~/queries/schema/schema-general'
-import { BaseMathType, ChartDisplayType } from '~/types'
+import { ChartDisplayType } from '~/types'
 
-import { EventVolume, eventVolumeFromResults } from './eventVolume'
+import { EVENT_VOLUME_MATHS, EventVolume, eventVolumeFromResults } from './eventVolume'
 
 export interface DefinitionEventVolumeLogicProps {
     eventName: string
@@ -16,7 +16,7 @@ export interface DefinitionEventVolumeLogicProps {
 const DATE_RANGE = { date_from: '-29d' }
 
 function volumeSeries(eventName: string): EventsNode[] {
-    return [BaseMathType.TotalCount, BaseMathType.UniqueUsers].map((math) => ({
+    return EVENT_VOLUME_MATHS.map((math) => ({
         kind: NodeKind.EventsNode,
         event: eventName,
         name: eventName,
@@ -79,7 +79,9 @@ export const definitionEventVolumeLogic = kea<definitionEventVolumeLogicType>([
                                 series,
                                 interval: 'day',
                                 dateRange: DATE_RANGE,
-                            }) as TrendsQuery
+                            }) as TrendsQuery,
+                            undefined,
+                            'async'
                         ),
                         performQuery(
                             setLatestVersionsOnQuery({
@@ -88,7 +90,9 @@ export const definitionEventVolumeLogic = kea<definitionEventVolumeLogicType>([
                                 dateRange: DATE_RANGE,
                                 trendsFilter: { display: ChartDisplayType.BoldNumber },
                                 compareFilter: { compare: true },
-                            }) as TrendsQuery
+                            }) as TrendsQuery,
+                            undefined,
+                            'async'
                         ),
                     ])
                     return eventVolumeFromResults(daily.results, totals.results)
