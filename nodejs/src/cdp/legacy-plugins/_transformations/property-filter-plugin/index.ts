@@ -7,10 +7,7 @@ export function setupPlugin({ config, global }: LegacyTransformationPluginMeta) 
 }
 
 function recursiveRemoveFilterObject(properties: Record<string, any>, propertyToFilterParts: string[]) {
-    // if we've reached the final filter part, then we can remove the key if it exists
-    // otherwise recursively go down the properties object with the remaining filter parts
     const currentKey = propertyToFilterParts.shift()
-    // An own-property check, so that a path such as `__proto__.toString` cannot reach and delete a built-in.
     if (currentKey != undefined && Object.hasOwn(properties, currentKey)) {
         if (propertyToFilterParts.length == 0) {
             delete properties[currentKey]

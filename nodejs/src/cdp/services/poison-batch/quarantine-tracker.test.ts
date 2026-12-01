@@ -16,7 +16,6 @@ describe('QuarantineTracker', () => {
     let now: number
     let trackers: QuarantineTracker[]
 
-    // The charts alert reads this gauge, so a rename of the metric or its labels silences it.
     const reported = async (id: string) =>
         (await register.getSingleMetric('cdp_quarantined_functions')!.get()).values
             .filter((v) => v.labels.function_id === id)
@@ -64,7 +63,6 @@ describe('QuarantineTracker', () => {
             null,
         ],
         ['leaves out a function once its window passed', [0, 0, 0], ['a', 'b', 'c'], (WINDOW_SECONDS + 1) * 1000, null],
-        // The dead letter topic is at least once, so the same invocation can be quarantined twice.
         ['counts a duplicate quarantine of an invocation once', [0, 0, 0], ['a', 'a', 'b'], 0, null],
     ] as const)('%s', async (_, offsetsMs, ids, scrapedAfterMs, value) => {
         const start = now

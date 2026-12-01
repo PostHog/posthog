@@ -1,41 +1,23 @@
-/**
- * CDP producer names + their typed env-var config.
- *
- * Each producer is named explicitly after the cluster it targets, and its env
- * vars share the same prefix so deployment config is unambiguous (e.g.
- * `WARPSTREAM_INGESTION_PRODUCER` ↔ `KAFKA_WARPSTREAM_INGESTION_PRODUCER_*`).
- */
 import { AllowedConfigKey } from '~/common/outputs/kafka-producer-config'
 
-/** Targets the shared Warpstream cluster used by ingestion. Current default for CDP. */
 export const WARPSTREAM_INGESTION_PRODUCER = 'WARPSTREAM_INGESTION_PRODUCER' as const
 export type WarpstreamIngestionProducer = typeof WARPSTREAM_INGESTION_PRODUCER
 
-/** Targets the warehouse webhook Kafka cluster (`KAFKA_WAREHOUSE_PRODUCER_*`). */
 export const WAREHOUSE_PRODUCER = 'WAREHOUSE_PRODUCER' as const
 export type WarehouseProducer = typeof WAREHOUSE_PRODUCER
 
-/**
- * Targets the Warpstream Cyclotron cluster for outputs (batch hogflow requests).
- * Distinct from the legacy `KAFKA_CDP_PRODUCER_*` env vars used by the cyclotron
- * job queue itself — kept separate so the cluster-named convention holds across
- * all outputs in the CDP registry.
- */
 export const WARPSTREAM_CYCLOTRON_PRODUCER = 'WARPSTREAM_CYCLOTRON_PRODUCER' as const
 export type WarpstreamCyclotronProducer = typeof WARPSTREAM_CYCLOTRON_PRODUCER
 
-/** The intake topics' producer on the CDP intake MSK cluster. */
 export const MSK_CDP_INTAKE_PRODUCER = 'MSK_CDP_INTAKE_PRODUCER' as const
 export type MskCdpIntakeProducer = typeof MSK_CDP_INTAKE_PRODUCER
 
-/** Producer names registered by the CDP deployments. */
 export type CdpProducerName =
     | WarpstreamIngestionProducer
     | WarehouseProducer
     | WarpstreamCyclotronProducer
     | MskCdpIntakeProducer
 
-/** Cluster-named env var prefix mirroring the producer it configures. */
 export const WARPSTREAM_INGESTION_PRODUCER_CONFIG_MAP = {
     'client.id': 'KAFKA_WARPSTREAM_INGESTION_PRODUCER_CLIENT_ID',
     'metadata.broker.list': 'KAFKA_WARPSTREAM_INGESTION_PRODUCER_METADATA_BROKER_LIST',
@@ -60,7 +42,6 @@ export const WARPSTREAM_INGESTION_PRODUCER_CONFIG_MAP = {
         'KAFKA_WARPSTREAM_INGESTION_PRODUCER_MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION',
 } as const satisfies Partial<Record<AllowedConfigKey, string>>
 
-/** Typed env vars referenced by `WARPSTREAM_INGESTION_PRODUCER_CONFIG_MAP`. */
 export type KafkaWarpstreamIngestionProducerEnvConfig = {
     KAFKA_WARPSTREAM_INGESTION_PRODUCER_CLIENT_ID: string
     KAFKA_WARPSTREAM_INGESTION_PRODUCER_METADATA_BROKER_LIST: string
@@ -109,11 +90,6 @@ export function getDefaultKafkaWarpstreamIngestionProducerEnvConfig(): KafkaWarp
     }
 }
 
-/**
- * Warehouse-webhook producer. Targets the dedicated cluster for warehouse source
- * webhooks — matches the env-var shape the old `KafkaProducerWrapper.create(rack,
- * 'WAREHOUSE_PRODUCER')` path already read via `getKafkaConfigFromEnv`.
- */
 export const WAREHOUSE_PRODUCER_CONFIG_MAP = {
     'client.id': 'KAFKA_WAREHOUSE_PRODUCER_CLIENT_ID',
     'metadata.broker.list': 'KAFKA_WAREHOUSE_PRODUCER_METADATA_BROKER_LIST',
@@ -137,7 +113,6 @@ export const WAREHOUSE_PRODUCER_CONFIG_MAP = {
     'max.in.flight.requests.per.connection': 'KAFKA_WAREHOUSE_PRODUCER_MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION',
 } as const satisfies Partial<Record<AllowedConfigKey, string>>
 
-/** Typed env vars referenced by `WAREHOUSE_PRODUCER_CONFIG_MAP`. */
 export type KafkaWarehouseProducerEnvConfig = {
     KAFKA_WAREHOUSE_PRODUCER_CLIENT_ID: string
     KAFKA_WAREHOUSE_PRODUCER_METADATA_BROKER_LIST: string
@@ -186,11 +161,6 @@ export function getDefaultKafkaWarehouseProducerEnvConfig(): KafkaWarehouseProdu
     }
 }
 
-/**
- * Warpstream Cyclotron output producer. Distinct env-var prefix from the legacy
- * `KAFKA_CDP_PRODUCER_*` so output routing is decoupled from the cyclotron job
- * queue's own producer config.
- */
 export const WARPSTREAM_CYCLOTRON_PRODUCER_CONFIG_MAP = {
     'client.id': 'KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER_CLIENT_ID',
     'metadata.broker.list': 'KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER_METADATA_BROKER_LIST',
@@ -211,7 +181,6 @@ export const WARPSTREAM_CYCLOTRON_PRODUCER_CONFIG_MAP = {
         'KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER_MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION',
 } as const satisfies Partial<Record<AllowedConfigKey, string>>
 
-/** Typed env vars referenced by `WARPSTREAM_CYCLOTRON_PRODUCER_CONFIG_MAP`. */
 export type KafkaWarpstreamCyclotronProducerEnvConfig = {
     KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER_CLIENT_ID: string
     KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER_METADATA_BROKER_LIST: string
@@ -252,8 +221,6 @@ export function getDefaultKafkaWarpstreamCyclotronProducerEnvConfig(): KafkaWarp
     }
 }
 
-// The MSK intake producer's config when it has no brokers: the cyclotron producer's settings, apart from the ones a
-// route's answer waits on. It barely lingers, because a route's produce holds a request open.
 export const WARPSTREAM_CYCLOTRON_INTAKE_PRODUCER_CONFIG_MAP = {
     ...WARPSTREAM_CYCLOTRON_PRODUCER_CONFIG_MAP,
     'linger.ms': 'KAFKA_WARPSTREAM_CYCLOTRON_INTAKE_PRODUCER_LINGER_MS',
@@ -269,11 +236,8 @@ export type KafkaWarpstreamCyclotronIntakeProducerEnvConfig = {
 
 export function getDefaultKafkaWarpstreamCyclotronIntakeProducerEnvConfig(): KafkaWarpstreamCyclotronIntakeProducerEnvConfig {
     return {
-        // Long enough to batch a burst of sends, short enough not to show in a route's answer.
         KAFKA_WARPSTREAM_CYCLOTRON_INTAKE_PRODUCER_LINGER_MS: '5',
-        // The intake topics' max.message.bytes, above the encoder's cap, so every message it accepts can be produced.
         KAFKA_WARPSTREAM_CYCLOTRON_INTAKE_PRODUCER_MESSAGE_MAX_BYTES: '2000000',
-        // The routes' ack deadline, so a run answered with a 503 stops retrying instead of landing minutes later.
         KAFKA_WARPSTREAM_CYCLOTRON_INTAKE_PRODUCER_MESSAGE_TIMEOUT_MS: '3000',
     }
 }
@@ -304,10 +268,8 @@ export function getDefaultKafkaMskCdpIntakeProducerEnvConfig(): KafkaMskCdpIntak
     return {
         KAFKA_MSK_CDP_INTAKE_PRODUCER_CLIENT_ID: '',
         KAFKA_MSK_CDP_INTAKE_PRODUCER_METADATA_BROKER_LIST: '',
-        // MSK takes TLS clients; plaintext is only for a local stand-in.
         KAFKA_MSK_CDP_INTAKE_PRODUCER_SECURITY_PROTOCOL: 'ssl',
         KAFKA_MSK_CDP_INTAKE_PRODUCER_COMPRESSION_CODEC: '',
-        // Same as the WarpStream intake producer: a route's answer waits on the ack.
         KAFKA_MSK_CDP_INTAKE_PRODUCER_LINGER_MS: '5',
         KAFKA_MSK_CDP_INTAKE_PRODUCER_ENABLE_IDEMPOTENCE: '',
         KAFKA_MSK_CDP_INTAKE_PRODUCER_MESSAGE_MAX_BYTES: '2000000',

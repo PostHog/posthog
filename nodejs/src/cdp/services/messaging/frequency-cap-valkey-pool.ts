@@ -13,10 +13,6 @@ export type FrequencyCapValkeyConfig = Pick<
 > &
     Pick<CommonConfig, 'REDIS_POOL_MIN_SIZE' | 'REDIS_POOL_MAX_SIZE'>
 
-/**
- * Creates a connection to the dedicated frequency cap Valkey instance. Returns null when the host
- * is unset, and the frequency cap is then off in that environment.
- */
 export function createFrequencyCapValkeyPool(
     config: FrequencyCapValkeyConfig,
     { exitOnRepeatedErrors = true }: { exitOnRepeatedErrors?: boolean } = {}

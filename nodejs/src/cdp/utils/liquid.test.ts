@@ -14,7 +14,6 @@ type PostmarkRenderCase = {
     posthog_renders?: string
 }
 
-// Expected outputs come from Mustachio 2.1, and test_postmark_import.py pins the converter's `liquid` to this file.
 const POSTMARK_RENDER_CASES: PostmarkRenderCase[] = parseJSON(
     fs.readFileSync(
         path.join(__dirname, '../../../../products/messaging/backend/tests/fixtures/postmark_render_cases.json'),
@@ -22,8 +21,6 @@ const POSTMARK_RENDER_CASES: PostmarkRenderCase[] = parseJSON(
     )
 )
 
-// .NET and LiquidJS write the same character with different HTML entities. Escaped characters stay escaped, so an
-// escaped quote or tag never equals a raw one.
 const ESCAPED_CHARACTERS: Record<string, string> = {
     '<': '&lt;',
     '>': '&gt;',
@@ -91,7 +88,6 @@ describe('LiquidRenderer', () => {
     })
 
     describe('templates imported from SendGrid', () => {
-        // Each `expected` is what Handlebars printed for `source`, and Python writes `liquid`, so this proves they agree.
         const renders: { name: string; liquid: string; data: object; expected: string; text?: boolean }[] = parseJSON(
             fs.readFileSync(
                 path.join(
@@ -101,7 +97,6 @@ describe('LiquidRenderer', () => {
                 'utf8'
             )
         )
-        // Engines spell entities differently. Escaped characters stay escaped, so an escaped quote never equals a raw one.
         const escapedCharacters: Record<string, string> = {
             '<': '&lt;',
             '>': '&gt;',
@@ -218,7 +213,6 @@ describe('LiquidRenderer', () => {
         const url = 'https://example.com/preferences?token=abc&team=1'
         const escapedUrl = 'https://example.com/preferences?token=abc&amp;team=1'
 
-        // Each tag row sits next to the variable row it has to match.
         it.each([
             ['<a href="{{ unsubscribe_url }}">x</a>', true, url, `<a href="${escapedUrl}">x</a>`],
             ['<a href="{% unsubscribe_url %}">x</a>', true, url, `<a href="${escapedUrl}">x</a>`],
@@ -371,7 +365,6 @@ describe('LiquidRenderer', () => {
 
     describe.each(['render', 'include', 'layout'])('file inclusion via the %s tag is disabled', (tag) => {
         it('does not disclose local files within the working directory', () => {
-            // The partial must live under the worker's cwd: LiquidJS confines file lookups there.
             const fixtureName = `liquid-fs-fixture-${process.pid}.txt`
             const fixturePath = path.join(process.cwd(), fixtureName)
             const secret = 'TOP_SECRET_FILE_CONTENTS'
@@ -385,7 +378,6 @@ describe('LiquidRenderer', () => {
                 try {
                     result = LiquidRenderer.renderWithHogFunctionGlobals(template, globals)
                 } catch {
-                    // A thrown lookup error also means the file was not disclosed
                     result = ''
                 }
 
@@ -420,8 +412,6 @@ describe('LiquidRenderer', () => {
         })
 
         it('renders an email body whose size comes from an inlined image, not from tags', () => {
-            // Real bodies reach megabytes because a logo is inlined as a base64 data URI. They carry a
-            // handful of tags, so tightening the length caps toward the typical template breaks them.
             const inlinedImage = `<img src="data:image/png;base64,${'A'.repeat(1_500_000)}" />`
             const template = `<html>${inlinedImage}<p>Hello {{ person.name }}</p></html>`
 
@@ -562,7 +552,6 @@ describe('LiquidRenderer', () => {
         })
     })
 
-    // Written from real Handlebars and Go html/template output, and pinned to the Python converter by test_mailgun_import.py.
     describe('templates imported from Mailgun', () => {
         const cases: {
             name: string
@@ -579,7 +568,6 @@ describe('LiquidRenderer', () => {
                 'utf8'
             )
         )
-        // Engines spell entities differently. Keep markup characters escaped so escaped text never equals real tags.
         const markupEntities: Record<string, string> = {
             '<': '&lt;',
             '>': '&gt;',

@@ -23,23 +23,15 @@ const QUARANTINED_FAILURE = {
     error: 'Processing this invocation failed repeatedly, so it was skipped.',
 }
 
-// The message crashed the worker, so the invocation may be partial: fields its payload lacked come from the
-// message key and headers.
 export type QuarantinedInvocation = { invocation: CyclotronJobInvocation; partition: number; offset: number }
 
 export type TerminalOutcome = 'recorded' | 'unrecorded' | 'failed'
 
-/**
- * Writes the terminal failure row of an invocation the dead letter worker gives up on. failed means no row was
- * written and the caller must not commit past the invocation.
- */
 export async function recordTerminal(
     rows: HogInvocationResultsService,
     invocation: CyclotronJobInvocation,
     failure: { errorKind: string; error: string }
 ): Promise<TerminalOutcome> {
-    // A results row needs a team, a function and an id. The message key and headers can lack them, and then the
-    // invocation is only logged, because a throw would crash-loop the worker.
     if (
         !Number.isInteger(invocation.teamId) ||
         invocation.teamId <= 0 ||
@@ -48,13 +40,10 @@ export async function recordTerminal(
     ) {
         return 'unrecorded'
     }
-    // A function stub makes the row keep the globals, so the invocation can be rerun once the cause is fixed.
     const withGlobals = invocation.state?.globals
         ? { ...invocation, hogFunction: { id: invocation.functionId } }
         : invocation
     let record = await rows.recordTerminalFailure(withGlobals as CyclotronJobInvocation, failure)
-    // The payload crashed the worker and can break the row too, so a row without the payload is the fallback.
-    // A transient produce failure gets no fallback: the batch fails, and the retry writes the row with the payload.
     if (record === 'unbuildable') {
         record = await rows.recordTerminalFailure({ ...invocation, state: null }, failure)
     }
@@ -64,11 +53,6 @@ export async function recordTerminal(
     return record === 'recorded' ? 'recorded' : 'failed'
 }
 
-/**
- * The crash guard's set aside for the dead letter worker. The dead letter worker reads one message per batch, so
- * a flagged batch is the exact message at fault. Instead of running it again, the quarantine records the
- * invocation as a terminal failure and lets the worker commit past it.
- */
 export class InvocationQuarantine {
     constructor(
         private workerName: string,
@@ -88,10 +72,6 @@ export class InvocationQuarantine {
         )
     }
 
-    /**
-     * Records each invocation the dead letter queue gives up on as a terminal failure. The queue commits past
-     * the messages once this returns, so it throws when a row could not be written.
-     */
     public async quarantine(quarantined: QuarantinedInvocation[]): Promise<void> {
         const outcomes = await Promise.all(
             quarantined.map(({ invocation }) => recordTerminal(this.rows, invocation, QUARANTINED_FAILURE))
@@ -125,8 +105,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const CLICKHOUSE_DATETIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$/
 
-// The results service writes firstScheduledAt into first_scheduled_at verbatim, and ClickHouse skips a row whose
-// value it cannot parse. Without the field, the row falls back to scheduled_at like any other writer's row.
 const withReadableFirstScheduledAt = (state: Record<string, unknown>): Record<string, unknown> => {
     const { firstScheduledAt, ...rest } = state
     if (firstScheduledAt === undefined) {
@@ -141,16 +119,9 @@ const isReadableDateTime = (value: string): boolean => {
     }
     const instant = value.slice(0, 19).replace(' ', 'T')
     const parsed = new Date(`${instant}Z`)
-    // A time such as 08:60:00 gives an invalid Date, and toISOString would throw on it. A day past the end of
-    // its month gives a valid Date in the next month, so the round trip catches it.
     return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 19) === instant
 }
 
-/**
- * Reads a message that crashed the worker without throwing, because a throw here would crash the worker on
- * the same message again. A payload that does not parse keeps the invocation id, team and function from the
- * key and the headers every cyclotron producer sets.
- */
 export async function parseQuarantinedInvocation(message: Message): Promise<CyclotronJobInvocation> {
     const headers = parseKafkaHeaders(message.headers)
     let payload: unknown = null
@@ -164,7 +135,6 @@ export async function parseQuarantinedInvocation(message: Message): Promise<Cycl
         }
     }
     const body = isRecord(payload) ? payload : {}
-    // queueScheduledAt is left out, because JSON turns it into a string and the results row needs a DateTime.
     return {
         id: typeof body.id === 'string' ? body.id : (message.key?.toString() ?? ''),
         teamId: typeof body.teamId === 'number' ? body.teamId : Number(headers.teamId),

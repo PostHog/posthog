@@ -1,7 +1,5 @@
 import { HogFunctionInputSchemaType, HogFunctionTemplate } from '~/cdp/types'
 
-// Based on https://developers.pinterest.com/docs/api/v5/events-create
-
 const EVENT_NAMES: { value: string; label: string }[] = [
     { value: 'add_payment_info', label: 'Add payment info' },
     { value: 'add_to_cart', label: 'Add to cart' },

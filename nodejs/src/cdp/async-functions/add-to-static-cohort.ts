@@ -15,10 +15,8 @@ const getAddToStaticCohortJwt = (): ScopedServiceJwt =>
         defaultConfig.WORKFLOW_ADD_TO_STATIC_COHORT_JWT_SECRET
     ))
 
-// Django waits up to 5 seconds for another run that adds the same person, then inserts.
 const ADD_TO_STATIC_COHORT_TIMEOUT_MS = 15_000
 
-// The step test panel mocks async functions by default, so `mock` runs these checks too.
 const parsePayload = (args: any[]): { cohort_id: number; person_uuid: string } => {
     const [payload] = args as [{ cohort_id?: unknown; person_uuid?: unknown } | undefined]
     const cohortId = payload?.cohort_id
@@ -46,7 +44,6 @@ registerAsyncFunction('postHogAddToStaticCohort', {
                 'Add to static cohort is not configured. Set WORKFLOW_ADD_TO_STATIC_COHORT_JWT_SECRET on the worker and Django to matching keys.'
             )
         }
-        // Repeating the call is safe because Django skips a person who is already in the cohort.
         await callInternalApi(context, result, {
             jwt,
             path: `/api/projects/${context.invocation.teamId}/workflow_static_cohort_members/`,

@@ -3,8 +3,6 @@ import { ProcessedPluginEvent } from '~/plugin-scaffold'
 import { LegacyDestinationPluginMeta } from '../../types'
 
 export const setupPlugin = async ({ config, global, logger, fetch }: LegacyDestinationPluginMeta): Promise<void> => {
-    // With this call we validate the API Key and also we get the list of custom fields, which will be needed
-    // to configure the map between PostHog and Sendgrid.
     const fieldsDefResponse = await fetch('https://api.sendgrid.com/v3/marketing/field_definitions', {
         method: 'GET',
         headers: {
@@ -16,11 +14,6 @@ export const setupPlugin = async ({ config, global, logger, fetch }: LegacyDesti
     }
 
     const fieldsDef = await fieldsDefResponse.json()
-
-    // Custom fields in Sendgrid have a name and an ID. The name is what users configure when they create a custom field,
-    // and ID is automatically assigned by Sendgrid.
-    // In the config of this plugin, users configure the map between PostHog prop names and Sendgrid custom fields names.
-    // Here we resolve the relation and calculate a map between PostHog prop names and Sendgrid custom field IDs.
 
     let posthogPropsToSendgridCustomFieldNamesMap: any = {}
     try {
@@ -87,7 +80,6 @@ export const onEvent = async (
             try {
                 errorText = await exportContactsResponse.text()
             } catch {
-                // noop
             } finally {
                 logger.error(`Unable to export ${contacts.length} contacts to Sendgrid: ${errorText}`)
                 throw new Error(`Unable to export ${contacts.length} contacts to Sendgrid`)
@@ -129,7 +121,6 @@ const sendgridPropsMap = {
     postal_code: 'postal_code',
 }
 
-// parseCustomFieldsMap parses custom properties in a format like "myProp1=my_prop1,my_prop2".
 function parseCustomFieldsMap(customProps: any): any {
     const result: any = {}
     if (customProps) {

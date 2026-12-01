@@ -13,8 +13,6 @@ import { buildHogFunctionInvocations, cloneInvocation, createInvocation } from '
 
 describe('Invocation utils', () => {
     describe('buildHogFunctionInvocations', () => {
-        // Plain templated inputs only: no integration, email or push_subscription schema types, so
-        // the service never reaches its integration manager, tokens service or encrypted fields.
         const hogInputsService = new HogInputsService(undefined as any, undefined as any, undefined as any)
 
         const pageviewGlobals = () =>
@@ -63,9 +61,6 @@ describe('Invocation utils', () => {
             expect(matched.metrics).toHaveLength(0)
         })
 
-        // Filters that read elements_chain_* only match if the chain is parsed into the filter globals.
-        // The parsing itself is covered in hog-function-filtering.test.ts; these rows check that a real
-        // autocapture filter of each shape actually gates invocation building.
         const elementsChainCases = [
             {
                 shape: 'text',
@@ -142,7 +137,6 @@ describe('Invocation utils', () => {
                     ...HOG_FILTERS_EXAMPLES.no_filters,
                     mappings: [
                         {
-                            // Filters for pageview or autocapture, and overrides the url input
                             ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
                             inputs: {
                                 url: {
@@ -166,9 +160,7 @@ describe('Invocation utils', () => {
                                 },
                             },
                         },
-                        // No filters so should match all events
                         { ...HOG_FILTERS_EXAMPLES.no_filters },
-                        // Broken filters so shouldn't match
                         { ...HOG_FILTERS_EXAMPLES.broken_filters },
                     ],
                 })
@@ -196,7 +188,6 @@ describe('Invocation utils', () => {
                     createHogExecutionGlobals({ event: { event: 'test' } as any })
                 )
 
-                // Only the unfiltered mapping survives
                 expect(results.invocations).toHaveLength(1)
                 expect(results.metrics.map((m) => m.metric_name)).toEqual(['filtered', 'filtering_failed'])
             })
@@ -208,15 +199,12 @@ describe('Invocation utils', () => {
                     pageviewGlobals()
                 )
 
-                // The first mapping overrides url; both inherit the top-level headers
                 expect(invocations[0].state.globals.inputs.url).toBe('https://example.com?q=$pageview')
                 expect(invocations[0].state.globals.inputs.headers).toEqual({ version: 'v=' })
                 expect(invocations[1].state.globals.inputs.url).toBe('https://example.com/posthog-webhook')
                 expect(invocations[1].state.globals.inputs.headers).toEqual({ version: 'v=' })
             })
 
-            // `mappings: []` takes the mapping path and matches nothing, so the function never runs.
-            // A destination saved with no mappings is silently a no-op rather than an unmapped send.
             it('builds nothing for a function with an empty mappings array', async () => {
                 const fn = createHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,
@@ -237,7 +225,6 @@ describe('Invocation utils', () => {
                 ...HOG_EXAMPLES.simple_fetch,
                 ...HOG_FILTERS_EXAMPLES.no_filters,
                 inputs_schema: [{ key: 'url', type: 'string', label: 'Webhook URL', required: true }],
-                // Truncated bytecode - resolving this input throws
                 inputs: { url: { order: 0, value: 'https://example.com', bytecode: ['_H', 1, 2] } },
             })
             const healthy = createHogFunction({
@@ -288,19 +275,14 @@ describe('Invocation utils', () => {
                     inputs: { url: { order: 0, ...input } },
                 })
             const fns = [
-                // A template the compiler let through with a global the runtime does not have.
                 withInput({ value: '{distinct_id}', bytecode: ['_H', 1, 32, 'distinct_id', 1, 1] }),
-                // A liquid template the renderer refuses, unchecked at save time.
                 withInput({ value: '{% if %}', templating: 'liquid' }),
-                // A value that does not fit the function it meets.
                 withInput({ value: 'x', bytecode: ['_H', 1, 32, 'bogus', 33, 1, 33, 1, 2, 'dateDiff', 3] }),
-                // The same missing global on a template compiled against an older runtime: our change.
                 withInput({
                     value: '{distinct_id}',
                     bytecode: ['_H', 1, 32, 'distinct_id', 1, 1],
                     bytecode_contract: 'older',
                 }),
-                // And on one compiled against this runtime: the compiler let through what the VM refuses.
                 withInput({
                     value: '{distinct_id}',
                     bytecode: ['_H', 1, 32, 'distinct_id', 1, 1],
@@ -331,7 +313,6 @@ describe('Invocation utils', () => {
 
             expect(logs[0].message).toContain('Unsupported unit for dateDiff: ***REDACTED***')
             expect(logs[0].message).not.toContain('super secret')
-            // The failure is redacted on its own path, and it leaves the process as a header on the parked record.
             expect(buildFailures[0].error).toContain('Unsupported unit for dateDiff: ***REDACTED***')
             expect(buildFailures[0].error).not.toContain('super secret')
             jest.restoreAllMocks()

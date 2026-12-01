@@ -100,9 +100,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
     private stateOpener: StateOpener
 
     constructor(
-        // protected — the rate-limited subclass needs this to cap its token
-        // claim at the actual batch size we can process (avoids deducting
-        // tokens we'd never use).
         protected consumerBatchSize: number,
         private config: Pick<
             CdpConfig,
@@ -142,11 +139,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         await this.manager.connect()
     }
 
-    /**
-     * Factory hook for the worker. Subclasses override this to plug in a
-     * different worker class (e.g. CyclotronV2RateLimitedWorker) without
-     * having to reimplement `startAsConsumer`.
-     */
     protected createWorker(workerConfig: CyclotronV2WorkerConfig): CyclotronV2Worker {
         return new CyclotronV2Worker(workerConfig)
     }
@@ -466,10 +458,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                     if (message.includes('already released')) {
                         logger.debug('CyclotronV2 heartbeat skipped for released job', { id: inv.id })
                     } else {
-                        // Real failure (connection error, pool exhaustion, query timeout) —
-                        // surface it so we can act. Don't rethrow: the tick continues for
-                        // the other jobs and the interval keeps firing so a transient blip
-                        // doesn't kill the batch.
                         logger.warn('CyclotronV2 heartbeat failed', { id: inv.id, error: message })
                     }
                 }

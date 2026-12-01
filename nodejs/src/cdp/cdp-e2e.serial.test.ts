@@ -54,10 +54,6 @@ describe('CDP Consumer loop', () => {
         }
 
         beforeEach(async () => {
-            // Each `KafkaProducerWrapper.create()` call (e.g. inside each cyclotron job
-            // queue) gets a fresh real producer it owns and disconnects on stop. The
-            // CDP outputs registry uses the dedicated `kafkaProducer` below — a separate
-            // real producer the test owns, observes, and disconnects in `afterEach`.
             MockKafkaProducerWrapper.create = jest.fn((...args) => {
                 return ActualKafkaProducerWrapper.create(...args)
             })
@@ -74,10 +70,9 @@ describe('CDP Consumer loop', () => {
             mockProducerObserver.resetKafkaProducer()
 
             hub.CDP_FETCH_RETRIES = 2
-            hub.CDP_FETCH_BACKOFF_BASE_MS = 100 // fast backoff
+            hub.CDP_FETCH_BACKOFF_BASE_MS = 100
             hub.CDP_CYCLOTRON_COMPRESS_KAFKA_DATA = true
 
-            // Include integration parsing as part of the e2e check
             await insertIntegration(hub.postgres, team.id, {
                 id: 1,
                 kind: 'slack',
@@ -167,10 +162,6 @@ describe('CDP Consumer loop', () => {
         afterAll(() => {
             jest.useRealTimers()
         })
-
-        /**
-         * Tests here are somewhat expensive so should mostly simulate happy paths and the more e2e scenarios
-         */
 
         it('should invoke a function in the worker loop until completed', async () => {
             const { invocations } = await eventsConsumer.processBatch([globals])
@@ -277,17 +268,6 @@ describe('CDP Consumer loop', () => {
             ])
         })
 
-        // Regression coverage for the production wire shape of an outgoing Kinesis
-        // PutRecord. The pre-refactor Python template test
-        // (products/cdp/backend/templates/aws_kinesis/test_template_aws_kinesis.py) asserted a
-        // similar shape but ran against the Python Hog VM, whose `jsonStringify`
-        // formats objects WITH spaces (`{"k": "v"}`). The Node Hog VM — what CDP
-        // actually runs in production — formats WITHOUT spaces (`{"k":"v"}`), so the
-        // Python test was locking in a body the Node runtime never produced. This
-        // e2e test uses the Node values (body + corresponding signature) so a
-        // regression in Hog body construction, executor wiring, credential lookup,
-        // or signer canonical-request handling will all flip the signature hex and
-        // fail this test.
         it('matches the production outgoing request shape for the kinesis template fixture', async () => {
             const fixedTime = new Date('2024-04-16T12:34:51Z').getTime()
             const dateSpy = jest.spyOn(Date, 'now').mockReturnValue(fixedTime)
@@ -301,8 +281,6 @@ describe('CDP Consumer loop', () => {
                     dump: () => Promise.resolve(),
                 })
 
-                // Same Hog body the production Kinesis template produces, parameterised
-                // off `inputs` so the test exercises the input lookup path end-to-end.
                 const hog = `
                 let payload := jsonStringify({
                   'StreamName': inputs.aws_kinesis_stream_name,
@@ -378,11 +356,6 @@ describe('CDP Consumer loop', () => {
                 expect(kinesisCall).toBeDefined()
                 const [url, opts] = kinesisCall as [string, any]
 
-                // Body bytes the Node Hog VM emits for this input (no spaces between
-                // JSON tokens), and the SigV4 signature derived from THOSE bytes plus
-                // the frozen `20240416T123451Z` timestamp. The byte-compatibility of
-                // the signer itself (matching the canonical AWS docs algorithm) is
-                // separately locked in by the `aws-sigv4.test.ts` unit fixture.
                 expect(url).toBe('https://kinesis.aws_region.amazonaws.com')
                 expect(opts).toMatchObject({
                     method: 'POST',
@@ -403,13 +376,6 @@ describe('CDP Consumer loop', () => {
             }
         })
 
-        // E2E coverage for the AWS SigV4 fetch-time signing path. The regression this
-        // guards against: secrets land in `encrypted_inputs` after `move_secret_inputs`
-        // runs on save, so the executor has to look them up there — not in `inputs`,
-        // which is empty for `secret: true` keys. If we ever break that lookup the
-        // upstream gets an unsigned request and AWS 401s. Also covers retry — the
-        // second attempt must carry a freshly-signed Authorization header, not a
-        // reused stale one from the first attempt.
         it('should sign aws sigv4 fetches from encrypted_inputs on both initial attempt and retry', async () => {
             const ACCESS_KEY = 'AKIDEXAMPLE'
             const SECRET_KEY = 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY'
@@ -421,11 +387,6 @@ describe('CDP Consumer loop', () => {
                     sigv4FetchCalls.push({ url, opts })
                     kinesisCallCount++
                     if (kinesisCallCount === 1) {
-                        // Delay the first 500 by long enough that attempt-2 signs in a
-                        // different wall-clock second. X-Amz-Date is second-resolution,
-                        // so without this delay both attempts would land in the same
-                        // second and produce identical signatures — masking whether the
-                        // retry actually re-signed or just reused the original payload.
                         return new Promise((resolve) =>
                             setTimeout(
                                 () =>
@@ -477,10 +438,6 @@ describe('CDP Consumer loop', () => {
                     { key: 'aws_secret_access_key', type: 'string', label: 'SK', secret: true, required: true },
                 ],
                 inputs: {},
-                // Mirror what Django's `move_secret_inputs` produces in prod: secret
-                // inputs are Fernet-encrypted on `encrypted_inputs`. The Node manager
-                // detects the string form and decrypts back to the plaintext map shape
-                // before the executor sees the function.
                 encrypted_inputs: hub.encryptedFields.encrypt(
                     JSON.stringify({
                         aws_access_key_id: { value: ACCESS_KEY },
@@ -490,8 +447,6 @@ describe('CDP Consumer loop', () => {
                 ...HOG_FILTERS_EXAMPLES.no_filters,
             } as any)
 
-            // The default `fnFetchNoFilters` from beforeEach also matches this event;
-            // we expect both to fire, but we only inspect the Kinesis ones.
             await eventsConsumer.processBatch([globals])
 
             await waitForExpect(() => {
@@ -504,10 +459,6 @@ describe('CDP Consumer loop', () => {
                 throw e
             })
 
-            // Every attempt (including the retry) must carry a fresh SigV4 Authorization
-            // header derived from the decrypted `encrypted_inputs` map. A regression in
-            // the lookup path would either crash with the "input not found" error or
-            // ship an unsigned request — both visible here.
             const sigv4Authorizations = sigv4FetchCalls.slice(0, 2).map(({ opts }) => {
                 const headers = (opts?.headers ?? {}) as Record<string, string>
                 return headers['Authorization'] ?? headers.authorization
@@ -523,26 +474,11 @@ describe('CDP Consumer loop', () => {
                 )
             }
 
-            // A retry must NOT reuse the signature from the first attempt. The 1.5s
-            // delay on the 500 response forces the two attempts to sign in different
-            // wall-clock seconds, so a correct implementation produces different
-            // X-Amz-Date values and therefore different signatures. A regression to
-            // "sign once, reuse on retry" makes these match and AWS returns
-            // InvalidSignatureException whenever the retry crosses the 5-minute
-            // signature window.
             expect(sigv4AmzDates[0]).not.toEqual(sigv4AmzDates[1])
             expect(sigv4Authorizations[0]).not.toEqual(sigv4Authorizations[1])
         })
 
-        // E2E coverage for Standard Webhooks signing, driven by the shipped webhook
-        // template rather than hand-written Hog. Three things only reachable here:
-        // `signing_secret` is a secret input, so in production it exists solely in
-        // Fernet-encrypted `encrypted_inputs`; the signing payload now carries
-        // `webhook_id`, so it has to survive the cyclotron serialization round-trip;
-        // and the signature has to cover the exact body bytes the Node Hog VM emits.
-        // The unit tests build `queueParameters` in memory and never see any of it.
         it('should sign webhook template fetches so a receiver can verify them', async () => {
-            // Secret from the Standard Webhooks spec's reference example.
             const SIGNING_SECRET = 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'
             const SIGNED_URL = 'https://signed.example.com/hooks'
 
@@ -561,17 +497,12 @@ describe('CDP Consumer loop', () => {
                         body: { value: { event: '{event.event}' } },
                         headers: { value: { 'Content-Type': 'application/json' } },
                     },
-                    // Mirror what Django's `move_secret_inputs` produces on save: a
-                    // `secret: true` input is absent from `inputs` entirely, so the
-                    // executor can only find it by decrypting `encrypted_inputs`.
                     encrypted_inputs: hub.encryptedFields.encrypt(
                         JSON.stringify({ signing_secret: { value: SIGNING_SECRET } })
                     ),
                     ...HOG_FILTERS_EXAMPLES.no_filters,
                 } as any)
 
-                // The default `fnFetchNoFilters` from beforeEach also matches this
-                // event, so select the signed call by URL.
                 const signedCalls = (): any[][] => mockFetch.mock.calls.filter((c: any[]) => c[0] === SIGNED_URL)
 
                 await eventsConsumer.processBatch([globals])
@@ -587,9 +518,6 @@ describe('CDP Consumer loop', () => {
                 expect(headers['webhook-timestamp']).toBe('1713270891')
                 expect(headers['Content-Type']).toBe('application/json')
 
-                // Verify exactly the way a receiver's library does: recompute the HMAC
-                // over the body bytes that arrived, keyed with the decoded secret. A
-                // signature over anything but the sent bytes fails here.
                 const key = Buffer.from(SIGNING_SECRET.replace('whsec_', ''), 'base64')
                 const digest = createHmac('sha256', key)
                     .update(`${headers['webhook-id']}.${headers['webhook-timestamp']}.${opts.body as string}`)
@@ -600,11 +528,6 @@ describe('CDP Consumer loop', () => {
             }
         })
 
-        // E2E coverage for the webhook template's `secret_headers` input. In production the dictionary
-        // exists only in Fernet-encrypted `encrypted_inputs`, the fetch queue carries an input-key
-        // reference, and the executor resolves it again on every attempt. The unit tests seed
-        // `encrypted_inputs` in memory and never cross the queue, so a reference dropped during
-        // serialization, or a merge moved back into the Hog code, is only visible here.
         it('should send webhook template secret headers from encrypted_inputs on the first attempt and the retry', async () => {
             const TOKEN = 'sk_e2e_secret_headers_token_0000'
             const API_KEY = 'e2e-secret-headers-api-key-0000'
@@ -631,8 +554,6 @@ describe('CDP Consumer loop', () => {
                     url: { value: SECRET_HEADERS_URL },
                     method: { value: 'POST' },
                     body: { value: { event: '{event.event}' } },
-                    // Same name as a secret header in another case, so the merge has to replace it
-                    // instead of sending both.
                     headers: {
                         value: { 'Content-Type': 'application/json', authorization: 'plaintext-authorization' },
                     },
@@ -646,7 +567,6 @@ describe('CDP Consumer loop', () => {
                 ...HOG_FILTERS_EXAMPLES.no_filters,
             } as any)
 
-            // The default `fnFetchNoFilters` from beforeEach also matches this event, so select by URL.
             const secretHeaderCalls = (): any[][] =>
                 mockFetch.mock.calls.filter((c: any[]) => c[0] === SECRET_HEADERS_URL)
 
@@ -680,8 +600,6 @@ describe('CDP Consumer loop', () => {
                 const requestLogs = messages.filter((message) => message.startsWith('Request, '))
                 expect(requestLogs).toHaveLength(1)
                 expect(requestLogs[0]).toContain('"secret_headers_input":"secret_headers"')
-                // Log redaction masks values but not header names. The name is what appears if the
-                // template merges the secret headers into `payload.headers` instead of passing the reference.
                 expect(requestLogs[0]).not.toContain('X-Api-Key')
                 expect(JSON.stringify(messages)).not.toContain(TOKEN)
             }, 5000)
@@ -713,20 +631,10 @@ describe('CDP Consumer loop', () => {
 
             const logMessages = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_LOG_ENTRIES)
 
-            // Ignore the last message as it is non-deterministic
-            expect(
-                forSnapshot(
-                    logMessages
-                        .map((m) => m.value.message)
-                        // Sorted compare as the messages can get logged in different orders
-                        .sort()
-                )
-            ).toEqual([
+            expect(forSnapshot(logMessages.map((m) => m.value.message).sort())).toEqual([
                 'Fetch response:, {"status":500,"body":{"error":"Server error"}}',
                 expect.stringContaining('Function completed in '),
                 expect.stringContaining('HTTP fetch failed on attempt 1 with status code 500. Retrying.'),
-                // CDP_FETCH_RETRIES is 2 here, so attempt 2 is the last one and no retry follows it.
-                // Matched exactly: a substring match would also accept the ' Retrying.' this guards against.
                 'HTTP fetch failed on attempt 2 with status code 500.',
             ])
         })
@@ -748,7 +656,6 @@ describe('CDP Consumer loop', () => {
             return await _insertHogFunction(hub.postgres, team.id, hogFunction)
         }
 
-        /** Row-scoped globals the DWH consumer produces for a synced warehouse row. */
         const createDwhGlobals = (rowProperties: Record<string, any> = {}): HogFunctionInvocationGlobals =>
             createHogExecutionGlobals({
                 project: { id: team.id } as any,
@@ -785,7 +692,6 @@ describe('CDP Consumer loop', () => {
             print('Fetch response:', res);
             `
 
-            // Destination subscribed to the data-warehouse-table source — only fires on synced rows.
             fnDataWarehouseDestination = await insertHogFunction({
                 type: 'destination',
                 hog,

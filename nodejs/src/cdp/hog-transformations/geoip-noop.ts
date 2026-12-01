@@ -7,12 +7,9 @@ import { createInvocationResult } from '../utils/invocation-utils'
 
 const GEOIP_TEMPLATE_ID = 'template-geoip'
 
-// sha256 of the trimmed source of each shipped GeoIP template version whose early return is the one
-// geoipNoopResult mirrors. Saving a function trims its source, so the stored text is trimmed too.
-// A function keeps the source it was saved with, so add every new version and never remove one.
 const NOOP_SOURCE_HASHES = new Set([
-    'c60a2c9cf0d2f82812392c3c682f4223e17082f109e02fbf5467fbb0069d0770', // shipped 2025-01-30
-    '936b06d7d65914d43e5b9f45d8eecda36450e0c128bbfb522020fc0600261175', // shipped 2026-01-08
+    'c60a2c9cf0d2f82812392c3c682f4223e17082f109e02fbf5467fbb0069d0770',
+    '936b06d7d65914d43e5b9f45d8eecda36450e0c128bbfb522020fc0600261175',
 ])
 
 export const hogTransformationGeoipNoopSkips = new Counter({
@@ -49,7 +46,6 @@ function hasNoopSource(hogFunction: HogFunctionType): boolean {
     return matches
 }
 
-// Hog's empty(), identical in the Node and Rust VMs.
 function isHogEmpty(value: unknown): boolean {
     if (value === null || value === undefined) {
         return true
@@ -63,10 +59,6 @@ function isHogEmpty(value: unknown): boolean {
     return false
 }
 
-/**
- * The result the GeoIP template produces when it returns the event unchanged, or null when the VM
- * must run it. Mirrors the template's `$geoip_disable or empty($ip)` early return.
- */
 export function geoipNoopResult(
     invocation: CyclotronJobInvocationHogFunction
 ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | null {

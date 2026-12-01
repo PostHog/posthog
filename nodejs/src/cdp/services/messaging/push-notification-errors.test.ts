@@ -3,10 +3,8 @@ import { PushFailureReason, normalizeApnsError, normalizeFcmError } from './push
 describe('push notification error normalization', () => {
     describe('normalizeFcmError', () => {
         it.each<[string, number | undefined, string | undefined, string | undefined, PushFailureReason, boolean]>([
-            // name, httpStatus, error.status, details.errorCode, expected reason, expected unregistered
             ['unregistered token (errorCode)', 200, 'NOT_FOUND', 'UNREGISTERED', 'unregistered', true],
             ['unregistered token (404 + NOT_FOUND)', 404, 'NOT_FOUND', undefined, 'unregistered', true],
-            // A bare 404 with no FCM error body (e.g. a proxy) must NOT prune the token.
             ['bare 404 without FCM error body', 404, undefined, undefined, 'unknown', false],
             ['sender id mismatch', 403, 'PERMISSION_DENIED', 'SENDER_ID_MISMATCH', 'auth_error', false],
             ['third party auth', 401, 'UNAUTHENTICATED', 'THIRD_PARTY_AUTH_ERROR', 'auth_error', false],
@@ -34,7 +32,6 @@ describe('push notification error normalization', () => {
         it('surfaces the raw provider code and prefers the specific detail errorCode', () => {
             const body = { error: { status: 'INVALID_ARGUMENT', details: [{ errorCode: 'UNREGISTERED' }] } }
             const result = normalizeFcmError(400, body, null)
-            // The per-message errorCode is more specific than error.status, so it wins.
             expect(result.reason).toBe('unregistered')
             expect(result.code).toBe('UNREGISTERED')
         })
@@ -67,10 +64,8 @@ describe('push notification error normalization', () => {
     })
 
     it('maps config problems to error level and transient problems to warn', () => {
-        // A user must fix credentials -> error; a dead token or throttle is expected/transient -> warn.
         const apnsAuth = normalizeApnsError(403, { reason: 'InvalidProviderToken' }, null)
         expect(apnsAuth.level).toBe('error')
-        // A config-error message names the provider so the user knows which credentials to check.
         expect(apnsAuth.message).toContain('APNs')
         expect(normalizeApnsError(410, { reason: 'Unregistered' }, null).level).toBe('warn')
         expect(normalizeFcmError(429, {}, null).level).toBe('warn')

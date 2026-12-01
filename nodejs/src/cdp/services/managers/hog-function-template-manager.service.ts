@@ -8,26 +8,13 @@ const HOG_FUNCTION_TEMPLATE_FIELDS = ['id', 'template_id', 'sha', 'name', 'input
 
 export class HogFunctionTemplateManagerService {
     private lazyLoader: LazyLoader<DBHogFunctionTemplate>
-    // private started: boolean
 
     constructor(private postgres: PostgresRouter) {
-        // this.started = false
-
         this.lazyLoader = new LazyLoader({
             name: 'hog_function_template_manager',
             loader: async (ids) => await this.fetchHogFunctionTemplates(ids),
         })
     }
-
-    // public async start(): Promise<void> {
-    //     // TRICKY - when running with individual capabilities, this won't run twice but locally or as a complete service it will...
-    //     if (this.started) {
-    //         return
-    //     }
-    //     this.started = true
-    // }
-
-    // public async stop(): Promise<void> {}
 
     public async getHogFunctionTemplate(id: DBHogFunctionTemplate['id']): Promise<DBHogFunctionTemplate | null> {
         return (await this.lazyLoader.get(id)) ?? null
@@ -39,7 +26,6 @@ export class HogFunctionTemplateManagerService {
         return await this.lazyLoader.getMany(ids)
     }
 
-    // NOTE: Currently this essentially loads the "latest" template each time. We may need to swap this to using a specific version
     private async fetchHogFunctionTemplates(ids: string[]): Promise<Record<string, DBHogFunctionTemplate | undefined>> {
         logger.info('[HogFunctionTemplateManager]', 'Fetching hog function templates', { ids })
 

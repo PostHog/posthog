@@ -223,22 +223,17 @@ describe('HogMasker', () => {
                 hogFunctionAll.masking!.threshold = 5
 
                 const invocation = createExampleInvocation(hogFunctionAll)
-                // First one goes through
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(1)
 
-                // Next 4 should be masked
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
-                // Now we have hit the threshold so it should not be masked
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(1)
-                // Next 4 should be masked
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(0)
-                // Again the Nth one shouldn't be masked
                 expect((await masker.filterByMasking([invocation])).notMasked).toHaveLength(1)
             })
 
@@ -246,12 +241,10 @@ describe('HogMasker', () => {
                 hogFunctionAll.masking!.threshold = 5
                 hogFunctionAll.masking!.ttl = 10
 
-                // If we have 10 invocations in a batch then we should have 2 invocations that are not masked
                 expect(
                     (await masker.filterByMasking(Array(10).fill(createExampleInvocation(hogFunctionAll)))).notMasked
                 ).toHaveLength(2)
 
-                // Next one should cross the threshold
                 expect(
                     (await masker.filterByMasking([createExampleInvocation(hogFunctionAll)])).notMasked
                 ).toHaveLength(1)
@@ -278,12 +271,10 @@ describe('HogMasker', () => {
                         createExampleInvocation(hogFunction, createHogExecutionGlobals(g))
                     )
 
-                    // First call: all distinct invocations should fire
                     const res1 = await masker.filterByMasking(invocations)
                     expect(res1.notMasked).toHaveLength(invocations.length)
                     expect(res1.masked).toHaveLength(0)
 
-                    // Second call same day: all should be masked
                     const res2 = await masker.filterByMasking(invocations)
                     expect(res2.notMasked).toHaveLength(0)
                     expect(res2.masked).toHaveLength(invocations.length)
@@ -299,18 +290,14 @@ describe('HogMasker', () => {
                     })
                     const inv = createExampleInvocation(hogFunctionPersonPerDay, globals)
 
-                    // Day 1: should fire
                     const res1 = await masker.filterByMasking([inv])
                     expect(res1.notMasked).toHaveLength(1)
 
-                    // Same day: should be masked
                     const res2 = await masker.filterByMasking([inv])
                     expect(res2.notMasked).toHaveLength(0)
 
-                    // Advance to next calendar day (move time forward 24h)
                     advanceTime(24 * 60 * 60 * 1000)
 
-                    // Next day: now() returns a different date, so the hash is different — should fire
                     const res3 = await masker.filterByMasking([inv])
                     expect(res3.notMasked).toHaveLength(1)
                 })
@@ -353,7 +340,7 @@ describe('HogMasker', () => {
                         const hogFunction = createHogFunction({
                             masking: {
                                 ...HOG_MASK_EXAMPLES.all.masking!,
-                                ttl: 60 * 60 * 24 * 365, // 1 year
+                                ttl: 60 * 60 * 24 * 365,
                             },
                         })
 
@@ -391,7 +378,7 @@ describe('HogMasker', () => {
                     })
 
                     it('should cap at 3 years when set to a higher value', async () => {
-                        const hogFlow = createFlowWithTtl(60 * 60 * 24 * 365 * 10) // 10 years
+                        const hogFlow = createFlowWithTtl(60 * 60 * 24 * 365 * 10)
                         await masker.filterByMasking([createExampleHogFlowInvocation(hogFlow)])
                         expectTtlNear(await getRedisKeyTtl(hogFlow.id), threeYearsSeconds)
                     })
@@ -450,13 +437,9 @@ describe('HogMasker', () => {
 
                     await first.release()
 
-                    // The replay is allowed again — an under-release (only part of the batch's
-                    // increment undone) or a no-op release would leave it masked.
                     const replay = await masker.filterByMasking([createExampleHogFlowInvocation(hogFlowEvery)])
                     expect(replay.notMasked).toHaveLength(1)
 
-                    // Only the released claims came back — an over-release (counter pushed
-                    // negative) would let this one through too.
                     const extra = await masker.filterByMasking([createExampleHogFlowInvocation(hogFlowEvery)])
                     expect(extra.masked).toHaveLength(1)
                 })
@@ -536,11 +519,8 @@ describe('HogMasker', () => {
 
                     const inv = createExampleHogFlowInvocation(hogFlowPerDay)
 
-                    // Day 1: should fire
                     expect((await masker.filterByMasking([inv])).notMasked).toHaveLength(1)
-                    // Same day: masked
                     expect((await masker.filterByMasking([inv])).notMasked).toHaveLength(0)
-                    // Next day: different date in hash — should fire again
                     advanceTime(24 * 60 * 60 * 1000)
                     expect((await masker.filterByMasking([inv])).notMasked).toHaveLength(1)
                 })

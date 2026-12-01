@@ -74,7 +74,6 @@ describe('filtering by property allow list', () => {
             const properties = { name: 'a@b.com', another: 'value' }
             const filteredProperties = getProperties({ properties } as unknown as ProcessedPluginEvent, '     ', {
                 name: 'Name',
-                // redundant mapping is safely ignored
                 'person_properties.surname': 'LastName',
             })
 

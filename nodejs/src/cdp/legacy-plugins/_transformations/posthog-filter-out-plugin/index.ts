@@ -26,9 +26,6 @@ export type PluginMeta = Meta<{
     }
 }>
 
-// RE2 rejects some JavaScript-valid patterns, such as lookahead and backreferences. Treat an
-// uncompilable pattern as no match rather than letting it throw and error the whole event, matching
-// how the action matcher handles user-supplied patterns.
 const safeRegexTest = (value: any, pattern: any): boolean => {
     try {
         return createTrackedRE2(pattern, undefined, 'filter-out:regex').test(value)
@@ -43,8 +40,6 @@ const operations: Record<Filter['type'], Record<string, (a: any, b: any) => bool
         is_not: (a, b) => a !== b,
         contains: (a, b) => a.includes(b),
         not_contains: (a, b) => !a.includes(b),
-        // RE2 evaluates user patterns in linear time, matching the engine used elsewhere for
-        // user-supplied patterns (HogVM match, action matcher).
         regex: (a, b) => safeRegexTest(a, b),
         not_regex: (a, b) => !safeRegexTest(a, b),
     },
@@ -71,7 +66,6 @@ export function setupPlugin({ global, config }: LegacyTransformationPluginMeta) 
                 throw new Error('No filters found')
             }
 
-            // Check if the filters are valid
             for (const filters of filterGroups) {
                 for (const filter of filters) {
                     if (!operations[filter.type][filter.operator]) {
@@ -81,7 +75,6 @@ export function setupPlugin({ global, config }: LegacyTransformationPluginMeta) 
                     }
                 }
             }
-            // Save the filters to the global object
             global.filters = filterGroups
         } catch (err) {
             throw new Error('Could not parse filters attachment: ' + err.message)
@@ -101,14 +94,11 @@ export function processEvent(event: PluginEvent, meta: LegacyTransformationPlugi
     const { eventsToDrop, keepUndefinedProperties } = meta.global
     const filters = parseFiltersAndMigrate(meta.global.filters)
 
-    // If the event name matches, we drop the event
     if (eventsToDrop.some((e: any) => event.event === e)) {
         return undefined
     }
 
-    // Check if the event satisfies any of the filter groups (OR logic between groups)
     const keepEvent = filters.some((filterGroup) =>
-        // Check if all filters in the group are satisfied (AND logic within group)
         filterGroup.every((filter) => {
             const value = event.properties?.[filter.property]
             if (value === undefined) {
@@ -124,7 +114,6 @@ export function processEvent(event: PluginEvent, meta: LegacyTransformationPlugi
         })
     )
 
-    // If should keep the event, return it, else return undefined
     return keepEvent ? event : undefined
 }
 
@@ -133,8 +122,6 @@ const parseFiltersAndMigrate = (filters: Filter[][] | Filter[]): Filter[][] => {
         throw new Error('No filters found')
     }
 
-    // Handle legacy format: Convert single filter array to nested array
-    // to maintain backwards compatibility with older plugin versions that used a single array of filters with "AND" logic
     if (filters.length === 0 || !Array.isArray(filters[0])) {
         return [filters as Filter[]]
     }

@@ -65,8 +65,6 @@ describe('RerunJobManager', () => {
         expect(row.queue_name).toBe(RERUN_QUEUE_NAME)
         expect(row.status).toBe('available')
         expect(row.team_id).toBe(42)
-        // function_id on the wrapper job lets metrics group it alongside the
-        // invocations it spawns.
         expect(row.function_id).toBe(functionId)
     })
 
@@ -89,7 +87,6 @@ describe('RerunJobManager', () => {
         expect(state.progress).toEqual({
             queued: 0,
             skipped: 0,
-            // undefined cursor signals "start from the top of the window".
             cursor: undefined,
             done: false,
         })
@@ -150,7 +147,6 @@ describe('RerunJobManager', () => {
         const jobId = await manager.enqueue(1, 'hog_function', uuidv7(), {
             filter: { ...baseFilter, invocation_ids: ['x'] },
         })
-        // uuidv7 conforms to the standard UUID format
         expect(jobId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/)
     })
 })

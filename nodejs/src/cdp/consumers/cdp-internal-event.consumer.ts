@@ -23,16 +23,6 @@ import { convertInternalEventToHogFunctionInvocationGlobals } from '../utils'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { parseBatch } from './message-parsing'
 
-/**
- * Whether a GitHub delivery is a write PostHog's own GitHub App made, resolved from the `own_app`
- * property the emit stamps on the event.
- *
- * A workflow that comments back on an issue sees its own comment arrive on this topic, so without
- * this it retriggers itself forever. Checked at eligibility rather than a trigger's stored filters,
- * which a workflow created through the API or MCP would not carry. Unlike Slack's equivalent, this
- * needs no integration lookup: one GitHub App per environment posts for every installation, so the
- * emit can resolve "is this us" from its own instance setting before the event ever reaches Kafka.
- */
 function isOwnGithubEvent(globals: HogFunctionInvocationGlobals): boolean {
     return globals.event.event === GITHUB_EVENT_RECEIVED_EVENT && globals.event.properties.own_app === true
 }
@@ -113,9 +103,6 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
 
         const invocationsToBeQueued = [...hogInvocations, ...hogflowInvocations]
 
-        // Emit a `running` lifecycle row per freshly-created invocation so the runs UI shows these as
-        // in-flight, matching the event and warehouse consumers. The terminal row is queued later by
-        // the cyclotron worker; both collapse under the same `invocation_id` via ReplacingMergeTree.
         for (const invocation of hogflowInvocations) {
             this.invocationResultsService.invocationResultsRowsService.queueLifecycleRow(invocation, 'running')
         }
@@ -144,14 +131,6 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
         }
     }
 
-    /**
-     * Slack messages PostHog's own app posted, resolved through the integration the emit stamped
-     * on the event.
-     *
-     * A workflow that replies in Slack sees its own reply arrive back on this topic, so without
-     * this it retriggers itself forever. This is part of eligibility rather than a trigger's stored
-     * filters, which a workflow created through the API or MCP would not carry.
-     */
     private async findOwnSlackMessages(
         invocationGlobals: HogFunctionInvocationGlobals[]
     ): Promise<Set<HogFunctionInvocationGlobals>> {

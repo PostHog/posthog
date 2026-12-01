@@ -20,7 +20,6 @@ import { isLegacyPluginHogFunction, isNativeHogFunction, isSegmentPluginHogFunct
 import { dualWrite } from '../utils/dual-store'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 
-// instrumented_function_duration_seconds buckets start at 25 ms, which hides a change of a few ms.
 const cyclotronWorkerPhaseDuration = new Histogram({
     name: 'cdp_cyclotron_worker_phase_duration_seconds',
     help: 'Wall time of one phase of a cyclotron worker batch. invocations blocks the dequeue loop, while background overlaps the next batch.',
@@ -29,14 +28,9 @@ const cyclotronWorkerPhaseDuration = new Histogram({
 })
 
 export type CdpCyclotronWorkerDeps = CdpConsumerBaseDeps & {
-    // Null when CDP_BATCH_QUARANTINE_MODE is off.
     crashGuardSettings?: CrashGuardSettings | null
 }
 
-/**
- * CDP worker that consumes and processes hog function / hogflow jobs.
- * Receives its job queue backend via constructor injection.
- */
 export class CdpCyclotronWorker<
     TConfig extends PluginsServerConfig = PluginsServerConfig,
 > extends CdpConsumerBase<TConfig> {
@@ -114,12 +108,6 @@ export class CdpCyclotronWorker<
                     })
 
                     failedInvocations.push({
-                        // Attach the loaded function so the terminal 'failed' row serializes the
-                        // real invocation globals instead of '{}'. The row wins the
-                        // ReplacingMergeTree argMax over the earlier 'running' row, so without
-                        // its globals the rerun paginator can't rehydrate the invocation and a
-                        // re-run after re-enabling would silently skip. Fall back to the raw item
-                        // when state globals are absent (nothing to preserve).
                         invocation: item.state?.globals
                             ? { ...item, state: item.state as CyclotronJobInvocationHogFunction['state'], hogFunction }
                             : item,
@@ -134,10 +122,6 @@ export class CdpCyclotronWorker<
 
                 const hogFuncState = item.state as CyclotronJobInvocationHogFunction['state']
 
-                // Guard against malformed invocation state (globals present but missing
-                // project/event). Without this the unguarded derefs below throw an unhandled
-                // rejection that crash-loops the worker on a single poison-pill message,
-                // stalling the whole partition. Drop it instead so the batch can make progress.
                 if (!hogFuncState.globals?.project || !hogFuncState.globals?.event) {
                     logger.error('⚠️', 'Skipping invocation with malformed globals (missing project or event)', {
                         id: item.functionId,
@@ -161,10 +145,6 @@ export class CdpCyclotronWorker<
                         ? this.personsManager
                               .getCyclotronPerson(item.teamId, hogFuncState.globals.event.distinct_id, 'distinct_id')
                               .then((person) => {
-                                  // Stub when the lookup misses (cookieless events don't persist to
-                                  // posthog_persondistinctid; reruns may race with person deletes).
-                                  // Leaving undefined would halt any bytecode dereferencing
-                                  // person.properties.* with "Could not execute bytecode".
                                   hogFuncState.globals.person = person ?? {
                                       id: '',
                                       name: '',
@@ -184,9 +164,6 @@ export class CdpCyclotronWorker<
         )
 
         if (failedInvocations.length) {
-            // Record the terminal lifecycle row BEFORE dequeuing (same ordering as the
-            // janitor's poison-pill recovery). Dropping the job without one leaves the
-            // invocation stuck 'running' in the runs UI and permanently un-rerunnable.
             const recorded = await Promise.all(
                 failedInvocations.map(({ invocation, errorKind, error }) =>
                     this.invocationResultsService.invocationResultsRowsService.recordTerminalFailureDurably(
@@ -195,8 +172,6 @@ export class CdpCyclotronWorker<
                     )
                 )
             )
-            // Keep any job whose terminal row could not be produced so a later fetch retries
-            // it, unless lifecycle recording is disabled (then there is no row to go stale).
             const dequeueable = failedInvocations.filter(
                 (_, i) => recorded[i] || !this.config.HOG_INVOCATION_RESULTS_ENABLED
             )
@@ -217,9 +192,6 @@ export class CdpCyclotronWorker<
             size: invocations.length,
         })
 
-        // Heartbeat until the background task settles — the tail includes
-        // queueInvocationResults' terminal DB writes, which is where a slow
-        // batch would otherwise blow past stallTimeoutMs and get poisoned.
         const stopHeartbeat = this.startPeriodicHeartbeat(invocations)
 
         const endInvocations = cyclotronWorkerPhaseDuration.startTimer({ queue: this.queue, phase: 'invocations' })
@@ -233,7 +205,6 @@ export class CdpCyclotronWorker<
             endInvocations()
         }
 
-        // NOTE: We can queue and publish all metrics in the background whilst processing the next batch of invocations
         const endBackground = cyclotronWorkerPhaseDuration.startTimer({ queue: this.queue, phase: 'background' })
         const backgroundTask = this.runBackgroundTasks(invocationResults).finally(() => {
             endBackground()
@@ -260,8 +231,6 @@ export class CdpCyclotronWorker<
     private async runBackgroundTasks(invocationResults: CyclotronJobInvocationResult[]): Promise<void> {
         await this.queueInvocationResults(invocationResults)
 
-        // After this point we parallelize and any issues are logged rather than thrown
-        // as retrying now would end up in duplicate messages
         await Promise.allSettled([this.flushMonitoring(invocationResults), this.observeResults(invocationResults)])
     }
 
@@ -320,7 +289,6 @@ export class CdpCyclotronWorker<
         await this.cyclotronJobQueue.stopConsumer()
         await this.cyclotronJobQueue.stopProducer()
 
-        // IMPORTANT: super always comes last
         await super.stop()
     }
 

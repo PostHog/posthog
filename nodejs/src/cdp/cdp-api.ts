@@ -162,7 +162,6 @@ import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
-// Allowlist of safe content types for webhook responses to prevent XSS
 const SAFE_CONTENT_TYPES = new Set([
     'text/plain',
     'text/csv',
@@ -175,7 +174,6 @@ const SAFE_CONTENT_TYPES = new Set([
     'image/webp',
 ])
 
-// A test invocation's error message can quote the sample event, so log the stack frames without the header that repeats it
 function stackFramesWithoutMessage(e: unknown): string | undefined {
     if (!(e instanceof Error) || typeof e.stack !== 'string') {
         return undefined
@@ -195,12 +193,8 @@ function sanitizeContentType(contentType: string | undefined, fallback: string):
     return fallback
 }
 
-// Matches the default email template's `to.email` value: `{{ person.properties.email }}`, whitespace-tolerant.
-// Anything else (custom property, computed Liquid, static address) makes the dedupe key diverge from the
-// actual send target — see `canDedupeByEmail`.
 const DEFAULT_EMAIL_TO_TEMPLATE_RE = /^\s*\{\{\s*person\.properties\.email\s*\}\}\s*$/
 
-// One account assignment filter is spread over these three keys.
 const ASSIGNMENT_FILTER_KEYS = ['assignment_status', 'assigned_to_user_ids', 'all_roles_unassigned'] as const
 
 function canDedupeByEmail(hogFlow: { actions?: unknown }): boolean {
@@ -219,12 +213,9 @@ function canDedupeByEmail(hogFlow: { actions?: unknown }): boolean {
 
 export type CdpApiConfig = PluginsServerConfig
 export type CdpApiDeps = CdpConsumerBaseDeps & {
-    /** Holds the daily upload byte budget. Null or unset makes the upload route answer 503. */
     emailAttachmentsValkey?: RedisV2 | null
 }
 
-// Null means the cohort asks to wait but its deadline is unreadable. Queuing it unparked would send to a
-// cohort that is still calculating, so the caller rejects it.
 function parseRealtimeCohort(value: unknown): BatchResolverState['realtimeCohort'] | null {
     if (typeof value !== 'object' || value === null) {
         return undefined
@@ -243,8 +234,6 @@ function parseRealtimeCohort(value: unknown): BatchResolverState['realtimeCohort
     return { id: id as number, teamId: team_id as number, waitUntil: waitUntil.toISOString() }
 }
 
-// Null means the run asks to resolve its audience up front but its deadline is unreadable, so the caller
-// rejects it instead of running the live query the snapshot was meant to replace.
 function parseAudienceSnapshot(value: unknown): BatchResolverState['audienceSnapshot'] | null {
     if (typeof value !== 'object' || value === null) {
         return undefined
@@ -349,13 +338,11 @@ const sendReplyOf = (result: TransactionalSendResult): SendReply => {
     }
 }
 
-// Signup accepts some addresses this check refuses, and no retry can fix an address.
 const invalidSendReplyOf = (error: z.ZodError, context: Record<string, unknown>): SendReply => {
     const issues = error.issues
     if (issues.every(isRecipientFormatIssue)) {
         return { outcome: 'recipient_unreachable', status: 422, body: { error: 'recipient_unreachable' } }
     }
-    // Paths and codes only: the values include the recipient's address.
     logger.warn('⚠️', 'Transactional email request failed validation', {
         ...context,
         issues: issues.map((issue) => ({ path: issue.path.join('.'), code: issue.code })),
@@ -405,9 +392,6 @@ export class CdpApi {
     private groupsManager: GroupsManagerService
     private personsManager: PersonsManagerService
     private batchResolverProducer: CyclotronV2JobProducer | null
-    // Scoped auth for the reschedule_parked and cancel routes (exempted from the shared
-    // internal-secret middleware): Django mints per-call JWTs pinned to a team + workflow,
-    // one audience per route. Disabled when the key isn't provisioned — the routes then fail closed.
     private rescheduleJwt: ScopedServiceJwt
     private cancelInvocationsJwt: ScopedServiceJwt
     private cancelBatchJwt: ScopedServiceJwt
@@ -452,8 +436,6 @@ export class CdpApi {
         this.outputs = services.outputs
         this.personsManager = services.personsManager
 
-        // API-only services. The hog-transformer's monitoring service reuses the same
-        // resolved outputs registry as the core CDP services — no separate construction.
         this.hogTransformer = createHogTransformerService(config, {
             ...deps,
             monitoringOutputs: services.outputs,
@@ -461,8 +443,6 @@ export class CdpApi {
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
         this.cdpSourceWebhooksConsumer = new CdpSourceWebhooksConsumer(config, deps, jobQueues)
-        // A fingerprint hashes the request, login code included, so new ones are signed with the sealed state keys. The
-        // shared keys come last, so a claim signed with them before this change still replays.
         this.fingerprintSigner = new EncryptedFields(
             [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
         )
@@ -497,7 +477,6 @@ export class CdpApi {
             PosthogJwtAudience.WORKFLOWS_CANCEL_BATCH,
             config.WORKFLOWS_CANCEL_JWT_SECRET || ''
         )
-        // The web tier mints this token as it mints the cancel tokens, so it shares their key on its own audience.
         this.manualRunJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_MANUAL_RUN,
             config.WORKFLOWS_CANCEL_JWT_SECRET || ''
@@ -523,8 +502,6 @@ export class CdpApi {
             teams: config.CDP_EMAIL_ATTACHMENTS_TEAMS,
             maxBytesPerTeamDay: config.CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY,
         })
-        // The same workers that wake parked steps wake parked batch resolvers, so they share the
-        // key. The audience keeps a step-resume token from waking a batch, and the reverse.
         this.resumeBatchJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_RESUME_BATCH,
             config.WORKFLOWS_STEP_RESUME_JWT_SECRET || ''
@@ -540,14 +517,8 @@ export class CdpApi {
     }
 
     async start(): Promise<void> {
-        // CdpSourceWebhooksConsumer.start() calls startAsProducer on both queues
         await this.cdpSourceWebhooksConsumer.start()
 
-        // Rerun endpoints don't run the work — they just enqueue a wrapper
-        // job onto the cyclotron-v2 'rerun' queue. A dedicated consumer
-        // (`CdpRerunWorkerConsumer`) deployed as PLUGIN_SERVER_MODE=cdp-rerun-worker
-        // pages ClickHouse, rehydrates invocations, and commits progress back
-        // to the wrapper job via reschedule(state).
         if (this.config.CYCLOTRON_NODE_DATABASE_URL) {
             this.rerunJobManager = new RerunJobManager({
                 dbUrl: this.config.CYCLOTRON_NODE_DATABASE_URL,
@@ -560,7 +531,6 @@ export class CdpApi {
     }
 
     async stop(): Promise<void> {
-        // CdpSourceWebhooksConsumer.stop() calls stopProducer on both queues
         await Promise.all([
             this.cdpSourceWebhooksConsumer.stop(),
             this.batchExportHogFunctionService.stop(),
@@ -570,7 +540,6 @@ export class CdpApi {
     }
 
     isHealthy(): HealthCheckResult {
-        // NOTE: There isn't really anything to check for here so we are just always healthy
         return new HealthCheckResultOk()
     }
 
@@ -582,7 +551,6 @@ export class CdpApi {
             (req: ModifiedRequest, res: express.Response, next: express.NextFunction): Promise<void> =>
                 fn(req, res).catch(next)
 
-        // API routes (authentication handled globally by middleware)
         router.post('/api/projects/:team_id/hog_functions/:id/invocations', asyncHandler(this.postFunctionInvocation))
         router.post('/api/projects/:team_id/hog_flows/:id/invocations', asyncHandler(this.postHogflowInvocation))
         router.post(
@@ -668,7 +636,6 @@ export class CdpApi {
             next()
         }
 
-        // Public routes (excluded from authentication by middleware)
         router.post(
             '/public/webhooks/dwh/:webhook_id',
             publicBodySizeLimit,
@@ -713,7 +680,6 @@ export class CdpApi {
             const { id } = req.params
             const { state } = req.body
 
-            // Check that state is valid
             if (!Object.values(HogWatcherState).includes(state)) {
                 res.status(400).json({ error: 'Invalid state' })
                 return
@@ -732,8 +698,6 @@ export class CdpApi {
                 return
             }
 
-            // Only allow patching the status if it is different from the current status
-
             if (summary.state !== state) {
                 await dualWrite(
                     'hog-watcher.forceStateChange',
@@ -742,7 +706,6 @@ export class CdpApi {
                 )
             }
 
-            // Hacky - wait for a little to give a chance for the state to change
             await delay(100)
 
             res.json(
@@ -766,11 +729,10 @@ export class CdpApi {
                     sameWatcherStates
                 )
 
-                // Transform the data for better consumption by Grafana and sort by tokens ascending
                 const statesArray = Object.entries(allStates)
                     .map(([functionId, state]) => ({
                         function_id: functionId,
-                        state: HogWatcherState[state.state], // Convert numeric state to readable string
+                        state: HogWatcherState[state.state],
                         tokens: state.tokens,
                         state_numeric: state.state,
                     }))
@@ -807,13 +769,11 @@ export class CdpApi {
 
             const invocationID = invocation_id ?? new UUIDT().toString()
 
-            // Check the invocationId is a valid UUID
             if (!UUID.validateString(invocationID)) {
                 res.status(400).json({ error: 'Invalid invocation ID' })
                 return
             }
 
-            // Allowlist: the body carries secrets in inputs and customer data in the sample event
             logger.info('⚡️', 'Received invocation', {
                 id,
                 team_id,
@@ -839,7 +799,6 @@ export class CdpApi {
             const functionType: string | undefined = configuration?.type ?? hogFunction?.type
 
             if (functionType === 'transformation_log') {
-                // Log transformations run against a log record, not an event
                 if (!globals?.record || typeof globals.record !== 'object' || Array.isArray(globals.record)) {
                     res.status(400).json({ error: 'Missing record' })
                     return
@@ -849,13 +808,10 @@ export class CdpApi {
                 return
             }
 
-            // NOTE: We allow the hog function to be null if it is a "new" hog function
-            // The real security happens at the django layer so this is more of a sanity check
             if (!isNewFunction && (!hogFunction || hogFunction.team_id !== team.id)) {
                 return res.status(404).json({ error: 'Hog function not found' })
             }
 
-            // We use the provided config if given, otherwise the function's config
             const compoundConfiguration: HogFunctionType = {
                 ...hogFunction,
                 ...configuration,
@@ -868,8 +824,6 @@ export class CdpApi {
 
             const triggerGlobals: HogFunctionInvocationGlobals = {
                 ...globals,
-                // Sample globals from the app can carry a placeholder project, and a test send with
-                // mock_async_functions off delivers for real, so the server's project always wins.
                 project: {
                     ...globals.project,
                     id: team.id,
@@ -885,7 +839,6 @@ export class CdpApi {
                     metrics: filterMetrics,
                 } = await buildHogFunctionInvocations(this.hogInputsService, [compoundConfiguration], triggerGlobals)
 
-                // Add metrics to the logs
                 filterMetrics.forEach((metric) => {
                     if (metric.metric_name === 'filtered') {
                         logs.push({
@@ -939,8 +892,6 @@ export class CdpApi {
                     request_origins: [...requestOrigins].sort(),
                 })
             } else if (compoundConfiguration.type === 'transformation') {
-                // NOTE: We override the ID so that the transformer doesn't cache the result
-                // TODO: We could do this with a "special" ID to indicate no caching...
                 compoundConfiguration.id = new UUIDT().toString()
                 const pluginEvent: PluginEvent = {
                     ...triggerGlobals.event,
@@ -991,8 +942,6 @@ export class CdpApi {
                     return map
                 }
 
-                // Mock log record from the request; trace/span ids stay null (they are
-                // read-only in transformations and not meaningful for a test run).
                 const record: LogRecord = {
                     uuid: invocationID,
                     trace_id: null,
@@ -1030,9 +979,6 @@ export class CdpApi {
                     })
                 }
 
-                // Derive from the resolved inputs (which merge inputs + encrypted_inputs) like the
-                // destination test path does — Django resolves stored secrets into `inputs`, so
-                // collecting from `encrypted_inputs` alone would leave them unredacted in test logs.
                 const sensitiveValues = this.hogExecutorAsync.hogExecutor.getSensitiveValues(
                     compoundConfiguration,
                     (hogGlobals.inputs ?? {}) as Record<string, any>
@@ -1060,7 +1006,6 @@ export class CdpApi {
                     })
                 }
 
-                // Same record shape the function saw (hex ids, string maps) — null when dropped
                 result =
                     outcome.status === 'dropped'
                         ? null
@@ -1097,7 +1042,6 @@ export class CdpApi {
 
             const invocationID = invocation_id ?? new UUIDT().toString()
 
-            // Check the invocationId is a valid UUID
             if (!UUID.validateString(invocationID)) {
                 res.status(400).json({ error: 'Invalid invocation ID' })
                 return
@@ -1120,8 +1064,6 @@ export class CdpApi {
                 return res.status(404).json({ error: 'Team not found' })
             }
 
-            // NOTE: We allow the hog flow to be null if it is a "new" hog flow
-            // The real security happens at the django layer so this is more of a sanity check
             if (!isNewHogFlow && (!hogFlow || hogFlow.team_id !== team.id)) {
                 return res.status(404).json({ error: 'Hog flow not found' })
             }
@@ -1138,16 +1080,12 @@ export class CdpApi {
                 return res.status(400).json({ error: 'Missing event' })
             }
 
-            // We use the provided config if given, otherwise the flow's config
             const compoundConfiguration = {
                 ...hogFlow,
                 ...configuration,
                 team_id: team.id,
             }
 
-            // Mirror real execution: resolve groups server-side from the event's $groups so test-run
-            // conditionals branch on group properties. Only resolve when the caller didn't supply
-            // groups, so hand-edited test payloads are respected.
             if (!globals.groups || Object.keys(globals.groups).length === 0) {
                 globals.groups = await this.groupsManager.getGroupsForEvent(
                     team.id,
@@ -1174,9 +1112,6 @@ export class CdpApi {
 
             const invocation = createHogFlowInvocation(triggerGlobals, compoundConfiguration, filterGlobals)
 
-            // Real event ingestion evaluates trigger filters before creating an invocation. A test run has to
-            // execute the trigger action itself so callers can verify whether their supplied globals match.
-            // Without this explicit position, executeCurrentAction starts after the trigger by design.
             const startingActionId =
                 current_action_id ??
                 compoundConfiguration.actions?.find((action: HogFlowAction) => action.type === 'trigger')?.id
@@ -1189,11 +1124,6 @@ export class CdpApi {
 
             const logs: MinimalLogEntry[] = []
 
-            // In production a wait_until_condition step's "events to wait for" are evaluated by the
-            // subscription matcher against incoming events (never by the executor), so a plain
-            // executeCurrentAction could not advance past one. Simulate the matcher here: when the
-            // supplied test event matches, tag the invocation the same way a real match would, and
-            // the handler advances to the next step.
             const currentAction: HogFlowAction | undefined = current_action_id
                 ? compoundConfiguration.actions?.find((a: HogFlowAction) => a.id === current_action_id)
                 : undefined
@@ -1217,8 +1147,6 @@ export class CdpApi {
                 })
             }
 
-            // Redact the flow's decrypted secret inputs from the mocked async-function logs, so a test
-            // run can't echo a stored credential (e.g. an Authorization header) back to the caller.
             const sensitiveValues = await this.hogFlowExecutor.getSensitiveValues(compoundConfiguration)
             const options: HogExecutorExecuteAsyncOptions = buildHogExecutorAsyncOptions(
                 mock_async_functions,
@@ -1343,8 +1271,6 @@ export class CdpApi {
         }
     }
 
-    // Auth: a per-call JWT that Django mints for this team, workflow and user after it checks that
-    // the user may edit the workflow. The route is exempt from the internal API secret.
     private postHogFlowManualInvocation = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         if (!this.manualRunJwt.enabled) {
             return res.status(503).json({
@@ -1382,10 +1308,6 @@ export class CdpApi {
         }
     }
 
-    // Rerun endpoints don't run the work — they just enqueue a wrapper job
-    // onto the cyclotron-v2 'rerun' queue. The dedicated `CdpRerunWorkerConsumer`
-    // picks it up, pages ClickHouse, rehydrates invocations onto the regular
-    // queue, and commits progress back to the wrapper job's state.
     private postRerunInvocations =
         (functionKind: 'hog_function' | 'hog_flow') =>
         async (req: ModifiedRequest, res: express.Response): Promise<any> => {
@@ -1417,10 +1339,6 @@ export class CdpApi {
                 const rerunRequest = req.body as RerunRequest
                 const rerunJobId = await this.rerunJobManager.enqueue(team.id, functionKind, id, rerunRequest)
 
-                // Surface the wrapper job in the Invocations list immediately —
-                // a 'running' lifecycle row + a `rerun_queued` log line. Both
-                // share the same `instance_id = rerun_job_id` so the logs
-                // viewer in the row's expand panel picks them up automatically.
                 const now = new Date()
                 this.invocationResultsService.invocationResultsRowsService.queueRerunWrapperRow({
                     teamId: team.id,
@@ -1468,8 +1386,6 @@ export class CdpApi {
             }
         }
 
-    // How many of this workflow's runs are still in flight (parked on waits/delays or actively
-    // executing). Django calls this to show publish/edit impact before a live workflow changes.
     private getHogFlowInFlightCount = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
             if (!this.batchResolverProducer) {
@@ -1503,17 +1419,6 @@ export class CdpApi {
         }
     }
 
-    // Shared gate for the per-call scoped JWTs Django mints (reschedule, cancel): verifies the
-    // token and requires its claims to match the URL's team + workflow, so a leaked token can't
-    // touch another team or flow. Routes scoped tighter than a workflow (batch cancel) pass the
-    // narrower claims via extraClaims and every one must match too; a route without a workflow
-    // in its path (step resume) pins the job through extraClaims instead. Writes the 401 itself
-    // and returns false on any mismatch.
-    // Run a transactional email's workflow once. Django checks the template and the workflow, then calls this
-    // once per send. The job goes straight onto the email queue's fast lane.
-    //
-    // Auth: a per-call JWT minted by Django on its own audience and key, pinned to the team and the workflow,
-    // never the fleet-wide internal secret.
     private postTransactionalEmail =
         (schema: z.ZodType<TransactionalEmailRequest, unknown>, tokenClaims: Record<string, string | undefined>) =>
         async (req: ModifiedRequest, res: express.Response): Promise<any> => {
@@ -1554,7 +1459,6 @@ export class CdpApi {
                 const senderLookup = send?.from
                     ? this.deps.integrationManager.getCheckingPrimaryOnMiss(send.from.integrationId)
                     : Promise.resolve(null)
-                // Several answers return before the sender lookup is awaited, so its failure must not go unhandled.
                 senderLookup.catch(() => undefined)
                 const answer = (result: TransactionalSendResult) => replyWith(sendReplyOf(result))
                 const sends = this.transactionalSendsForRequest()
@@ -1579,7 +1483,6 @@ export class CdpApi {
                 stages.start('load')
                 const teamLookup = this.deps.teamManager.getTeam(parseInt(req.params.team_id)).catch(() => null)
                 const hogFlowLookup = this.hogFlowManager.getHogFlowCheckingPrimaryOnMiss(req.params.id)
-                // A missing team returns before the workflow lookup is awaited, so its failure must not go unhandled.
                 hogFlowLookup.catch(() => undefined)
                 const team = await teamLookup
                 if (!team) {
@@ -1683,8 +1586,6 @@ export class CdpApi {
                 if (!team) {
                     return refuse('not_found', 404, { error: 'Team not found' })
                 }
-                // A single send answers 404 here, which Django retries. A batch refuses for good: the workflow is gone
-                // for every recipient.
                 if (!hogFlow || hogFlow.team_id !== team.id || hogFlow.trigger?.type !== 'api') {
                     return refuse('not_sendable', 400, { error: 'not_sendable' })
                 }
@@ -2004,14 +1905,6 @@ export class CdpApi {
         return true
     }
 
-    // Pull forward the wake times of this workflow's parked jobs after a timing edit. Django
-    // calls this (via a Celery task) when a published/saved change shortened a delay or moved a
-    // wait window; one call is one slice, and the caller loops with the returned bounds until
-    // `done`. See CyclotronV2Manager.rescheduleParkedJobs for the sweep semantics.
-    //
-    // Auth: a scoped JWT minted by Django per call, pinned to this team + workflow — NOT the
-    // fleet-wide internal secret (the route is exempted from that middleware). Fails closed when
-    // the key isn't provisioned.
     private postHogFlowRescheduleParked = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
             if (!this.batchResolverProducer) {
@@ -2087,12 +1980,6 @@ export class CdpApi {
         }
     }
 
-    /**
-     * Wake a batch resolver parked until its realtime cohort finishes calculating. Django calls this
-     * once the cohort is ready. `already_resumed` is a success: a second wake for the same run is a no-op.
-     * Only a running resolver answers 409, so the caller retries. A finished or removed one already ran, so
-     * a wake retried after a lost response gets a 200 and the caller stops.
-     */
     private postHogFlowResumeBatchJob = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
             if (!this.batchResolverProducer) {
@@ -2106,7 +1993,6 @@ export class CdpApi {
                 })
             }
             const { team_id, id, batch_job_id } = req.params
-            // batch_job_id is pinned in the claims, so a captured token wakes exactly one run.
             if (!this.verifyScopedWorkflowJwt(this.resumeBatchJwt, req, res, 'resume', { batch_job_id })) {
                 return
             }
@@ -2131,13 +2017,6 @@ export class CdpApi {
         }
     }
 
-    // Wake the parked workflow step that dispatched a task run, with the run's outcome. Django
-    // calls this from a retrying Celery task when the run reaches a terminal status. One resume
-    // per call; the outcome tells the caller whether to retry (409: the worker still holds the
-    // job) or stop (200: delivered, or the step is past this wake).
-    //
-    // Auth mirrors the cancel routes: a per-call JWT minted by Django on its own audience and key,
-    // pinned to the team and to the origin key, so a leaked token can wake exactly one step.
     private postWorkflowStepResume = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
             if (!this.batchResolverProducer) {
@@ -2150,8 +2029,6 @@ export class CdpApi {
                     error: 'Step resume auth not configured (WORKFLOWS_STEP_RESUME_JWT_SECRET unset)',
                 })
             }
-            // The token pins the origin key, so read it raw for the claim check; the body is
-            // validated only once the caller is allowed to wake this step.
             const originKey = typeof req.body?.origin_key === 'string' ? req.body.origin_key : ''
             if (!this.verifyScopedWorkflowJwt(this.stepResumeJwt, req, res, 'step resume', { origin_key: originKey })) {
                 return
@@ -2178,12 +2055,6 @@ export class CdpApi {
         }
     }
 
-    // Flag a workflow's in-flight cyclotron jobs for cancellation. The workers own the actual
-    // termination (terminal status + lifecycle row + metric + log) when they observe the flag;
-    // this endpoint only marks rows and wakes parked ones. See CyclotronV2Manager.cancelJobs.
-    //
-    // Auth mirrors postHogFlowRescheduleParked: a per-call JWT minted by Django, pinned to this
-    // team + workflow, on its own audience, never the fleet-wide internal secret.
     private postHogFlowCancelInvocations = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
             if (!this.batchResolverProducer) {
@@ -2208,17 +2079,6 @@ export class CdpApi {
                 return res.status(404).json({ error: 'Team not found' })
             }
 
-            // Deliberately no hogFlowManager lookup beyond team pinning: cancel must keep working
-            // for flows that were deleted with runs still parked. The JWT claims already bind the
-            // request to this flow id, and cancelJobs filters on (team_id, function_id).
-
-            // UUID-shaped ids only: cancelJobs binds them as ::uuid[], so a malformed id must be a
-            // 400 here rather than a Postgres cast error surfaced as a 500. Match the shape only:
-            // invocation ids are UUIDTs, whose version and variant nibbles carry a series counter
-            // and random bytes, so a version-aware check rejects every real id. The cap is the same
-            // env-driven one the Django cancel serializer validates against, so raising the env
-            // var lifts both sides together instead of leaving Django accepting ids this route
-            // then rejects with a 400 (which Django surfaces as a 500).
             const maxInvocationIds = this.config.HOG_INVOCATION_RERUN_MAX_COUNT
             const idsMessage = `invocation_ids must be a non-empty array of up to ${maxInvocationIds} invocation UUIDs`
             const parsed = z
@@ -2244,9 +2104,6 @@ export class CdpApi {
                 functionId: id,
                 jobIds: invocationIds,
                 all: all === true ? true : undefined,
-                // Batch-resolver jobs orchestrate audience fan-out rather than being runs;
-                // flagging one would silently stall a batch with no terminal reporting.
-                // Stopping a batch run is its own feature with its own endpoint.
                 excludeQueueNames: [HOGFLOW_BATCH_RESOLVE_QUEUE],
             })
             return res.json({
@@ -2262,15 +2119,6 @@ export class CdpApi {
         }
     }
 
-    // Stop a batch run: flag its resolver orchestration job and every child run for
-    // cancellation in one sweep — they share parent_run_id, so one selector covers both.
-    // The resolver's in-transaction tombstone check plus Django's repeat-until-done loop
-    // make this converge: once the resolver is flagged it can commit at most the one page
-    // that already held its row lock, and that page's children surface in the next sweep's
-    // remaining count.
-    //
-    // Auth mirrors the other workflows CDP calls: a per-call JWT minted by Django, pinned
-    // to this team + workflow, on its own audience.
     private postHogFlowCancelBatchJob = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         try {
             if (!this.batchResolverProducer) {
@@ -2286,8 +2134,6 @@ export class CdpApi {
 
             const { team_id, id, batch_job_id } = req.params
 
-            // batch_job_id is pinned in the claims too: without it, a captured token could stop
-            // any sibling batch of the same workflow for the token's lifetime.
             if (!this.verifyScopedWorkflowJwt(this.cancelBatchJwt, req, res, 'cancel', { batch_job_id })) {
                 return
             }
@@ -2359,10 +2205,6 @@ export class CdpApi {
 
             const snapshotFilters: BatchResolverState['filters'] | undefined = req.body.filters
             const audienceType = snapshotFilters?.audience_type ?? hogFlow.trigger.filters.audience_type
-            // A snapshot saved before assignment statuses existed carries assignee ids or the legacy
-            // flag, but no status. Resolved key by key, it inherits the live trigger's status, and
-            // Django rejects a status paired with assignee ids, so the run fails instead of sending
-            // the audience the confirm check validated. One source answers for all three keys.
             const assignmentFilters =
                 snapshotFilters && ASSIGNMENT_FILTER_KEYS.some((key) => snapshotFilters[key] !== undefined)
                     ? snapshotFilters
@@ -2373,9 +2215,6 @@ export class CdpApi {
                 teamId: team.id,
                 hogFlowId: hogFlow.id,
                 filters: {
-                    // Prefer the audience snapshot validated at dispatch time - re-reading the live
-                    // trigger here would let an edit landing after the confirm check widen the send.
-                    // Fallback covers callers that predate the snapshot.
                     audience_type: audienceType,
                     properties: snapshotFilters?.properties ?? (hogFlow.trigger.filters.properties || []),
                     filter_test_accounts:
@@ -2388,11 +2227,6 @@ export class CdpApi {
                 },
                 variables: req.body.variables ?? {},
                 groupTypeIndex: typeof req.body.group_type_index === 'number' ? req.body.group_type_index : undefined,
-                // Only dedupe by email when every email action's `to` template is exactly the default
-                // `{{ person.properties.email }}`. Custom recipients (work_email, computed Liquid, static
-                // strings) would make the dedupe key diverge from the actual send target — better to skip
-                // dedupe than dedupe wrongly. Also skip when the flow has no email action at all.
-                // Account audiences carry no person (and external ids are already unique), so never dedupe.
                 dedupeKey: audienceType !== 'accounts' && canDedupeByEmail(hogFlow) ? ('email' as const) : undefined,
                 realtimeCohort,
                 audienceSnapshot,
@@ -2410,7 +2244,6 @@ export class CdpApi {
                 parentRunId: parent_run_id,
                 functionId: hogFlow.id,
                 state: serializeResolverState(initialState),
-                // A cohort that is still calculating parks the job until Django resumes it.
                 ...(waitUntil ? { scheduled: new Date(waitUntil) } : {}),
             })
             if (waitUntil) {
@@ -2438,7 +2271,6 @@ export class CdpApi {
             if (typeof result.execResult === 'object' && result.execResult && 'httpResponse' in result.execResult) {
                 const httpResponse = result.execResult.httpResponse as HogFunctionWebhookResult
 
-                // Security headers to prevent XSS via content-type injection
                 res.set('X-Content-Type-Options', 'nosniff')
                 res.set('Content-Security-Policy', "default-src 'none'")
 

@@ -19,7 +19,6 @@ import { ActionMatcher, castingCompare } from './action-matcher'
 
 jest.mock('~/common/utils/logger')
 
-/** Return a test event created on a common base using provided property overrides. */
 function createTestEvent(overrides: Partial<PostIngestionEvent> = {}): PostIngestionEvent {
     const url: string = overrides.properties?.$current_url ?? 'http://example.com/foo/'
 
@@ -62,7 +61,6 @@ describe('ActionMatcher', () => {
         await closeHub(hub)
     })
 
-    /** Return a test action created on a common base using provided steps. */
     async function createTestAction(partialSteps: Partial<ActionStep>[] | null): Promise<Action> {
         const action: RawAction = {
             id: actionCounter++,
@@ -122,7 +120,7 @@ describe('ActionMatcher', () => {
             ])
             const actionDefinitionOpUndefined: Action = await createTestAction([
                 {
-                    properties: [{ type: 'event', key: 'foo', value: 'bar' }], // undefined operator should mean "exact"
+                    properties: [{ type: 'event', key: 'foo', value: 'bar' }],
                 },
             ])
 
@@ -486,7 +484,7 @@ describe('ActionMatcher', () => {
             expect(actionMatcher.match(eventFooNumberSevenNines)).toEqual([])
             expect(actionMatcher.match(eventNoNothing)).toEqual([])
             expect(actionMatcher.match(eventFigNumber)).toEqual([])
-            expect(actionMatcher.match(eventFooTrue)).toEqual([actionDefinitionOpLessThan]) // true is a 1
+            expect(actionMatcher.match(eventFooTrue)).toEqual([actionDefinitionOpLessThan])
             expect(actionMatcher.match(eventFooNull)).toEqual([])
         })
 
@@ -501,7 +499,7 @@ describe('ActionMatcher', () => {
             const actionDefinitionEmptyMatching: Action = await createTestAction([
                 {
                     url: 'example.com',
-                    url_matching: '' as StringMatching, // Empty url_matching should mean "contains"
+                    url_matching: '' as StringMatching,
                     event: '$pageview',
                 },
             ])
@@ -528,7 +526,7 @@ describe('ActionMatcher', () => {
             const actionDefinitionEmptyMatching: Action = await createTestAction([
                 {
                     url: 'exampl_.com/%.html',
-                    url_matching: '' as StringMatching, // Empty url_matching should mean "contains"
+                    url_matching: '' as StringMatching,
                     event: '$pageview',
                 },
             ])
@@ -671,7 +669,7 @@ describe('ActionMatcher', () => {
             ])
             const actionDefinitionOpUndefined: Action = await createTestAction([
                 {
-                    properties: [{ type: 'person', key: 'foo', value: 'bar' }], // undefined operator should mean "exact"
+                    properties: [{ type: 'person', key: 'foo', value: 'bar' }],
                 },
             ])
 

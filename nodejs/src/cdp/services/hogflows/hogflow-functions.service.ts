@@ -13,7 +13,6 @@ import { HogFunctionTemplateManagerService } from '../managers/hog-function-temp
 type FunctionActionType = 'function' | 'function_email' | 'function_sms'
 type Action = Extract<HogFlowAction, { type: FunctionActionType }>
 
-// Helper class that can turn a hog flow action into a hog function
 export class HogFlowFunctionsService {
     constructor(
         private siteUrl: string,
@@ -49,8 +48,6 @@ export class HogFlowFunctionsService {
             mappings,
             created_at: '',
             updated_at: '',
-            // The action's config, plus flow-level send settings the email service needs at the
-            // send choke point, where only the synthetic hog function is in scope.
             metadata: {
                 ...config,
                 hog_flow_name: hogFlow.name,
@@ -65,9 +62,6 @@ export class HogFlowFunctionsService {
         return hogFunction
     }
 
-    // Collect the decrypted secret input values across a flow's function actions, so a test
-    // invocation with mocked async functions can redact them from the fetch args it echoes into logs
-    // (otherwise a workflow editor could read a stored credential they were never shown).
     async getSensitiveValues(hogFlow: HogFlow): Promise<string[]> {
         const functionActionTypes: FunctionActionType[] = ['function', 'function_email', 'function_sms']
         const values: string[] = []
@@ -85,7 +79,6 @@ export class HogFlowFunctionsService {
                 if (typeof value === 'string') {
                     values.push(value)
                 } else if (value && typeof value === 'object') {
-                    // e.g. a headers dict {Authorization: "Bearer <key>"} - mask each string leaf
                     Object.values(value).forEach((leaf) => {
                         if (typeof leaf === 'string') {
                             values.push(leaf)
@@ -108,7 +101,6 @@ export class HogFlowFunctionsService {
 
         const globalsWithSource: HogFunctionInvocationGlobals = {
             ...globals,
-            // Include workflow-level variables
             variables: invocation.state.variables,
             source: {
                 id: invocation.hogFlow.id,

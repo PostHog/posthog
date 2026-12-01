@@ -14,9 +14,8 @@ import { execHog } from '../../utils/hog-exec'
 export const BASE_REDIS_KEY = process.env.NODE_ENV == 'test' ? '@posthog-test/hog-masker' : '@posthog/hog-masker'
 const REDIS_KEY_TOKENS = `${BASE_REDIS_KEY}/mask`
 
-// NOTE: These are controlled via the api so are more of a sanity fallback
 const MASKER_MAX_TTL_HOG_FUNCTION = 60 * 60 * 24
-const MASKER_MAX_TTL_HOG_FLOW = 60 * 60 * 24 * 365 * 3 // 3 years
+const MASKER_MAX_TTL_HOG_FLOW = 60 * 60 * 24 * 365 * 3
 const MASKER_MIN_TTL = 1
 
 type MaskContext = {
@@ -59,7 +58,6 @@ function isHogFlowInvocation(invocation: CyclotronJobInvocation): invocation is 
     return (invocation as CyclotronJobInvocationHogFlow).hogFlow !== undefined
 }
 
-// Helper to extract masking config from different types
 function extractMaskingConfig(invocation: CyclotronJobInvocation): HogFunctionMasking | null {
     if (isHogFunctionInvocation(invocation)) {
         return invocation.hogFunction.masking || null
@@ -77,7 +75,6 @@ function extractGlobals(invocation: CyclotronJobInvocation): Record<string, any>
         return invocation.state.globals
     }
     if (isHogFlowInvocation(invocation)) {
-        // For hog flows, we need to construct globals from the filter globals and event
         return {
             event: invocation.state?.event,
             person: invocation.person,
@@ -88,7 +85,6 @@ function extractGlobals(invocation: CyclotronJobInvocation): Record<string, any>
     throw new Error('Unable to extract globals from unknown invocation type')
 }
 
-// Helper to get entity ID for masking
 function getEntityId(invocation: CyclotronJobInvocation): string {
     if (isHogFunctionInvocation(invocation)) {
         return invocation.hogFunction.id
@@ -104,13 +100,6 @@ function getTtl(invocation: CyclotronJobInvocation, maskingConfig: HogFunctionMa
     return Math.max(MASKER_MIN_TTL, Math.min(maxTtl, maskingConfig.ttl ?? maxTtl))
 }
 
-/**
- * HogMaskerService
- *
- * Responsible for determining if a function is "masked" or not based on the function configuration
- */
-
-// Hog masker is meant to be done per batch
 export class HogMaskerService {
     constructor(
         private redis: RedisV2,
@@ -122,26 +111,16 @@ export class HogMaskerService {
     ): Promise<{
         masked: T[]
         notMasked: T[]
-        /**
-         * Undoes the Redis increments this call made. The claims are written before the
-         * caller persists the invocations, so if that persistence fails, the caller must
-         * release the claims — otherwise a replay of the same batch sees every invocation
-         * as already-masked and silently drops it.
-         *
-         * Pass the invocations that did persist to keep their claims, so a replay does not run them twice.
-         */
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
         const invocationsWithMasker: GenericHogInvocationWithMasker[] = [...invocations]
         const masks: Record<string, MaskContext> = {}
 
-        // We find all functions/flows that have a mask and we load their masking from redis
         for (const item of invocationsWithMasker) {
             const maskingConfig = extractMaskingConfig(item)
             if (maskingConfig) {
                 const globals = extractGlobals(item)
 
-                // TODO: Catch errors
                 const execHogResult = await execHog(maskingConfig.bytecode, {
                     globals,
                     timeout: 50,
@@ -150,7 +129,6 @@ export class HogMaskerService {
                 if (!execHogResult.execResult?.result) {
                     continue
                 }
-                // What to do if it is null....
 
                 const hash = createHash('md5')
                     .update(String(execHogResult.execResult.result))
@@ -184,9 +162,6 @@ export class HogMaskerService {
         }
 
         const maskContexts = Object.values(masks)
-        // Track which stores the increments actually landed on, so release() only
-        // decrements those — decrementing a store whose increment failed would push
-        // its counters negative and over-allow future executions.
         let incrementedRedis: MaskPipelineResult = null
         let incrementedMirror: MaskPipelineResult = null
         const result = await dualRead(
@@ -221,9 +196,6 @@ export class HogMaskerService {
             }
             await Promise.all([
                 releaseFrom(this.redis, 'masker-release', () => incrementedRedis !== null),
-                // The mirror pool never sends a timed-out increment later, so releasing it would leave the mirror
-                // counter below zero with no TTL. Redis keeps releasing every claim, because a dropped connection can
-                // report an increment that Redis applied as failed, and a missed release masks the replay.
                 releaseFrom(this.redisMirror, 'masker-release-mirror', (index) =>
                     incrementLanded(incrementedMirror, index)
                 ),
@@ -233,7 +205,6 @@ export class HogMaskerService {
         maskContexts.forEach((masker, index) => {
             const allowedExecutions = allowedExecutionsForResult(result, index, masker)
             if (allowedExecutions === null) {
-                // We fail closed here as with a masking config the typical case will be not to send
                 return
             }
             masker.allowedExecutions = allowedExecutions

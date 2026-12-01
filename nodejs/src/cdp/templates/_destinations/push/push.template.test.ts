@@ -2,7 +2,6 @@ import { TemplateTester } from '../../test/test-helpers'
 import { template } from './push.template'
 
 describe('push template', () => {
-    // The empty mapping_templates only clears old mappings, and the tester refuses any mapping list.
     const tester = new TemplateTester({ ...template, mapping_templates: undefined })
 
     beforeEach(async () => {

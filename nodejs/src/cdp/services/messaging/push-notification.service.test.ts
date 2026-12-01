@@ -56,7 +56,6 @@ const createSendPushNotificationInvocation = (
     } as any
 
     invocation.state.vmState = { stack: [] } as any
-    // The step's Distinct ID input names the run's own person, the template default.
     invocation.state.globals.event.distinct_id = 'test-distinct-id'
 
     if (personProperties) {
@@ -309,16 +308,12 @@ describe('PushNotificationService', () => {
                     message: expect.stringContaining('No active FCM device token found'),
                 })
             )
-            // No token means nothing was delivered — record push_skipped, not push_sent.
             expect(result.metrics).toContainEqual(expect.objectContaining({ metric_name: 'push_skipped', count: 1 }))
             expect(result.metrics).not.toContainEqual(expect.objectContaining({ metric_name: 'push_sent' }))
-            // Billing reads this, so a regression here charges for a notification nobody received.
             expect(result.deliveredToRecipient).toBe(false)
         })
 
         it('stamps workflow, action and invocation ids into the data payload so opens can be attributed', async () => {
-            // An open is captured on the device, so these ids riding along in the payload are the only
-            // way the resulting event can be tied back to the workflow and step that sent it.
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
             })
@@ -336,8 +331,6 @@ describe('PushNotificationService', () => {
             await service.executeSendPushNotification(invocation)
 
             const body = parseJSON(mockTrackedFetch.mock.calls[0][0].fetchParams.body)
-            // Nested under the single `posthog` key, JSON-encoded: that is the only entry the SDKs read,
-            // and FCM's `data` map only accepts string values. Sibling keys would be silently ignored.
             expect(parseJSON(body.message.data.posthog)).toEqual({
                 workflow_id: invocation.functionId,
                 action_id: 'push-step',
@@ -346,9 +339,6 @@ describe('PushNotificationService', () => {
         })
 
         it('carries the batch run id so a batch push open divides against its sends', async () => {
-            // A batch run attributes its send metrics to the batch job, not the workflow
-            // (`parentRunId ?? functionId`). Without the same id on the open, sends would be counted
-            // against the batch and opens against the workflow, and the open rate wouldn't divide.
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
             })
@@ -373,15 +363,12 @@ describe('PushNotificationService', () => {
                 invocation_id: invocation.id,
                 parent_run_id: 'batch-job-1',
             })
-            // The same id the send metric is filed under, so the two are comparable.
             expect(result.metrics).toContainEqual(
                 expect.objectContaining({ metric_name: 'push_sent', app_source_id: 'batch-job-1' })
             )
         })
 
         it('does not let a custom data key shadow the correlation payload', async () => {
-            // `data` is customer-controlled. If a custom key could win, opens would be attributed to
-            // whatever workflow the sender named, so the reserved key has to be applied last.
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
             })
@@ -430,10 +417,6 @@ describe('PushNotificationService', () => {
                 )
             })
 
-            // Guards the wiring between the send and the Assets tab, which the `buildRowForPush` unit
-            // tests can't see: drop the assets service from the constructor call in cdp-services.ts, or
-            // narrow the capture condition, and a delivered push stops producing a row while every
-            // other test here stays green.
             it.each([
                 {
                     outcome: 'was delivered',
@@ -471,8 +454,6 @@ describe('PushNotificationService', () => {
                 const result = await serviceWithAssets.executeSendPushNotification(invocation)
 
                 if (captured === 'nothing') {
-                    // An asset is a snapshot of what a recipient received; a send that reached nobody
-                    // has none, and email behaves the same way (it captures only on success).
                     expect(result.messageAssets).toEqual([])
                     return
                 }
@@ -486,8 +467,6 @@ describe('PushNotificationService', () => {
             })
 
             it('keeps a delivered notification successful when the capture itself throws', async () => {
-                // The send has already gone out at this point, so letting a capture failure surface
-                // would fail the invocation and the retry would deliver the notification again.
                 respondWith(200)
                 const invocation = createSendPushNotificationInvocation({
                     '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
@@ -518,8 +497,6 @@ describe('PushNotificationService', () => {
             })
 
             it('records neither a metric nor an asset for a test send', async () => {
-                // "Run test" really delivers, but it must not show up as a workflow send: email
-                // already skips both, and a test row on the Assets tab reads as a real delivery.
                 respondWith(200)
                 const invocation = createSendPushNotificationInvocation({
                     '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
@@ -571,8 +548,6 @@ describe('PushNotificationService', () => {
                     '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
                 })
                 invocation.hogFunction.metadata = { ...invocation.hogFunction.metadata, sensitive }
-                // A 400 is a client error that won't change on retry (bad payload), unlike a 429/5xx.
-                // FCM can quote the rejected message back in the error.
                 mockTrackedFetch.mockResolvedValue({
                     fetchError: null,
                     fetchResponse: {
@@ -598,7 +573,6 @@ describe('PushNotificationService', () => {
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
             })
-            // First attempt: FCM 500 is transient, so the invocation is rescheduled rather than dropped.
             mockTrackedFetch.mockResolvedValueOnce({
                 fetchError: null,
                 fetchResponse: {
@@ -615,14 +589,10 @@ describe('PushNotificationService', () => {
             expect(first.finished).toBe(false)
             expect(first.invocation.queueScheduledAt).toBeDefined()
             expect(first.error).toBeUndefined()
-            // The P1 guard: queueParameters must be restored, or the retry dequeue resumes the hog VM
-            // instead of re-entering this service, pops an empty stack, and drops the notification.
             expect(first.invocation.queueParameters?.type).toBe('sendPushNotification')
             expect(first.invocation.queueMetadata).toEqual(expect.objectContaining({ tries: 1 }))
-            // A rescheduled attempt reports no terminal outcome yet.
             expect(first.metrics).not.toContainEqual(expect.objectContaining({ metric_name: 'push_failed' }))
 
-            // Feed the rescheduled invocation back through the executor: the send must actually re-run.
             mockTrackedFetch.mockResolvedValueOnce({
                 fetchError: null,
                 fetchResponse: {
@@ -644,7 +614,7 @@ describe('PushNotificationService', () => {
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_test-project': encryptedFields.encrypt('device-token-123'),
             })
-            invocation.queueMetadata = { tries: 3 } // == maxRetries
+            invocation.queueMetadata = { tries: 3 }
             mockTrackedFetch.mockResolvedValue({
                 fetchError: null,
                 fetchResponse: {
@@ -683,7 +653,6 @@ describe('PushNotificationService', () => {
 
             const result = await service.executeSendPushNotification(invocation)
 
-            // Dead token: removed via a $unset person update, and the channel is skipped (not errored → no retry).
             expect(result.error).toBeUndefined()
             expect(result.capturedPostHogEvents).toContainEqual(
                 expect.objectContaining({
@@ -760,7 +729,6 @@ describe('PushNotificationService', () => {
 
             const { message } = parseJSON(mockTrackedFetch.mock.calls[0][0].fetchParams.body)
             expect(message.notification).toEqual(notification)
-            // Android draws a notification from `android.notification` too, so data-only must drop it.
             expect(message.android).toEqual(
                 delivery ? { priority: 'HIGH' } : { priority: 'HIGH', notification: { tag: 'chat-c1' } }
             )
@@ -809,8 +777,6 @@ describe('PushNotificationService', () => {
     })
 
     describe('recipient named by the step', () => {
-        // The run's person is whoever the trigger ran for; the step's Distinct ID input can name
-        // someone else (a manual run's person is the clicker, not the app user being tested).
         const runPersonKey = deviceSubscriptionKey('test-project', 'run-person-token')
         const namedPersonKey = deviceSubscriptionKey('test-project', 'named-person-token')
 
@@ -860,7 +826,6 @@ describe('PushNotificationService', () => {
             )
             mockTrackedFetch.mockResolvedValue(ok())
 
-            // Trailing whitespace from the editor must not turn a valid id into an unknown person.
             const result = await service.executeSendPushNotification(invocationNaming('named-user  '))
 
             expect(personsManager.getCyclotronPerson).toHaveBeenCalledWith(1, 'named-user', 'distinct_id', {
@@ -911,7 +876,6 @@ describe('PushNotificationService', () => {
         })
 
         it('skips with a warning naming the input when it matches no person', async () => {
-            // Falling back to the run person here would notify someone the step did not name.
             const result = await service.executeSendPushNotification(invocationNaming('nobody'))
 
             expect(mockTrackedFetch).not.toHaveBeenCalled()
@@ -946,7 +910,6 @@ describe('PushNotificationService', () => {
             expect(result.capturedPostHogEvents).toEqual([
                 expect.objectContaining({ distinct_id: 'named-user', properties: { $unset: [namedPersonKey] } }),
             ])
-            // The snapshot belongs to the run person, whose token is still live.
             expect(result.invocation.state.globals.person?.properties).toHaveProperty(runPersonKey)
         })
 
@@ -963,7 +926,7 @@ describe('PushNotificationService', () => {
             expect(first.invocation.queueMetadata).toEqual(expect.objectContaining({ tries: 1 }))
             expect(first.metrics).toEqual([])
 
-            invocation.queueMetadata = { tries: 3 } // == maxRetries
+            invocation.queueMetadata = { tries: 3 }
             await expect(service.executeSendPushNotification(invocation)).rejects.toThrow('personhog unavailable')
         })
     })
@@ -1058,12 +1021,9 @@ describe('PushNotificationService', () => {
             await send()
             await send()
 
-            // The JWT is written to Valkey once and read back on the second send. Minting a new token per
-            // send is what makes Apple return 429 TooManyProviderTokenUpdates.
             expect(
                 mockValkeySet.mock.calls.filter(([key]: [string]) => key.startsWith('@posthog/apns-provider-jwt/'))
             ).toHaveLength(1)
-            // Apple accepts a provider token for up to an hour, so the TTL has to stay under that.
             expect(mockValkeySet).toHaveBeenCalledWith(
                 expect.stringContaining('@posthog/apns-provider-jwt/'),
                 expect.any(String),
@@ -1174,7 +1134,6 @@ describe('PushNotificationService', () => {
             const cacheKey = `@posthog/apns-provider-jwt/${createHash('sha256').update(`TEAM456:KEY123:${testEcKey}`).digest('hex')}`
             valkeyStore.set(cacheKey, shared)
 
-            // The first send misses both reads, loses SET NX to the shared token and falls back to its own.
             const readUp = [false, false, true, false]
             const flakyValkey = {
                 useClient: jest.fn((opts: { name: string }, fn: any) => {
@@ -1217,8 +1176,6 @@ describe('PushNotificationService', () => {
         })
 
         it('reuses the pod-local APNS token when Valkey is unavailable', async () => {
-            // Both Valkey calls are failOpen, so an outage makes the read return null. Without the
-            // pod-local fallback every send mints a token and Apple answers 429 TooManyProviderTokenUpdates.
             const failingValkey = {
                 useClient: jest.fn().mockResolvedValue(null),
             } as any
@@ -1391,7 +1348,6 @@ describe('PushNotificationService', () => {
             expect(claims.iss).toBe('TEAM456')
             expect(claims.iat).toBeGreaterThan(0)
 
-            // IEEE P1363 ES256 signatures are exactly 64 bytes (32 bytes r + 32 bytes s)
             const signatureBytes = Buffer.from(signatureB64, 'base64url')
             expect(signatureBytes.length).toBe(64)
         })
@@ -1532,7 +1488,6 @@ describe('PushNotificationService', () => {
                 mockTrackedFetch.mockResolvedValue(apnsResponse(403, 'InvalidProviderToken'))
 
                 const rescheduled = await send()
-                // The retry can run on a pod that has not delivered with this key yet. Only the carried evidence counts.
                 forgetSharedAcceptance()
                 const otherPod = new PushNotificationService(
                     integrationManager,
@@ -1550,7 +1505,6 @@ describe('PushNotificationService', () => {
                     expect(result.metrics).not.toContainEqual(expect.objectContaining({ metric_name: 'push_failed' }))
                 }
 
-                // Acceptance carried for a different signing key does not make this key's rejection retriable.
                 const otherKeyCarried = {
                     ...rescheduled.invocation,
                     queueMetadata: { tries: 1, apnsAcceptedKeys: ['0000000000000000'] },
@@ -1609,7 +1563,6 @@ describe('PushNotificationService', () => {
             it('carries the working key when another device asks for a longer Retry-After', async () => {
                 mockTrackedFetch.mockResolvedValueOnce(apnsResponse(200))
                 await send()
-                // Only one error per channel reaches the reschedule, and the 429 wins it on Retry-After.
                 mockTrackedFetch.mockImplementation(({ url }: { url: string }) =>
                     Promise.resolve(
                         url.endsWith('/token-a')
@@ -1625,7 +1578,6 @@ describe('PushNotificationService', () => {
                 )
                 expect(rescheduled.finished).toBe(false)
 
-                // On a fresh pod the throttled device is gone, so only the carried evidence keeps the rejection retriable.
                 forgetSharedAcceptance()
                 mockTrackedFetch.mockImplementation(({ url }: { url: string }) =>
                     Promise.resolve(
@@ -1734,7 +1686,6 @@ describe('PushNotificationService', () => {
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_com.example.app': encryptedFields.encrypt('apns-device-token'),
             })
-            // A custom data key named `aps` must not clobber the real notification payload.
             invocation.queueParameters = {
                 ...invocation.queueParameters,
                 payload: { title: 'Real title', data: { aps: 'hijacked', custom: 'kept' } },
@@ -1811,7 +1762,6 @@ describe('PushNotificationService', () => {
         })
 
         it('sends to every device, not just one', async () => {
-            // The bug: a second device on the same app was unreachable because it overwrote the first.
             mockTrackedFetch.mockResolvedValue(ok())
 
             const result = await service.executeSendPushNotification(twoDevices())
@@ -1835,9 +1785,6 @@ describe('PushNotificationService', () => {
         })
 
         it('does not contact a pruned device again when the step is retried', async () => {
-            // The dead key has to leave the invocation's own snapshot as well as the person. The retry
-            // reads that snapshot back, so a key left behind means another send to the dead token and a
-            // second $unset for it.
             mockTrackedFetch.mockImplementation((opts: any) =>
                 Promise.resolve(
                     parseJSON(opts.fetchParams.body).message.token === 'token-phone' ? unregistered() : serverError()
@@ -1860,20 +1807,16 @@ describe('PushNotificationService', () => {
         })
 
         it('does not retry the step when one device failed but another was delivered to', async () => {
-            // Retrying would push a second time to the device that already received it. Losing the
-            // failed device's notification is the better of the two outcomes.
             mockTrackedFetch.mockResolvedValueOnce(ok()).mockResolvedValueOnce(serverError())
 
             const result = await service.executeSendPushNotification(twoDevices())
 
-            // Finished, not rescheduled: a reschedule is what would resend to the delivered device.
             expect(result.error).toBeUndefined()
             expect(result.finished).toBe(true)
             expect(result.invocation.queueScheduledAt).toBeUndefined()
         })
 
         it('reschedules the step when no device was delivered to', async () => {
-            // Nothing arrived anywhere, so a retry cannot duplicate a delivery.
             mockTrackedFetch.mockResolvedValue(serverError())
 
             const result = await service.executeSendPushNotification(twoDevices())
@@ -1898,9 +1841,6 @@ describe('PushNotificationService', () => {
                 () => mockTrackedFetch.mockResolvedValueOnce(badPayload()).mockResolvedValueOnce(serverError()),
             ],
         ])('reschedules when one device failed transiently and another terminally, %s', async (_name, arrange) => {
-            // Whether the step is worth re-running depends on any device being retriable, not on which
-            // device happened to fail last. Keeping only the last error made this order-dependent, so
-            // a terminal failure arriving second dropped the retry the transient one had earned.
             arrange()
 
             const result = await service.executeSendPushNotification(twoDevices())
@@ -1930,9 +1870,6 @@ describe('PushNotificationService', () => {
                 () => mockTrackedFetch.mockResolvedValueOnce(throttled()).mockResolvedValueOnce(serverError()),
             ],
         ])('reschedules using the longest Retry-After across devices, %s', async (_name, arrange) => {
-            // Only one error per channel reaches the reschedule, so the loop has to hand up the device
-            // asking for the longest wait. Handing up the 500 instead drops the 30s window to a sub-2s
-            // backoff, and the retries then burn inside the window the provider asked us to sit out.
             arrange()
 
             const result = await service.executeSendPushNotification(twoDevices())
@@ -1944,9 +1881,6 @@ describe('PushNotificationService', () => {
         })
 
         it('explains a device that failed while another device was delivered to', async () => {
-            // The channel reports success, so this device never reaches the outer catch that logs a
-            // channel failure. Without a line of its own it is permanently broken and invisible, since
-            // the only other record is the debug-level provider response.
             mockTrackedFetch.mockResolvedValueOnce(ok()).mockResolvedValueOnce(badPayload())
 
             const result = await service.executeSendPushNotification(twoDevices())
@@ -1984,7 +1918,6 @@ describe('PushNotificationService', () => {
 
             await service.executeSendPushNotification(invocation)
 
-            // The bug: a per-channel loop in hog only ran once, so only the first channel delivered.
             expect(mockTrackedFetch).toHaveBeenCalledTimes(2)
             const urls = mockTrackedFetch.mock.calls.map((c: any) => c[0].url)
             expect(urls.some((u: string) => u.includes('fcm.googleapis.com'))).toBe(true)
@@ -2023,7 +1956,6 @@ describe('PushNotificationService', () => {
 
             await service.executeSendPushNotification(invocation)
 
-            // Three duplicate ids resolve to one unique channel — deliver once, not three times.
             expect(mockTrackedFetch).toHaveBeenCalledTimes(1)
         })
 
@@ -2040,7 +1972,6 @@ describe('PushNotificationService', () => {
 
             const result = await service.executeSendPushNotification(invocation)
 
-            // FCM still delivers though the APNS channel throws; a partial success is not a hard error.
             expect(mockTrackedFetch).toHaveBeenCalledTimes(1)
             expect(mockTrackedFetch.mock.calls[0][0].url).toContain('fcm.googleapis.com')
             expect(result.error).toBeUndefined()
@@ -2050,9 +1981,6 @@ describe('PushNotificationService', () => {
             ;(integrationManager.get as jest.Mock).mockImplementation((id: number) =>
                 Promise.resolve(id === 1 ? firebaseIntegration : apnsIntegration)
             )
-            // FCM has no token (skipped), APNS fails transiently. Nothing delivered, so this reschedules,
-            // and the skip must not be counted on the rescheduled attempt — it's emitted only at the
-            // terminal outcome, so per-notification counts don't inflate on every retry.
             const invocation = createSendPushNotificationInvocation({
                 '$device_push_subscription_com.example.app': encryptedFields.encrypt('apns-token'),
             })
@@ -2085,8 +2013,6 @@ describe('PushNotificationService', () => {
                 '$device_push_subscription_com.example.app': encryptedFields.encrypt('apns-token'),
             })
             invocation.queueParameters = { ...invocation.queueParameters, integrationIds: [1, 2] } as any
-            // FCM 500 (short backoff) then APNs 429 with Retry-After: 30. Retrying re-attempts both, so the
-            // delay must clear the longer 30s window, not FCM's sub-2s backoff.
             mockTrackedFetch.mockResolvedValueOnce({
                 fetchError: null,
                 fetchResponse: {

@@ -101,9 +101,6 @@ describe('HogWatcherService unit behavior', () => {
         await rejections
     })
 
-    // The Redis/Valkey cutover gate is the dualRead mismatch metric on these calls. Comparing
-    // `tokens`, which is refilled from the wall clock per read, would saturate it and make the
-    // gate useless — so token drift must not read as a mismatch, and a state change must.
     describe('cutover comparators', () => {
         it.each([
             ['token drift alone is equivalent', 10, HogWatcherState.healthy, 9, HogWatcherState.healthy, true],

@@ -263,8 +263,6 @@ describe('IntakeProducer', () => {
     })
 })
 
-// Compile-only, never called: tsc fails on these directives once an empty object or a spread copy type-checks as the
-// settlement `produce` takes.
 const _settlementTypeChecks = (producer: IntakeProducer, run: IntakeRun): void => {
     // @ts-expect-error an empty object is not a settlement
     void producer.produce(run, {})

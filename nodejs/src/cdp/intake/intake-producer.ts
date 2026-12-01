@@ -17,10 +17,8 @@ export type IntakeCluster = 'msk' | 'warpstream'
 export type IntakeOutput = CdpIntakeRunOutput
 export type IntakeProduceOutcome = 'acked' | 'unacked' | 'too_large' | 'invalid'
 
-// Every run is produced now. The label stays, because alerts and dashboards group by it.
 const INTAKE_MODE = 'async'
 
-// A route answers once the broker acks, or after this long without one.
 export const INTAKE_ACK_DEADLINE_MS = 3_000
 
 const OUTPUT_OF: Record<RunKind, IntakeOutput> = {
@@ -28,8 +26,6 @@ const OUTPUT_OF: Record<RunKind, IntakeOutput> = {
     'workflow-webhook': CDP_INTAKE_MSK_WORKFLOW_WEBHOOK_OUTPUT,
 }
 
-// Alerts and dashboards filter the metrics below on this label. Without MSK brokers the MSK producer opens WarpStream's
-// config, so the label names the cluster the runs reach.
 export const intakeClusterOf = (
     config: Pick<KafkaMskCdpIntakeProducerEnvConfig, 'KAFKA_MSK_CDP_INTAKE_PRODUCER_METADATA_BROKER_LIST'>
 ): IntakeCluster => (config.KAFKA_MSK_CDP_INTAKE_PRODUCER_METADATA_BROKER_LIST ? 'msk' : 'warpstream')
@@ -47,9 +43,6 @@ const ackMs = new Histogram({
     buckets: [5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 3_000],
 })
 
-// A produce outlives its ack deadline. A caller that bounds its work in flight passes a settlement to its produces and,
-// after they return, waits on `publishesSettled()` with the same handle before it frees that work's share. The unread
-// private field makes the type nominal, so neither a plain object nor a spread copy type-checks as a settlement.
 export class PublishSettlement {
     readonly #brand = true
 }
@@ -87,7 +80,6 @@ export class IntakeProducer {
     constructor(
         private outputs: IngestionOutputs<IntakeOutput>,
         private ackDeadlineMs: number = INTAKE_ACK_DEADLINE_MS,
-        // Encrypts a transactional send's content before it reaches the topic, as the job queues do.
         private seal: (invocation: CyclotronJobInvocation) => CyclotronJobInvocation = (invocation) => invocation,
         private cluster: IntakeCluster = 'msk'
     ) {}
@@ -97,8 +89,6 @@ export class IntakeProducer {
         return typeof encoded === 'string' ? encoded : this.publish(encoded, settlement)
     }
 
-    // Encoding seals and serializes on the event loop, so a caller with a deadline encodes all its runs, checks its
-    // clock, and only then publishes them.
     encode({ kind, invocation, fingerprint, reply }: IntakeRun): EncodedIntakeRun | 'too_large' | 'invalid' {
         const cluster = this.cluster
         const encoded = encodeIntakeMessage({
@@ -137,8 +127,6 @@ export class IntakeProducer {
         }
     }
 
-    // The produce keeps running after the deadline, so a late ack can still land the message: an unacked run is
-    // unconfirmed, not lost.
     private withinDeadline(produce: Promise<void>, settlement?: PublishSettlement): Promise<void> {
         let timer: NodeJS.Timeout | undefined
         const deadline = new Promise<never>((_, reject) => {

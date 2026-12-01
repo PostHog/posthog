@@ -26,9 +26,6 @@ const getLogMessages = (logs: MinimalLogEntry[]) => {
         return l.message.replace(/\d+\.\d+ms/, 'REPLACED-TIME-ms')
     })
 }
-/**
- * NOTE: The internal and normal events consumers are very similar so we can test them together
- */
 describe('LegacyPluginExecutorService', () => {
     let service: LegacyPluginExecutorService
     let hub: Hub
@@ -56,7 +53,6 @@ describe('LegacyPluginExecutorService', () => {
 
         uniquePluginId = uniqueTestId()
 
-        // Create a plugin in the database
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `INSERT INTO posthog_plugin (id, organization_id, name, plugin_type, is_global, url, config_schema, from_json, from_web, created_at, updated_at, is_preinstalled, capabilities)
@@ -243,7 +239,6 @@ describe('LegacyPluginExecutorService', () => {
                 }
                 `)
 
-            // One for setup and then two calls
             expect(mockFetch).toHaveBeenCalledTimes(3)
             expect(forSnapshot(mockFetch.mock.calls)).toMatchInlineSnapshot(`
                 [
@@ -312,7 +307,6 @@ describe('LegacyPluginExecutorService', () => {
 
             const res = await service.execute(invocation)
 
-            // NOTE: Setup call is not mocked
             expect(mockFetch).toHaveBeenCalledTimes(1)
 
             expect(customerIoPlugin.onEvent).toHaveBeenCalledTimes(1)
@@ -338,9 +332,6 @@ describe('LegacyPluginExecutorService', () => {
             invocation.state.globals.event.properties = {
                 email: 'test@posthog.com',
             }
-
-            // First fetch is successful (setup)
-            // Second one not
 
             mockFetch.mockImplementation((url, _options) => {
                 if (url.includes('customers')) {
@@ -529,7 +520,7 @@ describe('LegacyPluginExecutorService', () => {
         it.each(testCasesDestination)('should run the destination plugin: %s', async ({ name, plugin }) => {
             const invocation = buildInvocation(plugin)
             invocation.hogFunction.name = name
-            invocation.state.globals.event.event = '$identify' // Many plugins filter for this
+            invocation.state.globals.event.event = '$identify'
             const res = await service.execute(invocation)
             expect(getLogMessages(res.logs)).toMatchSnapshot()
         })

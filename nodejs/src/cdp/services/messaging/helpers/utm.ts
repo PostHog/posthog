@@ -36,10 +36,6 @@ export const utmValueOverLimit = (raw: unknown): (typeof UTM_KEYS)[number] | und
           })
         : undefined
 
-// One attribute per match, so `href` and `data-ph-no-utm` count only as attribute names, never as text
-// inside another attribute's value or as part of a longer name like `data-href`. Only ASCII whitespace
-// separates attributes, as in an HTML parser: `\s` would also take a nonbreaking space and misread
-// `x=&nbsp; data-ph-no-utm` (with the raw character) as one attribute that hides the opt-out.
 const ATTRIBUTE_REGEX =
     /[\t\n\f\r ]([^\t\n\f\r "'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+)))?/g
 
@@ -64,10 +60,6 @@ const attributeValue = (attribute: Attribute): string | undefined => attribute[2
 const isOptedOutOfUtmTags = ({ attributes }: Anchor): boolean =>
     attributes.some((attribute) => attributeName(attribute) === 'data-ph-no-utm')
 
-/**
- * Renders each custom value as Liquid with the recipient's data. A value that fails to render is
- * reported and left out, so one bad template keeps its default instead of failing the send.
- */
 export const renderUtmOverrides = (
     raw: unknown,
     globals: HogFunctionInvocationGlobalsWithInputs,
@@ -85,7 +77,6 @@ export const renderUtmOverrides = (
         }
         throwIfDeadlinePassed(deadline)
         try {
-            // Liquid escapes HTML in what it renders, and a URL needs the plain text.
             rendered[key] = decodeHtmlEntitiesInHref(
                 LiquidRenderer.renderWithHogFunctionGlobals(value, globals, new LiquidRenderBudget(deadline))
             )
@@ -96,7 +87,6 @@ export const renderUtmOverrides = (
     return rendered
 }
 
-/** The defaults, with each custom value that rendered to something non-empty in place of its default. */
 export const resolveUtmTags = (defaults: UtmTags, rendered: unknown): UtmTags => {
     const custom = rendered && typeof rendered === 'object' ? (rendered as Record<string, unknown>) : {}
     const tags = { ...defaults }
@@ -147,11 +137,6 @@ const parseTaggableUrl = (url: string, isTaggedHost: (url: URL) => boolean): URL
     return parsed
 }
 
-/**
- * Appends each tag the link does not already carry. Returns null when the link stays as is:
- * not an absolute http(s) URL, a host the caller does not tag, an unrendered template tag, or a
- * link that already has every tag.
- */
 const addTagsToUrl = (url: string, tags: LinkTags, isTaggedHost: (url: URL) => boolean): string | null => {
     const parsed = parseTaggableUrl(url, isTaggedHost)
     if (!parsed) {
@@ -161,7 +146,6 @@ const addTagsToUrl = (url: string, tags: LinkTags, isTaggedHost: (url: URL) => b
     if (missing.length === 0) {
         return null
     }
-    // Append to the original string rather than serializing the URL, so the rest of the link stays byte for byte.
     const hashIndex = url.indexOf('#')
     const base = hashIndex === -1 ? url : url.slice(0, hashIndex)
     const hash = hashIndex === -1 ? '' : url.slice(hashIndex)
@@ -170,7 +154,6 @@ const addTagsToUrl = (url: string, tags: LinkTags, isTaggedHost: (url: URL) => b
     return `${base}${separator}${query}${hash}`
 }
 
-/** Index of the `>` that closes the tag opened before `from`, skipping quoted values, or -1 if it never closes. */
 const findTagEnd = (html: string, from: number): number => {
     let quote: string | null = null
     for (let i = from; i < html.length; i++) {
@@ -203,7 +186,6 @@ const tagAnchor = (anchor: string, tagger: LinkTagger): string => {
         return anchor
     }
     const quote = href[3] !== undefined ? "'" : '"'
-    // A raw `>` in the href would end the opening tag for SES tracking, which then writes its tag into the URL.
     const encoded = escapeHtml(tagged)
     const start = href.index! + href[0].indexOf('=')
     return anchor.slice(0, start) + `=${quote}${encoded}${quote}` + anchor.slice(href.index! + href[0].length)
@@ -215,8 +197,6 @@ const findAnchorStart = (html: string, from: number): number => {
     return anchorStart.exec(html)?.index ?? -1
 }
 
-// One forward pass rather than a regex, so a body full of unclosed `<a` tags costs linear time instead
-// of rescanning the rest of the email for each one and stalling the worker.
 const addTagsToEmailLinks = (html: string, tagger: LinkTagger): string => {
     let output = ''
     let cursor = 0
@@ -227,14 +207,12 @@ const addTagsToEmailLinks = (html: string, tagger: LinkTagger): string => {
         }
         const after = html[start + 2]
         if (after !== undefined && !/[\s>/]/.test(after)) {
-            // `<abbr>`, `<area>` and other tags that only start with "a".
             output += html.slice(cursor, start + 2)
             cursor = start + 2
             continue
         }
         const end = findTagEnd(html, start + 2)
         if (end === -1) {
-            // The tag never closes, so it is not a link, and the rest of the email is left as is.
             break
         }
         output += html.slice(cursor, start) + tagAnchor(html.slice(start, end + 1), tagger)
@@ -256,15 +234,11 @@ export const addUtmTagsToEmail = (html: string, tags: UtmTags, siteUrl: string, 
     })
 }
 
-// A link signed over its whole query, such as a framework signed route or a presigned storage URL, fails
-// verification once a parameter is added or removed. A sent email cannot be fixed, so these stay as written.
 const SIGNATURE_PARAMS = new Set(['signature', 'sig', 'x-amz-signature', 'x-goog-signature', 'hmac', '_hash'])
 
 const isSigned = (parsed: URL): boolean =>
     [...parsed.searchParams.keys()].some((key) => SIGNATURE_PARAMS.has(key.toLowerCase()))
 
-// The run tag always uses the fixed scanner: the legacy one only exists to keep UTM output unchanged for
-// teams outside CDP_EMAIL_UTM_LINK_SCANNER_TEAMS, and the run tag has its own allowlist.
 export const addWorkflowRunTagToEmail = (html: string, { runId, senderEmail, siteUrl }: WorkflowRunTag): string => {
     const senderDomain = registrableDomainOf(senderEmail.slice(senderEmail.lastIndexOf('@') + 1))
     if (!senderDomain) {

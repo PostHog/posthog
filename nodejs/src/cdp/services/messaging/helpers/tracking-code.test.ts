@@ -9,19 +9,15 @@ import {
 
 const TRACKING_URL = 'http://localhost:8010'
 
-// Hand-encode a raw payload the same way the signer does, so we can test
-// pre-fix legacy/forged shapes without pulling in the generator.
 const encodeRaw = (payload: string): string =>
     Buffer.from(payload, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
 describe('email tracking code', () => {
-    // Runs with ENCRYPTION_SALT_KEYS set in the test env, so codes are signed by default.
     const signer = new EmailTrackingCodeSigner(defaultConfig.ENCRYPTION_SALT_KEYS, TRACKING_URL)
 
     describe('parse', () => {
         it.each([
             {
-                // Generated codes are signed in the test env (ENCRYPTION_SALT_KEYS is set).
                 name: 'roundtrips all invocation fields including distinctId (signed)',
                 encoded: signer.generate({
                     functionId: 'fn-1',
@@ -67,7 +63,6 @@ describe('email tracking code', () => {
                 },
             },
             {
-                // isTest sits after actionId/parentRunId, so it must survive both being empty.
                 name: 'roundtrips isTest when neither actionId nor parentRunId is supplied',
                 encoded: signer.generate({ functionId: 'fn-1', id: 'inv-2', teamId: 3 }, true),
                 expected: {
@@ -120,7 +115,6 @@ describe('email tracking code', () => {
                 },
             },
             {
-                // The short code (SES tag carrier) is never signed and omits distinctId/isTest.
                 name: 'parses the unsigned short code used for the SES tag',
                 encoded: signer.generateShort({
                     functionId: 'fn-1',
@@ -142,7 +136,6 @@ describe('email tracking code', () => {
                 },
             },
             {
-                // Webhooks for emails already in flight when the fix deploys must still parse.
                 name: 'parses legacy 4-segment unsigned codes emitted before parentRunId existed',
                 encoded: encodeRaw('fn-1:inv-2:3:act-5'),
                 expected: {
@@ -171,7 +164,6 @@ describe('email tracking code', () => {
                 },
             },
             {
-                // Deployed master codes carry isTest at position 6 and no distinctId — must keep parsing.
                 name: 'parses legacy 6-segment codes with isTest at position 6 and no distinctId',
                 encoded: encodeRaw('fn-1:inv-2:3:act-5:batch-4:1'),
                 expected: {
@@ -186,8 +178,6 @@ describe('email tracking code', () => {
                 },
             },
             {
-                // Security: a forged UNSIGNED code carrying a distinct_id must NOT be trusted —
-                // distinct_id is only honored from signed codes, so this one parses with no distinctId.
                 name: 'ignores distinct_id on an unsigned (forged) code',
                 encoded: encodeRaw('fn-1:inv-2:3:act-5:batch-4::attacker-distinct-id'),
                 expected: {
@@ -202,9 +192,6 @@ describe('email tracking code', () => {
                 },
             },
             {
-                // The version sits immediately before the greedy distinctId tail, so a distinctId
-                // containing colons is where an off-by-one in the split would surface — either the
-                // version leaks into distinctId or distinctId loses its leading segment.
                 name: 'roundtrips the workflow version alongside a colon-bearing distinctId',
                 encoded: signer.generate(
                     {
@@ -231,9 +218,6 @@ describe('email tracking code', () => {
                 },
             },
             {
-                // Security: same rule as distinct_id above — a version is only honored from a signed
-                // code, so a forged one can't pin another version's engagement metrics onto a chosen
-                // version. The unsigned tag carrier never mints a version, so nothing legitimate is lost.
                 name: 'ignores a workflow version on an unsigned (forged) code',
                 encoded: encodeRaw('v2:fn-1:inv-2:3:act-5:batch-4::9:'),
                 expected: {
@@ -260,7 +244,6 @@ describe('email tracking code', () => {
 
     describe('versioned payload rollout', () => {
         it('emits the marker so the version reaches the engagement webhook', () => {
-            // The marker carries the sending version to an open, click or bounce arriving days later.
             const code = signer.generate({ functionId: 'fn-1', id: 'inv-2', teamId: 3, workflowVersion: 3 })
             const decoded = Buffer.from(code.split('.')[0], 'base64').toString('utf8')
 
@@ -290,7 +273,6 @@ describe('email tracking code', () => {
         it('rejects a signed code with a tampered payload', () => {
             const code = signer.generate({ functionId: 'fn', id: 'inv', teamId: 1 })
             const sig = code.split('.')[1]
-            // Mint a different payload but reuse the original signature.
             const tampered = `${encodeRaw('attacker:invX:1:::')}.${sig}`
             expect(signer.parse(tampered)).toBeNull()
         })
@@ -298,7 +280,6 @@ describe('email tracking code', () => {
         it('rejects a signed code with a tampered signature', () => {
             const code = signer.generate({ functionId: 'fn', id: 'inv', teamId: 1 })
             const payload = code.split('.')[0]
-            // 16 raw bytes -> 22 base64url chars
             const badSig = 'A'.repeat(22)
             expect(signer.parse(`${payload}.${badSig}`)).toBeNull()
         })
@@ -310,8 +291,6 @@ describe('email tracking code', () => {
         })
 
         it('rejects a code with extra `.` segments appended', () => {
-            // Both payload and signature are base64url (no dots), so a legitimate signed code
-            // is structurally exactly `<payload>.<signature>`. Anything else is malformed.
             const code = signer.generate({ functionId: 'fn', id: 'inv', teamId: 1 })
             expect(signer.parse(`${code}.junk`)).toBeNull()
         })
@@ -325,7 +304,6 @@ describe('email tracking code', () => {
         it('verifies against any key in the rotation list', () => {
             const oldSigner = new EmailTrackingCodeSigner('old-key-aaaaaaaaaaaaaaaaaaaaaaaa', TRACKING_URL)
             const code = oldSigner.generate({ functionId: 'fn', id: 'inv', teamId: 1 })
-            // Rotation: new key first, old key kept for the verification grace period.
             const rotatedSigner = new EmailTrackingCodeSigner(
                 'new-key-bbbbbbbbbbbbbbbbbbbbbbbb,old-key-aaaaaaaaaaaaaaaaaaaaaaaa',
                 TRACKING_URL
@@ -336,7 +314,6 @@ describe('email tracking code', () => {
         it('trims whitespace around keys in the rotation list', () => {
             const signingSigner = new EmailTrackingCodeSigner('signing-key-cccccccccccccccccccc', TRACKING_URL)
             const code = signingSigner.generate({ functionId: 'fn', id: 'inv', teamId: 1 })
-            // Same keys, but configured with a space after the comma — must still verify.
             const spacedSigner = new EmailTrackingCodeSigner(
                 'other-key-dddddddddddddddddddddd, signing-key-cccccccccccccccccccc',
                 TRACKING_URL
@@ -397,7 +374,6 @@ describe('email tracking code', () => {
             expect(await mintCount('signed')).toBe(before + 1)
         })
 
-        // Fail-closed still records the attempt before throwing, so a bypassed boot guard stays attributable.
         it('records an unsigned mint before failing closed when no key is configured', async () => {
             const before = await mintCount('unsigned')
             expect(() =>
@@ -408,8 +384,6 @@ describe('email tracking code', () => {
     })
 
     describe('hasEmailSigningKey', () => {
-        // Guards the boot-time check: a whitespace/comma-only value must read as "no key" so a keyless
-        // email deployment refuses to start, while a real (possibly space-padded) key reads as present.
         it.each([
             { name: 'a configured key', keys: 'a-signing-key-000000000000000000', expected: true },
             { name: 'a space-padded key in a rotation list', keys: 'first-key-0000, second-key-0000', expected: true },

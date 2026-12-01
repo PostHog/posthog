@@ -114,7 +114,6 @@ describe('isUnexpectedWebhookError', () => {
     })
 })
 
-/** Feeds every run the routes produced to the workflow webhook intake topic through the intake consumer. */
 async function consumeIntake(hub: Hub): Promise<void> {
     const messages = mockProducerObserver.produceSpy.mock.calls
         .filter(([message]) => message.topic === hub.CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC)
@@ -144,7 +143,6 @@ describe('SourceWebhooksConsumer', () => {
     })
 
     describe('handleWebhook', () => {
-        // NOTE: These tests are done via the CdpApi router so we can get full coverage of the code
         let api: CdpApi
         let app: express.Application
         let hogFunction: HogFunctionType
@@ -272,7 +270,6 @@ describe('SourceWebhooksConsumer', () => {
             })
 
             it('should 404 if the hog function is deleted', async () => {
-                // Deletion via the django API is a soft delete that leaves `enabled` untouched
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
                     `UPDATE posthog_hogfunction SET deleted=true, updated_at = NOW() WHERE id = $1`,
@@ -295,7 +292,6 @@ describe('SourceWebhooksConsumer', () => {
             })
 
             it('should capture an event using internal capture', async () => {
-                // Mock the monitoring service to verify events ARE captured for regular webhooks
                 const mockQueueInvocationResults = jest.spyOn(
                     api['cdpSourceWebhooksConsumer']['hogFunctionMonitoringService'],
                     'queueInvocationResults'
@@ -313,7 +309,6 @@ describe('SourceWebhooksConsumer', () => {
                     status: 'ok',
                 })
 
-                // Verify that queueInvocationResults WAS called for regular webhooks (this captures the event)
                 expect(mockQueueInvocationResults).toHaveBeenCalledTimes(1)
                 const result = mockQueueInvocationResults.mock.calls[0][0][0]
                 expect(result.capturedPostHogEvents[0].properties).toHaveProperty('$hog_function_execution_count', 1)
@@ -382,9 +377,7 @@ describe('SourceWebhooksConsumer', () => {
                 })
                 expect(res.status).toEqual(200)
                 expect(res.body).toBeInstanceOf(Buffer)
-                // Should NOT have charset=utf-8 appended (binary data, not text)
                 expect(res.headers['content-type']).toEqual('image/gif')
-                // Verify the response body is the exact expected GIF binary
                 const expectedGif = Buffer.from('R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==', 'base64')
                 expect(Buffer.from(res.body)).toEqual(expectedGif)
             })
@@ -587,7 +580,6 @@ describe('SourceWebhooksConsumer', () => {
                         job: expect.objectContaining({ functionId: hogFlow.id, queueName: 'hogflow' }),
                     }),
                 ])
-                // The worker counts the run once it runs it, because a retry can produce it again before the claim.
                 expect(producedRuns()[0].job.state.state.triggerMetricPending).toBe(true)
             })
 
@@ -619,7 +611,6 @@ describe('SourceWebhooksConsumer', () => {
 
                 expect(res.status).toEqual(503)
                 await waitForBackgroundTasks()
-                // A row here would show a run that never entered cyclotron as permanently running.
                 expect(mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)).toEqual([])
             })
 
@@ -755,7 +746,6 @@ describe('SourceWebhooksConsumer', () => {
                     expect(failed.status).toEqual(failedStatus)
                     expect(retried.status).toEqual(201)
                     expect(retried.body.status).toEqual('queued')
-                    // A refused produce is still an attempt on the topic, so the retry is the second produce.
                     expect(getQueuedHogFlowIds()).toEqual(Array(produces).fill(billableHogFlow.id))
                 })
 
@@ -773,8 +763,6 @@ describe('SourceWebhooksConsumer', () => {
                     let claimingApi: CdpApi
                     let claimingServer: Server
 
-                    // The consumer writes a running row for each run it inserts. Its job can already be dequeued by a
-                    // worker of another suite that shares the database, so the job table is not counted.
                     const startedRuns = (): string[] =>
                         mockProducerObserver
                             .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
@@ -905,7 +893,6 @@ describe('SourceWebhooksConsumer', () => {
             })
 
             it('should not capture webhook event to database and should remove execution count property', async () => {
-                // Mock the monitoring service to track what events would be captured
                 const mockQueueInvocationResults = jest.spyOn(
                     api['cdpSourceWebhooksConsumer']['hogFunctionMonitoringService'],
                     'queueInvocationResults'
@@ -924,11 +911,8 @@ describe('SourceWebhooksConsumer', () => {
 
                 expect(res.status).toEqual(201)
 
-                // Verify that queueInvocationResults was NOT called for workflows
-                // (this is what actually captures the event)
                 expect(mockQueueInvocationResults).not.toHaveBeenCalled()
 
-                // Verify the workflow run was produced to the intake topic
                 const state = producedRuns()[0].job.state.state
 
                 expect(state.event).toMatchObject({
@@ -937,8 +921,6 @@ describe('SourceWebhooksConsumer', () => {
                     properties: expect.objectContaining({}),
                 })
 
-                // Explicitly check that $hog_function_execution_count is not in the properties
-                // this key prevents the infinite loop protection from triggering
                 expect(state.event.properties).not.toHaveProperty('$hog_function_execution_count')
             })
 
@@ -965,7 +947,6 @@ describe('SourceWebhooksConsumer', () => {
             })
 
             it('should add logs and metrics for an uncontrolled failed hog flow', async () => {
-                // Hacky but otherwise its quite hard to trigger an uncontrolled error
                 hogFlow = new FixtureHogFlowBuilder()
                     .withTeamId(team.id)
                     .withSimpleWorkflow({
@@ -1155,7 +1136,6 @@ describe('SourceWebhooksConsumer', () => {
                 })
 
                 it("reports the trigger's refusal instead of a success when it starts no run", async () => {
-                    // A manual trigger copied from a webhook reads an event the request does not carry.
                     const manualHogFlow = await buildManualHogFlow({ event: '{request.body.event}' })
 
                     const res = await doManualRequest(team.id, manualHogFlow.id, { user_id: 'user@example.com' })

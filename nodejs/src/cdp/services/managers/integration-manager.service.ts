@@ -36,7 +36,6 @@ export class IntegrationManagerService {
         })
     }
 
-    /** Returns null for a value that is not a valid reference, and for a reference with no row. */
     public async get(id: IntegrationIdInput): Promise<IntegrationType | null> {
         const reference = toIntegrationReference(id)
         if (reference === null) {
@@ -60,10 +59,6 @@ export class IntegrationManagerService {
         return record.integration
     }
 
-    /**
-     * Keys the result by canonical reference. A legacy id gives the same key as a number or a
-     * string, so callers can index with the number they hold. Invalid values have no key.
-     */
     public async getMany(ids: IntegrationIdInput[]): Promise<Record<IntegrationReference, IntegrationType | null>> {
         const references = toReferences(ids)
         const records = await this.lazyLoader.getMany(references)
@@ -110,7 +105,6 @@ export class IntegrationManagerService {
         for (const failure of record.decryptFailures) {
             integrationDecryptFailures.labels({ source: this.source.name, kind, reason: failure.reason }).inc()
         }
-        // Only field paths, never values: a value that did not decrypt can still be a secret.
         logger.warn('[IntegrationManager]', 'Integration has fields that did not decrypt', {
             reference: record.reference,
             teamId: team_id,

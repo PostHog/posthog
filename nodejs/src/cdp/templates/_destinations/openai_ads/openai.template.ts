@@ -1,9 +1,5 @@
 import { HogFunctionInputSchemaType, HogFunctionTemplate } from '~/cdp/types'
 
-// Based on https://developers.openai.com/ads/conversions-api
-// Sends server-to-server conversion events to the OpenAI Ads Conversions API.
-
-// Each standard event type must be sent with a matching `data` shape
 const EVENT_TYPES: { value: string; label: string; dataType: string }[] = [
     { value: 'app_installed', label: 'App installed', dataType: 'customer_action' },
     { value: 'app_opened', label: 'App opened', dataType: 'customer_action' },
@@ -22,9 +18,6 @@ const EVENT_TYPES: { value: string; label: string; dataType: string }[] = [
 
 const DATA_TYPE_BY_EVENT_TYPE = EVENT_TYPES.map((e) => `'${e.value}': '${e.dataType}'`).join(', ')
 
-// PostHog events with a default mapping to an OpenAI standard event type. The other
-// standard types (lead_created, trial_started, ...) have no standard PostHog
-// counterpart, so users map those themselves via the event type choice.
 const DEFAULT_MAPPINGS: {
     name: string
     eventType: string

@@ -359,7 +359,7 @@ const getFieldType = (field: any) => {
 }
 
 const getFieldDescription = (description: string) => {
-    return description.replaceAll(/\[([^\]]+)\]\(https?:\/\/[^\/]*segment\.com[^)]*\)(\s*\{:.*?\})?/g, '$1') // Remove segment.com links completely, keeping only the link text
+    return description.replaceAll(/\[([^\]]+)\]\(https?:\/\/[^\/]*segment\.com[^)]*\)(\s*\{:.*?\})?/g, '$1')
 }
 
 const SECRET_FIELD_NAMES = [
@@ -437,7 +437,6 @@ const getIconUrl = (id: string, slug: string | undefined) => {
 }
 
 const HIDDEN_DESTINATIONS = [
-    // duplicate destinations
     'segment-actions-snap-conversions',
     'segment-hubspot-cloud',
     'segment-june-actions',
@@ -461,13 +460,11 @@ const HIDDEN_DESTINATIONS = [
     'segment-gleap-cloud-actions',
     'segment-actions-acoustic-campaign',
 
-    // broken destinations
     'segment-actions-accoil-analytics',
     'segment-actions-apolloio',
     'segment-actions-toplyne-cloud',
     'segment-actions-heap-cloud',
 
-    // these destinations require a raw segment event (https://github.com/PostHog/posthog/pull/33451)
     'segment-actions-equals',
     'segment-actions-gainsight-px-cloud',
     'segment-actions-iqm',

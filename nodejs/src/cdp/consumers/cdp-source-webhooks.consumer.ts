@@ -46,7 +46,6 @@ const DISALLOWED_HEADERS = [
 
 const IDEMPOTENCY_KEY_MAX_LENGTH = 255
 
-// A sender retries on 503, so a run the broker did not ack gets another attempt.
 const INTAKE_FAILURE_STATUS: Record<Exclude<Produced, 'accepted'>, number> = {
     unavailable: 503,
     too_large: 413,
@@ -86,9 +85,6 @@ export const getCustomHttpResponse = (
     return null
 }
 
-// Metric names a webhook template may raise from its own code. A template signals one with
-// `appMetric`, beside `httpResponse`. This lets a template answer 200 to a delivery it cannot
-// process, and still record the failure against the function.
 const TEMPLATE_APP_METRIC_NAMES = ['missing_credential'] as const satisfies readonly MinimalAppMetric['metric_name'][]
 
 export const getCustomAppMetricName = (
@@ -121,7 +117,6 @@ export class SourceWebhookError extends Error {
     }
 }
 
-// A 4xx rejection is the API answering the caller as designed, so it stays out of error tracking.
 export function isUnexpectedWebhookError(error: unknown): boolean {
     return !(error instanceof SourceWebhookError && error.status < 500)
 }
@@ -158,7 +153,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             return null
         }
 
-        // Check for hog functions
         const hogFunction = await this.hogFunctionManager.getHogFunction(webhookId)
         if (hogFunction?.type === 'source_webhook' && hogFunction.enabled && !hogFunction.deleted) {
             return { hogFunction }
@@ -173,10 +167,8 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             }
         }
 
-        // Otherwise check for hog flows
         const hogFlow = await this.hogFlowManager.getHogFlow(webhookId)
         if (hogFlow?.status === 'active' && hogFlow.trigger?.type === 'manual') {
-            // This route takes no credentials, so a manual run goes through Django, which checks the user's access.
             throw new SourceWebhookError(
                 403,
                 'A manual trigger runs only for a signed-in user. Use the trigger button in PostHog or POST /api/projects/:project_id/hog_flows/:id/run/.'
@@ -197,7 +189,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
 
     private parseRequest(req: ModifiedRequest): IncomingRequest {
         const ipValue = getFirstHeaderValue(req.headers['x-forwarded-for']) || req.socket.remoteAddress || req.ip
-        // IP could be comma delimited list of IPs
         const ips = ipValue?.split(',').map((ip) => ip.trim()) || []
         const ip = ips[0]
 
@@ -324,13 +315,10 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                 globals
             )
             const invocation = createInvocation(globalsWithInputs, hogFunction)
-            // Slightly different handling for hog flows
-            // Run the initial step - this allows functions not using fetches to respond immediately
             const functionResult = await this.hogFlowFunctionsService.execute(invocation)
             functionResult.logs.forEach((log) => addLog(log.level, log.message))
             functionResult.logs = []
 
-            // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
             if (!functionResult.finished) {
                 throw new SourceWebhookError(500, 'Delayed processing not supported')
             }
@@ -350,15 +338,10 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             }
 
             const capturedPostHogEvent = functionResult.capturedPostHogEvents[0]
-            // Add all logs to the result
 
             if (capturedPostHogEvent) {
-                // For workflows, the captured event is only used as trigger data and not to actually capture the event
-                // Remove the execution count property to allow workflow actions to capture events without
-                // triggering the infinite loop protection.
                 const { $hog_function_execution_count, ...cleanProperties } = capturedPostHogEvent.properties || {}
 
-                // Invoke the hogflow
                 const triggerGlobals: HogFunctionInvocationGlobals = {
                     ...invocation.state.globals,
                     event: {
@@ -375,8 +358,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                     {} as HogFunctionFilterGlobals
                 )
 
-                hogFlowInvocation.id = invocationId // Keep the IDs consistent
-                // Every repeat of a key on the workflow is the same request, so the fingerprint is the workflow.
+                hogFlowInvocation.id = invocationId
                 const run: Run = idempotencyKey
                     ? { kind: 'workflow-webhook', invocation: hogFlowInvocation, claim: { fingerprint: hogFlow.id } }
                     : { kind: 'workflow-webhook', invocation: hogFlowInvocation }
@@ -411,7 +393,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                 metric_name: 'trigger_failed',
                 count: 1,
             })
-            // Always set to false for hog flows as this triggers the flow to continue so we dont want metrics for this
             functionResult.finished = false
 
             return { result: functionResult, queuedInvocationId: null }
@@ -425,7 +406,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
 
             addLog('error', `Error triggering flow: ${error.message}`)
 
-            // NOTE: We only return a hog function result. We track out own logs and errors here
             return {
                 result: createInvocationResult(
                     createInvocation({} as any, hogFunction),
@@ -461,7 +441,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         if (await hooks.isQuotaLimited()) {
             return hooks.answerQuotaLimited()
         }
-        // A retry can produce a run again before the consumer deduplicates it, so the worker counts the run instead.
         run.invocation.state.triggerMetricPending = true
         const produced = await this.runIntake.produce(run)
         functionResult.finished = false
@@ -491,7 +470,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             const invocation = createInvocation(globalsWithInputs, hogFunction)
 
             if (hogFunctionState?.state === HogWatcherState.degraded) {
-                // Degraded functions are not executed immediately
                 invocation.queue = 'hogoverflow'
                 await this.hogQueue.queueInvocations([invocation])
 
@@ -511,17 +489,14 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                 )
 
                 result.execResult = {
-                    // TODO: Add support for a default response as an input
                     httpResponse: {
                         status: 200,
                         body: '',
                     },
                 }
             } else {
-                // Run the initial step - this allows functions not using fetches to respond immediately
                 result = await this.hogExecutorAsync.execute(invocation)
 
-                // Queue any queued work here. This allows us to enable delayed work like fetching eventually without blocking the API.
                 if (!result.finished) {
                     await this.hogQueue.queueInvocationResults([result])
                 }
@@ -540,8 +515,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
                 }
 
                 if (customHttpResponse) {
-                    // A template that drops a delivery answers 200, to stop the provider retrying.
-                    // The status alone therefore no longer shows whether we processed the delivery.
                     const level = customHttpResponse.status >= 400 || customAppMetricName ? 'warn' : 'info'
                     if (level === 'warn') {
                         const bodyStr =
@@ -586,8 +559,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         identifier: string,
         req: ModifiedRequest
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
-        // NOTE: To simplify usage we allow setting a range of extensions for webhooks
-        // Currently we just ignore it
         const [webhookId, _extension] = identifier.split('.')
 
         const [webhook, hogFunctionState] = await Promise.all([
@@ -617,7 +588,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         return result
     }
 
-    // The caller must check that the user may edit the workflow: this method trusts `userId`.
     @instrumented({
         key: 'cdpSourceWebhooksConsumer.processManualTrigger',
         shouldCaptureException: isUnexpectedWebhookError,
@@ -654,8 +624,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         const hogFunction = await this.hogFlowFunctionsService.buildHogFunction(hogFlow, hogFlow.trigger)
         this.rejectIfDisabled(hogFunctionState, hogFunction, 'hog_flow')
 
-        // The same body the editor's trigger button posted to the public webhook route, so saved
-        // manual triggers that read `request.body.user_id` keep working.
         const body = { user_id: trigger.userId, $variables: trigger.variables }
         const outcome = await this.executeHogFlow(
             {
@@ -674,8 +642,6 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         if (outcome.queuedInvocationId) {
             return outcome.queuedInvocationId
         }
-        // The trigger ran but started no run: its template refused the request, or it failed.
-        // A refusal gets 422 so a template's own 401 or 405 is not mistaken for the route's auth check.
         const httpResponse = getCustomHttpResponse(outcome.result)
         if (httpResponse && httpResponse.status >= 400) {
             const body = httpResponse.body
@@ -723,19 +689,16 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
 
     public override async start(): Promise<void> {
         await super.start()
-        // Make sure we are ready to produce to cyclotron first
         await Promise.all([this.hogQueue.startAsProducer(), this.hogflowQueue.startAsProducer()])
     }
 
     public override async stop(): Promise<void> {
         await Promise.all([this.hogQueue.stopProducer(), this.hogflowQueue.stopProducer()])
         await this.promiseScheduler.waitForAllSettled()
-        // IMPORTANT: super always comes last
         await super.stop()
     }
 
     public isHealthy(): HealthCheckResult {
-        // TODO: What should we consider healthy / unhealthy here? kafka?
         return new HealthCheckResultOk()
     }
 }

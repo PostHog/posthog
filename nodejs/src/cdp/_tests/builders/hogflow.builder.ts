@@ -6,35 +6,6 @@ import { logger } from '~/common/utils/logger'
 
 import { HOG_FILTERS_EXAMPLES } from '../examples'
 
-/**
- * Helps us build like this
-    actions: {
-        'action-1': {
-            type: 'trigger',
-            config: {
-                filters: {},
-            },
-        },
-        'action-2': {
-            type: 'delay',
-            config: {
-                delay_duration: '1h',
-            },
-        },
-    },
-    edges: {
-        'edge-1': {
-            from: 'action-1',
-            to: 'action-2',
-            type: 'continue',
-        },
-        'edge-2': {
-            from: 'action-2',
-            to: 'action-1',
-            type: 'continue',
-        },
-    }
- */
 export type SimpleHogFlowRepresentation = {
     actions: Record<string, Pick<HogFlowAction, 'type' | 'config'> & Partial<Omit<HogFlowAction, 'type' | 'config'>>>
     edges: HogFlowEdge[]
@@ -68,7 +39,6 @@ export class FixtureHogFlowBuilder {
             logger.error('[HogFlowBuilder] No trigger action found. Indicates a faulty built workflow')
         }
 
-        // Compute billable_action_types based on actions
         const billableTypes = new Set(['function', 'function_email', 'function_sms', 'function_push'])
         const uniqueBillableTypes = new Set<string>()
 
@@ -111,7 +81,7 @@ export class FixtureHogFlowBuilder {
             created_at: Date.now(),
             updated_at: Date.now(),
             on_error: 'continue',
-            ...(action as any), // TRICKY: Nasty cast as the union types are beyond me get right
+            ...(action as any),
         }))
 
         this.hogFlow.edges = workflow.edges

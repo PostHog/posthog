@@ -41,8 +41,6 @@ describe('postHogCreateCustomerTask', () => {
     })
     afterEach(() => jest.restoreAllMocks())
 
-    // The step test panel mocks async functions by default. A mock body carrying fields the
-    // endpoint never returns lets an author map an output that resolves to nothing live.
     it.each([42, null, undefined])('accepts assignee %j and returns only the task ID', (assigned_to_id) => {
         expect(invokeMock({ name: 'Follow up', description: 'Review the account', assigned_to_id })).toEqual({
             status: 201,

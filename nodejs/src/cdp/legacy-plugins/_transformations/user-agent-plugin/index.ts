@@ -19,10 +19,6 @@ export type UserAgentMeta = LegacyTransformationPluginMeta & {
     }
 }
 
-/**
- * Setup of the plugin
- * @param param0 the metadata of the plugin
- */
 export function setupPlugin({ config, global }: UserAgentMeta) {
     try {
         global.enableSegmentAnalyticsJs = config.enableSegmentAnalyticsJs === 'true'
@@ -33,9 +29,6 @@ export function setupPlugin({ config, global }: UserAgentMeta) {
     }
 }
 
-/**
- * Process the event
- */
 export function processEvent(event: PluginEvent, { global, logger }: UserAgentMeta) {
     const properties = event.properties || {}
     const availableKeysOfEvent = Object.keys(properties)
@@ -43,7 +36,6 @@ export function processEvent(event: PluginEvent, { global, logger }: UserAgentMe
     let userAgent = ''
 
     if (global.enableSegmentAnalyticsJs) {
-        // If the segment integration is enabled and the segment_userAgent is missing, we skip the processing of the event
         const hasSegmentUserAgentKey = availableKeysOfEvent.includes('segment_userAgent')
         if (!hasSegmentUserAgentKey) {
             if (global.debugMode) {
@@ -53,10 +45,8 @@ export function processEvent(event: PluginEvent, { global, logger }: UserAgentMe
             return event
         }
 
-        // Extract user agent from event properties
         userAgent = `${properties.segment_userAgent ?? ''}`
     } else {
-        // If the magical property name $useragent is missing, we skip the processing of the event
         const hasUserAgentKey =
             availableKeysOfEvent.includes('$user-agent') ||
             availableKeysOfEvent.includes('$useragent') ||
@@ -69,7 +59,6 @@ export function processEvent(event: PluginEvent, { global, logger }: UserAgentMe
             return event
         }
 
-        // Extract user agent from event properties
         if (properties.$useragent) {
             userAgent = properties.$useragent
         } else if (properties['$user-agent']) {
@@ -78,7 +67,6 @@ export function processEvent(event: PluginEvent, { global, logger }: UserAgentMe
             userAgent = properties.$user_agent
         }
 
-        // Remove the unnecessary $useragent or $user-agent user property
         delete properties.$useragent
         delete properties['$user-agent']
         delete properties.$user_agent
@@ -111,8 +99,6 @@ export function processEvent(event: PluginEvent, { global, logger }: UserAgentMe
         return event
     }
 
-    // The special Posthog property names are retrieved from:
-    // https://github.com/PostHog/posthog/blob/master/frontend/src/lib/components/PropertyKeyInfo.tsx
     properties['$device'] = device
     properties['$device_type'] = deviceType
 
@@ -120,7 +106,6 @@ export function processEvent(event: PluginEvent, { global, logger }: UserAgentMe
         properties['$browser'] = agentInfo.name
         properties['$browser_version'] = agentInfo.version
         properties['$os'] = agentInfo.os
-        // Custom property
         properties['$browser_type'] = agentInfo.type
     }
 
@@ -129,7 +114,6 @@ export function processEvent(event: PluginEvent, { global, logger }: UserAgentMe
     return event
 }
 
-// detectDevice and detectDeviceType from https://github.com/PostHog/posthog-js/blob/9abedce5ac877caeb09205c4b693988fc09a63ca/src/utils.js#L808-L837
 function detectDevice(userAgent: string) {
     if (/Windows Phone/i.test(userAgent) || /WPDesktop/.test(userAgent)) {
         return 'Windows Phone'

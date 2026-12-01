@@ -62,9 +62,6 @@ return run
                 'Optional. Tells the scout what triggered this run, so it can focus on it. Use identifiers such as a PR number or URL, for example PR #{event.properties.pr_number}, not free text like a title or body from the event. The scout sees the note for this run only. Notes longer than 1,000 characters are cut. Adding a note requires editor access to skills.',
         },
         {
-            // Hidden like the status codes below: queueing is the default, and an author who only
-            // wants the latest event to count sets "skip" through the API or MCP. Not required, so
-            // a step saved before this input existed sends nothing and queues.
             key: 'when_busy',
             type: 'choice',
             label: 'When the scout is busy',
@@ -81,16 +78,6 @@ return run
                 'What happens when the scout is already running, or ran from a workflow in the last 30 minutes. Queue the trigger, and a later run handles its note. Or skip it.',
         },
         {
-            // The engine treats a 4xx as a step failure before the code above runs, unless the
-            // status is listed here. 409 is the endpoint's answer for every kind of backpressure
-            // (paused, budget, quota, and a busy scout when `when_busy` is "skip"), which the code
-            // above turns into a graceful skip.
-            // A missing or unrunnable scout answers 404, deliberately NOT listed here, so a
-            // misconfigured node fails loudly.
-            // required (despite being hidden): the backend only fills a schema default for a
-            // required input (products/cdp/backend/validation.py), and an API- or MCP-built step has no
-            // editor to pre-fill this from the template, so it would otherwise publish with the
-            // field unset and fail its workflow on ordinary backpressure instead of skipping.
             key: 'non_failure_status_codes',
             type: 'non_failure_status_codes',
             label: 'Non-failure status codes',

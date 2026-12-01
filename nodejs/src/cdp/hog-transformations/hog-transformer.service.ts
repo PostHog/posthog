@@ -80,8 +80,6 @@ export const hogTransformationProtectedPropertyWrites = new Counter({
     help: 'Transformations that added, changed or removed a capture-owned $ai_gateway* property. The write is reverted; any occurrence is a billing-exemption forgery attempt worth an alert.',
 })
 
-// Capture stamps these after verifying the AI gateway's signature and the usage report exempts
-// verified events from the AI meter, so transformations must not be able to write them.
 const PROTECTED_PROPERTY_PREFIX = '$ai_gateway'
 
 function pickProtectedProperties(properties: Properties | undefined): Properties {
@@ -153,8 +151,6 @@ export class HogTransformerService implements HogTransformer {
     }
 
     public async prefetchHogFunctionsForTeams(teamIds: number[]): Promise<void> {
-        // Warm the by-team and by-id loaders directly, skipping the per-team assembly and sort
-        // that getHogFunctionsForTeams would do and the event path redoes anyway.
         const idsByTeam = await this.hogFunctionManager.getHogFunctionIdsForTeams(teamIds, ['transformation'], {
             flush: true,
         })
@@ -218,7 +214,6 @@ export class HogTransformerService implements HogTransformer {
     ): Promise<TransformationResult> {
         hogTransformationInvocations.inc()
 
-        // Early return if no transformations to run
         if (teamHogFunctions.length === 0) {
             return {
                 event,
@@ -229,15 +224,11 @@ export class HogTransformerService implements HogTransformer {
         const results: CyclotronJobInvocationResult[] = []
         const protectedProperties = pickProtectedProperties(event.properties)
 
-        // Create globals once and update the event properties after each transformation
         const globals = this.createInvocationGlobals(event)
 
         for (const hogFunction of teamHogFunctions) {
-            // Create filterGlobals for each iteration - it references globals.event.properties
-            // which gets updated after each successful transformation
             const filterGlobals = convertToHogFunctionFilterGlobal(globals)
 
-            // Check if function has filters - if not, always apply
             if (hogFunction.filters?.bytecode) {
                 const filterResults = await filterFunctionInstrumented({
                     caller: 'transformation',
@@ -246,7 +237,6 @@ export class HogTransformerService implements HogTransformer {
                     filterGlobals,
                 })
 
-                // If filter didn't pass skip the actual transformation and add logs and errors from the filterResult
                 this.hogFunctionMonitoringService.queueAppMetrics(filterResults.metrics, 'hog_function')
                 this.hogFunctionMonitoringService.queueLogs(filterResults.logs, 'hog_function')
 
@@ -343,7 +333,6 @@ export class HogTransformerService implements HogTransformer {
                 event.distinct_id = transformedEvent.distinct_id
             }
 
-            // Update globals so the next transformation sees the changes
             globals.event.properties = event.properties
             globals.event.event = event.event
             globals.event.distinct_id = event.distinct_id
@@ -360,7 +349,6 @@ export class HogTransformerService implements HogTransformer {
     }
 
     public transformEvent(event: PluginEvent, teamHogFunctions: HogFunctionType[]): Promise<TransformationResult> {
-        // These properties are retired, so drop any a client sends rather than letting them through
         if (event.properties) {
             for (const key of ['$transformations_failed', '$transformations_skipped', '$transformations_succeeded']) {
                 if (key in event.properties) {
@@ -381,7 +369,6 @@ export class HogTransformerService implements HogTransformer {
         try {
             globalsWithInputs = await this.hogExecutor.buildInputsWithGlobals(hogFunction, globals)
         } catch (error) {
-            // Returned rather than thrown, so the error reaches the transformation's own logs.
             if (!(error instanceof HogConfigurationError)) {
                 throw error
             }
@@ -404,8 +391,6 @@ export class HogTransformerService implements HogTransformer {
             const rustResult = this.config.hogRustVmBatchExecutionEnabled
                 ? await this.rustVmExecutor.executeBatched(invocation, sensitiveValues)
                 : this.rustVmExecutor.execute(invocation, sensitiveValues)
-            // Null means the Rust VM can't run this program (addon not built, unsupported host
-            // function): fall through to the Node VM.
             if (rustResult) {
                 return rustResult
             }
@@ -415,7 +400,6 @@ export class HogTransformerService implements HogTransformer {
     }
 }
 
-/** Config read by createHogTransformerService when running inside ingestion. */
 export type HogTransformerServiceConfig = Pick<
     CommonConfig,
     | 'SITE_URL'
@@ -435,11 +419,6 @@ export interface HogTransformerServiceDeps {
     teamManager: Pick<TeamManager, 'getTeam'>
 }
 
-/**
- * Keep this factory's config and dependencies intentionally minimal. Transformations run only the synchronous Hog
- * execution core and must not inherit Redis, fetch, email, push, or other CDP delivery infrastructure just to satisfy
- * a shared service constructor. Anything that needs those belongs in HogExecutorAsyncService, not in HogExecutorService.
- */
 export function createHogTransformerService(
     config: HogTransformerServiceConfig,
     deps: HogTransformerServiceDeps

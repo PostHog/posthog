@@ -64,12 +64,10 @@ const createGeoIPPageview = (): PluginEvent => {
 }
 
 const helperVerifyGeoIPIsEmpty = (event: PluginEvent): void => {
-    // event properties
     expect(event!.properties!.$geoip_city_name).toEqual(undefined)
     expect(event!.properties!.$geoip_country_name).toEqual(undefined)
     expect(event!.properties!.$geoip_country_code).toEqual(undefined)
 
-    // $set
     expect(event!.$set!.$geoip_city_name).toEqual(undefined)
     expect(event!.$set!.$geoip_country_name).toEqual(undefined)
     expect(event!.$set!.$geoip_country_code).toEqual(undefined)
@@ -82,19 +80,16 @@ const helperVerifyGeoIPIsEmpty = (event: PluginEvent): void => {
     expect(event!.$set!.$geoip_subdivision_1_code).toEqual(undefined)
     expect(event!.$set!.$geoip_subdivision_1_name).toEqual(undefined)
 
-    // $set_once
     expect(event!.$set_once!.$initial_geoip_city_name).toEqual(undefined)
     expect(event!.$set_once!.$initial_geoip_country_name).toEqual(undefined)
     expect(event!.$set_once!.$initial_geoip_country_code).toEqual(undefined)
     expect(event!.$set_once!.$initial_geoip_latitude).toEqual(undefined)
     expect(event!.$set_once!.$initial_geoip_longitude).toEqual(undefined)
 
-    // $set on event props
     expect(event!.properties!.$set!.$geoip_city_name).toEqual(undefined)
     expect(event!.properties!.$set!.$geoip_country_name).toEqual(undefined)
     expect(event!.properties!.$set!.$geoip_country_code).toEqual(undefined)
 
-    // $set_once on event props
     expect(event!.properties!.$set_once!.$initial_geoip_city_name).toEqual(undefined)
     expect(event!.properties!.$set_once!.$initial_geoip_country_name).toEqual(undefined)
     expect(event!.properties!.$set_once!.$initial_geoip_country_code).toEqual(undefined)
@@ -135,8 +130,8 @@ describe('plugin-advanced-geoip', () => {
             const meta = resetMeta(defaultMeta) as LegacyTransformationPluginMeta
             const event = processEvent(createGeoIPPageview(), meta)
             helperVerifyGeoIPIsEmpty(event!)
-            expect(Object.keys(event!.$set!).length).toEqual(0) // Ensure this is not sending properties even as undefined (that overwrites the user properties)
-            expect(Object.keys(event!.$set_once!).length).toEqual(0) // Ensure this is not sending properties even as undefined (that overwrites the user properties)
+            expect(Object.keys(event!.$set!).length).toEqual(0)
+            expect(Object.keys(event!.$set_once!).length).toEqual(0)
         })
 
         test('ignores GeoIP from $lib CSV', () => {

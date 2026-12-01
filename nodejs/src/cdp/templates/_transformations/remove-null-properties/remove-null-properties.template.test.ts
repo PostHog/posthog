@@ -17,15 +17,12 @@ describe('remove-null-properties.template', () => {
                     validProp: 'value',
                     nullProp: null,
                     nested: {
-                        // level 2
                         valid: true,
                         nullProp: null,
                         deepNested: {
-                            // level 3
                             valid: 'deep',
                             nullProp: null,
                             tooDeep: {
-                                // level 4 - should remain unchanged
                                 valid: 'too deep',
                                 nullProp: null,
                             },
@@ -48,13 +45,12 @@ describe('remove-null-properties.template', () => {
                     deepNested: {
                         valid: 'deep',
                         tooDeep: {
-                            // level 4 remains unchanged
                             valid: 'too deep',
                             nullProp: null,
                         },
                     },
                 },
-                array: [1, 3], // Expect real JavaScript array
+                array: [1, 3],
             },
         })
     })
@@ -127,7 +123,7 @@ describe('remove-null-properties.template', () => {
                 deep: {
                     nested: {
                         valid: 'value',
-                        array: [1, null, { valid: true }], // Updated to match actual behavior - null in array stays, but removed from object
+                        array: [1, null, { valid: true }],
                     },
                 },
             },
@@ -159,7 +155,6 @@ describe('remove-null-properties.template', () => {
         expect(response.finished).toBe(true)
         expect(response.error).toBeUndefined()
 
-        // Only process up to level 3, leave deeper levels unchanged
         let result = (response.execResult as any).properties.deep
         let depth = 1
         while (result.nested && depth < 3) {
@@ -168,7 +163,6 @@ describe('remove-null-properties.template', () => {
             depth++
         }
 
-        // After level 3, structure should remain unchanged
         expect(result.nullProp).toBe(null)
         if (result.nested) {
             expect(result.nested.nullProp).toBe(null)

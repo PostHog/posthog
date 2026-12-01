@@ -4,10 +4,8 @@ import { PluginEvent } from '~/plugin-scaffold'
 
 import { LegacyTransformationPluginMeta } from '../../types'
 
-// Processes each event, optionally transforming it
 export function processEvent(event: PluginEvent, { logger }: LegacyTransformationPluginMeta) {
     try {
-        // Some events (such as $identify) don't have properties
         if (event.properties && event.properties.$current_url) {
             const url = new URL(event.properties.$current_url)
             const params = new URLSearchParams(url.searchParams)

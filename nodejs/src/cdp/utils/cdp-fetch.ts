@@ -10,10 +10,8 @@ import { tryCatch } from '~/common/utils/try-catch'
 import { PluginsServerConfig } from '../../types'
 
 export const MAX_FETCH_TIMEOUT_MS = 10000
-// The response lands in the invocation state, which can be queued through Kafka with a 6 MB message limit.
 export const MAX_FETCH_RESPONSE_BYTES = 5 * 1024 * 1024
 
-// An error body is only logged, so an oversized one must not hide the status that decides the retry.
 export async function readFetchResponseText(response: FetchResponse | null | undefined): Promise<string> {
     if (!response) {
         return 'unknown'
@@ -28,7 +26,6 @@ export async function readFetchResponseText(response: FetchResponse | null | und
     }
 }
 
-/** Narrowed config type for CDP fetch retry settings, used by native/segment destination executors */
 export type CdpFetchConfig = Pick<
     PluginsServerConfig,
     'CDP_FETCH_RETRIES' | 'CDP_FETCH_BACKOFF_BASE_MS' | 'CDP_FETCH_BACKOFF_MAX_MS'
@@ -52,20 +49,11 @@ const cdpHttpRequestTimingRetried = new Histogram({
     buckets: [0, 10, 20, 50, 100, 200, 500, 1000, 2000, 3000, 5000, 10000],
 })
 
-// SecureRequestError (private/link-local IP), ResolutionError (DNS failed or every
-// resolved IP was unsafe) and InvalidRequestError (bad scheme/URL) all mean the request
-// was refused before or during connection — never a response from the destination.
-// Matched by name, not instanceof: tests that mock ~/common/utils/request leave the
-// error classes undefined, and instanceof against undefined throws.
 export function isBlockedRequestError(error: unknown): boolean {
     const name = (error as { name?: string } | null)?.name
     return name === 'SecureRequestError' || name === 'ResolutionError' || name === 'InvalidRequestError'
 }
 
-// Emit ops-visible attribution for a blocked request. The low-level guard in
-// common/utils/request.ts increments `node_request_unsafe` but has no team/function context,
-// and the customer-facing `addLog` entries are team-scoped and not queryable from the ops
-// side — this log carries the attribution needed to trace a block back to a destination.
 function logBlockedRequest(
     error: Error,
     { url, templateId, teamId, hogFunctionId }: CdpFetchAttribution & { url: string; templateId: string }
@@ -73,9 +61,7 @@ function logBlockedRequest(
     let hostname: string | undefined
     try {
         hostname = new URL(url).hostname
-    } catch {
-        // Malformed URL (InvalidRequestError) — hostname stays undefined
-    }
+    } catch {}
     logger.warn('[cdpTrackedFetch] Request blocked by SSRF / URL-validation guard', {
         reason: error.name,
         message: error.message,
@@ -86,11 +72,9 @@ function logBlockedRequest(
     })
 }
 
-// Stale keep-alive connections produce these errors when the server has closed its end before
-// we reuse the socket. A single in-process retry on a fresh connection may resolve them immediately.
 export function isConnectionLevelError(error: any): boolean {
     return (
-        error?.code === 'UND_ERR_SOCKET' || // undici SocketError ("other side closed")
+        error?.code === 'UND_ERR_SOCKET' ||
         error?.code === 'ECONNRESET' ||
         error?.code === 'EPIPE' ||
         error?.message === 'other side closed' ||
@@ -98,12 +82,6 @@ export function isConnectionLevelError(error: any): boolean {
     )
 }
 
-// An AggregateError's own message is usually empty — undici throws it when every connection
-// attempt to a host fails, and the per-address reasons (ECONNREFUSED, ETIMEDOUT, ...) live in
-// `errors`. Without unpacking them, the customer-facing log reads "AggregateError: " with no way
-// to tell a DNS failure from a refused connection.
-// AbortSignal.timeout rejects with a TimeoutError. undici reports some aborts as an
-// AbortError, and can wrap either one in `cause`.
 const TIMEOUT_ERROR_NAMES = ['TimeoutError', 'AbortError']
 
 export const isTimeoutError = (error: unknown): boolean => {
@@ -123,9 +101,6 @@ export function fetchErrorDetail(error: Error): string {
     return error.message || causes
 }
 
-// Attribution for a tracked fetch, so a blocked/refused request can be traced back to the
-// owning hog function and team. Optional because a few callers (push notifications, hog
-// transformations) hand `cdpTrackedFetch` to the Hog VM without an invocation in scope.
 export type CdpFetchAttribution = {
     teamId?: number
     hogFunctionId?: string
@@ -133,8 +108,6 @@ export type CdpFetchAttribution = {
 
 const requestOriginRecorder = new AsyncLocalStorage<Set<string>>()
 
-// A test run reports the origins it sent requests to, so its audit record can name where the data went.
-// The origin leaves out the path, query and credentials, which can hold secrets.
 export function recordRequestOrigins<T>(origins: Set<string>, run: () => Promise<T>): Promise<T> {
     return requestOriginRecorder.run(origins, run)
 }
@@ -147,18 +120,13 @@ function recordRequestOrigin(url: string): void {
     origins.add(new URL(url).origin)
 }
 
-// The path and query of a webhook URL (template-webhook, Discord, Teams, Zapier) are the credential for the
-// channel, and the inputs that hold them are stored as secrets. Worker logs get only the scheme, host and port.
 export function loggableOrigin(url: string): string | undefined {
     return URL.canParse(url) ? new URL(url).origin : undefined
 }
 
-// Callers rethrow the fetch error (the legacy webhook service does), and the Kafka consumer then writes it to the
-// worker log and to error tracking. Replacing the URL in the error itself covers every one of those paths.
 function scrubUrlFromError(error: unknown, url: string, replacement: string): void {
     const errors = error instanceof AggregateError ? error.errors : []
     for (const e of [error, (error as { cause?: unknown } | null)?.cause, ...errors]) {
-        // Not `instanceof Error`, which is false for a DOMException created in another realm, such as under Jest.
         if (typeof e === 'object' && e !== null) {
             replaceInErrorProperty(e, 'message', url, replacement)
             replaceInErrorProperty(e, 'stack', url, replacement)
@@ -166,9 +134,6 @@ function scrubUrlFromError(error: unknown, url: string, replacement: string): vo
     }
 }
 
-// A DOMException, such as the TimeoutError from AbortSignal.timeout, has a getter-only `message`, so an assignment
-// throws and the fetch error escapes cdpTrackedFetch. Defining an own property on the instance shadows the getter.
-// If the error is frozen, the URL stays in it, because a failed scrub must not stop the caller from getting the error.
 function replaceInErrorProperty(error: object, key: 'message' | 'stack', url: string, replacement: string): void {
     const value = (error as Partial<Record<typeof key, unknown>>)[key]
     if (typeof value !== 'string' || !value.includes(url)) {
@@ -201,8 +166,6 @@ export async function cdpTrackedFetch({
     recordRequestOrigin(url)
     const start = performance.now()
 
-    // Attribution read by the URL-validation check logs and the egress proxy rollout in common/utils/request.ts,
-    // which run inside undici's connect flow where no caller context is otherwise available.
     const origin = loggableOrigin(url)
     const doFetch = async () => {
         const result = await fetchAttribution.run({ teamId, hogFunctionId, templateId }, () =>
@@ -247,14 +210,7 @@ export async function cdpTrackedFetch({
     return { fetchError, fetchResponse, fetchDuration }
 }
 
-export const RETRIABLE_STATUS_CODES = [
-    408, // Request Timeout
-    429, // Too Many Requests (rate limiting)
-    500, // Internal Server Error
-    502, // Bad Gateway
-    503, // Service Unavailable
-    504, // Gateway Timeout
-]
+export const RETRIABLE_STATUS_CODES = [408, 429, 500, 502, 503, 504]
 
 export const isFetchResponseRetriable = (response: FetchResponse | null, error: any | null): boolean => {
     let canRetry = !!response?.status && RETRIABLE_STATUS_CODES.includes(response.status)
@@ -267,7 +223,7 @@ export const isFetchResponseRetriable = (response: FetchResponse | null, error: 
         ) {
             canRetry = false
         } else {
-            canRetry = true // Only retry on general errors, not security, validation, or response parsing errors
+            canRetry = true
         }
     }
 

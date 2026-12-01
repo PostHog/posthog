@@ -14,19 +14,10 @@ import { CyclotronV2DequeuedJob } from '../services/cyclotron-v2/types'
 import { CYCLOTRON_QUEUE_ROLES } from '../types'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 
-// Heartbeat interval — the cyclotron-v2 lock timeout is 30s by default, send
-// roughly twice that often so a slow ClickHouse page doesn't lose the lock.
 const HEARTBEAT_INTERVAL_MS = 10_000
 
-// Delay between pages of the same rerun job. Keeps a long rerun from hot-looping
-// the worker; cyclotron-v2 reschedule + dequeue overhead absorbs the wait anyway.
 const RERUN_PAGE_DELAY_MS = 500
 
-/**
- * Delay before retrying a page that errored, doubling per consecutive error up
- * to `RERUN_PAGE_ERROR_BACKOFF_MAX_MS`. A healthy page (streak 0) keeps the
- * flat `RERUN_PAGE_DELAY_MS`, so only the failing case slows down.
- */
 export function pageRetryDelayMs(consecutiveErrors: number): number {
     if (consecutiveErrors <= 0) {
         return RERUN_PAGE_DELAY_MS
@@ -40,20 +31,6 @@ const counterRerunJobsAcked = new Counter({
     labelNames: ['outcome'],
 })
 
-/**
- * Consumes the cyclotron-v2 'rerun' queue and drives the rerun paginator.
- *
- * Each dequeued job carries a `RerunJobState` blob describing one user's
- * rerun request (by ids or by filter). The worker:
- *   1. Parses the state.
- *   2. Runs one page of ClickHouse + rehydrate + enqueue work via `RerunPaginatorService`.
- *   3. If `progress.done` → `ack()` the wrapper job (terminal).
- *      Otherwise → `reschedule({ state: updatedState, scheduledAt: now + RERUN_PAGE_DELAY_MS })`
- *      so the next worker iteration picks it back up.
- *
- * Deploy with `PLUGIN_SERVER_MODE=cdp-rerun-worker`. Multiple replicas are
- * safe — cyclotron-v2 uses `FOR UPDATE SKIP LOCKED`.
- */
 export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig> {
     protected name = 'CdpRerunWorkerConsumer'
 
@@ -64,8 +41,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
 
     constructor(config: PluginsServerConfig, deps: CdpConsumerBaseDeps, jobQueues: RerunJobQueues) {
         super(config, deps)
-        // Used by the paginator to re-enqueue rehydrated invocations as it
-        // pages — hog functions to kafka, hog flows to postgres-v2.
         this.jobQueues = jobQueues
     }
 
@@ -77,9 +52,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
         await this.jobQueues.hog_function.startAsProducer()
         await this.jobQueues.hog_flow.startAsProducer()
 
-        // Dedicated ClickHouse client for the paginator. Internal ClickHouse
-        // uses self-signed certs with a hostname mismatch, same as the
-        // session-replay recording-api client.
         const chScheme = this.config.CLICKHOUSE_SECURE ? 'https' : 'http'
         const chPort = this.config.CLICKHOUSE_SECURE ? 8443 : 8123
         this.clickhouseClient = createClickHouseClient({
@@ -110,10 +82,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
             pool: { dbUrl: this.config.CYCLOTRON_NODE_DATABASE_URL },
             queueName: RERUN_QUEUE_NAME,
             fairDequeueQueues: CYCLOTRON_QUEUE_ROLES.fairDequeueQueues,
-            // Rerun jobs are heavy (each runs a full ClickHouse query) — the
-            // default of 1 pulls them one at a time so a single replica can be
-            // deployed at high concurrency without overwhelming ClickHouse.
-            // Tunable via CDP_RERUN_WORKER_BATCH_SIZE.
             batchMaxSize: this.config.CDP_RERUN_WORKER_BATCH_SIZE,
             pollDelayMs: 1000,
             pollDelayMaxMs: this.config.CDP_CYCLOTRON_BATCH_DELAY_MAX_MS,
@@ -133,8 +101,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
         await this.jobQueues.hog_flow.stopProducer()
         await this.clickhouseClient?.close()
         await this.invocationResultsService.flush()
-        // This consumer overrides stop() without calling super.stop(), so close the conversion-watcher
-        // pool here too rather than relying on the base teardown.
         await this.invocationResultsService.stop()
     }
 
@@ -157,8 +123,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
     }
 
     private async handleBatch(jobs: CyclotronV2DequeuedJob[]): Promise<void> {
-        // Usually one job at a time (CDP_RERUN_WORKER_BATCH_SIZE defaults to 1),
-        // but the loop handles a larger batch if the env is tuned up.
         for (const job of jobs) {
             await this.handleJob(job)
         }
@@ -178,8 +142,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
             return
         }
 
-        // Heartbeat the lock while the page is running. ClickHouse queries
-        // can take longer than the 30s default lock timeout for big windows.
         const heartbeat = setInterval(() => {
             job.heartbeat().catch((e) => {
                 logger.warn('Failed to heartbeat rerun job', { job_id: job.id, error: String(e) })
@@ -203,7 +165,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
                 return
             }
 
-            // Persist progress + reschedule for the next page.
             await job.reschedule({
                 scheduledAt: new Date(Date.now() + pageRetryDelayMs(nextState.progress.consecutive_errors ?? 0)),
                 state: Buffer.from(JSON.stringify(nextState)),
@@ -215,9 +176,6 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
             })
             captureException(e)
             counterRerunJobsAcked.labels('error').inc()
-            // Surface the terminal failure on the Invocations tab before we
-            // ack the cyclotron job — otherwise the wrapper row would be left
-            // stuck on `status='running'` forever.
             await this.paginator?.writeWrapperFailure(job.teamId, state, context, e).catch((logErr) => {
                 logger.error('Rerun worker failed to write wrapper failure row', {
                     job_id: job.id,

@@ -17,8 +17,6 @@ export const counterWaitWakeByTriggerEventIgnored = new Counter({
 
 export type WaitMatchEvent = Pick<PendingWakeEntry, 'eventName' | 'eventUuid' | 'eventTimestamp'>
 
-// The matcher reads the same events that start runs, so a run's own trigger event can match its wait,
-// and whether that match lands depends only on whether the run parked first. It never ends the wait.
 export function matchNotFromTrigger(
     state: HogFlowInvocationContext,
     ...matches: (WaitMatchEvent | null | undefined)[]
@@ -33,8 +31,6 @@ export function applyPendingWake(state: HogFlowInvocationContext, pendingWake: P
         return
     }
     if (entry.kind === 'match') {
-        // An entry with no `next` key comes from a matcher that never looks for a second match, so
-        // dropping its trigger event could lose a real one hidden behind it. It wakes as written.
         const match = matchNotFromTrigger(state, entry, entry.next) ?? (entry.next === undefined ? entry : undefined)
         if (!match) {
             counterWaitWakeByTriggerEventIgnored.labels({ path: 'in_flight' }).inc()

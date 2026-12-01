@@ -38,20 +38,8 @@ const counterReplayInvocations = new Counter({
 
 const TEAM_MISSING = 'team_missing'
 
-/** The group is fixed, so its committed offsets are what stop a record being replayed twice. */
 const REPLAY_GROUP_ID = 'cdp-dlq-replay'
 
-/**
- * Catches what the pipelines would otherwise report to a dead-letter topic.
- *
- * A filter or an input that throws is handled per function: the builder returns it here and the
- * pipeline carries on, so a rebuild that fails the same way it did the first time comes back as an
- * empty invocation list and no error. Without this the worker would commit past a record whose
- * delivery never happened. Collecting them lets the batch fail instead.
- *
- * `recordProcessFailure` answers false, which is what a pipeline with no sink at all would see, so
- * an unexpected error keeps failing the batch where it is thrown.
- */
 class ReplayFailureCollector implements InvocationFailureSink {
     public failures: InvocationBuildFailure[] = []
     public failedEvents = new Set<HogFunctionInvocationGlobals>()
@@ -78,29 +66,6 @@ export interface CdpDlqReplayCounts {
     queued: number
 }
 
-/**
- * Rebuilds invocations for events parked on a dead-letter topic.
- *
- * The deployment runs at zero replicas. An operator scales it to one once the bug that parked the
- * records is fixed and deployed, and back to zero to stop it. There is no enabled flag: the worker
- * always drains while it is running, so there is no state where it holds a Kafka client it is not
- * using and no health check that has to explain one.
- *
- * Three rules the rest of this class exists to keep:
- *
- * It never produces to the source topic. ClickHouse consumes `clickhouse_events_json`, so putting
- * an event back there would duplicate it in the events table. The worker rebuilds invocations and
- * queues those instead, which is also why the generic DLQ replay tooling does not fit here.
- *
- * It rebuilds only the functions a record names. An event that failed for one function out of five
- * already reached the other four, and rebuilding all five would deliver to them twice.
- *
- * It commits offsets only once every invocation in the batch is queued. Anything else leaves them
- * where they are and fails the batch, so a record that cannot be replayed blocks rather than being
- * skipped. Scaling it back to zero is how an operator unblocks it and fixes forward. Batch size is
- * the deployment's `CONSUMER_BATCH_SIZE`: nothing here depends on it, but it decides how much of a
- * batch waits behind one record that will not replay.
- */
 export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
     protected name = 'CdpDlqReplayConsumer'
     protected hogTypes: HogFunctionTypeType[] = ['destination']
@@ -119,15 +84,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
     ) {
         super(config, deps)
 
-        // Offsets are left to the consumer, which stores them once the batch handler resolves. That
-        // is the guarantee this worker needs: the handler awaits the rebuild and the queueing, so a
-        // record is only committed after its invocations exist, and a throw anywhere leaves the
-        // offset where it was.
-        //
-        // `auto.offset.reset` is set rather than inherited, because KAFKA_CONSUMER_AUTO_OFFSET_RESET
-        // applies to every consumer in the deployment. This one runs at zero replicas, so records
-        // always land before it connects: a `latest` value would skip the backlog it was scaled up
-        // to drain and report a clean run having replayed nothing.
         this.kafkaConsumer = createKafkaConsumer({ groupId: REPLAY_GROUP_ID, topic: config.CDP_DLQ_REPLAY_TOPIC }, {
             'auto.offset.reset': 'earliest',
         } as RdKafkaConsumerConfig)
@@ -160,14 +116,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
         })
     }
 
-    /**
-     * Rebuilds one batch and queues the invocations.
-     *
-     * Everything here either succeeds for every record in the batch or throws. A record that cannot
-     * be rebuilt — bytes that will not parse, a team that no longer exists — throws like any other
-     * failure, so the offset stays put and the worker blocks on it. An operator turns the worker
-     * off and either fixes forward or moves the group's offset past that record by hand.
-     */
     public async replayBatch(messages: Message[]): Promise<void> {
         this.buildFailures.clear()
         const selected: { message: Message; record: DeadLetterRecord }[] = []
@@ -185,15 +133,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
             return
         }
 
-        // Which sources each event may rebuild, held against the globals object the rebuild runs
-        // from. One event can be parked more than once, because a record is written per event and
-        // step: once at `filter` for one function, once at `inputs` for another. Their targets are
-        // merged and the event is rebuilt once.
-        //
-        // Team and event UUID only group the candidates, and the parked bytes decide. A UUID comes
-        // from the client, so one team can send two different events under the same one, and
-        // merging those would hand a destination parked for one of them the other's payload. A
-        // record parks the source bytes untouched, so two records for the same event compare equal.
         const eventKey = (globals: HogFunctionInvocationGlobals): string =>
             `${globals.project.id}:${globals.event.uuid}`
         const parkedByKey = new Map<string, { globals: HogFunctionInvocationGlobals; value: Buffer }[]>()
@@ -218,7 +157,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
             }
             const targets = replayTargetIds(record)
             const kinds = replayTargetKinds(record)
-            // Present for every selected record: readDeadLetterRecord refuses one with no payload.
             const value = message.value!
             const key = eventKey(globals)
             const candidates = parkedByKey.get(key) ?? []
@@ -226,7 +164,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
             if (sameEvent) {
                 const existingTargets = targetsByEvent.get(sameEvent)!
                 const existingKinds = kindsByEvent.get(sameEvent)!
-                // `null` is "everything", so a union with anything stays `null`.
                 targetsByEvent.set(
                     sameEvent,
                     existingTargets === null || targets === null ? null : new Set([...existingTargets, ...targets])
@@ -251,15 +188,11 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
 
         await this.groupsManager.addGroupsToGlobalsList(globalsList)
 
-        // Both pipelines hand the predicates back the globals object they were given, so the lookup
-        // is by identity rather than by any value read off the event.
         const allows = (id: string, globals: HogFunctionInvocationGlobals): boolean => {
             const targets = targetsByEvent.get(globals)
             return targets === null || targets === undefined ? targets === null : targets.has(id)
         }
 
-        // A record that names a kind but no id is a pipeline that threw while the other one queued
-        // its invocations. Rebuilding the kind it does not name would deliver those a second time.
         const allowsKind = (kind: SourceKind, globals: HogFunctionInvocationGlobals): boolean => {
             const kinds = kindsByEvent.get(globals)
             return kinds === null || kinds === undefined ? kinds === null : kinds.has(kind)
@@ -277,10 +210,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
             }),
         ])
 
-        // A filter or an input that throws does not reject the build, so an empty invocation list is
-        // how a still-broken destination looks from here. Zero invocations on its own is not enough
-        // to go on: a deleted, disabled, quota-limited or masked destination is also correctly
-        // built and correctly not delivered.
         const { blocking, unreplayable } = partitionReplayFailures(this.buildFailures.failures)
         if (unreplayable) {
             counterReplayRecords.labels({ outcome: 'unreplayable' }).inc(unreplayable)
@@ -295,14 +224,10 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
         }
 
         for (const invocation of [...hogInvocations, ...hogflowInvocations]) {
-            // Marks the invocation as recovered so a `replayed` app metric can be added later
-            // without changing the queue payload format.
             invocation.queueMetadata = { ...(invocation.queueMetadata as object), replayed_from_dlq: true }
             this.invocationResultsService.invocationResultsRowsService.queueLifecycleRow(invocation, 'running')
         }
 
-        // A disabled, quota-limited or masked source is correctly not delivered, and the offset still
-        // commits. Counting those events keeps a drained topic from reading as "everything was sent".
         const queuedEvents = new Set([
             ...hogInvocations.map((invocation) => `${invocation.teamId}:${invocation.state.globals.event.uuid}`),
             ...hogflowInvocations.map((invocation) => `${invocation.teamId}:${invocation.state?.event?.uuid}`),
@@ -317,8 +242,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
         }
 
         this.counts.queued += hogInvocations.length + hogflowInvocations.length
-        // Records and invocations are different things: one record can rebuild several invocations
-        // or none. Counting invocations under a record-shaped label made every outcome rate wrong.
         counterReplayRecords.labels({ outcome: 'rebuilt' }).inc(globalsList.length)
         counterReplayInvocations.inc(hogInvocations.length + hogflowInvocations.length)
 
@@ -330,27 +253,11 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
         ])
     }
 
-    /**
-     * Rebuilds the globals from the parked bytes, resolving everything around the event fresh.
-     *
-     * The event body is replayed exactly as it arrived, but everything the pipeline reads around it
-     * is read again now: the team, the groups, and the person. `convertToHogFunctionInvocationGlobals`
-     * would otherwise hand the destination the person snapshot frozen into the event at capture,
-     * which can be months stale by the time a replay runs, while groups were already being resolved
-     * fresh. A destination receiving a delivery today should see today's person.
-     *
-     * Errors are not caught. The caller turns a null into a thrown batch, and anything thrown here
-     * reaches the same place, because the worker blocks on a record it cannot replay rather than
-     * committing past it. A team that no longer exists is the exception: no fix brings its events
-     * back, so the caller counts the record and moves on.
-     */
     private async toGlobals(message: Message): Promise<HogFunctionInvocationGlobals | typeof TEAM_MISSING | null> {
         const event = readParkedEvent(message)
         if (!event) {
             return null
         }
-        // getTeam throws when the lookup fails, so null means the team is gone and so is any chance
-        // of delivering its events.
         const team = await this.deps.teamManager.getTeam(event.team_id)
         if (!team) {
             return TEAM_MISSING
@@ -359,9 +266,6 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
         const person = await this.personsManager.getCyclotronPerson(event.team_id, event.distinct_id, 'distinct_id', {
             forceFresh: true,
         })
-        // Keep the frozen snapshot when the person cannot be resolved: deleted, merged away, or
-        // never written. Sending the destination nothing would be a bigger change than sending
-        // it what the event carried.
         return person ? { ...globals, person } : globals
     }
 

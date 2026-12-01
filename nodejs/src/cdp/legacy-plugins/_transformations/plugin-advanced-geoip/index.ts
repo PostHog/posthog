@@ -38,27 +38,18 @@ const geoIpInitialProps = [
     '$initial_geoip_subdivision_3_name',
 ]
 
-// interface AppInterface {
-//     config: {
-//         discardIp: 'true' | 'false'
-//         discardLibs: string
-//     }
-// }
-
 const GEO_IP_PLUGIN = /^GeoIP \(\d+\)$/
 
 export const processEvent = (event: PluginEvent, { config, logger }: LegacyTransformationPluginMeta) => {
     const parsedLibs = config.discardLibs?.split(',').map((val: string) => val.toLowerCase().trim())
 
     if (parsedLibs && event.properties?.$lib && parsedLibs.includes(event.properties?.$lib)) {
-        // Event comes from a `$lib` that should be ignored
         logger.log(
             `Discarding GeoIP properties from ${event.uuid || event.event} as event comes from ignored $lib: ${
                 event.properties?.$lib
             }.`
         )
         for (const prop of geoIpProps) {
-            // We need to handle both `$set` and `properties.$set` as they are both used in different contexts
             if (event.$set) {
                 delete event.$set[prop]
             }

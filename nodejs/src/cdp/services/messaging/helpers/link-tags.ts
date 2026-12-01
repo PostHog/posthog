@@ -2,7 +2,6 @@ import { readOpeningTag } from './opening-tag'
 
 export const WORKFLOW_RUN_PARAM = 'ph_workflow_run'
 
-// `clicktracking="off"` is the ESP de-facto standard; `data-ph-no-track` is our name.
 const CLICK_TRACKING_OPT_OUT_REGEX = /\bclicktracking\s*=\s*["']?off["']?|\bdata-ph-no-track\b/i
 
 export const hasClickTrackingOptOut = (openingTag: string): boolean => CLICK_TRACKING_OPT_OUT_REGEX.test(openingTag)

@@ -105,7 +105,6 @@ describe('RecipientsManager', () => {
         })
 
         it('reads many spellings of one address without slowing down', async () => {
-            // Every upper and lower case mix of 16 letters, 50,000 spellings of one address in all.
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `INSERT INTO posthog_messagerecipientpreference (id, team_id, identifier, preferences, created_at, updated_at, deleted)
@@ -155,7 +154,7 @@ describe('RecipientsManager', () => {
                 { teamId: team.id, identifier: 'user1@example.com' },
                 { teamId: team.id, identifier: 'user2@example.com' },
                 { teamId: team2.id, identifier: 'user3@example.com' },
-                { teamId: team.id, identifier: 'nonexistent@example.com' }, // This should return null
+                { teamId: team.id, identifier: 'nonexistent@example.com' },
             ]
 
             const results = await manager.getMany(args)
@@ -208,7 +207,6 @@ describe('RecipientsManager', () => {
 
                 expect(results[`${team.id}:user1@example.com`]?.preferences).toEqual({ 'cat-1': 'OPTED_IN' })
                 expect(results[`${key}:user1@example.com`]).toBeNull()
-                // A load that holds only invalid ids has no query to run.
                 expect(await manager.get({ teamId: invalidTeamId, identifier: 'user2@example.com' })).toBeNull()
             }
         )
@@ -272,7 +270,6 @@ describe('RecipientsManager', () => {
 
         it('should opt out multiple recipients in a single call', async () => {
             await createRecipient(team.id, 'user1@example.com', { 'category-1': 'OPTED_IN' })
-            // user2 does not exist yet
             await createRecipient(team.id, 'user3@example.com', { 'category-1': 'OPTED_IN', 'category-2': 'OPTED_IN' })
 
             await manager.optOut(team.id, ['user1@example.com', 'user2@example.com', 'user3@example.com'])
@@ -303,14 +300,11 @@ describe('RecipientsManager', () => {
         it('should clear the cache after opt-out', async () => {
             await createRecipient(team.id, 'user@example.com', { $all: 'OPTED_IN' })
 
-            // Load into cache
             const before = await manager.get({ teamId: team.id, identifier: 'user@example.com' })
             expect(before?.preferences.$all).toBe('OPTED_IN')
 
-            // Opt out (should clear cache)
             await manager.optOut(team.id, ['user@example.com'])
 
-            // Should reflect the new value, not the cached one
             const after = await manager.get({ teamId: team.id, identifier: 'user@example.com' })
             expect(after?.preferences.$all).toBe('OPTED_OUT')
         })

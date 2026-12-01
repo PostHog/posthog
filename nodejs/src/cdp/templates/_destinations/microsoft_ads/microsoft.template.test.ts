@@ -108,7 +108,6 @@ describe('microsoft template', () => {
         const body = parseJSON((response.invocation.queueParameters as { body: string }).body)
         expect(body.data[0].eventSourceUrl).toBeUndefined()
     })
-    // Any one identifier is enough for Microsoft to attribute, so none of them may gate the send
     it.each([
         ['click id', { email: null, phone: null, external_id: null }, { msclkid: 'microsoft-id' }],
         [
@@ -126,7 +125,6 @@ describe('microsoft template', () => {
             { msclkid: null, email: null, phone: null },
             { externalId: 'c775e7b757ede630cd0aa1113bd102661ab38829ca52a6422ab782862f268646' },
         ],
-        // Person properties keep their JSON type, so a numeric ID must hash like its string form
         [
             'numeric external id',
             { msclkid: null, email: null, phone: null, external_id: 1234567890 },
@@ -160,7 +158,6 @@ describe('microsoft template', () => {
         )
         expect(response.finished).toEqual(true)
     })
-    // Expected hashes for john@contoso.com and +14255551234 are the examples in Microsoft's CAPI docs
     it.each([
         [
             'email dots, alias and case',

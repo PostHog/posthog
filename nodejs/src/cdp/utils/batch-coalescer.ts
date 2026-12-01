@@ -7,9 +7,6 @@ type PendingGroup<T> = {
     reject: (error: unknown) => void
 }
 
-// Each batch settles only when its group is processed, so a consumer that commits after a batch's
-// background task keeps at-least-once. The consumer stops fetching at its limit of unsettled tasks,
-// so `maxBatches` above that limit would make it wait out the window with nothing to add.
 export class BatchCoalescer<T> {
     private pending: PendingGroup<T> | null = null
 
@@ -29,7 +26,6 @@ export class BatchCoalescer<T> {
             }
             this.pending = this.startGroup()
         }
-        // The consumer commits in order, so an empty batch waits for the group anyway and takes a slot.
         const group = this.pending
         group.items.push(...items)
         group.batches++

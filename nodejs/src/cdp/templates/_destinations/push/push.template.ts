@@ -176,7 +176,6 @@ if (not res.success) {
             required: false,
             description: 'Time-to-live in seconds. How long FCM stores the message if the device is offline.',
         },
-        // Android-specific options (used when delivering via Firebase)
         {
             key: 'android_priority',
             type: 'choice',
@@ -230,7 +229,6 @@ if (not res.success) {
             description: 'Activity to launch when the notification is tapped.',
             required: false,
         },
-        // iOS-specific options (used when delivering via Apple Push, or to iOS devices via Firebase)
         {
             key: 'ios_sound',
             type: 'string',
@@ -288,7 +286,5 @@ if (not res.success) {
             default: false,
         },
     ],
-    // Providers are now top-level inputs (fcm_provider / apns_provider), so this step renders as a
-    // flat form like email — no mappings UI. Explicitly empty to clear any previously-synced mappings.
     mapping_templates: [],
 }

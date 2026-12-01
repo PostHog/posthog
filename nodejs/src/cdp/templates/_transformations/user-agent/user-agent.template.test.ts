@@ -32,7 +32,6 @@ describe('user-agent.template', () => {
         expect(result.properties.$browser_type).toBe('browser')
         expect(result.properties.$device).toBe('')
         expect(result.properties.$device_type).toBe('Desktop')
-        // The raw user agent value is stripped once parsed.
         expect(result.properties.$useragent).toBeNull()
     })
 
@@ -63,7 +62,6 @@ describe('user-agent.template', () => {
         expect(result.properties.$device).toBe('iPhone')
         expect(result.properties.$device_type).toBe('Mobile')
         expect(result.properties.$os).toBe('iOS')
-        // Bot detection and the ad destinations read this property after this transformation.
         expect(result.properties.$raw_user_agent).toBe(IPHONE_UA)
     })
 

@@ -11,25 +11,12 @@ import { CyclotronJobInvocationHogFlow } from '../types'
 import { RerunJobState } from './rerun-job.types'
 import { RerunPaginatorService } from './rerun-paginator.service'
 
-// A poisoned wait_until_condition the janitor gave up on is recorded with the
-// FINAL flow state in `invocation_globals` — including `currentAction`, which is
-// where the executor resumes from. If rerun rehydration dropped it, the flow
-// would restart from the trigger and re-send emails that already went out. These
-// tests pin the fix: the rehydrated invocation carries `currentAction` forward,
-// so replay resumes after the already-completed actions — but WITHOUT its parked
-// `hogFunctionState`, whose `globals.inputs` was stripped on persist; restoring
-// it verbatim skips the input re-render and message actions then fail with
-// "No recipient identifier found".
 describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
     const teamId = 42
     const functionId = 'flow-1'
 
     function fakeClickhouse(rows: Array<Record<string, unknown>>): ClickHouseClient {
         return {
-            // The paginator runs two queries per page: the windowed page fetch and a
-            // cross-partition stale-status check on the page's ids. The stale check
-            // returns the ids that should be SKIPPED, so answer it with an empty set
-            // and these tests keep exercising rehydration rather than the stale skip.
             query: jest.fn().mockImplementation(({ query }: { query: string }) => {
                 const payload = query.includes('hog_invocation_rerun_stale_status') ? [] : rows
                 return Promise.resolve({ json: () => Promise.resolve(payload) })
@@ -81,8 +68,6 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
             actionStepCount: 3,
             customerTaskIdempotencyVersion: version,
             variables: { ticket_id: '123' },
-            // The flow had already advanced to (and parked at) this action. The parked
-            // hogFunctionState is stored as `stripInputs` wrote it: `globals.inputs` gone.
             currentAction: {
                 id: 'send_email',
                 startedAtTimestamp: 999,
@@ -112,7 +97,6 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
                 attempts: 0,
                 last_scheduled_at: '2026-06-01 09:00:00.000000',
                 run_first_scheduled_at: '2026-06-01 09:00:00.000000',
-                // decodeInvocationGlobals treats a leading '{' as raw JSON.
                 invocation_globals: JSON.stringify(persistedState),
             },
         ]
@@ -133,9 +117,6 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         expect(opts).toEqual({ overwriteExisting: true })
         const invocation = enqueued[0] as CyclotronJobInvocationHogFlow
         expect(invocation.id).toBe('inv-1')
-        // The resume point and per-actor context survive the round-trip, but the
-        // input-stripped hogFunctionState does not — the action re-enters fresh so
-        // inputs re-render against the current config instead of the stale snapshot.
         expect(invocation.state?.currentAction).toEqual({ id: 'send_email', startedAtTimestamp: 999 })
         expect(invocation.state?.personId).toBe('person-1')
         expect(invocation.state?.messageOptOuts).toEqual([{ identifier: 'opted-out@example.com', categoryId: '$all' }])
@@ -143,7 +124,6 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         expect(invocation.state?.customerTaskIdempotencyVersion).toBe(version)
         expect(invocation.state?.variables).toEqual({ ticket_id: '123' })
         expect(invocation.state?.send).toEqual(persistedState.send)
-        // Sticky rerun counter still increments so max_attempts guards apply.
         expect(invocation.state?.rerunAttempts).toBe(1)
     })
 

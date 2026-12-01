@@ -28,7 +28,6 @@ beforeEach(() => {
 })
 
 test('processEvent filters event', () => {
-    // Setup Plugin
     setupPlugin(meta)
 
     for (let i = 0; i < 100; i++) {
@@ -41,10 +40,8 @@ test('processEvent filters event', () => {
 test('processEvent filters 0 events at 0 percent', () => {
     meta.config.percentage = '0'
 
-    // Setup Plugin
     setupPlugin(meta)
 
-    // create a random event
     const event0 = createEvent({ event: 'blah' })
 
     for (let i = 0; i < 100; i++) {
@@ -54,13 +51,11 @@ test('processEvent filters 0 events at 0 percent', () => {
 })
 
 test('processEvent filters same events at different increasing percent', () => {
-    // create an event. Hash generates 0.42
     const event0 = createEvent({ distinct_id: '1' })
 
     for (let i = 0; i < 5; i++) {
         meta.config.percentage = (i * 10).toString()
 
-        // Setup Plugin
         setupPlugin(meta)
 
         const event1 = processEvent(event0, meta)
@@ -70,7 +65,6 @@ test('processEvent filters same events at different increasing percent', () => {
     for (let i = 5; i <= 10; i++) {
         meta.config.percentage = (i * 10).toString()
 
-        // Setup Plugin
         setupPlugin(meta)
 
         const event1 = processEvent(event0, meta)
@@ -79,14 +73,12 @@ test('processEvent filters same events at different increasing percent', () => {
 })
 
 test('processEvent filters events based on triggering events', () => {
-    // create an event. Hash generates 0.42
     const event0 = createEvent({ event: 'blah', distinct_id: '1' })
 
     for (let i = 0; i < 5; i++) {
         meta.config.percentage = (i * 10).toString()
         meta.config.triggeringEvents = 'blah,$pageview'
 
-        // Setup Plugin
         setupPlugin(meta)
 
         const event1 = processEvent(event0, meta)
@@ -97,7 +89,6 @@ test('processEvent filters events based on triggering events', () => {
         meta.config.percentage = (i * 10).toString()
         meta.config.triggeringEvents = '$pageview'
 
-        // Setup Plugin
         setupPlugin(meta)
 
         const event1 = processEvent(event0, meta)

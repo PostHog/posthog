@@ -71,28 +71,25 @@ type BrazeAttribute = {
     push_token_import?: boolean
 } & Record<string, unknown>
 
-// NOTE: Reference: https://www.braze.com/docs/api/objects_filters/event_object/
 type BrazeEvent = {
     external_id?: string
     user_alias?: BrazeUserAlias
     braze_id?: string
     app_id?: string
     name: string
-    time: string // ISO 8601 timestamp
+    time: string
     properties?: Record<string, unknown>
     _update_existing_only?: boolean
 }
 
 type BrazeUsersTrackBody = {
-    attributes: Array<BrazeAttribute> // NOTE: max length 75
-    events: Array<BrazeEvent> // NOTE: max length 75
+    attributes: Array<BrazeAttribute>
+    events: Array<BrazeEvent>
 }
 
 const _generateBrazeRequestBody = (pluginEvent: ProcessedPluginEvent, meta: BrazePluginMeta): BrazeUsersTrackBody => {
     const { event, $set, properties, timestamp } = pluginEvent
 
-    // If we have $set or properties.$set then attributes should be an array
-    // of one object. Otherwise it should be an empty array.
     const userProperties: Properties = $set ?? properties?.$set ?? {}
     const propertiesToExport = meta.config.userPropertiesToExport?.split(',') ?? []
     const filteredProperties = Object.keys(userProperties).reduce((filtered, key) => {
@@ -108,9 +105,6 @@ const _generateBrazeRequestBody = (pluginEvent: ProcessedPluginEvent, meta: Braz
         shouldImportAttributes && Object.keys(filteredProperties).length
             ? [{ ...filteredProperties, external_id: pluginEvent.distinct_id }]
             : []
-
-    // If we have an event name in the exportEvents config option then we
-    // should export the event to Braze.
 
     const { $set: _set, ...eventProperties } = properties ?? {}
     const events: Array<BrazeEvent> = meta.config.eventsToExport?.split(',').includes(event)
@@ -185,7 +179,6 @@ const fetchBraze = async (
 }
 
 export const onEvent = async (pluginEvent: ProcessedPluginEvent, meta: BrazePluginMeta): Promise<void> => {
-    // NOTE: We compute a unique ID for this request so we can identify the same request in the logs
     const requestId = crypto.createHash('sha256').update(JSON.stringify(pluginEvent)).digest('hex')
     const startTime = Date.now()
 

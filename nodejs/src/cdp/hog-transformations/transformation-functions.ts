@@ -15,12 +15,10 @@ function cleanNullValuesInternal(value: unknown, depth: number): unknown {
         return null
     }
 
-    // Handles arrays
     if (Array.isArray(value)) {
         return value.map((item) => cleanNullValuesInternal(item, depth + 1)).filter((item) => item !== null)
     }
 
-    // Handle objects
     if (typeof value === 'object' && value !== null) {
         const result: Record<string, any> = {}
         for (const [key, val] of Object.entries(value)) {
@@ -57,7 +55,6 @@ export const isKnownBotIp = (ip: unknown): boolean => {
     return KNOWN_BOT_IP_LIST.includes(ipString)
 }
 
-// Device detection regexes, ported from posthog-js.
 const detectDevice = (userAgent: string): string => {
     if (/Windows Phone/i.test(userAgent) || /WPDesktop/.test(userAgent)) {
         return 'Windows Phone'
@@ -87,10 +84,6 @@ const detectDeviceType = (userAgent: string): string => {
     return 'Desktop'
 }
 
-// detect-browser's chrome patterns backtrack quadratically on repeated `Chrom` tokens, and a host
-// function is a single VM operation, so the hog timeout cannot interrupt one. Real user agents run a
-// few hundred bytes, so bound the input tightly: the cost is quadratic in length, and at 1024 even
-// the worst crafted value parses in well under a millisecond, rather than let it stall the worker.
 export const MAX_USER_AGENT_LENGTH = 1024
 
 export const parseUserAgent = (
@@ -118,7 +111,6 @@ export const parseUserAgent = (
     }
 }
 
-// Internal properties used in event processing are left nested.
 const FLATTEN_PROPERTY_DENYLIST = [
     '$elements',
     '$elements_chain',
@@ -128,26 +120,12 @@ const FLATTEN_PROPERTY_DENYLIST = [
     '$web_vitals_data',
 ]
 
-// posthog-js sends one `$web_vitals_<METRIC>_event` object per metric. Before posthog-js 1.174.1,
-// the INP object also held the interaction target DOM element, which carries keys that change on
-// every page load, such as jQuery expando names. A flattened copy of it creates new property names
-// on each page load. The metric name is part of the key, so a pattern skips these objects instead
-// of an entry in the deny list above. The scalar `$web_vitals_<METRIC>_value` keys do not match.
 const isWebVitalsEventObject = (key: string): boolean => key.startsWith('$web_vitals_') && key.endsWith('_event')
 
-// Real separators join keys and run a few characters. Cap the configured one so a huge value
-// cannot be copied into every flattened key and blow up memory and CPU.
 const MAX_SEPARATOR_LENGTH = 100
-// Backstop on the number of flattened keys, so one pathological event cannot generate an unbounded
-// number of properties. Well above any real event; capture already bounds the event size.
 const MAX_FLATTENED_KEYS = 100000
-// Backstop on the total bytes of generated keys. A long property name above many leaves would
-// otherwise copy that prefix into every key, so a small payload could produce megabytes of keys.
 const MAX_FLATTENED_KEY_BYTES = 5_000_000
 
-// Flattening runs as a host function rather than in hog, because the hog VM re-costs a local on
-// every read, which makes an in-language recursive flatten quadratic in the property count and can
-// exhaust the transformation time budget. This accumulates in place, so it is linear.
 function flattenPropertiesInternal(
     props: Record<string, any>,
     sep: string,
@@ -160,10 +138,7 @@ function flattenPropertiesInternal(
             break
         }
         if (FLATTEN_PROPERTY_DENYLIST.includes(key) || isWebVitalsEventObject(key)) {
-            // Leave internal properties nested.
         } else if (key === '$set' || key === '$set_once' || key === '$group_set') {
-            // A flattened key that collides with an existing one wins, matching the legacy plugin:
-            // for `{$set: {a__b: 1, a: {b: 2}}}` the flattened `a__b: 2` replaces the literal `a__b: 1`.
             newProps[key] = { ...(props[key] as object), ...flattenPropertiesInternal(props[key], sep, [], budget) }
         } else if (
             Array.isArray(value) ||

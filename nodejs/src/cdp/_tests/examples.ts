@@ -3,13 +3,7 @@ import { ACCESS_TOKEN_PLACEHOLDER } from '~/common/config/constants'
 import { PropertyOperator } from '../../types'
 import { HogFunctionType } from '../types'
 
-/**
- * Hog functions are largely generated and built in the django service, making it tricky to test on this side.
- * As such we have a bunch of prebuilt examples here for usage in tests.
- */
-
 export const HOG_EXAMPLES: Record<string, Pick<HogFunctionType, 'hog' | 'bytecode' | 'type'>> = {
-    // Simple return examples (no async functions)
     simple_return_object: {
         type: 'destination',
         hog: "return {'status': 'pending', 'priority': 'high', 'ticket_number': 42}",
@@ -576,14 +570,11 @@ export const HOG_INPUTS_EXAMPLES: Record<string, Pick<HogFunctionType, 'inputs' 
 
 export const HOG_FILTERS_EXAMPLES: Record<string, Pick<HogFunctionType, 'filters'>> = {
     no_filters: { filters: { events: [], actions: [], bytecode: ['_h', 29] } },
-    /** Stamped against a runtime that is not the one running, so the throw classifies as `drift`. */
     broken_filters: {
         filters: { events: [], actions: [], bytecode: ['_H', 1, 29, 35, 35, 35], bytecode_contract: 'stale' },
     },
-    /** The same throw with no stamp, so nothing can say whose fault it is. */
     broken_filters_unstamped: { filters: { events: [], actions: [], bytecode: ['_H', 1, 29, 35, 35, 35] } },
 
-    /** Parses a JSON property off the event, so a malformed value is the event's own: `data`. */
     filters_bad_event_json: {
         filters: {
             events: [],
@@ -592,7 +583,6 @@ export const HOG_FILTERS_EXAMPLES: Record<string, Pick<HogFunctionType, 'filters
             bytecode_contract: 'stale',
         },
     },
-    /** Loops forever, so the VM stops it on its own budget: `limit`. */
     filters_never_finish: {
         filters: {
             events: [],
@@ -601,7 +591,6 @@ export const HOG_FILTERS_EXAMPLES: Record<string, Pick<HogFunctionType, 'filters
             bytecode_contract: 'stale',
         },
     },
-    /** A pattern the regex engine refuses. It arrives through the standard library, so: `data`. */
     filters_bad_regex: {
         filters: {
             events: [],
@@ -610,20 +599,16 @@ export const HOG_FILTERS_EXAMPLES: Record<string, Pick<HogFunctionType, 'filters
             bytecode_contract: 'stale',
         },
     },
-    // Test account filter: filters out users with @posthog.com in their email
-    // This simulates filter_test_accounts: true with test_account_filters = [{key: "email", value: "@posthog.com", operator: "not_icontains", type: "person"}]
     test_account_filter: {
         filters: {
             events: [{ id: '$pageview', name: '$pageview', type: 'events', order: 0 }],
             actions: [],
             filter_test_accounts: true,
-            // Bytecode: (event == "$pageview") AND (NOT (person.properties.email ILIKE "%@posthog.com%"))
             bytecode: [
                 '_H',
                 1,
-                // First check: person.properties.email NOT ICONTAINS "@posthog.com"
                 32,
-                '%@posthog.com%', // pattern
+                '%@posthog.com%',
                 32,
                 'email',
                 32,
@@ -631,20 +616,18 @@ export const HOG_FILTERS_EXAMPLES: Record<string, Pick<HogFunctionType, 'filters
                 32,
                 'person',
                 1,
-                3, // person.properties.email
+                3,
                 2,
                 'toString',
-                1, // toString(person.properties.email)
-                20, // NOT LIKE
-                // Second check: event == "$pageview"
+                1,
+                20,
                 32,
                 '$pageview',
                 32,
                 'event',
                 1,
-                1, // event
-                11, // ==
-                // AND the two conditions
+                1,
+                11,
                 3,
                 2,
             ],

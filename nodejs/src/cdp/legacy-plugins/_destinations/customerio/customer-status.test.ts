@@ -55,7 +55,6 @@ describe('customer.io customer status', () => {
         ['$is_identified is the string true', IDENTIFIED, undefined, { properties: { $is_identified: 'true' } }, true],
         ['$is_identified is false', IDENTIFIED, undefined, { properties: { $is_identified: false } }, false],
         [
-            // Cookieless events always get a device id that differs from the distinct id
             'the event is anonymous cookieless',
             IDENTIFIED,
             undefined,

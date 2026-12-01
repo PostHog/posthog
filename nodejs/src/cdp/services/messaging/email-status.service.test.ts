@@ -49,7 +49,6 @@ describe('EmailStatusService', () => {
                 team_id: 2,
                 message_id: id,
                 status: 'bounced',
-                // 6 * 2^48 + status_at in ms, as a decimal string for ClickHouse's UInt64.
                 version: (6n * 2n ** 48n + BigInt(statusAt.getTime())).toString(),
                 created_at: expectedCreatedAt,
                 status_at: '2026-01-03 10:00:00.123000',
@@ -78,7 +77,6 @@ describe('EmailStatusService', () => {
                     teamId: 2,
                     messageId,
                     ...update,
-                    // Each later status carries an earlier time, as a late webhook or a clock skew would.
                     statusAt: new Date(createdAt + (updates.length - index) * 60_000),
                 }).version
             )
@@ -164,7 +162,6 @@ describe('EmailStatusService', () => {
 
         it.each([
             ['a sent email as sent', 'sent', undefined],
-            // The transactional workflow aborts on a failed step, so a rejected send also fails its run.
             ['the reason of a send the provider rejected', 'failed', 'provider_error'],
         ] as const)('keeps %s when its run fails afterwards', async (_desc, status, reason) => {
             const step = buildEmailStatusRow({
@@ -174,7 +171,6 @@ describe('EmailStatusService', () => {
                 reason,
                 statusAt: new Date(createdAt + 1_000),
             })
-            // The run fails after the step, so its row carries a later time.
             const [failed] = await producedRows([runResult(TRANSACTIONAL_EMAIL_EVENT, { error: 'Template not found' })])
 
             const latest = [step, failed].reduce((a, b) => (BigInt(b.version) > BigInt(a.version) ? b : a))

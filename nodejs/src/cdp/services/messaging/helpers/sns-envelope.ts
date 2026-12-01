@@ -15,9 +15,7 @@ const SnsEnvelopeSchema = z.object({
     Token: z.string().optional(),
     TopicArn: z.string(),
     Subject: z.string().optional(),
-    Message: z.string(), // either SES event JSON (Notification) or human-readable confirmation text
-    // Top-level on (Un)SubscribeConfirmation payloads and part of their signed string, so it must
-    // survive schema parsing for signature verification to succeed.
+    Message: z.string(),
     SubscribeURL: z.string().optional(),
     Timestamp: z.string(),
     SignatureVersion: z.enum(['1']),
@@ -30,16 +28,12 @@ export type SnsEnvelope = z.infer<typeof SnsEnvelopeSchema>
 
 export const parseSnsEnvelope = (raw: string): SnsEnvelope => SnsEnvelopeSchema.parse(parseJSON(raw))
 
-// Kept off `email_tracking_errors_total` because the SES webhook errors alert sums that counter, and an
-// SNS message that is not an SES event is acknowledged, not a fault.
 const sesIgnoredNotificationsCounter = new Counter({
     name: 'ses_webhook_ignored_notifications_total',
     help: 'SNS notifications on the SES webhook acknowledged without processing',
     labelNames: ['reason'],
 })
 
-// Only text that does not open like JSON is quoted, because a malformed SES event carries recipients.
-// Any AWS account can send it when the topic allowlist is empty, so it is sanitized like other SES fields.
 const plainTextPrefix = (message: string): string | undefined =>
     /^\s*[{[]/.test(message) ? undefined : sanitizeSesField(message, 200)
 
@@ -159,7 +153,7 @@ export class SnsEnvelopeVerifier {
         }
         try {
             const stringToSign = this.buildStringToSign(envelope)
-            const verifier = crypto.createVerify('RSA-SHA1') // SNS SignatureVersion=1 uses SHA1
+            const verifier = crypto.createVerify('RSA-SHA1')
             verifier.update(stringToSign, 'utf8')
             return verifier.verify(cert, envelope.Signature, 'base64')
         } catch {
@@ -221,13 +215,10 @@ export class SnsEnvelopeVerifier {
         const parsed = this.parseIncomingBody(body)
         logger.info('[SnsEnvelopeVerifier] verify', { mode: parsed.mode })
 
-        // When verification is required the message must be a signed SNS envelope. Raw deliveries
-        // carry no signature, and prod uses envelope delivery, so reject them to block forged events.
         if (verifySignature && !('envelope' in parsed)) {
             return { kind: 'reject', status: 403, error: 'Unsigned raw delivery not allowed' }
         }
 
-        // A valid signature proves the envelope came from AWS, but not from the workflow SES topic.
         if ('envelope' in parsed && !this.isTopicAllowed(parsed.envelope.TopicArn)) {
             logger.warn('[SnsEnvelopeVerifier] Rejecting event from disallowed TopicArn', {
                 topicArn: parsed.envelope.TopicArn,

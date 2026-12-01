@@ -5,8 +5,6 @@ import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 
 import { IntegrationDecryptFailure, IntegrationSource, IntegrationSourceRecord } from './integration-source'
 
-// Fernet tokens start with the version byte 0x80 and a timestamp, so base64 gives this prefix.
-// Python uses the same marker in `posthog/helpers/encrypted_fields.py`.
 const FERNET_TOKEN_PREFIX = 'gAAAAA'
 
 type DecryptedConfig = {
@@ -14,7 +12,6 @@ type DecryptedConfig = {
     failures: IntegrationDecryptFailure[]
 }
 
-/** Reads `posthog_integration` and decrypts `sensitive_config` with the Node Fernet keys. */
 export class PostgresIntegrationSource implements IntegrationSource {
     public readonly name = 'postgres'
 
@@ -39,13 +36,11 @@ export class PostgresIntegrationSource implements IntegrationSource {
         use: PostgresUse,
         references: IntegrationReference[]
     ): Promise<Record<IntegrationReference, IntegrationSourceRecord>> {
-        // A UUID reference has no row in this table, so it is not found.
         const legacyIds = references.map(legacyIdOfReference).filter((id): id is number => id !== null)
         if (legacyIds.length === 0) {
             return {}
         }
 
-        // The cast keeps an id past the int4 range from failing the whole batch.
         const response = await this.postgres.query<IntegrationType>(
             use,
             `SELECT id, team_id, kind, config, sensitive_config FROM posthog_integration WHERE id = ANY($1::bigint[])`,
@@ -66,11 +61,6 @@ export class PostgresIntegrationSource implements IntegrationSource {
         return records
     }
 
-    /**
-     * Gives the same values as `decryptObject` with `ignoreDecryptionErrors`: a value that does not
-     * decrypt stays as it is. Plain values are not encrypted, so only a value that looks like a
-     * Fernet token counts as a failure.
-     */
     private decryptSensitiveConfig(sensitiveConfig: Record<string, any>): DecryptedConfig {
         const failures: IntegrationDecryptFailure[] = []
 

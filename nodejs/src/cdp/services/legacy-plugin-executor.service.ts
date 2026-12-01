@@ -23,7 +23,6 @@ import { createInvocationResult } from '../utils/invocation-utils'
 const pluginExecutionDuration = new Histogram({
     name: 'cdp_plugin_execution_duration_ms',
     help: 'Processing time and success status of plugins',
-    // We have a timeout so we don't need to worry about much more than that
     buckets: [0, 10, 20, 50, 100, 200],
 })
 
@@ -38,10 +37,6 @@ export type PluginState = {
     errored: boolean
     meta: LegacyTransformationPluginMeta
 }
-
-/**
- * NOTE: This is a consumer to take care of legacy plugins.
- */
 
 const pluginConfigCheckCache: Record<string, boolean> = {}
 
@@ -79,7 +74,6 @@ export class LegacyPluginExecutorService {
             const cacheKey = `${teamId}-${pluginConfigId}`
 
             if (typeof pluginConfigCheckCache[cacheKey] === 'undefined') {
-                // Check if the plugin config for that team exists
                 const result = await this.postgres.query(
                     PostgresUse.COMMON_READ,
                     `SELECT * FROM posthog_pluginconfig as pc 
@@ -193,13 +187,10 @@ export class LegacyPluginExecutorService {
 
                 if (plugin.setupPlugin) {
                     if ('processEvent' in plugin) {
-                        // Transformation plugin takes basic meta and isn't async
                         setupPromise = Promise.resolve(plugin.setupPlugin(meta))
                     } else {
-                        // Destination plugin can use fetch and is async
                         setupPromise = plugin.setupPlugin({
                             ...meta,
-                            // Setup receives the real fetch always
                             fetch,
                         })
                     }
@@ -221,12 +212,9 @@ export class LegacyPluginExecutorService {
             const isTestFunction = invocation.hogFunction.name.includes(CDP_TEST_ID)
 
             const request = async (...args: Parameters<typeof fetch>) => {
-                // TRICKY: We use the overridden fetch here if given as it is used by the comparer service
-                // Additionally we don't do real fetches for test functions
                 const method = args[1] && typeof args[1].method === 'string' ? args[1].method : 'GET'
 
                 if ((shouldMockFetch || isTestFunction) && method.toUpperCase() !== 'GET') {
-                    // For testing we mock out all non-GET requests
                     addLog('info', 'Fetch called but mocked due to test function', {
                         url: args[0],
                         method,
@@ -239,7 +227,6 @@ export class LegacyPluginExecutorService {
                         metric_name: 'fetch',
                         count: 1,
                     })
-                    // Simulate a mini bit of fetch delay
                     await new Promise((resolve) => setTimeout(resolve, 200))
                     return {
                         status: 200,
@@ -278,11 +265,9 @@ export class LegacyPluginExecutorService {
             }
 
             if ('onEvent' in plugin) {
-                // Destination style
                 const processedEvent: ProcessedPluginEvent = {
                     ...event,
-                    ip: null, // convertToOnEventPayload removes this so we should too
-                    // NOTE: We want to improve validation of these properties but for now for legacy plugins we just cast
+                    ip: null,
                     properties: event.properties as ProcessedPluginEvent['properties'],
                     $set: event.$set as ProcessedPluginEvent['$set'],
                     $set_once: event.$set_once as ProcessedPluginEvent['$set_once'],
@@ -292,17 +277,14 @@ export class LegacyPluginExecutorService {
 
                 await plugin.onEvent?.(processedEvent, {
                     ...state.meta,
-                    // NOTE: We override logger and fetch here so we can track the calls
                     logger: pluginLogger,
                     fetch: request,
-                    // Not on state.meta because state is cached across invocations
                     person: globals.person,
                 })
 
                 addLog('info', `Function completed in ${performance.now() - start}ms.`)
             } else {
                 if (plugin === firstTimeEventTrackerPlugin) {
-                    // Special fallback case until this is fully removed
                     const transformedEvent = await firstTimeEventTrackerPluginProcessEventAsync(
                         event as PluginEvent,
                         {
@@ -316,7 +298,6 @@ export class LegacyPluginExecutorService {
                     )
                     result.execResult = transformedEvent
                 } else {
-                    // Transformation style
                     const transformedEvent = plugin.processEvent(event as PluginEvent, {
                         ...state.meta,
                         logger: pluginLogger,
@@ -335,7 +316,6 @@ export class LegacyPluginExecutorService {
             }
         } catch (e) {
             if (e instanceof RetryError) {
-                // NOTE: Schedule as a retry to cyclotron?
             }
 
             result.error = e

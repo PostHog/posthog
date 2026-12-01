@@ -2,8 +2,6 @@ import { LegacyTransformationPlugin } from '../../types'
 import { processEvent } from './dist'
 import { setupPlugin } from './index'
 
-// NOTE: This is a deprecated plugin and should never be shown to new users
-
 export const posthogRouteCensorPlugin: LegacyTransformationPlugin = {
     processEvent,
     setupPlugin: setupPlugin as any,

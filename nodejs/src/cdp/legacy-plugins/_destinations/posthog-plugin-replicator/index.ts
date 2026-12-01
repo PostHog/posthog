@@ -18,7 +18,6 @@ const reverseAutocaptureEvent = (autocaptureEvent: StrippedEvent) => {
     const { elements, properties, ...event } = autocaptureEvent
 
     const $elements = elements?.map((el) => {
-        // $el_text and attributes are the only differently named parts
         const { attributes, text, ...commonProps } = el
         return {
             ...commonProps,
@@ -44,7 +43,6 @@ export const onEvent = async (
 ): Promise<void> => {
     const replication = parseInt(config.replication) || 1
     if (replication > 1) {
-        // This is a quick fix to make sure we don't become a spam bot
         throw Error('Replication factor > 1 is not allowed')
     }
 
@@ -78,31 +76,24 @@ export const onEvent = async (
             method: 'POST',
             body: JSON.stringify(batch),
             headers: { 'Content-Type': 'application/json' },
-            // TODO: add a timeout signal to make sure we retry if capture is slow, instead of failing the export
         }).then(
             (res) => {
                 if (res.status >= 200 && res.status < 300) {
                     logger.log(`Flushed ${batchDescription} to ${config.host}`)
                 } else if (res.status >= 500) {
-                    // Server error, retry the batch later
                     logger.error(
                         `Failed to submit ${batchDescription} to ${config.host} due to server error: ${res.status}`
                     )
                     throw new RetryError(`Server error: ${res.status}`)
                 } else {
-                    // node-fetch handles 300s internaly, so we're left with 400s here: skip the batch and move forward
-                    // We might have old events in ClickHouse that don't pass new stricter checks, don't fail the whole export if that happens
                     logger.warn(`Skipping ${batchDescription}, rejected by ${config.host}: ${res.status}`)
                 }
             },
             (err) => {
                 if (err.name === 'AbortError' || err.name === 'FetchError') {
-                    // Network / timeout error, retry the batch later
-                    // See https://github.com/node-fetch/node-fetch/blob/2.x/ERROR-HANDLING.md
                     logger.error(`Failed to submit ${batchDescription} to ${config.host} due to network error`, err)
                     throw new RetryError(`Target is unreachable: ${(err as Error).message}`)
                 }
-                // Other errors are rethrown to stop the export
                 logger.error(`Failed to submit ${batchDescription} to ${config.host} due to unexpected error`, err)
                 throw err
             }

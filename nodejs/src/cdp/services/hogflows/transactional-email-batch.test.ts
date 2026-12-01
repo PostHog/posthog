@@ -74,13 +74,10 @@ describe('transactional email batch', () => {
             idempotency_key: `key-${name}`,
             ...(variables && { variables }),
         })
-        // Ada and Bo each copy {"p":"<padding>"}, 8 bytes around the padding. Ada adds her own {"q":"<own>"}, 8 bytes around
-        // it, and Bo his own {}, 2 bytes, so the copies reach the limit at two characters of Ada's own.
         const paddedTo = (own: number) => ({
             variables: { p: 'x'.repeat(BATCH_COPIED_BYTES_MAX / 2 - 14) },
             recipients: [recipient('ada', { q: 'x'.repeat(own) }), recipient('bo')],
         })
-        // Ada and Bo each copy the keys a and b and the list's elements, and Ada adds her own keys.
         const nodesTo = (own: Record<string, unknown>) => ({
             variables: { a: { b: Array.from({ length: BATCH_COPIED_NODES_MAX / 2 - 2 }, (_, i) => i) } },
             recipients: [recipient('ada', own), recipient('bo')],

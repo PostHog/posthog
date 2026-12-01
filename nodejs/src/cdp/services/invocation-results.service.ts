@@ -9,40 +9,11 @@ import { HogFunctionMonitoringService } from './monitoring/hog-function-monitori
 import { HogInvocationResultsService } from './monitoring/hog-invocation-results.service'
 import { WarehouseWebhooksService } from './warehouse/warehouse-webhooks.service'
 
-/**
- * What every result sink has to expose so this service can drive it by list rather
- * than by name. `stop` is on the interface even though most sinks hold nothing to
- * release: a sink that later acquires a resource then has one obvious place to free
- * it, and teardown cannot quietly skip a sink because someone forgot to add a call.
- */
 export interface ResultSink {
     flush(): Promise<void>
     stop(): Promise<void>
 }
 
-/**
- * Fans `CyclotronJobInvocationResult` batches out to the sinks every
- * CDP consumer/API caller needs:
- *
- * - `HogFunctionMonitoringService` — aggregated app metrics + log entries
- * - `HogInvocationResultsService`  — per-invocation lifecycle row in ClickHouse
- *                                    (powers the new runs UI + rerun path)
- * - `WarehouseWebhooksService`    — warehouse source webhook payloads
- * - `CapturedEventsService`       — PostHog events emitted via posthog.capture()
- * - `MessageAssetsService`        — rendered-email snapshots for the workflow
- *                                    Assets tab
- * - `ConversionWatchersService`   — per-run conversion watchers, which outlive the
- *                                    run so a late conversion stays observable
- * - `EmailStatusService`          — status rows of transactional emails: the run
- *                                    outcome when a run fails or is canceled, and
- *                                    the rows the email service queues at send time
- *
- * Callers interact with this one service instead of coordinating queue/flush
- * calls across the five individually. `queueInvocationResultsAndFlush` is the
- * common path — `queueInvocationResults` + `flush` are exposed for the rare
- * cases that split the two (e.g. source webhooks, which queue inline and flush
- * asynchronously after the HTTP response).
- */
 export class InvocationResultsService {
     private readonly sinks: ResultSink[]
 

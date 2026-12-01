@@ -247,7 +247,6 @@ describe('HogFlowBatchPersonQueryService', () => {
             )
         }
 
-        // The alert reads the outcome label; a fetch filed under the wrong one keeps it silent.
         it.each([
             [
                 'a 200 response',

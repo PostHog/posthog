@@ -228,7 +228,6 @@ describe('HogFlow Quota Limiting', () => {
                 queueAppMetric: jest.fn(),
             } as any
             mockWorkflowsActivationReporter = { report: jest.fn() }
-            // Reset the counter spy
             jest.spyOn(counterHogFlowQuotaLimited, 'labels').mockReturnValue({
                 inc: jest.fn(),
             } as any)

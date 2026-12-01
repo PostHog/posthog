@@ -11,13 +11,11 @@ export class EncryptedFields {
         this.signingKeys = saltKeys
     }
 
-    // The purpose keeps a signature made for one use from being valid for another.
     sign(purpose: string, value: string): string {
         const [primarySignature] = this.signatures(purpose, value)
         return primarySignature
     }
 
-    // One signature per configured key, so that a value signed before a key rotation still verifies.
     signatures(purpose: string, value: string): string[] {
         if (!this.signingKeys.length) {
             throw new Error('Encryption keys are not set')
@@ -38,7 +36,6 @@ export class EncryptedFields {
             throw new Error('Encryption keys are not set')
         }
         let error: Error | undefined
-        // Iterate over all keys and try to decrypt the value
         for (const fernet of this.fernets) {
             try {
                 return fernet.decrypt(value)
@@ -54,7 +51,6 @@ export class EncryptedFields {
         throw error
     }
 
-    /** Like `decrypt`, but a value that no configured key opens gives `{ ok: false }` instead of an error. */
     tryDecrypt(value: string): { ok: true; value: string } | { ok: false } {
         if (!this.fernets.length) {
             throw new Error('Encryption keys are not set')
@@ -62,9 +58,7 @@ export class EncryptedFields {
         for (const fernet of this.fernets) {
             try {
                 return { ok: true, value: fernet.decrypt(value) }
-            } catch {
-                // The next key can open it.
-            }
+            } catch {}
         }
         return { ok: false }
     }

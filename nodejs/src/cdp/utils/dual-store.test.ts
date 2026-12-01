@@ -66,7 +66,7 @@ describe('dual-store', () => {
                 dualRead(
                     'hog-masker.filterByMasking',
                     () => Promise.resolve('redis-value'),
-                    () => new Promise(() => {}), // never settles
+                    () => new Promise(() => {}),
                     undefined,
                     20
                 )

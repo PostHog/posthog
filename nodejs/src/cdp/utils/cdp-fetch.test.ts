@@ -14,9 +14,6 @@ import {
 } from './cdp-fetch'
 
 describe('fetchErrorDetail', () => {
-    // Guards the unpacking of AggregateError causes: undici throws it with an empty message when
-    // every connection attempt fails, so falling back to `error.message` alone would turn a
-    // diagnosable per-address failure back into an opaque "AggregateError: ".
     it.each([
         [
             'a plain error keeps its message',

@@ -177,8 +177,6 @@ describe('hogflow schema', () => {
         })
 
         it('still parses a row that carries the removed legacy field', () => {
-            // Rows keep window_minutes until the backfill strips it. Zod drops an unknown key, so the
-            // flow must still parse; failing here would stop those workflows running altogether.
             const parsed = HogFlowSchema.parse({
                 ...baseHogFlow,
                 conversion: { window: '60d', window_minutes: 604800, filters: {}, bytecode: [] },

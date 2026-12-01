@@ -21,7 +21,6 @@ describe('posthog create task template', () => {
         max_parallel_tasks: 3,
         channel: '0198c9f1-bbbb-0000-0000-000000000001|growth',
     }
-    // Mirrors the default event in createGlobals; the request must always carry the trigger event.
     const defaultEventBody = {
         uuid: 'event-id',
         event: 'event-name',
@@ -88,8 +87,6 @@ describe('posthog create task template', () => {
         })
 
         const token = (params.headers?.['Authorization'] ?? '').replace('Bearer ', '')
-        // The literal pins the cross-language contract: Django's TASKS_CREATE_JWT_SECRET dev default
-        // (posthog/settings/data_stores.py) must match the nodejs one or local runs 401.
         // nosemgrep: javascript.jsonwebtoken.security.jwt-hardcode.hardcoded-jwt-secret
         const claims = jwt.verify(token, 'local-dev-tasks-create-jwt', {
             audience: 'posthog:tasks:create',
@@ -145,8 +142,6 @@ describe('posthog create task template', () => {
     ])('sends slack context when triggered by a Slack message: %s', async (_name, properties, expectedThreadTs) => {
         const { params } = await invokeAndGetFetch(fullInputs, slackMessageGlobals(properties))
 
-        // message_ts stays the triggering message's own ts even when thread_ts is the
-        // parent, so the acknowledgement reaction lands on the message that fired the run.
         expect(parseJSON(params.body!).slack_context).toEqual({
             integration_id: 42,
             channel: 'C0ALERTS',

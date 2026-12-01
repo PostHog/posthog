@@ -44,16 +44,9 @@ export interface HogFlowInvocationPipelineDeps {
     quotaLimiting: QuotaLimiting
     redis: RedisV2
     valkeyShadow: CdpValkeyShadowPools
-    /** Absent for consumers that have no dead-letter topic; their build failures stay metrics-only. */
     deadLetterService?: InvocationFailureSink
 }
 
-/**
- * Encapsulates the pipeline that turns event globals into hog flow invocations:
- * load hogflows → execute filters → watcher state → rate limit → quota → masking → metrics.
- *
- * Consumers compose this service rather than inheriting it.
- */
 export class HogFlowInvocationPipeline {
     private hogRateLimiter: KeyedRateLimiterService
     private hogRateLimiterMirror: KeyedRateLimiterService
@@ -79,19 +72,10 @@ export class HogFlowInvocationPipeline {
         return (await this.buildInvocationsWithRelease(invocationGlobals, options)).invocations
     }
 
-    /**
-     * Also returns the masker's `release`. Masking claims are written before the caller queues the runs,
-     * so a caller that retries after a failed queue must release them, or the retry masks every run.
-     */
     @instrumented('cdpConsumer.handleEachBatch.queueMatchingFlows')
     public async buildInvocationsWithRelease(
         invocationGlobals: HogFunctionInvocationGlobals[],
         options?: {
-            // Predicate evaluated per (flow, globals) before the executor runs filter bytecode.
-            // The consumer is the natural layer to decide trigger-source compatibility because it
-            // knows its own source (events consumer → event triggers; DWH consumer → matching
-            // warehouse-table triggers). Flows that fail the predicate are skipped without
-            // touching the executor.
             eligibilityFn?: (hogFlow: HogFlow, globals: HogFunctionInvocationGlobals) => boolean
         }
     ): Promise<{
@@ -120,8 +104,6 @@ export class HogFlowInvocationPipeline {
 
                         return invocations
                     } catch (error) {
-                        // See the same guard in HogFunctionInvocationPipeline: one workflow that
-                        // throws unexpectedly must not stall the partition for everyone else.
                         if (error?.isRetriable === true) {
                             throw error
                         }
@@ -208,7 +190,6 @@ export class HogFlowInvocationPipeline {
                     logger.error('🔴', 'Error checking rate limit for hog flow', { err: e })
                 }
 
-                // Check quota limits for workflow actions
                 const isQuotaLimited = await shouldBlockHogFlowDueToQuota(item, {
                     quotaLimiting: this.deps.quotaLimiting,
                     hogFunctionMonitoringService: this.deps.hogFunctionMonitoringService,

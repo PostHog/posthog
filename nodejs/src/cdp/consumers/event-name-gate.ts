@@ -15,7 +15,6 @@ export const filteredFlowMetric = (flow: HogFlow): MinimalAppMetric => ({
 
 export type EventNameGate = {
     admits: (eventName: string) => boolean
-    /** The metrics the pre-filter records for an event no source admits, so skipping it records the same. */
     filteredMetrics: () => { hogFunctions: MinimalAppMetric[]; hogFlows: MinimalAppMetric[] }
 }
 

@@ -284,8 +284,6 @@ describe('EmailService', () => {
             limiters.teamEmailRateLimiter ?? null,
             collaborators.attachmentStore ?? null
         )
-    // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
-    // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
     const limiterTimeCall = "redis.call('TIME')"
     const onTestClock = (redis: RedisV2): RedisV2 => ({
         ...redis,
@@ -596,7 +594,6 @@ describe('EmailService', () => {
                 }
             )
             it('should send identical from and feedback forwarding args', async () => {
-                // This test is important for spam classification - feedback forwarding email MUST match from email
                 invocation.queueParameters = createEmailParams({
                     from: { integrationId: 1 },
                 })
@@ -723,9 +720,6 @@ describe('EmailService', () => {
                     from: { integrationId: 1, email },
                 })
                 const result = await service.executeSendEmail(invocation)
-                // Failing the send would break every step still carrying the placeholder address
-                // an old sender picker wrote, so an unusable override degrades to the integration's
-                // own sender. The unverified address must never reach the provider either way.
                 expect(result.error).toBeUndefined()
                 const [sent] = ses.sent
                 expect(sent.from).toBe('"Test User" <test@posthog.com>')
@@ -750,15 +744,6 @@ describe('EmailService', () => {
             })
         })
         describe('SES throttle handling', () => {
-            // SES throttle responses become reschedule-with-backoff rather than
-            // permanent failures. The local Valkey bucket already gates dequeue;
-            // this path is the safety net for when SES disagrees with our estimate.
-            // Retryable: TooManyRequestsException (SES v2's rate-limit class) and
-            // ThrottlingException (generic AWS SDK throttle name surfaced from
-            // the transport layer). SendingPausedException is *not* retryable —
-            // it signals a reputation/account-state issue that needs operator
-            // attention, not a 500ms reschedule.
-            // The SDK retries a throttle by itself before it gives up, so SES throttles every attempt here.
             const tooManyRequests: FakeSesFault = {
                 status: 429,
                 type: 'TooManyRequestsException',
@@ -770,8 +755,6 @@ describe('EmailService', () => {
             ]
             it.each(throttleCases)('reschedules instead of failing when SES returns %s', async (_name, fault) => {
                 ses.failWith(fault)
-                // Only the clock is frozen, so the SDK still waits between its own retries,
-                // and the reschedule lands exactly the jittered 500 to 1000ms past `now`.
                 const now = Date.now()
                 const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
                 const result = await service.executeSendEmail(invocation).finally(() => clock.mockRestore())
@@ -785,16 +768,10 @@ describe('EmailService', () => {
                 expect(scheduledMs).toBeLessThan(now + 1000)
                 expect(result.invocation.queueParameters).toEqual(invocation.queueParameters)
                 expect(result.invocation.queueMetadata).toEqual(invocation.queueMetadata)
-                // No business metric emitted on throttle — the eventual retry
-                // will produce email_sent.
                 expect(result.metrics ?? []).toEqual([])
             })
 
             it('keeps the send priority class across a throttle reschedule', async () => {
-                // A bulk send enters the email queue at priority 1. On an SES throttle the job is
-                // rescheduled on the email queue, so its priority must stay 1 — resetting it to the
-                // fast-lane value 0 would let throttled bulk bursts jump ahead of transactional sends,
-                // which is exactly the traffic the fast lane exists to protect.
                 invocation.queuePriority = 1
                 ses.failWith(tooManyRequests)
 
@@ -918,8 +895,6 @@ describe('EmailService', () => {
         })
 
         describe('queue-to-send latency', () => {
-            // The job was created a minute ago and rescheduled after a throttle, so it became due again 5 seconds ago.
-            // Running the email step clones the invocation, which resets queueScheduledAt before the send.
             const transactionalSend = (): void => {
                 invocation.state.globals.event.event = '$transactional_email'
                 invocation.hogFunction.metadata = { message_category_type: 'transactional' }
@@ -952,7 +927,6 @@ describe('EmailService', () => {
                     120_000,
                     Infinity,
                 ],
-                // Alerts leave out a wait that the team sending cap causes on purpose.
                 [
                     'transactional_api',
                     'fast',
@@ -1054,8 +1028,6 @@ describe('EmailService', () => {
                 expect(ses.sent).toHaveLength(1)
                 expect(result.error).toBeUndefined()
                 expect(result.finished).toBe(false)
-                // The reschedule must carry the email payload forward: without queueParameters the
-                // retry has nothing to send and the throttled email is dropped rather than delayed.
                 expect(result.invocation.queueParameters).toEqual(invocation.queueParameters)
                 expect(result.invocation.queueMetadata).toEqual(invocation.queueMetadata)
                 expect(parkedAt(denied)).toBeGreaterThan(denied.before)
@@ -1166,9 +1138,6 @@ describe('EmailService', () => {
             })
         })
 
-        // A workflow over its sending limit must not crowd out anyone else: every denied
-        // send parks on its own future slot instead of retrying every second, and a
-        // workflow without a limit keeps sending right past the parked backlog.
         describe('a denied backlog cannot crowd out other sends', () => {
             it('spreads denied sends over distinct future slots and leaves unlimited workflows untouched', async () => {
                 const realLimitedService = createService(
@@ -1176,8 +1145,6 @@ describe('EmailService', () => {
                     { workflowEmailRateLimiter: createRateLimiter('workflow-email-backlog-test') }
                 )
 
-                // 6/minute: refill 0.1 tokens/s, burst capacity 1. Slow enough that the test's
-                // own wall-clock time cannot refill a token between the denials below.
                 invocation.hogFunction.metadata = { email_sending_rate_limit: { count: 6, period: 'minute' } }
 
                 const first = await realLimitedService.executeSendEmail(invocation)
@@ -1190,17 +1157,12 @@ describe('EmailService', () => {
                     parkedAt.push(denied.invocation.queueScheduledAt!.toMillis())
                 }
 
-                // Each denial must hold its own slot, one token interval (10s) apart. If the
-                // parks all landed in the same window, the gaps between them would be near
-                // zero or negative and the backlog would wake as one herd.
                 for (let i = 1; i < parkedAt.length; i++) {
                     const gapMs = parkedAt[i] - parkedAt[i - 1]
                     expect(gapMs).toBeGreaterThan(9_000)
                     expect(gapMs).toBeLessThan(11_000)
                 }
 
-                // A workflow without a limit on the same team sends immediately, regardless of
-                // the backlog next to it.
                 const other = createExampleInvocation({ team_id: team.id, id: 'function-b' })
                 other.id = 'invocation-b'
                 other.state.vmState = { stack: [] } as any
@@ -1215,9 +1177,6 @@ describe('EmailService', () => {
         describe('parseTierCaps', () => {
             it.each([
                 ['a whole table', '50,200', [50, 200]],
-                // A decimal cap would make a claim fractional, and the limiter floors its grant
-                // while the caller compares against the unfloored request. The claim then charges
-                // the bucket and reads back as a denial, which starves the team on every retry.
                 ['a decimal cap', '50,2.5', []],
                 ['a zero cap', '50,0', []],
                 ['nonsense', 'fifty', []],
@@ -1237,7 +1196,6 @@ describe('EmailService', () => {
                 jest.restoreAllMocks()
             })
 
-            // A team without a workflows config row is on tier 0, so its cap is the first entry.
             const createCappedService = (dailyCap: number, teamLimiter = limiter): EmailService =>
                 createService(
                     { teamEmailCapMode: 'enforce', teamEmailTierDailyCaps: [dailyCap] },
@@ -1263,15 +1221,11 @@ describe('EmailService', () => {
                 expect(ses.sent).toEqual([])
                 expect(result.error).toBeUndefined()
                 expect(result.finished).toBe(false)
-                // The reschedule must carry the email payload forward, same as the workflow limit.
                 expect(result.invocation.queueParameters).toEqual(invocation.queueParameters)
-                // The flag labels the eventual send's queue wait, so alerts can leave out the cap delay.
                 expect(result.invocation.queueMetadata).toMatchObject({ ...invocation.queueMetadata, teamCapped: true })
                 const scheduledMs = result.invocation.queueScheduledAt!.toMillis()
                 expect(scheduledMs).toBeGreaterThanOrEqual(drainedAt + minMs)
                 expect(scheduledMs).toBeLessThanOrEqual(after + maxMs)
-                // A real denial names the cap it hit, which is what makes the limiter-fault case
-                // below distinguishable to the customer reading the run's logs.
                 expect(result.logs.map((log) => log.message).join(' ')).toContain('reached its email sending limit of')
             })
 
@@ -1327,8 +1281,6 @@ describe('EmailService', () => {
             })
 
             it('retries on the token bucket cadence when the limiter cannot be reached', async () => {
-                // An unreachable Valkey denies with no horizon. Parking on the daily cap's pacing
-                // interval would hold the email long after the limiter recovered.
                 jest.spyOn(Math, 'random').mockReturnValue(0)
                 const cappedService = createCappedService(
                     200,
@@ -1344,7 +1296,6 @@ describe('EmailService', () => {
                 const scheduledMs = result.invocation.queueScheduledAt!.toMillis()
                 expect(scheduledMs).toBeGreaterThanOrEqual(before + 5 * 60 * 1000)
                 expect(scheduledMs).toBeLessThanOrEqual(after + 5 * 60 * 1000)
-                // No cap was reached, so the customer must not be told they hit one.
                 const messages = result.logs.map((log) => log.message).join(' ')
                 expect(messages).not.toContain('reached its email sending limit')
                 expect(messages).toContain("Could not check this project's email sending limit")
@@ -1491,15 +1442,10 @@ describe('EmailService', () => {
                 expect(ses.sent).toHaveLength(1)
             })
 
-            // A team over its tier cap must not slow anyone else down: its denied sends get
-            // their own future slots instead of all waking together, and another team's send
-            // goes straight out.
             it('spreads a capped team over distinct slots while another team keeps sending', async () => {
                 const dailyCap = 8640
                 const enforcedService = createCappedService(dailyCap)
 
-                // Drain the capped team's bucket so every send below is a denial. The
-                // 0.1 tokens/s refill makes the slot spacing 10s, far above test wall-clock.
                 await drainTeamCap(team.id, dailyCap)
 
                 const parkedAt: number[] = []
@@ -1508,15 +1454,12 @@ describe('EmailService', () => {
                     expect(denied.finished).toBe(false)
                     parkedAt.push(denied.invocation.queueScheduledAt!.toMillis())
                 }
-                // Distinct slots one token interval apart, not a herd at the shared horizon.
                 for (let i = 1; i < parkedAt.length; i++) {
                     const gapMs = parkedAt[i] - parkedAt[i - 1]
                     expect(gapMs).toBeGreaterThan(9_000)
                     expect(gapMs).toBeLessThan(11_000)
                 }
 
-                // A second team's buckets are cold, so its send goes straight out. Tier caps
-                // isolate per team; the capped team's backlog must not reach anyone else.
                 const otherTeam = (await createTestTeamFixture(hub.postgres)).team
                 await insertIntegration(hub.postgres, otherTeam.id, {
                     id: otherTeam.id + 1,
@@ -1554,20 +1497,16 @@ describe('EmailService', () => {
                     return next
                 }
 
-                // Leave one token, so the next send can show the charge before the cap closes.
                 await drainTeamCap(team.id, dailyCap, 1)
 
-                // The charge: this send takes the last token rather than riding past the bucket.
                 const charged = await enforcedService.executeSendEmail(sendFor('charged', true))
                 expect(charged.finished).toBe(true)
                 expect(ses.sent).toHaveLength(1)
 
-                // Control: the cap really is closed now, so a marketing send parks.
                 const marketing = await enforcedService.executeSendEmail(sendFor('marketing', false))
                 expect(marketing.finished).toBe(false)
                 expect(ses.sent).toHaveLength(1)
 
-                // The exemption: a transactional send still goes out against the closed cap.
                 const transactional = await enforcedService.executeSendEmail(sendFor('transactional', true))
                 expect(transactional.finished).toBe(true)
                 expect(transactional.invocation.queueScheduledAt).toBeUndefined()
@@ -1770,8 +1709,6 @@ describe('EmailService', () => {
             await waitForExpect(async () => expect(mailDevAPI.getEmails()).resolves.toHaveLength(1))
             const emails = await mailDevAPI.getEmails()
             expect(emails).toHaveLength(1)
-            // ph_id may be unsigned (base64url only) or signed (base64url + `.` + signature) depending on
-            // ENCRYPTION_SALT_KEYS. Match the structure, not the exact value.
             expect(emails[0].html).toMatch(
                 /^<body>Hi! <a href="http:\/\/localhost:8010\/public\/m\/redirect\?ph_id=[A-Za-z0-9._-]+&ph_sig=[A-Za-z0-9_-]+&target=https%3A%2F%2Fexample\.com">Click me<\/a><img src="http:\/\/localhost:8010\/public\/m\/pixel\?ph_id=[A-Za-z0-9._-]+" style="display: none;" \/><\/body>$/
             )
@@ -2320,8 +2257,6 @@ describe('EmailService', () => {
             const result = await createService({ templateTagsTeams: String(team.id) }).executeSendEmail(invocation)
             expect(result.error).toBeUndefined()
             expect(result.emailSendResult).toEqual({ status: 'accepted' })
-            // The SES tag carries the short unsigned code (no dot); the signed code (with distinct_id)
-            // rides in the header.
             expect(ses.sent).toEqual([
                 expect.objectContaining({
                     configurationSet: 'posthog-messaging',
@@ -3083,7 +3018,6 @@ describe('EmailService', () => {
             )
 
             const longHtml = `<p>${'x'.repeat(200_000)}</p>`
-            // Leaves room for the html and half of its text part, so the message fits only without the text part.
             const fileBytesThatLeaveNoRoomForText = Math.floor(
                 (((MESSAGE_MAX_BYTES - estimateMessageBytes([], [longHtml, 'x'.repeat(100_000)])) * 76) / 78) * 0.75
             )
@@ -3111,7 +3045,6 @@ describe('EmailService', () => {
                 const result = await sender({ textPartTeams: String(team.id) }).executeSendEmail(invocation)
 
                 expect(result.error).toBeUndefined()
-                // A projection, so a failure does not print the file bytes.
                 expect(
                     ses.sent.map(({ text, attachments }) => ({ text, files: attachments.map((a) => a.filename) }))
                 ).toEqual([{ text: expectedText, files: [file.metadata.filename] }])
@@ -3733,10 +3666,6 @@ describe('EmailService', () => {
         })
 
         describe('suppression enforcement at send time', () => {
-            // Guards the "email hog function destination bypasses shouldSkipAction, so suppression
-            // isn't enforced on that path" gap. executeSendEmail is the single choke point every
-            // outbound send goes through — the suppression check has to live here so it can't be
-            // skipped just by choosing a different upstream code path.
             it('does not call SES when the recipient is on the suppression list', async () => {
                 const isSuppressedSpy = jest
                     .spyOn(service['emailSuppressionService'], 'isSuppressed')
@@ -3817,8 +3746,6 @@ describe('EmailService', () => {
             })
         })
 
-        // A person without an email property renders an empty `to`. Counting that as email_failed
-        // lets one project's data trip the platform send failure rate alert.
         it.each([
             ['an empty string', ''],
             ['only whitespace', '   '],
@@ -4140,10 +4067,6 @@ describe('EmailService', () => {
         })
 
         describe('team suspension enforcement at send time', () => {
-            // Guards both suspension switches: while a team is suspended, no send path may
-            // reach SES — including editor test sends, which count against the tenant too.
-            // These write a real config row so they also cover the service's SELECT; mocking
-            // getEmailSendingSuspension would pass with the column missing from the query.
             const suspendTeam = async (): Promise<void> => {
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
@@ -4180,8 +4103,6 @@ describe('EmailService', () => {
                 expect(result.metrics).toEqual([])
             })
 
-            // A per-workflow pause holds one workflow's email while the rest of the project keeps
-            // sending. Same choke point as the team switch above, so no upstream route bypasses it.
             it('does not call SES while the workflow is paused and records email_paused', async () => {
                 invocation.hogFunction.metadata = {
                     email_sending_paused_at: '2026-01-01T00:00:00Z',
@@ -4196,7 +4117,6 @@ describe('EmailService', () => {
                 expect(result.emailSendResult?.reason).toContain('Resume it from the workflow page')
                 expect(invocation.state.vmState?.stack).toEqual([{ success: false }])
                 expect(result.logs.map((l) => l.message).join(' ')).toContain('Spam complaints reached 2%')
-                // Flags the skip so the flow-level billing gate charges nothing for a send that never sent.
                 expect(result.skipped).toBe(true)
             })
 
@@ -4240,8 +4160,6 @@ describe('EmailService', () => {
             const setProviderTenantStatus = async (status: string): Promise<void> => {
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
-                    // email_sending_suspension_reason is NOT NULL and its default is Django-side,
-                    // not on the column, so a raw INSERT has to supply it.
                     `INSERT INTO workflows_teamworkflowsconfig
                         (team_id, capture_workflows_engagement_events, email_tracking_consent_mode,
                          email_sending_suspension_reason, ses_tenant_sending_status)
@@ -4252,9 +4170,6 @@ describe('EmailService', () => {
                 )
             }
 
-            // A paused provider tenant rejects every send, so the send path has to read the stored
-            // state. Only DISABLED blocks: REINSTATED is what a tenant the provider has restored
-            // reads, so treating any non-ENABLED status as paused would withhold accepted sends.
             it.each([
                 ['DISABLED', 0, 'email_suspended'],
                 ['REINSTATED', 1, 'email_sent'],
@@ -4267,9 +4182,6 @@ describe('EmailService', () => {
                 expect(result.metrics.map((m) => m.metric_name)).toContain(metricName)
             })
 
-            // The send path caches this row for minutes, so a pause that lands after the first read
-            // would keep sending — and a reinstatement would keep blocking — until the entry aged
-            // out. The provider state sync announces each change to close that window.
             it('picks up a provider status change announced while the config is cached', async () => {
                 const configService = new TeamWorkflowsConfigService(hub.postgres, hub.pubSub)
                 await setProviderTenantStatus('ENABLED')
@@ -4278,14 +4190,11 @@ describe('EmailService', () => {
                 await setProviderTenantStatus('DISABLED')
 
                 await waitForExpect(async () => {
-                    // Republished every poll: subscribing is asynchronous, so the first publish can
-                    // land before this subscriber is listening. Marking for refresh is idempotent.
                     await hub.pubSub.publish('reload-team-workflows-config', JSON.stringify({ teamId: team.id }))
                     expect(await configService.getEmailSendingSuspension(team.id)).toEqual('provider')
                 }, 3000)
             })
 
-            // The suspension check fails open. A load that throws would therefore let a suspended team send.
             it.each(INVALID_TEAM_ID_KEYS)(
                 'keeps a suspended team blocked when invalid team id %p shares its config load',
                 async (key) => {
@@ -4303,8 +4212,6 @@ describe('EmailService', () => {
             )
 
             it('fails open when the suspension lookup errors', async () => {
-                // The config lookup rejecting must never block a legitimate send. Rejects once:
-                // the suspension check is the first config read; later reads use the real loader.
                 jest.spyOn(service['teamWorkflowsConfigService'], 'get').mockRejectedValueOnce(new Error('pg down'))
 
                 const result = await service.executeSendEmail(invocation)
@@ -4622,8 +4529,6 @@ describe('EmailService', () => {
         it.each(['transactional', 'marketing'])(
             'marks a %s send as auto-generated so autoresponders do not answer it',
             async (categoryType) => {
-                // Without this an autoresponder answers the workflow, and when the address it
-                // answers is a support inbox the reply re-enters the same workflow as a new ticket.
                 invocation.hogFunction.metadata = { message_category_type: categoryType }
                 const result = await service.executeSendEmail(invocation)
                 expect(result.error).toBeUndefined()
@@ -4671,9 +4576,6 @@ describe('EmailService', () => {
         })
 
         it('attaches the X-PostHog-Tracking-Code header carrying the full signed code', async () => {
-            // The header is the authoritative tracking-code carrier (the EmailTag is the
-            // bounded backwards-compat fallback). It rides on every outbound message,
-            // regardless of transactional vs. marketing category.
             invocation.hogFunction.metadata = { message_category_type: 'transactional' }
             const result = await service.executeSendEmail(invocation)
             expect(result.error).toBeUndefined()
@@ -4681,8 +4583,6 @@ describe('EmailService', () => {
             const trackingCode = sent.headers['X-PostHog-Tracking-Code']
             expect(typeof trackingCode).toBe('string')
             expect(trackingCode.length).toBeGreaterThan(0)
-            // The SES EmailTag carries a *different* (shorter, unsigned) code so it stays under the
-            // 256-char tag-value limit even when distinct_id is long.
             expect(sent.tags.ph_id).toEqual(expect.any(String))
             expect(sent.tags.ph_id).not.toEqual(trackingCode)
         })
@@ -4711,7 +4611,6 @@ describe('EmailService', () => {
                 carriesTime ? Date.UTC(2026, 0, 2, 3, 4, 5, 678) : undefined
             )
             expect(headers[MESSAGE_CREATED_HEADER_NAME] !== undefined).toBe(carriesTime)
-            // The tracking code keeps master's v2 layout, so its header grows by nothing and older pods still parse it.
             const [payload] = headers['X-PostHog-Tracking-Code'].split('.')
             expect(Buffer.from(payload, 'base64url').toString('utf8')).toMatch(/^v2:[^:]+:/)
             expect(signer.parse(headers['X-PostHog-Tracking-Code'])).toMatchObject({
@@ -4721,7 +4620,6 @@ describe('EmailService', () => {
         })
 
         describe('per-send tracking gate (tracking_enabled)', () => {
-            // Would be tracked if the gate regressed: has an anchor to rewrite and a </body> to pixel.
             const trackableHtml = '<body>Hi! <a href="https://example.com">Click me</a></body>'
 
             beforeEach(() => {
@@ -4813,7 +4711,6 @@ describe('EmailService', () => {
                 const [sent] = ses.sent
                 const taggedHtml = `<body>Hi! <a href="https://example.com?${query}">Click me</a></body>`
                 expect(sent.html).toEqual(taggedHtml)
-                // The stored copy behind "View email" shows the links the recipient got.
                 expect(kafka.produced(MESSAGE_ASSETS_OUTPUT)).toEqual([expect.objectContaining({ html: taggedHtml })])
             })
 
@@ -5033,7 +4930,6 @@ describe('EmailService', () => {
                     {},
                     { teamConfigDb: teamConfigDb.postgres }
                 )
-                // Transactional sends skip the consent read, so the failure reaches the tag lookup.
                 invocation.hogFunction.metadata = {
                     tracking_enabled: true,
                     sensitive: false,
@@ -5145,8 +5041,6 @@ describe('EmailService', () => {
                     expect(result.error).toBeUndefined()
                     const sentHtml = ses.sent[0].html
                     if (expectTracked) {
-                        // SES sends tag each anchor and let SES report the click, instead of
-                        // rewriting the href to a redirect URL.
                         expect(sentHtml).toContain('ses:tags="phl:')
                     } else {
                         expect(sentHtml).toEqual(trackableHtml)
@@ -5314,7 +5208,6 @@ describe('EmailService', () => {
         )
 
         it('does not capture a PostHog event when engagement capture is disabled for the team', async () => {
-            // Default config has capture_workflows_engagement_events=false, so even on success no event is queued.
             const result = await service.executeSendEmail(invocation)
             expect(result.error).toBeUndefined()
             expect(result.capturedPostHogEvents).toHaveLength(0)

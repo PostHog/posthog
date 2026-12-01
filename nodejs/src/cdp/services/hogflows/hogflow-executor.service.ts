@@ -67,14 +67,10 @@ import {
 
 export const MAX_ACTION_STEPS_HARD_LIMIT = 1000
 
-// Deliberately unlabelled: fleet-wide volume is the signal; which flow/step redirected where is in
-// the run's log line, where unbounded cardinality belongs.
 const counterRedirectApplied = new Counter({
     name: 'cdp_hogflow_redirect_applied',
     help: 'A run parked on a deleted step was redirected to its surviving successor',
 })
-// The API guarantees redirect targets exist in the same flow row; nonzero means that invariant broke
-// (the affected runs still exit gracefully rather than follow the bad entry).
 const counterRedirectTargetMissing = new Counter({
     name: 'cdp_hogflow_redirect_target_missing',
     help: 'A redirect map entry pointed at an action missing from the live graph',
@@ -118,7 +114,6 @@ export function createHogFlowInvocation(
     hogFlow: HogFlow,
     filterGlobals: HogFunctionFilterGlobals
 ): CyclotronJobInvocationHogFlow {
-    // Build default variables from hogFlow, then merge in any provided in globals.variables
     const defaultVariables =
         hogFlow.variables?.reduce(
             (acc, variable) => {
@@ -140,20 +135,14 @@ export function createHogFlowInvocation(
             actionStepCount: 0,
             customerTaskIdempotencyVersion: 1,
             variables: mergedVariables,
-            // Seeded at run start and persisted with the state, because the flow itself isn't: the
-            // job is re-loaded by functionId on every resume, so by the time a conversion lands the
-            // manager may be serving a newer version. A message step re-pins this to the version
-            // that actually sent (see HogFunctionHandler); until then this is the best answer.
             flowVersion: hogFlow.version,
             ...(hasSensitiveMessageStep(hogFlow) ? { sensitive: true } : {}),
         },
         teamId: hogFlow.team_id,
-        // The version lives on `state.flowVersion` rather than here — functionId is the cyclotron
-        // lookup key and re-loads the current flow by design.
         functionId: hogFlow.id,
         hogFlow,
-        person: globals.person, // This is outside of state as we don't persist it
-        groups: globals.groups, // Same as person: in-memory only (test path); real execution re-resolves on dequeue
+        person: globals.person,
+        groups: globals.groups,
         filterGlobals,
         queue: 'hogflow',
         queuePriority: 1,
@@ -172,8 +161,6 @@ export class HogFlowExecutorService {
         emailValidationService: EmailValidationService,
         cohortMembershipRepository: CohortMembershipRepository,
         integrationManager: SlackAppLookup,
-        // Required, so that a caller which builds the executor without it fails to compile. Pass null
-        // only where no email status is recorded.
         emailStatusService: EmailStatusService | null,
         duplicateObserver?: HogFlowDuplicateObserverService,
         usageReporter?: CdpUsageReporterService,
@@ -245,7 +232,6 @@ export class HogFlowExecutorService {
         }
     }
 
-    // Decrypted secret input values across the flow's function actions, for redacting test-run logs.
     async getSensitiveValues(hogFlow: HogFlow): Promise<string[]> {
         return this.hogFlowFunctionsService.getSensitiveValues(hogFlow)
     }
@@ -264,26 +250,18 @@ export class HogFlowExecutorService {
         const invocations: CyclotronJobInvocationHogFlow[] = []
         const buildFailures: InvocationBuildFailure[] = []
 
-        // TRICKY: The frontend generates filters matching the Clickhouse event type so we are converting back
         const filterGlobals = convertToHogFunctionFilterGlobal(triggerGlobals)
 
-        // Trigger-source compatibility is decided by the pipeline's eligibilityFn (see
-        // HogFlowInvocationPipeline). Flows that reach this loop are assumed to be source-compatible
-        // with the given globals — the executor's job is just to evaluate filter bytecode.
         for (const hogFlow of hogFlows) {
             const trigger = hogFlow.trigger
 
             if (trigger.type === 'cohort') {
-                // A cohort trigger has no filters to evaluate: eligibility already matched the membership change.
                 const invocation = createHogFlowInvocation(triggerGlobals, hogFlow, filterGlobals)
-                // A membership change carries no distinct_id, so the worker loads the person by id.
                 invocation.state.personId = triggerGlobals.person?.id
                 invocations.push(invocation)
                 continue
             }
 
-            // Defensive: only the trigger types that carry `filters` make it through eligibility.
-            // isRowScopedTrigger covers internal-event too, alongside the two warehouse types.
             if (trigger.type !== 'event' && !isRowScopedTrigger(trigger)) {
                 continue
             }
@@ -295,10 +273,6 @@ export class HogFlowExecutorService {
                 caller: 'build_hogflow_invocations',
             })
 
-            // Add any generated metrics and logs to our collections. These are queued straight by the
-            // pipeline rather than riding an invocation result, so the workflow version is stamped here
-            // — otherwise `filtered` would be missing from the per-version series, and a trigger change
-            // that filters everyone out would look identical to no traffic at all.
             metrics.push(
                 ...filterResults.metrics.map((metric) => ({
                     ...metric,
@@ -307,8 +281,6 @@ export class HogFlowExecutorService {
             )
             logs.push(...filterResults.logs)
 
-            // Checked against undefined, not for truthiness: a thrown error whose message is empty is
-            // still a failure, and treating it as success drops the event with no record of it.
             if (filterResults.error !== undefined) {
                 buildFailures.push({
                     sourceId: hogFlow.id,
@@ -352,15 +324,10 @@ export class HogFlowExecutorService {
         const messageAssets: MessageAssetRow[] = []
         const conversionWatchers: ConversionWatcherRow[] = []
 
-        // A run that started before a step was protected must keep it out of its snapshot too, even when
-        // a recovery path later holds only the workflow id.
         if (hasSensitiveMessageStep(invocation.hogFlow)) {
             invocation.state.sensitive = true
         }
 
-        // A run enrolls on its first execution, before any exit check: a run that exits immediately
-        // still consumed an enrollment, and `triggered` already counted it, so leaving it out would
-        // overstate the rate.
         const watcher = buildConversionWatcher(invocation)
         const enrollmentConversion = watcher ? await this.conversionAtEnrollment(invocation) : null
 
@@ -377,13 +344,6 @@ export class HogFlowExecutorService {
         }
         this.recordEnrollment(enrollmentConversion, watcher, metrics, capturedPostHogEvents, conversionWatchers)
 
-        // Routing-only reschedule: the previous dequeue moved this job onto a dedicated queue
-        // (e.g. 'email' for SES rate-limit gating) and is continuing the same action. Suppress
-        // the redundant trigger log — the customer-visible story should be one Resuming line
-        // per real wake (delay, wait_until_condition, throttle retry), not a second one for
-        // an internal queue transition. The flag stays set so executeCurrentAction can also
-        // suppress its "Executing action..." debug log on this same continuation; it clears
-        // the flag itself after reading so subsequent actions on this dequeue log normally.
         if (!invocation.state.currentAction?.routingOnlyReschedule) {
             logs.push(this.logExecutionTriggerInfo(invocation))
         }
@@ -393,7 +353,6 @@ export class HogFlowExecutorService {
         while (!result || !result.finished) {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
-            // Here we could be continuing the hog function side of things?
             result = await this.executeCurrentAction(nextInvocation)
 
             if (result.finished) {
@@ -432,15 +391,6 @@ export class HogFlowExecutorService {
         return result
     }
 
-    /**
-     * A property goal already satisfied when the run enrolls can never be counted from its watcher.
-     * The matcher reads the enrollment event off Kafka long before the run has written the row, and
-     * on `exit_on_conversion` the run is gone before any later event could claim it — so the run
-     * would record `early_exit` and no `conversion` at all.
-     *
-     * Counting it here keeps the two paths disjoint: a run that converts at enrollment writes no
-     * watcher, so it is still counted exactly once.
-     */
     private async conversionAtEnrollment(
         invocation: CyclotronJobInvocationHogFlow
     ): Promise<{ metrics: MinimalAppMetric[]; event: HogFunctionCapturedEvent | null } | null> {
@@ -468,8 +418,6 @@ export class HogFlowExecutorService {
         }
         return {
             metrics: [metric, { ...metric, metric_name: 'conversion_by_start', timestamp: runStartedAt(invocation) }],
-            // Mirrors the matcher's payload so both paths produce the same billable event. A run with
-            // no distinct_id has nothing to attribute the capture to; the metric still counts.
             event: distinctId
                 ? {
                       team_id: hogFlow.team_id,
@@ -526,9 +474,6 @@ export class HogFlowExecutorService {
                     message: `Workflow is aborting due to ${actionIdForLogging(lastExecutedAction)} error handling setting being set to abort on error`,
                 })
             } else if (result.invocation.state.currentAction?.delayUntilUnresolved) {
-                // A delay that cannot work out when to continue overrides on_error's default of carrying
-                // on: the next step would run immediately, which is the one outcome the wait exists to
-                // prevent. See delayUntilUnresolved.
                 shouldAbortAfterError = true
                 logs.push({
                     level: 'info',
@@ -538,8 +483,6 @@ export class HogFlowExecutorService {
                     } could not work out the date to wait for`,
                 })
             } else if (result.invocation.state.currentAction?.cohortLookupFailed) {
-                // The default continue edge of a conditional branch is the path for people outside the
-                // cohort, so carrying on would route this person on a lookup that never answered.
                 shouldAbortAfterError = true
                 logs.push({
                     level: 'info',
@@ -551,26 +494,9 @@ export class HogFlowExecutorService {
             }
         }
 
-        /**
-         * If one of the following happens:
-         * - we have finished the flow successfully
-         * - something has been scheduled to run later
-         * - there was an error during the action and the action's on_error is set to 'abort'
-         * - we have reached the max async functions count
-         *
-         * then we break the loop
-         */
         return finishedWithoutError || delayScheduled || shouldAbortAfterError
     }
 
-    /**
-     * Whether the person still matches a cohort trigger: in the cohort for an "entered" trigger, out of it
-     * for a "left" one. Undefined when there is no trustworthy answer, which leaves the run alone.
-     *
-     * The membership writer and the trigger consumer read each change independently, so the table can still
-     * hold the state from before the change that started this run. A read counts only once the table has
-     * caught up with that change.
-     */
     private async matchesCohortTrigger(
         invocation: CyclotronJobInvocationHogFlow,
         trigger: { cohort_id: number; transition: 'entered' | 'left' }
@@ -580,8 +506,6 @@ export class HogFlowExecutorService {
             return undefined
         }
         const enrolledBy = invocation.state.event?.properties
-        // Only the change that enrolled the run can still be pending in the table. A run enrolled by another
-        // cohort or transition, because the trigger changed while it was parked, has nothing to wait for.
         const enrolledByThisTrigger =
             invocation.state.event?.event === COHORT_MEMBERSHIP_CHANGED_EVENT &&
             enrolledBy?.cohort_id === trigger.cohort_id &&
@@ -596,7 +520,6 @@ export class HogFlowExecutorService {
                 typeof triggerVersion === 'string' ? triggerVersion : undefined
             )
         } catch (error) {
-            // No answer is not "no longer in the cohort", so the run carries on and the next wake checks again.
             counterHogflowCohortLookupFailure.labels({ outcome: 'exit_check_skipped' }).inc()
             logger.warn('HogFlowExecutorService: cohort membership lookup failed during the exit check', {
                 hogFlowId: invocation.hogFlow.id,
@@ -607,8 +530,6 @@ export class HogFlowExecutorService {
 
         const inCohort = membership?.inCohort ?? null
         const rowMatches = trigger.transition === 'entered' ? inCohort === true : inCohort === false
-        // The row's version stamp shows whether the writer has applied the change that started this run.
-        // Without a stamp, only a read that matches the trigger shows it, because the change flips the state.
         const caughtUp =
             !enrolledByThisTrigger ||
             invocation.state.cohortTriggerConfirmed === true ||
@@ -617,13 +538,9 @@ export class HogFlowExecutorService {
             return undefined
         }
         invocation.state.cohortTriggerConfirmed = true
-        // Once the table has caught up, a missing row means out of the cohort.
         return trigger.transition === 'entered' ? inCohort === true : inCohort !== true
     }
 
-    /**
-     * Determines if the invocation should exit early based on the hogflow's exit condition
-     */
     private async shouldExitEarly(
         invocation: CyclotronJobInvocationHogFlow
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | null> {
@@ -667,15 +584,6 @@ export class HogFlowExecutorService {
                 )
             }
         }
-        // Counting lives entirely on the run's conversion watcher, which the matcher claims. The run
-        // only decides whether to exit. Keeping the two apart is what makes the count survive the run
-        // finishing, and stops a watcher and a still-live run from both counting the same conversion.
-        //
-        // Event-based conversion goals are evaluated by the subscription matcher (against the live
-        // event stream), which flags the job when the conversion event fires. The property-based
-        // check above can't see those, so honor the flag here. It is a one-shot signal ("the
-        // conversion event just fired"), so consume it: clear it after reading so a later, unrelated
-        // resume (e.g. after a subsequent delay) can't re-trigger an exit from a stale flag.
         if (invocation.state.conversionMatched) {
             conversionMatch = true
             invocation.state.conversionMatched = false
@@ -739,17 +647,13 @@ export class HogFlowExecutorService {
             hogExecutorOptions?: HogExecutorExecuteAsyncOptions
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
-        // queuePriority is carried over explicitly: createInvocationResult resets it to
-        // 0, and the email routing downstream stashes the entry priority as the value to
-        // restore when a job leaves the email queue — a reset here would stash 0 for any
-        // run whose email action isn't the first action executed.
         const result = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
             queuePriority: invocation.queuePriority,
             queueMetadata: isEmailQueue(invocation.queue)
                 ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
                 : undefined,
         })
-        result.finished = false // Typically we are never finished unless we error or exit
+        result.finished = false
 
         try {
             const currentAction = ensureCurrentAction(invocation)
@@ -763,11 +667,6 @@ export class HogFlowExecutorService {
 
             await this.observeDuplicateInvocation(invocation, currentAction)
 
-            // Routing-only reschedule continuation (see hog_function.ts): the previous dequeue
-            // set this flag so the executor knows the current call is just resuming an action
-            // that was momentarily parked to switch queues — not the start of a fresh action
-            // step. Suppress the redundant "Executing action..." log and consume the flag so
-            // subsequent actions (next handler returns nextAction → loop continues) log normally.
             if (invocation.state.currentAction?.routingOnlyReschedule) {
                 invocation.state.currentAction.routingOnlyReschedule = false
             } else {
@@ -777,9 +676,6 @@ export class HogFlowExecutorService {
                     timestamp: DateTime.now(),
                 })
             }
-            // Deliberately an allowlisted context, not the full action/invocation: an action's
-            // config.inputs can hold decrypted secrets (API keys, auth headers) that the encrypted_inputs
-            // split keeps out of storage, and dumping them here would put them straight into worker logs.
             logger.debug('🦔', `[HogFlowActionRunner] Running action ${currentAction.type}`, {
                 hogFlowId: invocation.hogFlow.id,
                 invocationId: invocation.id,
@@ -803,7 +699,6 @@ export class HogFlowExecutorService {
                     hogExecutorOptions: options?.hogExecutorOptions,
                 })
 
-                // Stored before the error so `on_error: continue` still sees what the step returned.
                 if (handlerResult.result) {
                     this.trackActionResult(result, currentAction, handlerResult.result)
                     result.execResult = handlerResult.result
@@ -816,7 +711,6 @@ export class HogFlowExecutorService {
                 if (handlerResult.finished) {
                     result.finished = true
                     result.skipped = handlerResult.skipped
-                    // A non-matching trigger is filtered, while an exit is a successful finish.
                     this.trackActionMetric(result, currentAction, handlerResult.skipped ? 'filtered' : 'succeeded')
                 }
 
@@ -828,24 +722,14 @@ export class HogFlowExecutorService {
                     this.goToNextAction(result, currentAction, handlerResult.nextAction, 'succeeded')
                 }
             } catch (err) {
-                // A live-edit WorkflowChangedError is not this action failing - the graph moved
-                // underneath the run - so it skips the failure log/metric and is classified by the
-                // outer catch. The same error from an untouched flow is a malformed definition and
-                // keeps the failure treatment.
                 if (!this.isLiveEditWorkflowChange(err, invocation)) {
-                    // Add logs and metric specifically for this action
-                    this.logAction(result, currentAction, 'error', `Errored: ${String(err)}`) // TODO: Is this enough detail?
+                    this.logAction(result, currentAction, 'error', `Errored: ${String(err)}`)
                     this.trackActionMetric(result, currentAction, 'failed')
                 }
 
                 throw err
             }
         } catch (err) {
-            // The workflow was edited underneath this run and its current step (or that step's next
-            // edge) no longer exists. That's a user action, not a defect: skip the run forward to the
-            // deleted step's surviving successor when the edit recorded one, otherwise finish the run
-            // as a deliberate exit - no result.error, so it doesn't count towards the workflow's
-            // failure rate - with its own metric so exits are attributable per workflow.
             if (this.isLiveEditWorkflowChange(err, invocation)) {
                 if (this.maybeRedirectDeletedAction(result, invocation)) {
                     return result
@@ -868,11 +752,8 @@ export class HogFlowExecutorService {
                 return result
             }
 
-            // The final catch - in this case we are always just logging the final outcome
             result.error = err.message
-            result.finished = true // Explicitly set to true to prevent infinite loops
-            // (a WorkflowChangedError from an untouched flow lands here too: the graph was malformed
-            // all along, so it stays a failure the author can see rather than a quiet exit)
+            result.finished = true
 
             this.maybeContinueToNextActionOnError(result)
 
@@ -886,13 +767,6 @@ export class HogFlowExecutorService {
         return result
     }
 
-    // Skip-forward for deleted steps: when a live edit deleted the run's current action, the API
-    // recorded its next surviving successor in the flow's action_redirects map. Move the run there
-    // with a fresh step entry (so a delay/wait at the target parks from redirect time) and let the
-    // execute() loop enter it; the caller falls back to the graceful exit when there's no entry (a
-    // true dead end). Only ever reached behind isLiveEditWorkflowChange: the run's position is dead,
-    // so entries keyed by a *surviving* action id can't match, and after the redirect the fresh
-    // startedAtTimestamp means a second structural miss classifies as a plain failure, not a loop.
     private maybeRedirectDeletedAction(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
         invocation: CyclotronJobInvocationHogFlow
@@ -903,8 +777,6 @@ export class HogFlowExecutorService {
             return false
         }
 
-        // The API keeps every map value present in the same row's actions, so a miss here means a
-        // compute bug or torn data - don't trust the map, let the run exit gracefully instead.
         const target = invocation.hogFlow.actions.find((action) => action.id === redirectId)
         if (!target) {
             counterRedirectTargetMissing.inc()
@@ -940,15 +812,11 @@ export class HogFlowExecutorService {
         return true
     }
 
-    // A structural lookup miss only counts as a live edit when the flow was actually updated after
-    // the run arrived at its current step. Otherwise the graph was malformed from the start (a bad
-    // save, a lenient draft in a test run) and hiding it as a deliberate exit would bury the defect.
     private isLiveEditWorkflowChange(err: unknown, invocation: CyclotronJobInvocationHogFlow): boolean {
         if (!(err instanceof WorkflowChangedError)) {
             return false
         }
         const stepStartedAt = invocation.state.currentAction?.startedAtTimestamp
-        // updated_at is a Date from pg in production and epoch millis in fixtures - normalize
         const updatedAt = invocation.hogFlow.updated_at ? new Date(invocation.hogFlow.updated_at).getTime() : null
         return Boolean(stepStartedAt && updatedAt && updatedAt > stepStartedAt)
     }
@@ -968,7 +836,6 @@ export class HogFlowExecutorService {
                 SEND_WITH_FILES_METADATA_KEYS
             )
         }
-        // Update the state to be going to the next action
         result.invocation.state.currentAction = {
             id: nextAction.id,
             startedAtTimestamp: DateTime.now().toMillis(),
@@ -985,29 +852,17 @@ export class HogFlowExecutorService {
         return result
     }
 
-    /**
-     * Unless the action has on_error set to 'abort' we continue to the next action instead of failing the flow.
-     * An action without on_error gets the default, which is to continue.
-     */
     private maybeContinueToNextActionOnError(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
     ): void {
         try {
             const { invocation } = result
-            // A delay that could not work out when to continue must never fall through, whatever on_error
-            // says: the next step would run immediately, which is what the wait exists to prevent. A cohort
-            // lookup that failed on every attempt must not fall through either, because the continue edge
-            // treats the person as outside the cohort. Bailing here also keeps the flag readable by
-            // shouldEndHogFlowExecution, since goToNextAction would replace currentAction with a fresh
-            // entry and drop it.
             if (
                 invocation.state.currentAction?.delayUntilUnresolved ||
                 invocation.state.currentAction?.cohortLookupFailed
             ) {
                 return
             }
-            // Unless the current action's on_error is set to 'abort', we move to the next action instead of
-            // failing the flow. 'continue' is the default, so an action that never had on_error set gets it too.
             const currentAction = ensureCurrentAction(invocation)
             if (currentAction?.on_error !== 'abort') {
                 const nextAction = findContinueAction(invocation)
@@ -1019,10 +874,6 @@ export class HogFlowExecutorService {
                         `Continuing to next action ${actionIdForLogging(nextAction)} despite error due to error handling setting being set to continue on error`
                     )
 
-                    /**
-                     * TODO: Determine if we should track this as a 'succeeded' metric here or
-                     * a new metric_name e.g. 'continued_after_error'
-                     */
                     this.goToNextAction(result, currentAction, nextAction, 'succeeded')
                 }
             }
@@ -1031,21 +882,12 @@ export class HogFlowExecutorService {
         }
     }
 
-    /**
-     * Updates the scheduledAt field on the result to indicate that the invocation should be scheduled for the future
-     */
     private scheduleInvocation(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
         scheduledAt: DateTime
     ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> {
-        // If the result has scheduled for the future then we return that triggering a push back to the queue
         result.invocation.queueScheduledAt = scheduledAt
         result.finished = false
-        // Routing-only reschedules (hog function moving the job onto a dedicated queue) don't
-        // represent a workflow-author-visible pause — the next dequeue fires almost
-        // immediately and continues the same action. Skip the "Workflow will pause until..."
-        // log in that case so it doesn't surface as a pause the workflow never actually took.
-        // Real pauses (delays, wait_until_condition, throttle retries) still log normally.
         if (!result.invocation.state.currentAction?.routingOnlyReschedule) {
             result.logs.push({
                 level: 'info',
@@ -1098,7 +940,6 @@ export class HogFlowExecutorService {
         action: HogFlowAction,
         actionResult: unknown
     ): void {
-        // Normalize output_variable to an array for uniform handling
         const outputVars = Array.isArray(action.output_variable)
             ? action.output_variable
             : action.output_variable
@@ -1131,7 +972,6 @@ export class HogFlowExecutorService {
 
             const resolvedResult = outputVar.result_path ? get(actionResult, outputVar.result_path) : actionResult
 
-            // When spread is true, store each property of the result as a separate variable
             if (
                 outputVar.spread &&
                 typeof resolvedResult === 'object' &&
@@ -1150,7 +990,6 @@ export class HogFlowExecutorService {
             }
         }
 
-        // Check that total variables are below 5KB
         const resultSize = Buffer.byteLength(JSON.stringify(result.invocation.state.variables), 'utf8')
         if (resultSize > 5120) {
             const keyNames = allStoredKeys.join(', ')
@@ -1159,7 +998,6 @@ export class HogFlowExecutorService {
                 'error',
                 `Total variable size after updating '${keyNames}' exceeds 5KB limit. Use result_path to store only the fields you need.`
             )
-            // Clean up all variables we just set
             for (const key of allStoredKeys) {
                 delete result.invocation.state.variables[key]
             }
@@ -1168,7 +1006,6 @@ export class HogFlowExecutorService {
             )
         }
 
-        // A protected run keeps its variables out of every stored copy, so the log names them without their values.
         const storedSummary = result.invocation.state.sensitive
             ? allStoredKeys.join(', ')
             : allStoredKeys
@@ -1207,8 +1044,6 @@ export class HogFlowExecutorService {
             ? ` on [Event:${invocation.state.event?.uuid}|${invocation.state.event?.event?.replaceAll('|', '')}|${invocation.state.event?.timestamp}]`
             : ''
 
-        // Surface the event that woke the job (not the trigger). The logs view builds the link
-        // from uuid + timestamp, so emit the linkable token only when both are present.
         const wakeEvent = invocation.state.currentAction?.eventMatchedEvent
         const wakeEventUuid = invocation.state.currentAction?.eventMatchedEventUuid
         const wakeEventTimestamp = invocation.state.currentAction?.eventMatchedEventTimestamp
@@ -1231,7 +1066,6 @@ export class HogFlowExecutorService {
 
     private logExecutionErrorInfo(
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
-        // executeCurrentAction stores the message string, not the Error, on result.error.
         error: unknown
     ): string {
         const invocation = result.invocation

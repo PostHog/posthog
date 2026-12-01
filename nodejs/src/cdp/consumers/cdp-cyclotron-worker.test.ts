@@ -24,9 +24,6 @@ import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
 jest.setTimeout(1000)
 
-/**
- * NOTE: The internal and normal events consumers are very similar so we can test them together
- */
 describe('CdpCyclotronWorker', () => {
     let processor: CdpCyclotronWorker
     let hub: Hub
@@ -188,7 +185,6 @@ describe('CdpCyclotronWorker', () => {
             } as any)
 
             const invocationId = invocation.id
-            // Capture reference time BEFORE execution to avoid timing race in lower-bound assertion
             const beforeExecution = DateTime.now()
             const results = await processor.processInvocations([invocation])
             const result = results[0]
@@ -198,7 +194,6 @@ describe('CdpCyclotronWorker', () => {
             expect(result.metrics).toEqual([])
             expect(result.invocation.id).toEqual(invocationId)
             expect(result.invocation.queue).toEqual('hog')
-            // NOTE: Check the queue scheduled at is within the bounds of the backoff
             expect(result.invocation.queueScheduledAt?.toMillis()).toBeGreaterThanOrEqual(
                 beforeExecution.plus({ milliseconds: hub.CDP_FETCH_BACKOFF_BASE_MS }).toMillis()
             )
@@ -218,12 +213,10 @@ describe('CdpCyclotronWorker', () => {
                 }
             `)
             expect(result.invocation.queueMetadata).toBeUndefined()
-            // No logs from initial invoke
             expect(result.logs.map((x) => x.message)).toEqual([
                 expect.stringContaining('HTTP fetch failed on attempt 1 with status code 500. Retrying.'),
             ])
 
-            // Now invoke the result again
             const results2 = await processor.processInvocations([result.invocation])
             const result2 = results2[0]
 
@@ -261,7 +254,6 @@ describe('CdpCyclotronWorker', () => {
             const results = await processor.processInvocations([invocation])
             expect(results).toEqual([])
             expect(dequeueInvocationsSpy).toHaveBeenCalledWith([invocation])
-            // Without a terminal lifecycle row the runs UI shows the invocation as running forever
             expect(recordTerminalFailureSpy).toHaveBeenCalledWith(
                 invocation,
                 expect.objectContaining({ errorKind: 'function_not_found' })
@@ -315,18 +307,11 @@ describe('CdpCyclotronWorker', () => {
                     enabled: false,
                 })
             )
-            // Simulate a job as it arrives off the queue: state + globals present, but the
-            // hogFunction not yet loaded — loadHogFunctions is what attaches it. The fixture
-            // pre-attaches it, which would otherwise mask the lost-globals regression.
             const { hogFunction: _unloaded, ...queued } = createExampleInvocation(fn2, globals)
 
             const results = await processor['loadHogFunctions']([queued as CyclotronJobInvocationHogFunction])
             expect(results).toEqual([])
             expect(dequeueInvocationsSpy).toHaveBeenCalledWith([expect.objectContaining({ id: queued.id })])
-            // The terminal row must be built from a fully-shaped hog function invocation so its
-            // globals serialize to the real payload, not '{}'. Otherwise the row wins the
-            // ReplacingMergeTree argMax and the rerun paginator can't rehydrate it — the re-run
-            // after re-enabling the function would silently skip.
             expect(recordTerminalFailureSpy).toHaveBeenCalledWith(
                 expect.objectContaining({
                     id: queued.id,
@@ -338,7 +323,6 @@ describe('CdpCyclotronWorker', () => {
         })
 
         describe('a job whose inputs the queue did not store', () => {
-            // A job as it comes off the queue: the marker and no inputs, and no function attached yet.
             const queuedWithoutInputs = (hogFunction: HogFunctionType): CyclotronJobInvocationHogFunction => {
                 const { hogFunction: _unloaded, ...queued } = createExampleInvocation(hogFunction, {
                     ...createHogExecutionGlobals({}),
@@ -357,7 +341,6 @@ describe('CdpCyclotronWorker', () => {
                 expect(mockFetch).toHaveBeenCalledWith(fn.inputs!.url!.value, expect.anything())
             })
 
-            // The function manager does not load a deleted row, so a deleted function is one it cannot find.
             it.each<[string, { id?: string; enabled?: boolean }, string]>([
                 ['deleted', { id: new UUIDT().toString() }, 'function_not_found'],
                 ['disabled', { enabled: false }, 'function_disabled'],
@@ -409,7 +392,6 @@ describe('CdpCyclotronWorker', () => {
             const results = await processor['loadHogFunctions']([invocation2])
 
             expect(results).toEqual([])
-            // Dequeuing without the terminal row would recreate the stuck-'running' state
             expect(dequeueInvocationsSpy).toHaveBeenCalledWith([])
         })
 
@@ -570,7 +552,6 @@ describe('CdpCyclotronWorker', () => {
                 let longestDelay = 0
 
                 interval = setInterval(() => {
-                    // Sets up an interval loop so we can see how long the longest delay between ticks is
                     longestDelay = Math.max(longestDelay, Date.now() - lastCheck)
                     lastCheck = Date.now()
                 }, 1)
@@ -610,13 +591,12 @@ describe('CdpCyclotronWorker', () => {
 
                 const total = timings.reduce((acc, timing) => acc + timing.duration_ms, 0)
 
-                // Timings is semi random so we can't test for exact values
                 expect(total).toBeGreaterThan(200 * numberToTest)
-                expect(total).toBeLessThan(300 * numberToTest) // the hog exec limiter isn't exact
+                expect(total).toBeLessThan(300 * numberToTest)
 
                 await new Promise((resolve) => setTimeout(resolve, 1))
 
-                expect(longestDelay).toBeLessThan(300) // Rough upper bound of the hog exec limiter
+                expect(longestDelay).toBeLessThan(300)
             })
         })
     })

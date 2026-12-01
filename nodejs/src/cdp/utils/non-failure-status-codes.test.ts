@@ -24,7 +24,6 @@ describe('isNonFailureStatus', () => {
             [500, ['5xx'], true],
             [599, ['5xx'], true],
             [400, ['5xx'], false],
-            // Only 4xx and 5xx wildcards are supported — non-failure config is irrelevant outside the error range.
             [100, ['1xx'], false],
             [200, ['2xx'], false],
             [301, ['3xx'], false],

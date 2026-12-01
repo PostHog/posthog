@@ -6,25 +6,15 @@ import { ClickHouseTimestamp, ProjectId, RawClickHouseEvent } from '../../types'
 import { HogFunctionInvocationGlobals, HogFunctionInvocationGlobalsWithInputs } from '../types'
 import { convertClickhouseRawEventToFilterGlobals, convertToHogFunctionFilterGlobal } from './hog-function-filtering'
 
-/** Where Django reads the result. Relative to the repository root. */
 export const FILTER_GLOBALS_RELATIVE_PATH = 'products/cdp/backend/filter_globals.json'
 
 export type FilterRuntime = {
-    /** Data globals every filter compiled by compile_filters_bytecode is evaluated with. */
     roots: string[]
-    /** Standard-library names the VM hands back as values and can then invoke, so a filter can pass
-     * them as callbacks. */
     callables: string[]
-    /**
-     * Every standard-library name a filter can call directly, the bytecode-implemented ones included, with
-     * the argument count the VM enforces as [min, max]. A null max means unbounded.
-     */
     functions: Record<string, [number, number | null]>
-    /** Root names an input template can read: the union of what every invocation path puts in globals. */
     template_roots: string[]
 }
 
-// A key added to HogFunctionInvocationGlobals has to be added here or the build fails.
 const templateRoots: Record<keyof HogFunctionInvocationGlobalsWithInputs, true> = {
     project: true,
     source: true,
@@ -39,10 +29,6 @@ const templateRoots: Record<keyof HogFunctionInvocationGlobalsWithInputs, true> 
     inputs: true,
 }
 
-// These stand for the callers of compile_filters_bytecode: hog function filters, evaluated by the two
-// builders below. A new caller with a different globals shape has to be added here, or Django will
-// validate against the wrong set. Every input is populated so a builder that only sets a key when its
-// input is present still sets it.
 const invocationGlobals: Pick<HogFunctionInvocationGlobals, 'event' | 'person' | 'groups' | 'variables'> = {
     event: {
         uuid: '00000000-0000-0000-0000-000000000001',
@@ -82,12 +68,9 @@ const rawEvent: RawClickHouseEvent = {
     historical_migration: false,
 }
 
-// Below these the builders have almost certainly thrown inside and been swallowed; a near-empty
-// file would otherwise pass the staleness check and reject every filter.
 const MIN_ROOTS = 20
 const MIN_CALLABLES = 100
 
-/** Asks the runtime what it resolves, rather than transcribing a type or a table by hand. */
 export function describeFilterRuntime(): FilterRuntime {
     const fromInvocation = Object.keys(convertToHogFunctionFilterGlobal(invocationGlobals)).sort()
     const fromRawEvent = Object.keys(convertClickhouseRawEventToFilterGlobals(rawEvent)).sort()
@@ -97,14 +80,6 @@ export function describeFilterRuntime(): FilterRuntime {
         )
     }
 
-    // BYTECODE_STL is left out. GET_GLOBAL hands back a closure for one of its names, but CALL_LOCAL
-    // resolves an 'stl' closure in STL only, so invoking that closure throws. Calling the same name
-    // directly is unaffected: a call compiles to CALL_GLOBAL, which runs the BYTECODE_STL bytecode.
-    // ASYNC_STL is a separate table today, so this removes nothing. It stays because GET_GLOBAL checks
-    // ASYNC_STL first: a name added to both would be async at runtime, and the filter path allows no
-    // async steps, so it must not be offered as a callable.
-    // print writes to the process's stdout. The function body path replaces it with a logger; the
-    // filter path runs the standard library as is, so a filter must not be able to reach it.
     const offered = (name: string): boolean => !Object.hasOwn(ASYNC_STL, name) && name !== 'print'
     const callables = Object.keys(STL).filter(offered).sort()
     const functions: Record<string, [number, number | null]> = {}
@@ -112,7 +87,6 @@ export function describeFilterRuntime(): FilterRuntime {
         functions[name] = [STL[name].minArgs ?? 0, STL[name].maxArgs ?? null]
     }
     for (const name of Object.keys(BYTECODE_STL).filter(offered).sort()) {
-        // The VM checks a bytecode function for exactly its declared parameters.
         functions[name] ??= [BYTECODE_STL[name][0].length, BYTECODE_STL[name][0].length]
     }
 
@@ -124,11 +98,6 @@ export function describeFilterRuntime(): FilterRuntime {
     return { roots: fromInvocation, callables, functions, template_roots: Object.keys(templateRoots).sort() }
 }
 
-/**
- * One value that changes whenever the contract does. Django stamps it on the bytecode it compiles, so
- * a filter that fails on a global or a function can be told apart from one compiled against an older
- * runtime.
- */
 export function runtimeContractHash(runtime: FilterRuntime = describeFilterRuntime()): string {
     const canonical = JSON.stringify({
         roots: runtime.roots,
@@ -141,7 +110,6 @@ export function runtimeContractHash(runtime: FilterRuntime = describeFilterRunti
 
 let cachedRuntimeContractHash: string | undefined
 
-/** The hash for this process. Computed on first use, because the description walks the whole standard library. */
 export function currentRuntimeContractHash(): string {
     cachedRuntimeContractHash ??= runtimeContractHash()
     return cachedRuntimeContractHash
@@ -166,8 +134,6 @@ export function renderFilterGlobalsFile(runtime: FilterRuntime): string {
                 template_roots: runtime.template_roots,
             },
             null,
-            // The pre-commit formatter is kept off this file by an ignorePatterns entry in .oxfmtrc.json, so
-            // this output is byte-stable and the staleness test can compare the file as text.
             4
         ) + '\n'
     )

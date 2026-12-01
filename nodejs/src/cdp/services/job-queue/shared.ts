@@ -48,11 +48,6 @@ const cdpCyclotronJobsProcessed = new Counter({
     labelNames: ['queue', 'source'],
 })
 
-/**
- * Records throughput and batch utilization for a consumed batch.
- * `cdp_cyclotron_batch_utilization` is consumed by KEDA to autoscale the cyclotron workers, so this
- * must be called on every batch — including empty ones — so idle workers report zero and can scale down.
- */
 export function observeConsumedBatch(params: {
     queue: CyclotronJobQueueKind
     source: CyclotronJobQueueSource
@@ -64,14 +59,6 @@ export function observeConsumedBatch(params: {
     cdpCyclotronJobsProcessed.inc({ queue, source }, batchSize)
 }
 
-/**
- * Strip transient data from invocation state before persisting.
- * Groups are always stripped. Person is stripped when stripPerson is true.
- * These are large and easily reloaded by the worker, so we avoid storing them.
- * When integrationRefSigner is set, resolved integration inputs become signed references (see integration-input-refs).
- * When omitRebuildableInputs is set, inputs that the executor can build again are not stored (see rebuildable-inputs).
- * Returns a new object if modifications are needed, otherwise the original.
- */
 export function sanitizeInvocationForPersistence(
     invocation: CyclotronJobInvocation,
     {
@@ -85,9 +72,6 @@ export function sanitizeInvocationForPersistence(
         return invocation
     }
 
-    // The built inputs can hold a typed-in secret, or a secret that a template put into a header or a URL.
-    // The key is removed, not emptied, so a worker without the rebuild builds the inputs on its rerun path
-    // instead of running with no inputs.
     if (omitRebuildableInputs && state.inputsSource && state.globals?.inputs) {
         const { inputs: _inputs, ...globals } = state.globals
         return sanitizeInvocationForPersistence(
@@ -110,7 +94,6 @@ export function sanitizeInvocationForPersistence(
         }
     }
 
-    // A workflow keeps the state of a paused function step, and that state carries the step's resolved inputs.
     const hogFunctionState = state.currentAction?.hogFunctionState
     if (signRef && hogFunctionState?.globals?.inputs) {
         const inputs = replaceIntegrationInputsWithRefs(hogFunctionState.globals.inputs, signRef)
@@ -157,10 +140,6 @@ function sanitizeGlobals(
     return newGlobals
 }
 
-/**
- * Creates a sanitizer that strips transient data before persisting.
- * Call once at construction time, use the returned functions on every queue operation.
- */
 export function createInvocationSanitizer(
     config: Pick<CdpConfig, 'CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS'> &
         Partial<Pick<CdpConfig, 'CDP_SEALED_STATE_KEYS'>> &
@@ -176,15 +155,12 @@ export function createInvocationSanitizer(
     const sealing = Boolean(config.CDP_SEALED_STATE_KEYS?.split(',').some(Boolean))
     const sealer = new EncryptedFields(config.CDP_SEALED_STATE_KEYS ?? '')
 
-    // Only transactional sends carry login codes and reset links, so only they are stored encrypted. The setting is read
-    // at boot rather than from a flag, because a flag that fails to load would store them in plaintext.
     const seal = (inv: CyclotronJobInvocation): CyclotronJobInvocation =>
         sealing && inv.state?.event?.event === TRANSACTIONAL_EMAIL_EVENT ? sealInvocation(inv, sealer) : inv
 
     return {
         seal,
 
-        // A webhook run with a sensitive step carries its secret in the request, so the intake topic gets it sealed too.
         sealIntakeRun: (inv: CyclotronJobInvocation): CyclotronJobInvocation =>
             sealing && inv.state?.sensitive === true ? sealInvocation(inv, sealer) : seal(inv),
 

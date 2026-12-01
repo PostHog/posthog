@@ -27,7 +27,6 @@ import {
 
 describe('CdpCyclotronWorkerBatchResolve', () => {
     const team = { id: 123, name: 'Test team' } as Team
-    // A non-default version, so the flowVersion assertion can't pass by accident.
     const hogFlow: HogFlow = { ...new FixtureHogFlowBuilder().withTeamId(team.id).build(), version: 4 }
 
     describe('buildAccountHogFlowInvocation', () => {
@@ -45,16 +44,10 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             const state = invocation.state as CyclotronJobInvocationHogFlow['state']
 
             expect(state.event.event).toEqual('$batch_hog_flow_invocation')
-            // distinct_id doubles as the per-account key for invocation_results; it must NOT
-            // resolve to a person (the hogflow worker skips the lookup for account audiences).
             expect(state.event.distinct_id).toEqual('acme-1')
             expect(state.event.properties['$groups']).toEqual({ customer: 'acme-1' })
             expect(state.personId).toBeUndefined()
-            // The stamp is what the hogflow worker trusts when the live trigger has been
-            // edited to a person audience while these children were still queued.
             expect(state.accountAudience).toBe(true)
-            // Account broadcasts convert long after the send, so the run has to carry the version
-            // that sent or the conversion is credited to whatever is published by then.
             expect(state.flowVersion).toBe(4)
             expect(state.customerTaskIdempotencyVersion).toBe(1)
             expect(state.variables).toEqual({ greeting: 'hi' })
@@ -64,11 +57,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             expect((invocation as any).person).toBeUndefined()
         })
 
-        // Two things key off this object. HogMaskerService.filterByMasking() only recognizes an
-        // invocation as a hog flow invocation (and applies trigger_masking) when it carries a
-        // `hogFlow`, and the invocation-results service classifies rows by the same shape — so a
-        // regression here silently stops masking batch runs and drops their rows out of the
-        // workflow invocations list, which filters on hog_flow.
         it('attaches the hogFlow so trigger_masking can be applied by the batch resolver', () => {
             const maskedHogFlow: HogFlow = new FixtureHogFlowBuilder()
                 .withTeamId(team.id)
@@ -145,9 +133,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         const processPage = async (): Promise<void> =>
             await (consumer as any).processOnePage({ bulkCreateAndCheckIn, reschedule: jest.fn() }, state)
 
-        // The rows the real service produced on flush. Asserting on these rather than on mock
-        // call args is what catches a misclassification: function_kind is derived structurally
-        // inside the service ('hogFlow' in invocation), which a mocked service never evaluates.
         const producedRows = (): HogInvocationResultRow[] =>
             outputs.produce.mock.calls.map(
                 ([, message]) => parseJSON(message.value!.toString('utf8')) as HogInvocationResultRow
@@ -160,20 +145,12 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             queueAppMetrics = jest.fn()
             bulkCreateAndCheckIn = jest.fn().mockResolvedValue({ newJobIds: [] })
             release = jest.fn().mockResolvedValue(undefined)
-            // Masking itself is covered by hog-masker.service.test.ts; stubbing the partition
-            // here is what lets each case fix which runs are masked and assert how the consumer
-            // routes them.
             filterByMasking = jest.fn((invocations) => ({ masked: [], notMasked: invocations, release }))
             outputs = {
                 produce: jest.fn().mockResolvedValue(undefined),
             } as unknown as jest.Mocked<IngestionOutputs<CdpOutput>>
             rowsService = new HogInvocationResultsService(outputs, { HOG_INVOCATION_RESULTS_ENABLED: true })
 
-            // The base constructor builds redis/valkey-backed services, so assemble the
-            // instance directly — this exercises processOnePage without any live boundary.
-            // The rows service is real (only its produce boundary is mocked) because the
-            // regressions to catch live inside it: how it classifies and stamps the
-            // invocations this consumer builds.
             consumer = Object.create(CdpCyclotronWorkerBatchResolve.prototype)
             Object.assign(consumer, {
                 config: { SITE_URL: 'https://us.posthog.com' },
@@ -208,7 +185,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 { ...state, audienceSnapshot: undefined, realtimeCohort: { id: 42, teamId: 7 } }
             )
 
-            // Membership rows belong to the cohort's own team, which can differ from the workflow's.
             expect(getMemberPage).toHaveBeenCalledWith(7, 42, null)
             expect(triggeredMetrics()).toHaveLength(3)
         })
@@ -317,14 +293,10 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             const metrics = triggeredMetrics()
             expect(metrics).toHaveLength(2)
             for (const metric of metrics) {
-                // Keyed on the batch job, not the workflow — that is where the batch metrics
-                // view looks, and the workflow id would silently read as zero runs started.
                 expect(metric.app_source_id).toEqual(BATCH_JOB_ID)
                 expect(metric.team_id).toEqual(team.id)
                 expect(metric.metric_kind).toEqual('other')
                 expect(metric.count).toEqual(1)
-                // Run-level metrics carry no instance id; a step id here would hide them from the
-                // started/in-progress counters, which filter on the empty instance.
                 expect(metric.instance_id).toBeUndefined()
             }
         })
@@ -336,8 +308,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             const rows = producedRows()
             expect(rows).toHaveLength(2)
             for (const row of rows) {
-                // hog_flow, not hog_function: the workflow invocations API only reads rows with
-                // this kind, so a misclassified row is invisible even though it was written.
                 expect(row.function_kind).toEqual('hog_flow')
                 expect(row.function_id).toEqual(hogFlow.id)
                 expect(row.parent_run_id).toEqual(BATCH_JOB_ID)
@@ -347,12 +317,8 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
 
         it.each([
             ['an ordinary workflow', false, undefined],
-            // A recovery path that holds only the workflow id reads this stamp to keep the message out of the snapshot.
             ['a workflow with a protected message step', true, true],
         ])('persists the enqueue time and run stamps for new person runs of %s', async (_name, sensitive, stamp) => {
-            // The stamp is written onto the invocation by queueLifecycleRow, so it only lands in
-            // cyclotron if that runs before the state is serialized. Out of order, the terminal
-            // row written when the run wakes records the wake time and wins the argMax collapse.
             const flow: HogFlow = {
                 ...hogFlow,
                 actions: [
@@ -381,8 +347,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         })
 
         it('leaves masked runs out of both the triggered count and the invocations list', async () => {
-            // A masked run is never enqueued, so counting it as started would strand it in the
-            // in-progress figure forever, and its running row would never get a terminal row.
             filterByMasking.mockImplementation((invocations: CyclotronJobInvocationHogFlow[]) => ({
                 masked: [invocations[0]],
                 notMasked: [invocations[1]],
@@ -397,8 +361,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         })
 
         it('drops the queued rows and releases the mask claims when the page fails to commit', async () => {
-            // The commit is atomic with the cursor advance, so a failure replays the whole page.
-            // Rows left queued here would be written twice.
             bulkCreateAndCheckIn.mockRejectedValue(new Error('postgres is down'))
 
             await expect(processPage()).rejects.toThrow('postgres is down')
@@ -410,9 +372,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         })
 
         it('terminates the resolver instead of scheduling another page when the check-in is refused by a cancel', async () => {
-            // The engine refuses the page when a cancel flag landed mid-build: nothing
-            // committed, so the queued running rows and mask claims must be undone (these
-            // children will never run) and the resolver must terminate, not retry.
             bulkCreateAndCheckIn.mockResolvedValue({ newJobIds: [], cancelRequested: true })
             const cancel = jest.fn().mockResolvedValue(undefined)
             const reschedule = jest.fn()
@@ -452,8 +411,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 functionId: hogFlow.id,
                 parentRunId: 'batch-job-1',
                 cancelRequestedAt: DateTime.now(),
-                // Unparseable on purpose: the cancel must not depend on state surviving
-                // schema drift across deploys.
                 state: Buffer.from('not json'),
                 cancel,
             }
@@ -462,7 +419,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
 
             expect(cancel).toHaveBeenCalledTimes(1)
             expect(getAudienceSnapshotPage).not.toHaveBeenCalled()
-            // The stop is visible on the batch run's log stream, keyed by parent run id.
             expect(queueLogs).toHaveBeenCalledTimes(1)
             const [logs] = queueLogs.mock.calls[0]
             expect(logs[0].log_source_id).toEqual('batch-job-1')
@@ -491,7 +447,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 variables: {},
                 startedAt: '2026-08-11T00:00:00.000Z',
             }
-            // Long enough for two heartbeat ticks, inside the 30s default fetch budget.
             const getAudienceSnapshotPage = jest.fn().mockImplementation(async () => {
                 await new Promise<void>((resolve) => {
                     setTimeout(() => resolve(), 25_000)
@@ -616,7 +571,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             expect(scheduledAt.getTime() - Date.now()).toBeGreaterThan(10_000)
             expect(scheduledAt.getTime() - Date.now()).toBeLessThanOrEqual(15_000)
             expect(deserializeResolverState(state).audienceSnapshot?.ready).toBeUndefined()
-            // Later polls carry the marker, so only the first dequeue counts as the run starting.
             expect(deserializeResolverState(state).audienceSnapshot?.requested).toBe(true)
         })
 
@@ -729,7 +683,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             fail: jest.fn().mockResolvedValue(undefined),
         })
 
-        // One attempt short of the cap, so the failure in each case is the permanent one.
         const lastAttemptState = (): BatchResolverState => ({
             batchJobId: 'batch-job-fail',
             teamId: team.id,
@@ -796,7 +749,6 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
         })
 
         it('fails a realtime cohort run at once when the resolver has no behavioral cohorts database', async () => {
-            // Without its own URL the router reads the main database, so retrying would never succeed.
             const queueLogs = jest.fn()
             const getAudienceSnapshotPage = jest.fn()
             const consumer = buildConsumer(getAudienceSnapshotPage, queueLogs)

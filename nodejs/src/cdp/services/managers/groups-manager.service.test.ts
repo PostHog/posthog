@@ -292,7 +292,6 @@ describe('Groups Manager', () => {
         mockFetchGroupTypesByTeamIds.mockClear()
         mockFetchGroupsByKeys.mockClear()
 
-        // Second call with same data - both group types AND properties are cached
         const globals2 = createHogExecutionGlobals({
             groups: undefined,
             project: { id: 1 } as any,
@@ -304,9 +303,6 @@ describe('Groups Manager', () => {
     })
 
     it('handles absent team key in group type response gracefully', async () => {
-        // When personhog returns no mapping for a team, the key is absent from
-        // the response (not present as an empty array). Verify the code handles
-        // this via its ?? [] fallback.
         mockFetchGroupTypesByTeamIds.mockResolvedValue({})
 
         const globals = createHogExecutionGlobals({
@@ -325,9 +321,6 @@ describe('Groups Manager', () => {
     it.each([['project'], ['event']] as const)(
         'does not throw when globals.%s is missing (poison-pill invocation)',
         async (field) => {
-            // A malformed invocation whose state.globals is present but missing project/event
-            // must not crash the worker — otherwise it becomes a poison pill that crash-loops
-            // the cyclotron-hog consumer and stalls the partition it owns.
             const globals = createHogExecutionGlobals({
                 groups: undefined,
                 event: { properties: { $groups: { GroupA: 'id-1' } } } as any,

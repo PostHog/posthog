@@ -257,8 +257,6 @@ test('Event satisfies no filter groups and is dropped', () => {
 })
 
 test('a regex filter with a pathological pattern stays linear', () => {
-    // The built-in engine backtracks exponentially on this nested-quantifier pattern.
-    // RE2 evaluates it in linear time, so the bound stays small.
     const regexFilters: Filter[] = [{ property: '$pathname', type: 'string', operator: 'regex', value: '(x+x+)+y' }]
     const regexMeta = {
         global: { filters: regexFilters, eventsToDrop: [] },
@@ -273,8 +271,6 @@ test('a regex filter with a pathological pattern stays linear', () => {
 })
 
 test('a regex pattern RE2 cannot compile does not throw and is treated as no match', () => {
-    // Lookahead is valid JavaScript regex but RE2 rejects it. The keep-if-match filter should
-    // process the event without throwing, treating the incompatible pattern as no match.
     const regexFilters: Filter[] = [{ property: '$pathname', type: 'string', operator: 'regex', value: '(?=/admin)' }]
     const regexMeta = {
         global: { filters: regexFilters, eventsToDrop: [] },
@@ -282,13 +278,9 @@ test('a regex pattern RE2 cannot compile does not throw and is treated as no mat
     const event = createEvent({ properties: { $pathname: '/admin' } }) as unknown as PluginEvent
 
     expect(() => processEvent(event, regexMeta)).not.toThrow()
-    // No match, so the keep-if-match filter is not satisfied and the event is dropped.
     expect(processEvent(event, regexMeta)).toBeUndefined()
 })
 
-// Patterns cover the feature families real filter-out configs use in production: alternation,
-// escaped separators (\. \/), anchors, wildcard tails, and shorthand classes (\d). RE2 must
-// match these identically to the old RegExp engine, otherwise events are wrongly kept or dropped.
 test.each([
     [
         'alternation and escaped dot matches',

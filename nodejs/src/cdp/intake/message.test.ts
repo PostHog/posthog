@@ -155,7 +155,6 @@ describe('intake message', () => {
             }),
             'schema_invalid',
         ],
-        // The cyclotron row refuses these, which would fail the whole insert batch instead of this message.
         [
             'a function id that is not a UUID',
             wireValue({ ...validWireMessage, job: { ...validWireMessage.job, functionId: 'flow-1' } }),

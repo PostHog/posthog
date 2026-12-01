@@ -21,7 +21,6 @@ import { GroupsManagerService } from './managers/groups-manager.service'
 import { HogFunctionManagerService } from './managers/hog-function-manager.service'
 import { HogWatcherService } from './monitoring/hog-watcher.service'
 
-// TODO: This might be too strict so we need to validate that it matches well what we would expect to get from batch exports
 const batchExportRequestBodySchema = z.object({
     clickhouse_event: z.object({
         uuid: z.string(),
@@ -96,18 +95,13 @@ export class BatchExportHogFunctionService {
             const invocation = createInvocation(globalsWithInputs, hogFunction)
             invocation.id = invocationId.toString()
 
-            result = await this.hogExecutorAsync.executeWithAsyncFunctions(invocation, { maxFetchRetries: 0 }) // Retries are handled by the batch export service
+            result = await this.hogExecutorAsync.executeWithAsyncFunctions(invocation, { maxFetchRetries: 0 })
         } catch (error) {
-            // A 500 makes the batch export retry forever, so it never reaches its error threshold.
             if (!(error instanceof HogConfigurationError)) {
                 throw error
             }
             result = createInputsFailureResult(hogFunction, globals, error, invocationId.toString())
         }
-
-        // TODO: Follow up - we might want to more accuratelt link an execution to the fact it came from a batch export
-        // We have the parent_id but that overrides the function id which is not always what we want
-        // Likely after v0 we will want to add an extra field or concept depending on whether it is a backfill vs a standard run
 
         void this.promiseScheduler.schedule(
             Promise.all([

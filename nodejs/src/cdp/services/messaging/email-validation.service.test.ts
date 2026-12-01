@@ -35,7 +35,6 @@ describe('EmailValidationService', () => {
 
     beforeEach(() => {
         jest.clearAllMocks()
-        // Default to a healthy domain so tests only override what they exercise.
         mockResolveMx.mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }])
         mockResolve4.mockResolvedValue(['1.2.3.4'])
         mockResolve6.mockResolvedValue([])
@@ -104,8 +103,6 @@ describe('EmailValidationService', () => {
 
             const reason = await service.getSkipReason(emailInvocation('user@bücher.example'), emailAction)
 
-            // The unicode form would error at the resolver (bypassing validation); the
-            // punycode form gets a real verdict — here, a definitive block.
             expect(mockResolveMx).toHaveBeenCalledWith('xn--bcher-kva.example')
             expect(reason).toContain('no reachable mail servers')
         })
@@ -172,11 +169,9 @@ describe('EmailValidationService', () => {
                 mockResolveMx.mockRejectedValueOnce(dnsError('ETIMEOUT'))
                 expect(await service.getSkipReason(emailInvocation('user@flaky.example'), emailAction)).toBeNull()
 
-                // Within the backoff window: still allowed, but without paying another slow lookup.
                 expect(await service.getSkipReason(emailInvocation('user@flaky.example'), emailAction)).toBeNull()
                 expect(mockResolveMx).toHaveBeenCalledTimes(1)
 
-                // Past the window: DNS is consulted again, so the unknown verdict isn't frozen.
                 nowSpy.mockReturnValue(now + 61_000)
                 mockResolveMx.mockResolvedValue([{ exchange: 'mx.flaky.example', priority: 10 }])
                 expect(await service.getSkipReason(emailInvocation('user@flaky.example'), emailAction)).toBeNull()
@@ -218,8 +213,6 @@ describe('EmailValidationService', () => {
             }
             expect(mockResolveMx).toHaveBeenCalledTimes(MAX_LOCAL_CACHE_DOMAINS + 1)
 
-            // domain-0 was evicted to make room, so it resolves again; a recently
-            // inserted domain is still served from the cache.
             await service.getSkipReason(emailInvocation('user@domain-0.example'), emailAction)
             expect(mockResolveMx).toHaveBeenCalledTimes(MAX_LOCAL_CACHE_DOMAINS + 2)
             await service.getSkipReason(emailInvocation(`user@domain-${MAX_LOCAL_CACHE_DOMAINS}.example`), emailAction)
@@ -228,7 +221,7 @@ describe('EmailValidationService', () => {
 
         it('honors a Valkey-cached verdict without hitting DNS', async () => {
             const valkey: RedisV2 = {
-                useClient: jest.fn().mockResolvedValue('0'), // '0' = domain previously found undeliverable
+                useClient: jest.fn().mockResolvedValue('0'),
                 usePipeline: jest.fn(),
             }
             const withValkey = new EmailValidationService(valkey)

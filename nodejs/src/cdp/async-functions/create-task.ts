@@ -10,14 +10,8 @@ import { ScopedServiceJwt } from '../utils/scoped-service-jwt'
 import { workflowStepDispatchKeyFromInvocation } from '../utils/workflow-step-dispatch-key'
 import { buildWorkflowTaskOutputFields } from '../utils/workflow-task-output-fields'
 
-// The token rides the staged fetch verbatim through every engine retry (executeFetch re-queues
-// the identical request), so its lifetime must cover the whole backoff chain plus queue lag,
-// not one attempt. An expired token 401s, which is not retriable, so the step fails permanently.
-// The claims scope it to a single team and workflow, which keeps the longer window cheap.
 const TOKEN_TTL_SECONDS = 30 * 60
 
-// Constructed on first use rather than at import so the module has no side effects beyond
-// registration and tests can override env-derived config before anything reads it.
 let tasksJwt: ScopedServiceJwt | undefined
 const getTasksJwt = (): ScopedServiceJwt =>
     (tasksJwt ??= new ScopedServiceJwt(PosthogJwtAudience.TASKS_CREATE, defaultConfig.TASKS_CREATE_JWT_SECRET))
@@ -30,10 +24,6 @@ registerAsyncFunction('postHogCreateTask', {
             throw new Error("postHogCreateTask call missing 'prompt' property")
         }
 
-        // Both come from the flow-spawned invocation, never from step inputs: the hog_flow_id
-        // claim is what the endpoint trusts to resolve the workflow owner, and the dispatch key
-        // scopes the idempotency key to this step and visit (the run id alone is shared by every
-        // step in the run, so two task steps in one workflow would dedupe against each other).
         const hogFlow = (context.invocation as { hogFlow?: HogFlow }).hogFlow
         const idempotencyKey = workflowStepDispatchKeyFromInvocation(context.invocation)
         if (!hogFlow?.id || !idempotencyKey) {
@@ -46,7 +36,6 @@ registerAsyncFunction('postHogCreateTask', {
         }
         const token = jwt.mint({ team_id: context.invocation.teamId, hog_flow_id: hogFlow.id }, TOKEN_TTL_SECONDS)
 
-        // Derived from the step's own output variables, so the author declares the fields once.
         const action = hogFlow.actions?.find((candidate) => candidate.id === context.invocation.state.actionId)
         const outputRequest = buildWorkflowTaskOutputFields(action?.output_variable, hogFlow.variables)
 

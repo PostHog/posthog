@@ -34,11 +34,6 @@ function normalizeAccountProperties(properties: Record<string, unknown>): Record
     )
 }
 
-/**
- * Calls the JWT-only internal account routes (products/customer_analytics/backend/
- * presentation/views/internal.py). The token pins the invocation's own team plus this one
- * account's external_id; Django refuses it anywhere else (#82564).
- */
 async function callInternalAccountApi(
     context: AsyncFunctionContext,
     result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
@@ -50,8 +45,6 @@ async function callInternalAccountApi(
         extraHeaders?: Record<string, string>
     }
 ): Promise<void> {
-    // Reaches the operator verbatim in the workflow logs. Keep it free of square brackets,
-    // which the log viewer parses as entity chips and would swallow.
     if (!context.customerAnalyticsAccountsJwt.enabled) {
         throw new Error(
             `This PostHog deployment has no CUSTOMER_ANALYTICS_ACCOUNTS_JWT_SECRET configured, so ` +
@@ -59,9 +52,6 @@ async function callInternalAccountApi(
         )
     }
     const { method, subpath = '', body, extraHeaders } = options
-    // The external_id is Hog-controlled free text. It travels in the query string (GET) or
-    // the JSON body, never a URL path segment, so no format constraint applies — the claim
-    // just has to carry the same raw value Django reads from the request.
     const base = `/api/projects/${context.invocation.teamId}/internal/customer_analytics/account${subpath}` as const
     const path = method === 'GET' ? `${base}?external_id=${encodeURIComponent(externalId)}` : base
     await callInternalApi(context, result, {
@@ -74,11 +64,6 @@ async function callInternalAccountApi(
     })
 }
 
-// Present only when running inside a HogFlow (spread onto the synthesized invocation);
-// forwarded so account activity can attribute writes to the workflow. Only the id is sent —
-// the display name is resolved from the workflow on the frontend so it can't be spoofed
-// through this header. Typed as an optional HogFlow so a rename of its id shape breaks
-// compilation here.
 function hogFlowHeaders(context: AsyncFunctionContext): Record<string, string> {
     const hogFlow = (context.invocation as { hogFlow?: HogFlow }).hogFlow
     return hogFlow?.id ? { 'X-PostHog-Hog-Flow-Id': hogFlow.id } : {}
@@ -146,8 +131,6 @@ registerAsyncFunction('postHogUpdateAccount', {
             throw new Error("[HogFunction] - postHogUpdateAccount call missing 'external_id' property")
         }
 
-        // external_id spreads last so no updates value can differ from the token's claim —
-        // Django rejects a body whose external_id does not match the claim.
         await callInternalAccountApi(context, result, externalId, {
             method: 'PATCH',
             body: JSON.stringify({ ...updates, external_id: externalId }),

@@ -13,8 +13,6 @@ export function processEvent(event: PluginEvent, { logger }: LegacyTransformatio
         `(Event: ${event.event}) URL: ${props.$current_url}, Referrer: ${props.$referrer}, Referring domain: ${props.$referring_domain}`
     )
 
-    // UTM tags
-
     const currentUrl: string | undefined =
         props.$current_url && typeof props.$current_url === 'string' ? props.$current_url : undefined
     const referrer: string | undefined =
@@ -63,8 +61,6 @@ export function processEvent(event: PluginEvent, { logger }: LegacyTransformatio
         }
     }
 
-    // Direct
-
     if (referrer && (referrer === '$direct' || isReferrerFromDirectDomain(referrer))) {
         logger.debug(`(DIRECT) Source: direct`)
 
@@ -91,8 +87,6 @@ export function processEvent(event: PluginEvent, { logger }: LegacyTransformatio
             },
         }
     }
-
-    // Snowplow parser
 
     const referrerData = getMediumAndSourceFromReferrer(referringDomain ?? '')
     const searchQuery = referrer ? getSearchQueryFromUrl(referrer, referrerData.queryParams) : undefined
@@ -139,12 +133,6 @@ function getParameterByName(name: string, url: string) {
     }
     return decodeURIComponent(results[2].replace(/\+/g, ' '))
 }
-
-// type ReferrerData = {
-//   medium: string
-//   source: string
-//   queryParams: string[]
-// }
 
 function getMediumAndSourceFromReferrer(domain: string) {
     let medium = 'unknown'

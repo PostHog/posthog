@@ -13,7 +13,6 @@ export const WorkflowStepResumeSchema = z.object({
 
 export type StepResume = z.infer<typeof WorkflowStepResumeSchema> & { jobId: string; actionId: string }
 
-// `job_<status>` covers every non-parked cyclotron status; `delivered` is the only success.
 export type StepResumeOutcome = 'delivered' | 'stale_key' | 'job_missing' | `job_${string}`
 
 export const counterStepResume = new Counter({
@@ -22,8 +21,6 @@ export const counterStepResume = new Counter({
     labelNames: ['outcome'],
 })
 
-// Stamps the resume onto the parked step. Returns null when the job is not waiting on this exact
-// key: the step already advanced, or the wake belongs to an earlier visit of the same step.
 export function applyStepResumeToState(stateBuffer: Buffer, resume: StepResume): Buffer | null {
     try {
         const parsed = parseJSON(stateBuffer.toString('utf-8'))
@@ -49,8 +46,6 @@ export function applyStepResumeToState(stateBuffer: Buffer, resume: StepResume):
     }
 }
 
-// Hands each resume to its parked job. `teamId` narrows the lookup for callers whose auth is
-// team-scoped; the matcher passes none because one Kafka batch spans teams.
 export async function processStepResumes(
     pool: Pool,
     resumes: StepResume[],
@@ -79,13 +74,10 @@ export async function processStepResumes(
         for (const row of rows.rows) {
             const jobResumes = byJob.get(row.id)!
             byJob.delete(row.id)
-            // A job that is not parked yet cannot take the wake: the worker owns `state` while it
-            // runs, so its flush would drop the write. The caller decides whether to retry.
             if (row.status !== 'available') {
                 outcomes.set(row.id, `job_${row.status}`)
                 continue
             }
-            // One batch can carry a stale wake from an earlier visit next to the current one.
             const state = row.state
                 ? jobResumes.reduce<Buffer | null>(
                       (applied, resume) => applied ?? applyStepResumeToState(row.state, resume),

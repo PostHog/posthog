@@ -135,7 +135,6 @@ export const insertHogFunction = async (
     team_id: Team['id'],
     hogFunction: Partial<HogFunctionType> = {}
 ): Promise<HogFunctionType> => {
-    // This is only used for testing so we need to override some values
     const createdById = await getTeamMemberUserId(postgres, team_id)
 
     const res = await insertRow(postgres, 'posthog_hogfunction', {
@@ -175,8 +174,6 @@ export const insertHogFunctionTemplate = async (
     postgres: PostgresRouter,
     hogFunctionTemplate: Partial<HogFunctionTemplateCompiled> = {}
 ): Promise<DBHogFunctionTemplate> => {
-    // This is only used for testing so we need to override some values
-
     const template = createHogFunctionTemplate({
         ...hogFunctionTemplate,
     })
@@ -208,7 +205,6 @@ export const insertHogFunctionTemplate = async (
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
         },
-        // Templates are global, so a suite that no longer wipes the database re-inserts its own.
         `ON CONFLICT (template_id, sha) DO UPDATE SET updated_at = EXCLUDED.updated_at`
     )
     return res
@@ -276,7 +272,6 @@ export const createExampleInvocation = (
     queue: CyclotronJobQueueKind = 'hog'
 ): CyclotronJobInvocationHogFunction => {
     const hogFunction = createHogFunction(_hogFunction)
-    // Add the source of the trigger to the globals
 
     const globals = createHogExecutionGlobals(_globals)
     globals.source = {
@@ -299,7 +294,6 @@ export const createExampleInvocation = (
     }
 }
 
-// Cohort Membership Test Helpers
 export const createCohortMembershipEvent = (
     overrides: Partial<CohortMembershipChange> = {}
 ): CohortMembershipChange => {
@@ -349,7 +343,6 @@ export const insertCohortMembership = async (
         ...membership,
     }
 
-    // insertRow now automatically determines the correct database based on table name
     return await insertRow(db, 'cohort_membership', record)
 }
 

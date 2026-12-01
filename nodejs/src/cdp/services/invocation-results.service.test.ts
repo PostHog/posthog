@@ -246,12 +246,10 @@ describe('InvocationResultsService', () => {
             )
 
             const queuePromise = service.queueInvocationResults(results)
-            // Give the microtask queue a chance to run the synchronous calls
             await new Promise((r) => setImmediate(r))
 
             expect(monitoringService.queueInvocationResults).toHaveBeenCalled()
             expect(warehouseWebhooksService.queueInvocationResults).toHaveBeenCalled()
-            // queueInvocationResults should not yet be resolved because captured is still pending
             let resolved = false
             void queuePromise.then(() => {
                 resolved = true
@@ -318,7 +316,6 @@ describe('InvocationResultsService', () => {
 
             await service.flush()
 
-            // All should have started before any of them finish — proves Promise.all parallelism.
             const lastStart = Math.max(
                 order.indexOf('monitoring:start'),
                 order.indexOf('invocationResults:start'),
@@ -370,7 +367,6 @@ describe('InvocationResultsService', () => {
 
             await service.queueInvocationResultsAndFlush(results)
 
-            // All queue calls must complete before any flush call starts.
             const lastQueueIdx = Math.max(
                 callOrder.indexOf('monitoring.queue'),
                 callOrder.indexOf('invocationResults.queue'),

@@ -26,8 +26,6 @@ export type SignAwsRequestArgs = {
 
 const ALGORITHM = 'AWS4-HMAC-SHA256'
 
-// Headers that are signing artifacts — must always be rebuilt, never inherited
-// from a previous attempt's queue payload.
 const SIGNING_HEADERS = new Set(['authorization', 'x-amz-date', 'x-amz-content-sha256', 'x-amz-security-token'])
 
 function sha256Hex(input: string): string {
@@ -45,8 +43,6 @@ function deriveSigningKey(secret: string, date: string, region: string, service:
     return hmac(kService, 'aws4_request')
 }
 
-// AWS canonical URI encoding: encodeURIComponent + reserved-char fixes.
-// Unreserved per RFC 3986: A-Z a-z 0-9 - _ . ~. Slashes are kept as path separators.
 function awsUriEncode(input: string, encodeSlash: boolean): string {
     let out = ''
     for (const ch of input) {
@@ -61,12 +57,6 @@ function awsUriEncode(input: string, encodeSlash: boolean): string {
     return out
 }
 
-// Decode a single percent-encoded query-string segment. Bare `%` or `%X` (no
-// second hex digit) makes `decodeURIComponent` throw URIError; AWS canonical
-// encoding still needs to produce *some* string, so we treat malformed input
-// as opaque and re-encode it as-is. Callers must not surface URIError from a
-// signing path — a thrown error here fails the entire fetch instead of letting
-// the upstream return a normal 400.
 function safeDecodeQuerySegment(s: string): string {
     try {
         return decodeURIComponent(s)
@@ -104,18 +94,6 @@ function formatAmzDate(d: Date): { amzDate: string; date: string } {
     return { amzDate: `${yyyy}${mm}${dd}T${hh}${mi}${ss}Z`, date: `${yyyy}${mm}${dd}` }
 }
 
-/**
- * Signs an HTTP request with AWS Signature Version 4.
- *
- * Returns a fresh headers object that callers should USE INSTEAD OF any prior
- * `Authorization` / `X-Amz-Date` headers — those are signing artifacts that
- * become invalid on every retry, so we strip any inherited values before
- * recomputing them.
- *
- * The signature is bound to `now` (defaults to current wall clock). AWS rejects
- * signatures older than ~5 minutes, so this function must be called immediately
- * before each fetch attempt — not at request-construction time.
- */
 export function signAwsRequest({
     method,
     url,
@@ -125,8 +103,6 @@ export function signAwsRequest({
     now,
 }: SignAwsRequestArgs): Record<string, string> {
     const parsed = new URL(url)
-    // Read time via `Date.now()` so test seams that mock `Date.now` (the standard
-    // PostHog jest pattern) flow through to the signature timestamp.
     const { amzDate, date } = formatAmzDate(now ?? new Date(Date.now()))
 
     const baseHeaders: Record<string, string> = {}
@@ -175,20 +151,6 @@ export function signAwsRequest({
     }
 }
 
-/**
- * Resolves the AWS credentials referenced by an `aws_sigv4` queue payload from a
- * HogFunction's inputs.
- *
- * `secret: true` HogFunction inputs land in `encrypted_inputs` after Django's
- * `move_secret_inputs` runs on save (and the Node manager decrypts that field in
- * memory). The Kinesis credential inputs are flagged `secret: true`, so check
- * `encrypted_inputs` first; fall back to `inputs` for the unusual case of a
- * non-secret credential.
- *
- * Returns a tagged union so callers can fail closed on missing inputs without
- * shipping an unsigned request to AWS. The error message lists the input keys
- * that could not be resolved so the failure is debuggable from logs alone.
- */
 export function resolveAwsSigV4Credentials(
     sigv4: CyclotronInvocationQueueParametersFetchAwsSigV4Type,
     hogFunction: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs'>

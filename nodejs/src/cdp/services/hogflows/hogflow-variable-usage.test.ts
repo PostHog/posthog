@@ -79,8 +79,6 @@ describe('findMissingVariableReferences', () => {
                 inputs: {
                     subject: {
                         value: 'plain text',
-                        // A template string carried verbatim as a bytecode constant: the executor
-                        // renders from `value`, so this must not be reported
                         bytecode: ['_H', 1, 32, 'Your code: {{ variables.ghost }}'],
                         transpiled: 'return `${variables.spectre}`',
                     },

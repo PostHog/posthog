@@ -3,26 +3,9 @@ import { Counter, Histogram } from 'prom-client'
 import { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 
-/**
- * Distributed token-bucket rate limiter for "claim up to N" semantics, backed
- * by a dedicated Valkey instance.
- *
- * Differs from KeyedRateLimiterService: that limiter is binary (you get all of
- * `cost` or none) and grouped per-key for per-function rate limits. This one is
- * "best-effort" — you ask for up to N tokens and get back however many were
- * available (0..N), so the email worker can size its dequeue batch to the
- * available SES budget instead of asking for all-or-nothing.
- *
- * Single Lua script per call → atomic across pods. Multiple workers polling
- * concurrently never overshoot the bucket capacity.
- */
-
 const claimCounter = new Counter({
     name: 'cdp_rate_limiter_claim_total',
     help: 'Token-bucket claim outcomes from the SES rate limiter Valkey.',
-    // No per-bucket `key` label: the workflow-email limiter's key embeds team and flow id, which
-    // would grow the series count without bound. `limiter` already separates the callers; per-key
-    // diagnosis stays available through the structured warn logs below.
     labelNames: ['limiter', 'result'],
 })
 
@@ -33,41 +16,6 @@ const claimLatency = new Histogram({
     buckets: [0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500],
 })
 
-// Atomic "claim up to" token-bucket script.
-//   KEYS[1]      = bucket hash key (stores `ts`, `pool`, `cap`, and the `resv` slot cursor)
-//   ARGV[1]      = requested tokens (integer)
-//   ARGV[2]      = pool capacity (max tokens the bucket can hold)
-//   ARGV[3]      = refill rate (tokens per second)
-//   ARGV[4]      = TTL seconds — bucket auto-expires when idle so cold-start
-//                  gives full capacity rather than a stale negative pool.
-//   ARGV[5]      = reserve-on-deny horizon in ms; 0 disables reservation.
-//   ARGV[6]      = 1 to make the claim all-or-nothing: a bucket that cannot cover
-//                  the whole request grants nothing and consumes nothing, so a
-//                  caller retrying a multi-token claim cannot drain the bucket
-//                  while never succeeding.
-//
-// `now` is sourced via `redis.call('TIME')` so all pods share a single
-// monotonic clock — NTP drift between workers can't over- or under-refill
-// the bucket on this code path.
-//
-// Returns {granted, retryAfterMs, reserved}.
-//
-// `cap` is the highest capacity the bucket has been claimed under. A caller with a
-// higher capacity (a team moved to a higher email tier) adds the difference to the
-// pool, so the bucket keeps what was spent instead of what was left. Without that, a
-// team that used its old allowance waits a full refill period for the new one. A
-// lower capacity only clamps the pool and never lowers `cap`. Workers with stale
-// configs can alternate between two capacities, and each switch back up would
-// otherwise grant the difference again.
-//
-// The reservation (ARGV[5] > 0), in plain terms: when the bucket says no, it also
-// hands the caller a time slot, like a ticket at a counter. The bucket remembers
-// the last slot it gave out (`resv`). The first denied caller waits only until the
-// missing tokens have refilled. Everyone after that gets the next slot, one token
-// interval later. So a denied backlog lines itself up over the future instead of
-// everyone retrying at once. No slot is given out further than ARGV[5] ahead; past
-// that the caller gets ARGV[5] back with reserved=0 and asks again when it wakes.
-// A slot is a place in line, not a promise: the caller still claims when it wakes.
 const CLAIM_UP_TO_LUA = `
 local key = KEYS[1]
 local requested = tonumber(ARGV[1])
@@ -242,7 +190,6 @@ return 1
 export const CLAIM_DEADLINE_MS = 2_000
 
 export interface RateLimiterConfig {
-    /** Logical name for metrics/logging only (e.g. 'ses'). */
     name: string
     claimDeadlineMs?: number
 }
@@ -252,7 +199,6 @@ export interface ClaimRequest {
     requested: number
     capacity: number
     refillPerSecond: number
-    /** Bucket TTL in seconds — long enough that an idle bucket can cold-start at full capacity. */
     ttlSeconds?: number
 }
 
@@ -262,12 +208,6 @@ export class RateLimiterService {
         private readonly config: RateLimiterConfig
     ) {}
 
-    /**
-     * Synchronous startup check — throws if Valkey is unreachable. Pod fails its
-     * health probe, k8s restarts. By design: if the rate limiter can't be reached
-     * we must not send (would risk SES throttling), and the simplest enforcement
-     * is to not start the worker at all.
-     */
     public async ping(): Promise<void> {
         const result = await this.valkey.useClient(
             { name: `rate-limiter:${this.config.name}:ping`, timeout: 5000 },
@@ -278,30 +218,10 @@ export class RateLimiterService {
         }
     }
 
-    /**
-     * Atomically claim up to `requested` tokens from the bucket. Returns the
-     * number actually granted (0..requested). Multiple callers can race against
-     * the same key — the Lua script serializes them, so the sum of grants across
-     * concurrent callers can never exceed available bucket capacity.
-     *
-     * Runtime errors (Valkey down, command timeout) return 0 — fail-closed.
-     * A startup PING already established reachability; mid-run errors trigger
-     * the worker's empty-batch sleep instead of crashing.
-     */
     public async claimUpTo(req: ClaimRequest): Promise<number> {
         return (await this.evalClaim(req, 0)).granted
     }
 
-    /**
-     * Like claimOrReserve, but the bucket must cover the whole request or grant nothing. A denial
-     * consumes no tokens, so a caller retrying a multi-token claim cannot drain the bucket while
-     * never succeeding.
-     *
-     * `retryAfterMs` is null when the limiter itself failed, which is how a caller tells a reached
-     * cap from an unreachable Valkey. A denial reports a horizon only when `reserveOnDenyMs` and
-     * `refillPerSecond` are both above 0, so `reserveOnDenyMs` has no default: with 0 a reached
-     * cap would also read back as null.
-     */
     public async claimAllOrNothing(
         req: ClaimRequest,
         reserveOnDenyMs: number
@@ -423,20 +343,6 @@ export class RateLimiterService {
         }
     }
 
-    /**
-     * Like claimUpTo, but when the bucket says no, the caller also gets a time to come
-     * back at. First denial: wait only for the missing tokens. Every denial after that:
-     * the next slot, one token interval later. A denied backlog lines itself up over
-     * the future instead of everyone retrying at once.
-     *
-     * Slots only go out up to `reserveOnDenyMs` ahead. Past that, `reserved` is false
-     * and `retryAfterMs` is just the horizon: many callers get that same answer, so
-     * each one must spread its own wake before parking on it. Only a reserved slot
-     * (`reserved` true) is the caller's alone and safe to park on as-is.
-     *
-     * A slot is a place in line, not a promise. The wake still has to claim.
-     * `retryAfterMs` is null on grants and when the limiter itself failed.
-     */
     public async claimOrReserve(
         req: ClaimRequest,
         reserveOnDenyMs: number
@@ -452,8 +358,6 @@ export class RateLimiterService {
         const endTimer = claimLatency.startTimer({ limiter: this.config.name })
         const ttlSeconds = req.ttlSeconds ?? 3600
         try {
-            // useClient throws on error (failOpen unset), so the catch block
-            // handles Valkey reachability — no need for a null-result branch.
             const result = await this.valkey.useClient(
                 {
                     name: `rate-limiter:${this.config.name}:claimUpTo`,

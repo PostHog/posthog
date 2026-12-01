@@ -9,9 +9,6 @@ interface VersionParts {
     preRelease?: string
     build?: string
 }
-//examples from semver spec
-//Examples: 1.0.0-alpha+001, 1.0.0+20130313144700, 1.0.0-beta+exp.sha.5114f85, 1.0.0+21AF26D3—-117B344092BD.
-//see https://semver.org/#backusnaur-form-grammar-for-valid-semver-versions
 const splitVersion = (candidate: string): VersionParts => {
     const [head, build] = candidate.split('+')
     const [version, ...preRelease] = head.split('-')

@@ -6,9 +6,6 @@ describe('processEvent', () => {
     it('normalizes the site_url and encodes the private fields', () => {
         const siteUrl =
             'https://example.com/example.html#/path/to/resource/830baf73-2f70-4194-b18e-8900c0281f49?backUrl=return'
-        /**
-         * @type {Object}
-         */
         const myEvent: PluginEvent = {
             event: 'visit',
             ip: '1.1.1.1',

@@ -1,7 +1,5 @@
 import { HogFlow, HogFlowAction } from '../schema/hogflow'
 
-// One level only: `output.verdict`, not `output.a.b`. Nested paths still resolve at resume time
-// through `result_path`, but the agent is only asked for top-level fields.
 const OUTPUT_FIELD_PATH = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
 
 export type WorkflowTaskOutputFieldType = 'string' | 'number' | 'boolean' | 'json'
@@ -12,12 +10,6 @@ export type WorkflowTaskOutputRequest = {
     output_field_descriptions?: Record<string, string>
 }
 
-/**
- * The fields the AI task step asks the agent for, derived from the step's output variables.
- * Every mapping whose result path is `output.<name>` becomes one field, typed after the
- * workflow variable it stores into and described by that variable's description. The tasks
- * API builds the schema from this. Returns null when no mapping reads from `output`.
- */
 export const buildWorkflowTaskOutputFields = (
     outputVariable: HogFlowAction['output_variable'],
     variables: HogFlow['variables']
@@ -33,10 +25,8 @@ export const buildWorkflowTaskOutputFields = (
             continue
         }
         const variable = variablesByKey.get(mapping.key)
-        // A variable of another type, or none, still gets asked for: text is what any of them can hold.
         fields[field] =
             variable?.type && FIELD_TYPES.has(variable.type) ? (variable.type as WorkflowTaskOutputFieldType) : 'string'
-        // Two mappings can read the same field: the last one sets the type, so it sets the description too.
         if (variable?.description) {
             descriptions[field] = variable.description
         } else {

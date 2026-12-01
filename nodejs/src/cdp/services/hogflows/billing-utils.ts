@@ -7,12 +7,6 @@ type HogFlowBillingMetricData = {
     billingMetricType: 'fetch' | 'email' | 'sms' | 'push'
 }
 
-/**
- * In workflows, we bill per-function-invocation so that pricing is equivalent to Hog Functions.
- *
- * For certain native functions like email sending, we instead bill per email sent as these
- * have a slight upcharge associated with them.
- */
 export const trackHogFlowBillableInvocation = (
     result: CyclotronJobInvocationResult,
     data: HogFlowBillingMetricData

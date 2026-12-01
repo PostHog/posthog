@@ -1,8 +1,6 @@
 import { LegacyDestinationPlugin } from '../../types'
 import { onEvent, setupPlugin } from './index'
 
-// NOTE: This is a deprecated plugin and should never be shown to new users
-
 export const patternsPlugin: LegacyDestinationPlugin = {
     setupPlugin: setupPlugin as any,
     onEvent,

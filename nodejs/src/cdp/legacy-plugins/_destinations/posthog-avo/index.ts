@@ -108,7 +108,6 @@ const convertPosthogPropsToAvoProps = (
     return avoProps
 }
 
-// Compatible with the Avo Rudderstack integration
 const getPropValueType = (propValue: any): string => {
     const propType = typeof propValue
     if (propValue == null) {

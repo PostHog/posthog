@@ -48,7 +48,6 @@ export type LightweightPluginConfig = {
 }
 
 type PluginConfigHogFunction = {
-    /** Null once the plugin config has been migrated and the hog function row is the source of truth */
     pluginConfigId: number | null
     hogFunction: HogFunctionType
 }
@@ -58,8 +57,6 @@ type TeamWithPluginConfigs = { team: Team; pluginConfigs: PluginConfigHogFunctio
 const legacyPluginExecutionResultCounter = new Counter({
     name: 'cdp_legacy_event_consumer_execution_result_total',
     help: 'The number of times we have executed a legacy plugin',
-    // `source` says which representation the consumer picked, so a migration can be watched as the
-    // share moving from plugin_config to hog_function while result stays where it was
     labelNames: ['result', 'template_id', 'source'],
 })
 
@@ -73,19 +70,12 @@ export type CdpLegacyEventsConsumerConfig = CdpConsumerBaseConfig &
         | 'SITE_URL'
     >
 
-/**
- * This is a temporary consumer that hooks into the existing onevent consumer group
- * It currently just runs the same logic as the old one but with noderdkafka as the consumer tech which should improve things
- * We can then use this to gradually move over to the new hog functions
- */
 export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsConsumerConfig> {
     protected name = 'CdpLegacyEventsConsumer'
     protected promiseScheduler = new PromiseScheduler()
     protected kafkaConsumer: KafkaConsumerInterface
 
     private pluginConfigsLoader: LazyLoader<PluginConfigHogFunction[]>
-    // Execution reads the plugin configs that _parseKafkaBatch loaded. A second lookup could fail after this
-    // batch's webhooks start, and reading the batch again would then send those webhooks twice.
     private pluginConfigsByGlobals = new WeakMap<HogFunctionInvocationGlobals, PluginConfigHogFunction[]>()
     private legacyPluginExecutor: LegacyPluginExecutorService
     private legacyWebhookService: LegacyWebhookService
@@ -112,15 +102,12 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
         this.pluginConfigsLoader = new LazyLoader({
             name: 'plugin_config_hog_functions',
             loader: async (teamIds: string[]) => this.loadAndBuildHogFunctions(teamIds),
-            refreshAgeMs: 600000, // 10 minutes
-            refreshBackgroundAgeMs: 300000, // 5 minutes
-            bufferMs: 10, // 10ms buffer for batching
+            refreshAgeMs: 600000,
+            refreshBackgroundAgeMs: 300000,
+            bufferMs: 10,
             loaderRetry: DEFAULT_LOADER_RETRY,
         })
 
-        // This loader caches the combined plugin-config and migrated-function view, so the manager
-        // invalidating its own copy is not enough: enabling or deleting a migrated row has to change
-        // which of the two runs straight away, not at the next refresh.
         deps.pubSub.on<{ teamId: number }>('reload-hog-functions', ({ teamId }) => {
             this.pluginConfigsLoader.markForRefresh(teamId.toString())
         })
@@ -150,7 +137,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
             'loadPluginConfigHogFunctions'
         )
 
-        // Load attachments for all plugin configs with non-empty config
         const pluginConfigIds = rows.filter((row) => Object.keys(row.config || {}).length > 0).map((row) => row.id)
         const attachmentsMap: Record<number, Record<string, any>> = {}
 
@@ -170,14 +156,12 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
                 }
 
                 try {
-                    // Convert Buffer to string if needed, then parse as JSON
                     let contentsString: string
                     if (Buffer.isBuffer(attachmentRow.contents)) {
                         contentsString = attachmentRow.contents.toString('utf-8')
                     } else if (typeof attachmentRow.contents === 'string') {
                         contentsString = attachmentRow.contents
                     } else {
-                        // If it's already an object, use it directly
                         attachmentsMap[attachmentRow.plugin_config_id][attachmentRow.key] = attachmentRow.contents
                         continue
                     }
@@ -194,7 +178,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
             }
         }
 
-        // Group by team_id and build hog functions directly
         const results: Record<string, PluginConfigHogFunction[]> = {}
 
         for (const row of rows) {
@@ -237,7 +220,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
             }
         }
 
-        // Ensure all requested team IDs are in the results
         for (const teamId of teamIds) {
             if (!results[teamId]) {
                 results[teamId] = []
@@ -253,8 +235,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
         return Object.fromEntries(Object.entries(byTeam).map(([teamId, fns]) => [teamId, fns]))
     }
 
-    // Both representations would run the same processor. Production has at most one enabled onEvent
-    // plugin config per team and plugin, so the template id identifies the pair and the migrated row wins.
     private preferMigratedHogFunctions(
         fromPluginConfigs: Record<string, PluginConfigHogFunction[]>,
         fromHogFunctions: Record<string, HogFunctionType[]>
@@ -262,8 +242,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
         const results: Record<string, PluginConfigHogFunction[]> = {}
 
         for (const [teamId, pluginConfigFns] of Object.entries(fromPluginConfigs)) {
-            // Nothing in the database stops two migrated rows sharing a template, and running both
-            // would send every event twice. Keep the oldest and ignore the rest.
             const byTemplate = new Map<string, HogFunctionType>()
             for (const fn of [...(fromHogFunctions[teamId] ?? [])].sort((a, b) => a.id.localeCompare(b.id))) {
                 const templateId = fn.template_id ?? ''
@@ -292,19 +270,16 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
             return null
         }
 
-        // Extract plugin ID from URL (following the migration.py pattern)
         const pluginId = pluginConfig.plugin.url.replace('inline://', '').replace('https://github.com/PostHog/', '')
 
         const templateId = `plugin-${pluginId}`
 
-        // Build inputs from plugin config
         const inputs: HogFunctionType['inputs'] = {}
 
         for (const [key, value] of Object.entries(pluginConfig.config)) {
             inputs[key] = { value: value?.toString() ?? '' }
         }
 
-        // Add attachments to inputs (matching migration.py logic)
         if (attachments && Object.keys(pluginConfig.config).length > 0) {
             for (const [key, value] of Object.entries(attachments)) {
                 if (value) {
@@ -313,7 +288,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
             }
         }
 
-        // Create a HogFunctionType
         return {
             id: `legacy-${pluginConfig.id}`,
             type: 'destination' as const,
@@ -340,7 +314,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
             distinctId: invocation.event.distinct_id,
             properties: invocation.event.properties,
             timestamp: invocation.event.timestamp as ISOTimestamp,
-            // None of these are actually used by the runOnEvent as it converts it to a PostIngestionEvent
             projectId: invocation.project.id as ProjectId,
             person_created_at: null,
             person_properties: {},
@@ -388,13 +361,11 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
         }
 
         return {
-            // This is all IO so we can set them off in the background and start processing the next batch
             backgroundTask: this.promiseScheduler.waitForAll(),
             invocations: [],
         }
     }
 
-    // This consumer always parses from kafka
     @instrumented('cdpConsumer.handleEachBatch.parseKafkaMessages')
     public async _parseKafkaBatch(messages: Message[]): Promise<HogFunctionInvocationGlobals[]> {
         return await parseBatch<TeamWithPluginConfigs>(messages, {
@@ -414,13 +385,11 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
                 const headerTeamId = skipByHeader ? readTeamIdHeader(message) : null
                 if (headerTeamId !== null) {
                     counterTeamIdSource.labels({ source: 'header' }).inc()
-                    // The body stays unparsed until the team turns out to have a legacy plugin. Most do not.
                     return {
                         teamId: headerTeamId,
                         toGlobals: (loaded) => {
                             const clickHouseEvent = parseEvent()
                             if (clickHouseEvent.team_id !== headerTeamId) {
-                                // The plugins loaded for the header's team must not get another team's event.
                                 counterTeamIdHeaderMismatch.inc()
                                 throw new Error('team_id_header_mismatch')
                             }
@@ -447,7 +416,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
                     const pluginConfigs = await this.pluginConfigsLoader.get(team.id.toString())
                     return pluginConfigs?.length ? { team, pluginConfigs } : null
                 }
-                // An empty list is cached too, so a team without a legacy plugin never reaches the team lookup.
                 const pluginConfigs = await this.pluginConfigsLoader.get(teamId.toString())
                 if (!pluginConfigs?.length) {
                     return null
@@ -461,8 +429,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
     private async getLegacyPluginHogFunctionInvocations(
         invocation: HogFunctionInvocationGlobals
     ): Promise<{ invocation: CyclotronJobInvocationHogFunction; pluginConfigId: number | null }[]> {
-        // The batch handler always finds the configs that _parseKafkaBatch stored, so it never makes a second lookup.
-        // Only callers that build their own globals reach the loader call.
         const pluginConfigHogFunctions =
             this.pluginConfigsByGlobals.get(invocation) ??
             (await this.pluginConfigsLoader.get(invocation.project.id.toString()))
@@ -472,8 +438,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
         }
 
         return pluginConfigHogFunctions.map(({ hogFunction, pluginConfigId }) => {
-            // Plugin configs are always static { value: any } so we can just convert to a record of strings.
-            // A migrated row keeps its secrets in encrypted_inputs, which the manager decrypts separately.
             const inputs = Object.entries({ ...hogFunction.inputs, ...hogFunction.encrypted_inputs }).reduce(
                 (acc, [key, value]) => {
                     acc[key] = value?.value
@@ -498,11 +462,8 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
     public override async start(): Promise<void> {
         await super.start()
         await this.legacyWebhookService.start()
-        // Start consuming messages
         await this.kafkaConsumer.connect(async (messages) => {
             return await instrumentFn('cdpLegacyConsumer.handleEachBatch', async () => {
-                // Both parses finish before either side sends. A parse lookup error then fails the batch
-                // before it sends a webhook or a plugin call, so reading the batch again does not repeat one.
                 const [webhookEvents, invocations] = await Promise.all([
                     this.legacyWebhookService.parseBatch(messages),
                     this._parseKafkaBatch(messages),
@@ -525,7 +486,6 @@ export class CdpLegacyEventsConsumer extends CdpConsumerBase<CdpLegacyEventsCons
         await this.legacyWebhookService.stop()
         logger.info('💤', 'Flushing invocation results before stopping...')
         await this.invocationResultsService.flush()
-        // IMPORTANT: super always comes last
         await super.stop()
         logger.info('💤', 'Consumer stopped!')
     }

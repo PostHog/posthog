@@ -45,7 +45,6 @@ describe('sanitizeInvocationForPersistence', () => {
         const sanitized = sanitizeInvocationForPersistence(invocation)
 
         expect(sanitized.state!.globals.groups).toBeUndefined()
-        // Original should not be mutated
         expect(invocation.state.globals.groups).toBeDefined()
     })
 
@@ -147,7 +146,6 @@ describe('sanitizeInvocationForPersistence', () => {
         expect(sanitized.state!.globals.groups).toBeUndefined()
         expect(sanitized.state!.globals.event).toBeDefined()
 
-        // Original retains both groups
         expect(Object.keys(invocation.state.globals.groups!)).toEqual(['organization', 'company'])
     })
 
@@ -166,7 +164,6 @@ describe('sanitizeInvocationForPersistence', () => {
         const sanitized = sanitizeInvocationForPersistence(invocation, { stripPerson: true })
 
         expect(sanitized.state!.globals.person).toBeUndefined()
-        // Original should not be mutated
         expect(invocation.state.globals.person).toBeDefined()
     })
 
@@ -309,7 +306,6 @@ describe('integration input references', () => {
         ],
     })
 
-    // The shape `HogInputsService.loadIntegrationInputs` gives a function: config, sensitive_config and the raw token.
     const resolvedInputs = (): Record<string, any> => ({
         url: 'https://example.com',
         twilio: markServerResolvedIntegration({
@@ -385,7 +381,6 @@ describe('integration input references', () => {
             expect(serialized).toContain(`"twilio":${JSON.stringify(ref('twilio', 11))}`)
             expect(serialized).toContain(`"channels":${JSON.stringify([ref('channels', 12), ref('channels', 13)])}`)
             expect(serialized).toContain('"url":"https://example.com"')
-            // The invocation the worker keeps in memory still holds the resolved values.
             expect(JSON.stringify(invocation)).toContain('fake-auth-token-value')
         })
 

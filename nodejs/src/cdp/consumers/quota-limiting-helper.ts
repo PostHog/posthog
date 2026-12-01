@@ -17,10 +17,6 @@ export interface QuotaLimitingContext {
     hogFunctionMonitoringService: HogFunctionMonitoringService
 }
 
-/**
- * Checks if an invocation should be quota limited and handles the appropriate metrics.
- * Returns true if the invocation should be blocked, false otherwise.
- */
 export async function shouldBlockInvocationDueToQuota(
     item: CyclotronJobInvocationHogFunction,
     context: QuotaLimitingContext

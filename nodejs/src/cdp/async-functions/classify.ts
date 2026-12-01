@@ -15,20 +15,12 @@ const getClassifyJwt = (): ScopedServiceJwt =>
         defaultConfig.WORKFLOW_CLASSIFY_JWT_SECRET
     ))
 
-// Django gives the gateway 5 seconds (TIMEOUT_SECONDS in workflow_classifications.py) and returns a 503
-// on a gateway timeout, which this worker retries. The worker budget must be longer than that plus Django's
-// own work. That 5 seconds limits each network operation, not the whole call, so Django can still overrun
-// this budget. The worker does not retry its own timeout, because the gateway may still be answering the
-// first request and a retry would pay for the same classification again.
 const CLASSIFY_TIMEOUT_MS = 7000
 
-// Match the limits of the classification endpoint (the request serializer in workflow_classifications.py),
-// so a mocked test run fails on the same inputs as a live run.
 const MAX_QUESTION_LENGTH = 2000
 const MAX_CATEGORIES = 16
 const MAX_CATEGORY_NAME_LENGTH = 100
 const MAX_DESCRIPTION_LENGTH = 500
-// Counted on the JSON text, like MAX_CONTEXT_CHARS in workflow_classifications.py.
 const MAX_CONTEXT_CHARS = 65_536
 const MAX_CONTEXT_DEPTH = 100
 
@@ -49,7 +41,6 @@ const nestingExceeds = (value: unknown, limit: number): boolean => {
     return false
 }
 
-// The step test panel mocks async functions by default, so `mock` runs these checks too.
 const parseClassifyPayload = (args: any[]): Record<string, unknown> => {
     const [payload] = args as [Record<string, unknown> | undefined]
     if (typeof payload?.question !== 'string' || !payload.question.trim()) {

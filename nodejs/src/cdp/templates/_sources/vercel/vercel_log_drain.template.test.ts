@@ -50,10 +50,8 @@ describe('vercel log drain template', () => {
 
         expect(response.error).toBeUndefined()
         expect(response.capturedPostHogEvents).toHaveLength(1)
-        // Only first log is captured
         expect(response.capturedPostHogEvents[0].properties.vercel_log_id).toBe('log1')
         expect(response.capturedPostHogEvents[0].properties.source).toBe('lambda')
-        // Warning should be logged about dropped logs
         expect(response.logs.map((l) => l.message)).toContainEqual(
             expect.stringContaining('Dropped 2 additional log(s)')
         )
@@ -333,7 +331,6 @@ describe('vercel log drain template', () => {
         expect(response.error).toBeUndefined()
         expect(response.capturedPostHogEvents).toHaveLength(1)
         expect(response.capturedPostHogEvents[0].distinct_id).toMatch(/^http_log_[A-Za-z0-9+/]{22}$/)
-        // Proxy fields should be null when proxy is missing
         expect(response.capturedPostHogEvents[0].properties.proxy_method).toBeNull()
     })
 
@@ -534,9 +531,7 @@ describe('vercel log drain template', () => {
         expect(response.error).toBeUndefined()
         expect(response.capturedPostHogEvents).toHaveLength(1)
         const props = response.capturedPostHogEvents[0].properties
-        // Malformed value falls back to raw string
         expect(props.utm_campaign).toBe('100%free')
-        // Valid encoding still works
         expect(props.utm_source).toBe('google')
     })
 

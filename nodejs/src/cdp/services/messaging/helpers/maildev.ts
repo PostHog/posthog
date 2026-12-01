@@ -9,8 +9,8 @@ export const mailDevTransport =
         ? nodemailer.createTransport({
               url: `http://${process.env.MAILDEV_HOST || '127.0.0.1'}:${process.env.MAILDEV_PORT || 1025}`,
               ignoreTLS: true,
-              secure: false, // MailDev doesn't use TLS
-              connectionTimeout: 1000, // ms
+              secure: false,
+              connectionTimeout: 1000,
               greetingTimeout: 1000,
               socketTimeout: 1000,
           })

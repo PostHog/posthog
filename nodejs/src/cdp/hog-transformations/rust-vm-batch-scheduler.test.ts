@@ -20,7 +20,6 @@ describe('RustVmBatchScheduler', () => {
 
     it.each([
         ['one array instance', (bytecode: unknown[]) => bytecode],
-        // Each team's hog function holds its own array of the same template bytecode.
         ['distinct array instances with equal content', (bytecode: unknown[]) => [...bytecode]],
     ])(
         'coalesces same-program executions from one tick into a single call, mapping results back in order (%s)',

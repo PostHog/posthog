@@ -16,22 +16,6 @@ import {
     WAREHOUSE_SOURCE_WEBHOOKS_OUTPUT,
 } from './outputs'
 
-/**
- * Outputs the CDP deployments write to. Each output's topic + producer are
- * env-controlled so the route can be flipped between MSK / Warpstream /
- * default / warehouse clusters without code changes.
- *
- * - `APP_METRICS_OUTPUT` + `LOG_ENTRIES_OUTPUT` — hog function monitoring path
- *   (also used for legacy plugin app metrics since they share the
- *   `clickhouse_app_metrics2` schema).
- * - `WAREHOUSE_SOURCE_WEBHOOKS_OUTPUT` — warehouse source webhook payloads.
- * - `CDP_EVENTS_DLQ_OUTPUT` — events that matched a function but produced no invocation.
- * - `CDP_INTAKE_DLQ_OUTPUT` — intake messages that can never insert as a job.
- * - `CDP_INTAKE_MSK_TRANSACTIONAL_EMAIL_OUTPUT` + `CDP_INTAKE_MSK_WORKFLOW_WEBHOOK_OUTPUT` - runs the routes accepted,
- *   on the CDP intake MSK cluster.
- * - `SES_WEBHOOKS_OUTPUT` — verified SES notifications, recorded by the cdp-ses-webhooks consumer.
- * - `EMAIL_STATUS_OUTPUT` — status changes of transactional emails.
- */
 export function createCdpOutputsRegistry() {
     return new IngestionOutputsBuilder()
         .register(APP_METRICS_OUTPUT, {

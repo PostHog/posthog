@@ -1,4 +1,3 @@
-// Serial: resets shared Postgres and relies on the reset-created default team.
 import { createInMemoryJobQueue, createMockJobQueue } from '../../tests/helpers/mocks/job-queue.mock'
 import { kafkaRecordsOn, mockProducer, mockProducerObserver } from '../../tests/helpers/mocks/producer.mock'
 import { mockFetch } from '../../tests/helpers/mocks/request.mock'
@@ -114,11 +113,6 @@ import { compileHog } from './templates/compiler'
 import { CYCLOTRON_QUEUE_ROLES, HogFunctionInvocationGlobals, HogFunctionType } from './types'
 import { EMAIL_BODY_TAG_LIMIT, LIQUID_RENDER_LIMIT_MS } from './utils/liquid'
 
-// Email MX validation runs on every email send, so without a mock the test-panel
-// email tests would do live DNS lookups for their fixture recipients (and
-// example.com publishes a null MX, which validation correctly blocks). Resolve
-// everything as deliverable — validation behavior is covered by
-// email-validation.service.test.ts.
 jest.mock('node:dns/promises', () => ({
     Resolver: jest.fn().mockImplementation(() => ({
         resolveMx: jest.fn().mockResolvedValue([{ exchange: 'mx.example.com', priority: 10 }]),
@@ -187,14 +181,12 @@ describe('CDP API', () => {
 
     const insertHogFunction = async (hogFunction: Partial<HogFunctionType>) => {
         const item = await _insertHogFunction(hub.postgres, team.id, hogFunction)
-        // Trigger the reload that django would do
         api['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [item.id])
         return item
     }
 
     const insertHogFlow = async (hogFlow: Partial<HogFlow>) => {
         const item = await _insertHogFlow(hub.postgres, { team_id: team.id, ...hogFlow } as HogFlow)
-        // Trigger the reload that django would do
         api['hogFlowManager']['onHogFlowsReloaded'](team.id, [item.id])
         return item
     }
@@ -213,10 +205,6 @@ describe('CDP API', () => {
     }
 
     beforeAll(async () => {
-        // Reset before caching the team: without this, getFirstTeam picks up
-        // whatever team the previous suite left with the lowest id, and every
-        // beforeEach reset then deletes it — inserts against the cached team
-        // id fail on the team FK.
         await resetTestDatabase()
         hub = await createHub({
             SITE_URL: 'http://localhost:8000',
@@ -650,15 +638,12 @@ describe('CDP API', () => {
             ...HOG_FILTERS_EXAMPLES.no_filters,
             mappings: [
                 {
-                    // Filters for pageview or autocapture
                     ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
                 },
                 {
-                    // No filters so should match all events
                     ...HOG_FILTERS_EXAMPLES.no_filters,
                 },
                 {
-                    // Broken filters so shouldn't match
                     ...HOG_FILTERS_EXAMPLES.broken_filters,
                 },
             ],
@@ -802,8 +787,6 @@ describe('CDP API', () => {
 
         const allLogText = res.body.logs.map((log: any) => log.message).join('\n')
         expect(allLogText).not.toContain(SECRET_TOKEN)
-        // Confirm the sanitization path actually ran rather than the test passing by virtue of
-        // no fetch log being emitted at all.
         expect(allLogText).toContain('***REDACTED***')
     })
 
@@ -969,7 +952,6 @@ describe('CDP API', () => {
         })
 
         it('reports a malformed return value as an error', async () => {
-            // Returning a non-record, non-null value is a customer mistake the endpoint must surface
             const hog = `return 42`
             const res = await supertest(app)
                 .post(`/api/projects/${team.id}/hog_functions/new/invocations`)
@@ -1071,7 +1053,6 @@ describe('CDP API', () => {
                 .post(`/api/projects/${hogFunction.team_id}/hog_flows/new/invocations`)
                 .send({ globals, mock_async_functions: true, configuration: { large_field: largePayload } })
 
-            // 400 from missing flow config, not 413/500 from body size
             expect(res.status).not.toEqual(413)
             expect(res.status).not.toEqual(500)
         })
@@ -1136,7 +1117,6 @@ describe('CDP API', () => {
                 expect.objectContaining({ $groups: { organization: 'org-1' } }),
                 expect.stringContaining(`/project/${team.id}`)
             )
-            // Resolved groups flow into filterGlobals so conditional branches can evaluate them
             const invocation = executeSpy.mock.calls[0][0]
             expect(invocation.filterGlobals.group_0).toEqual({ properties: { plan: 'enterprise' } })
             expect(invocation.filterGlobals.$group_0).toEqual('org-1')
@@ -1187,7 +1167,6 @@ describe('CDP API', () => {
                                 },
                             ],
                             properties: [],
-                            // properties.current_value == 'enterprise' AND properties.property_name == 'Plan'
                             bytecode: [
                                 '_H',
                                 1,
@@ -1273,7 +1252,6 @@ describe('CDP API', () => {
                             source: 'internal-events',
                             events: [{ id: '$slack_message_received', type: 'events' }],
                             properties: [{ key: 'channel', value: 'C0ALERTS', operator: 'exact', type: 'event' }],
-                            // properties.channel == 'C0ALERTS'
                             bytecode: ['_H', 1, 32, 'C0ALERTS', 32, 'channel', 32, 'properties', 1, 2, 11],
                         },
                     },
@@ -1321,8 +1299,6 @@ describe('CDP API', () => {
     })
 
     describe('hogflow wait_until_condition test invocations', () => {
-        // Matches events whose name equals `eventName` - same shape the serializer compiles
-        // for an "events to wait for" entry.
         const eventBytecode = (eventName: string): any[] => ['_H', 1, 32, eventName, 32, 'event', 1, 1, 11]
 
         const waitFlowConfiguration = {
@@ -1420,7 +1396,6 @@ describe('CDP API', () => {
         expect(res.status).toEqual(200)
         const allLogText = res.body.logs.map((log: any) => log.message).join('\n')
         expect(allLogText).not.toContain(SECRET_TOKEN)
-        // Confirm redaction actually ran, rather than passing because no fetch log was emitted.
         expect(allLogText).toContain('***REDACTED***')
     })
 
@@ -1668,7 +1643,6 @@ describe('CDP API', () => {
                     totalEnqueued: 0,
                     pagesProcessed: 0,
                 })
-                // No email action in the flow, so the audience must not be deduped by email
                 expect(state.dedupeKey).toBeUndefined()
             } finally {
                 api['batchResolverProducer'] = null
@@ -1698,7 +1672,6 @@ describe('CDP API', () => {
                         return
                     }
                     const arg = createJobMock.mock.calls[0][0]
-                    // The resolver asks Django for the snapshot on its first dequeue, so the job starts now.
                     expect(arg.scheduled).toBeUndefined()
                     const state = parseJSON((arg.state as Buffer).toString('utf-8')) as Record<string, any>
                     expect(state.audienceSnapshot).toEqual(waitUntil ? { waitUntil } : undefined)
@@ -1746,8 +1719,6 @@ describe('CDP API', () => {
         )
 
         it('resolves the audience from the posted snapshot, not the live trigger filters', async () => {
-            // The snapshot was validated at confirm time - re-reading the trigger here would let an
-            // edit racing the dispatch widen the send past what was previewed.
             const snapshotProperties = [{ key: 'email', type: 'person', value: 'a', operator: 'icontains' }]
 
             const createJobMock = jest.fn().mockResolvedValue('resolver-job-id')
@@ -1776,9 +1747,6 @@ describe('CDP API', () => {
         })
 
         it('takes the whole assignment filter from the snapshot instead of one key at a time', async () => {
-            // A snapshot saved before assignment statuses existed carries assignee ids and no status.
-            // If the status came off the live trigger instead, Django would reject 'unassigned'
-            // paired with those ids and the run would fail.
             const statusFlow = await insertHogFlow({
                 id: new UUIDT().toString(),
                 name: 'test batch hog flow with an assignment status',
@@ -1877,9 +1845,6 @@ describe('CDP API', () => {
         })
 
         it('skips email dedupe when the flow sends to a customized recipient (e.g. work_email)', async () => {
-            // Regression guard for the wrong-property footgun: if the customer wired their
-            // email action to send to `person.properties.work_email`, deduping on
-            // `person.properties.email` would collapse the wrong groups. Better to skip dedupe.
             const emailHogFlow = await insertHogFlow({
                 id: new UUIDT().toString(),
                 name: 'test batch email hog flow (custom recipient)',
@@ -2028,7 +1993,6 @@ describe('CDP API', () => {
 
             expect(res.status).toEqual(expectedStatus)
             if (queueFails) {
-                // A failed request flushes nothing, so flush here to expose a metric left in the buffer.
                 await api['invocationResultsService'].monitoringService.flush()
             }
             const versioned = versionedAppSourceId(scheduleHogFlow.id, scheduleHogFlow.version)
@@ -2076,13 +2040,11 @@ describe('CDP API', () => {
         })
 
         it('stamps the run start into the state before the invocation is queued', async () => {
-            // Snapshot at call time, so a stamp applied after queueInvocations does not count.
             let stateWhenQueued: string | undefined
             mockQueueInvocations.mockImplementation((invocations: any[]) => {
                 stateWhenQueued = JSON.stringify(invocations[0].state)
                 return Promise.resolve()
             })
-            // `hub` is shared across this file, so the flag is restored rather than left on.
             const resultsEnabled = hub.HOG_INVOCATION_RESULTS_ENABLED
             hub.HOG_INVOCATION_RESULTS_ENABLED = true
 
@@ -2116,8 +2078,6 @@ describe('CDP API', () => {
 
                 expect(res.status).toEqual(500)
 
-                // The row outlives the request on the shared service, so a later flush would
-                // publish a run that never entered cyclotron.
                 await rowsService.flush()
                 expect(produceSpy).not.toHaveBeenCalled()
             } finally {
@@ -2441,7 +2401,6 @@ describe('CDP API', () => {
         const sweepFloor = new Date('2025-06-01T00:10:00.000Z')
         const sweepUntil = new Date('2025-06-01T00:40:00.000Z')
 
-        // Mirrors Django's mint (posthog/plugins/plugin_server_api.py) with the shared dev/test key.
         const mintToken = (teamId: number, hogFlowId: string, secret = 'local-dev-workflows-reschedule-jwt') =>
             jwt.sign({ team_id: teamId, hog_flow_id: hogFlowId }, secret, {
                 audience: 'posthog:workflows:reschedule_parked',
@@ -2615,8 +2574,6 @@ describe('CDP API', () => {
         const originKey = `${jobId}:task_node:3`
         const body = { origin_key: originKey, status: 'completed', result: { final_message: 'done' } }
 
-        // Raw audience literal and Python claim names: the wire contract with Django's
-        // WORKFLOWS_STEP_RESUME_JWT_PURPOSE, so drift on either side breaks here.
         const mintResumeToken = (
             teamId: number,
             key: string,
@@ -2723,8 +2680,6 @@ describe('CDP API', () => {
             variables: { reset_link: 'https://example.com/reset' },
         }
 
-        // Raw audience literal and Python claim names: the wire contract with Django's
-        // WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE, so drift on either side breaks here.
         const mintToken = (
             teamId: number,
             hogFlowId: string,
@@ -2759,7 +2714,6 @@ describe('CDP API', () => {
                 })
                 .build()
 
-        // The alerts on this endpoint key on these outcome labels.
         const outcomeCount = async (outcome: string): Promise<number> =>
             (await transactionalEmailRequestsTotal.get()).values
                 .filter((v) => v.labels.outcome === outcome && v.labels.route === 'single')
@@ -2871,8 +2825,6 @@ describe('CDP API', () => {
             tracking: { captureEngagement: true },
         }
 
-        // The intake consumer's insert, onto the queue of the API that produced the run, so each run is in Cyclotron
-        // before the route answers, as the sync path left it.
         const encodedRuns: EncodedIntakeRun[] = []
         const consumeIntake = async (runIntake: RunIntake, runId: string): Promise<void> => {
             const record = encodedRuns.filter((run) => run.runId === runId).at(-1)?.message
@@ -3075,7 +3027,6 @@ describe('CDP API', () => {
                 attachment_bytes: 0,
             })
             expect(await outcomeCount('queued')).toEqual(queuedBefore + 1)
-            // Without an Idempotency-Key the request makes no idempotency call.
             expect(stageCountChanges(stagesBefore, await stageCounts())).toEqual({
                 auth: 1,
                 validate: 1,
@@ -3100,7 +3051,6 @@ describe('CDP API', () => {
                     acceptedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
                 },
             })
-            // The email worker counts the run as triggered, so a count here would count it twice.
             expect(queueAppMetric).not.toHaveBeenCalledWith(
                 expect.objectContaining({ metric_name: 'triggered' }),
                 expect.anything()
@@ -3452,7 +3402,6 @@ describe('CDP API', () => {
 
                     const jobs = await jobsOfFlow()
                     expect(jobs).toHaveLength(1)
-                    // A request that looks up the key after the other's insert answers replayed, so either may.
                     expect(responses.map((res) => [res.status, res.body.invocation_id])).toEqual([
                         [202, jobs[0]],
                         [202, jobs[0]],
@@ -4908,7 +4857,6 @@ describe('CDP API', () => {
                     jest.spyOn(api['emailValidationService'], 'getRecipientSkipReason').mockRestore()
                     const resolveMx = jest.mocked(api['emailValidationService']['resolver'].resolveMx)
                     resolveMx.mockRejectedValueOnce(Object.assign(new Error('queryMx ETIMEOUT'), { code: 'ETIMEOUT' }))
-                    // A domain no other test sends to, so no cached verdict answers before the lookup.
                     const domain = `${new UUIDT().toString()}.example.org`
                     return {
                         payload: { ...body, to: `user@${domain}` },
@@ -4999,7 +4947,6 @@ describe('CDP API', () => {
                 expect(refused.status).toEqual(422)
                 expect(refused.body).toEqual({ error: code })
                 expect(await outcomeCount(code)).toEqual(refusedBefore + 1)
-                // The reserve and the release of the key count once, as one idempotency observation.
                 expect(stageCountChanges(stagesBefore, await stageCounts())).toEqual({
                     auth: 1,
                     validate: 1,
@@ -5121,7 +5068,6 @@ describe('CDP API', () => {
             ['recipient_suppressed', 422, ['recipient_suppressed', 'quota_limited', 'recipient_unreachable']],
             ['quota_limited', 429, ['quota_limited', 'recipient_unreachable']],
         ] as const)('refuses with %s when it and every later check would refuse', async (code, status, reasons) => {
-            // Marketing, because a transactional email bypasses the quota.
             const marketingFlow = await insertHogFlow(transactionalFlow('api', 'active', 'marketing'))
             const arrange: Record<(typeof reasons)[number], () => void> = {
                 sending_suspended: () =>
@@ -5270,7 +5216,6 @@ describe('CDP API', () => {
             const CODE: BatchRoute = 'transactional_email/send/batch'
             const kindOf = (route: BatchRoute) => (route === CODE ? 'code_send_batch' : 'template_batch')
             const pathOf = (route: BatchRoute) => `/api/projects/${team.id}/hog_flows/${hogFlow.id}/${route}`
-            // A null kind mints the single template send's token, which carries no kind.
             const authorizationFor = (kind: string | null) =>
                 `Bearer ${mintToken(team.id, hogFlow.id, { claims: kind ? { kind } : {} })}`
             const sendBatchTo = (
@@ -5307,7 +5252,6 @@ describe('CDP API', () => {
             const refusableRecipients = async () => {
                 const suppressed = recipient(`bounced-${new UUIDT().toString()}@example.com`)
                 await api['emailSuppressionService'].recordHardBounces(team.id, [suppressed.to])
-                // A domain no other test sends to, so no cached verdict answers before its null MX record does.
                 const noMailDomain = `${new UUIDT().toString()}.example.org`
                 jest.spyOn(api['emailValidationService']['resolver'], 'resolveMx').mockImplementation((domain) =>
                     Promise.resolve([{ exchange: domain === noMailDomain ? '.' : 'mx.example.com', priority: 10 }])
@@ -5348,7 +5292,6 @@ describe('CDP API', () => {
                     held.splice(0).forEach((read) => read())
                 }
                 releaseStalledReads = release
-                // Later reads go through while the held ones stay held.
                 const pass = () => (holding = false)
                 return { reached, release, pass }
             }
@@ -5362,7 +5305,6 @@ describe('CDP API', () => {
             afterEach(() => {
                 releaseStalledReads()
                 api['refusalDeadline'] = undefined
-                // The team outlives each test, so its cached workflows config would carry a suspension into the next one.
                 api['teamWorkflowsConfigService']['lazyLoader'].markForRefresh(String(team.id))
             })
 
@@ -5422,7 +5364,6 @@ describe('CDP API', () => {
                         expect.objectContaining({ ...row, status: 'failed', reason }),
                     ]
                 }
-                // An address the request schema refuses gets no row, as on a single send.
                 expect(emailStatusRows()).toEqual(
                     expect.arrayContaining([
                         ...refusedRows(suppressed, 'recipient_suppressed'),
@@ -5447,7 +5388,6 @@ describe('CDP API', () => {
                     }
                     return reason
                 })
-                // The time runs out once the suppression read hangs and the mail server verdict answered.
                 api['refusalDeadline'] = () =>
                     Promise.all([read.reached, verdict]).then(() => new Promise<void>((done) => setImmediate(done)))
 
@@ -5621,7 +5561,6 @@ describe('CDP API', () => {
                 await setTeamQuotaLimited(hub, team, 'workflow_emails', true)
                 const read = stallSuppressionReads()
                 api['refusalDeadline'] = () => new Promise<void>(() => {})
-                // An address no other test sends to, so no cached verdict answers before the held read.
                 const fresh = recipient(`ada-${new UUIDT().toString()}@example.com`)
                 try {
                     const marketingFlow = await insertHogFlow(transactionalFlow('api', 'active', 'marketing'))
@@ -5711,7 +5650,6 @@ describe('CDP API', () => {
                     1,
                 ],
                 [
-                    // On the second record, so a batch that published the first before encoding the next would fail.
                     'encoding its records',
                     () => intakeMessage as unknown as Record<string, (...args: unknown[]) => unknown>,
                     'encodeIntakeMessage',
@@ -5746,7 +5684,6 @@ describe('CDP API', () => {
             it('answers each recipient with its own broker result when one ack fails and another succeeds', async () => {
                 const [unacked, acked] = [recipient('ada@example.com'), recipient('bo@example.com')]
                 const outputs = api['outputs']
-                // The status rows' spy already wraps this instance's method, so the pass-through calls the class's own.
                 const produce = Object.getPrototypeOf(outputs).produce as typeof outputs.produce
                 jest.spyOn(outputs, 'produce').mockImplementation(((...args: Parameters<typeof produce>) =>
                     args[1].key === runIdOf(unacked)
@@ -6303,8 +6240,6 @@ describe('CDP API', () => {
         const batchJobId = new UUIDT().toString().toLowerCase()
         const flowId = new UUIDT().toString().toLowerCase()
 
-        // Raw audience literal and Python claim names: the wire contract with Django's
-        // WORKFLOWS_RESUME_BATCH_JWT_PURPOSE.
         const mintBatchResumeToken = (
             claims: Record<string, unknown>,
             { secret = 'local-dev-workflows-step-resume-jwt', audience = 'posthog:workflows:resume_batch' } = {}
@@ -6361,16 +6296,12 @@ describe('CDP API', () => {
     describe('hogflow cancel invocations auth', () => {
         let mockCancelJobs: jest.Mock
 
-        // Built with the raw audience literal and Python claim names: this is the wire contract
-        // with Django's WORKFLOWS_CANCEL_INVOCATIONS_JWT_PURPOSE, so drift on either side breaks here.
         const mintCancelToken = (
             teamId: number,
             hogFlowId: string,
             { secret = 'local-dev-workflows-cancel-jwt', audience = 'posthog:workflows:cancel_invocations' } = {}
         ) => jwt.sign({ team_id: teamId, hog_flow_id: hogFlowId }, secret, { audience, expiresIn: '2m' })
 
-        // No hog flow row exists for this id: cancel deliberately skips the flow lookup so it
-        // keeps working for flows deleted with runs still parked.
         const cancelFlowId = new UUIDT().toString()
         const cancelAuth = (teamId: number, hogFlowId: string) => ({
             Authorization: `Bearer ${mintCancelToken(teamId, hogFlowId)}`,
@@ -6398,9 +6329,6 @@ describe('CDP API', () => {
             )
         })
 
-        // A version-aware id check rejects every id the runs list hands the Cancel action,
-        // because the invocation store issues UUIDTs. Only the shape must hold, to keep a
-        // malformed id away from cancelJobs' ::uuid[] bind.
         it.each([
             ['ids the invocation store issues', [new UUIDT().toString(), new UUIDT().toString()], 200],
             ['an id that is not UUID-shaped', ['not-a-uuid'], 400],
@@ -6432,8 +6360,6 @@ describe('CDP API', () => {
             ],
             ["another team's token", () => ({ Authorization: `Bearer ${mintCancelToken(team.id + 1, cancelFlowId)}` })],
             [
-                // Cancel and reschedule use separate keys now, so a reschedule-audience token is
-                // rejected on audience regardless of which key signed it.
                 'a reschedule-audience token',
                 () => ({
                     Authorization: `Bearer ${mintCancelToken(team.id, cancelFlowId, {
@@ -6442,8 +6368,6 @@ describe('CDP API', () => {
                 }),
             ],
             [
-                // The cancel key is dedicated: a cancel-audience token signed with the reschedule
-                // sweep's key must be rejected, or splitting the keys would buy no real isolation.
                 'a token signed with the reschedule key',
                 () => ({
                     Authorization: `Bearer ${mintCancelToken(team.id, cancelFlowId, {
@@ -6481,8 +6405,6 @@ describe('CDP API', () => {
     describe('hogflow cancel batch job auth', () => {
         let mockCancelJobs: jest.Mock
 
-        // Built with the raw audience literal and Python claim names: this is the wire contract
-        // with Django's WORKFLOWS_CANCEL_BATCH_JWT_PURPOSE, so drift on either side breaks here.
         const batchFlowId = new UUIDT().toString()
         const batchJobId = new UUIDT().toString()
 
@@ -6538,8 +6460,6 @@ describe('CDP API', () => {
             ],
             ["another team's token", () => ({ Authorization: `Bearer ${mintBatchToken(team.id + 1, batchFlowId)}` })],
             [
-                // A captured token must not be replayable against a sibling batch run of the
-                // same workflow: the batch_job_id claim has to match the URL.
                 "another batch run's token",
                 () => ({
                     Authorization: `Bearer ${mintBatchToken(team.id, batchFlowId, {
@@ -6548,8 +6468,6 @@ describe('CDP API', () => {
                 }),
             ],
             [
-                // The two cancel purposes share the cancel key, so the audience is the only thing
-                // keeping an invocations-cancel token out of the batch route.
                 'an invocations-cancel-audience token',
                 () => ({
                     Authorization: `Bearer ${mintBatchToken(team.id, batchFlowId, {
@@ -6581,11 +6499,6 @@ describe('CDP API', () => {
         })
     })
 
-    // The test panel POSTs to /hog_flows/:id/invocations and runs the executor in-process —
-    // it never enqueues into cyclotron. If the executor routes an email action onto the
-    // dedicated email queue, nothing services that job and the workflow stalls on a
-    // "Workflow will pause until …" log. The handler forces `isTest: true` so the
-    // email branch always goes through EmailService directly on this path.
     describe('hog_flows/:id/invocations — email actions are sent inline despite queue routing', () => {
         let emailSpy: jest.SpyInstance
         let hogFlowId: string
@@ -6666,8 +6579,6 @@ describe('CDP API', () => {
             const inserted = await insertHogFlow(hogFlow)
             hogFlowId = inserted.id
 
-            // Stub EmailService so the test doesn't depend on a running maildev SMTP. The spy
-            // captures whether the inline path was taken — that's the assertion that proves the fix.
             emailSpy = jest
                 .spyOn(api['hogExecutorAsync']['deps'].emailService, 'executeSendEmail')
                 .mockImplementation((invocation: any) =>
@@ -6725,17 +6636,11 @@ describe('CDP API', () => {
             expect(res.body.status).toBe('success')
             expect(res.body.emailSendResult).toEqual(emailSendResult)
             expect(res.body.errors).toEqual([])
-            // EmailService was called inline — proving the test endpoint forced inline delivery
-            // even though the team would normally be routed to the email queue.
             expect(emailSpy).toHaveBeenCalledTimes(1)
-            // The "Workflow will pause until …" log only appears when the executor routes the
-            // invocation to a different queue. It must NOT be present on the test panel response.
             const pauseLog = res.body.logs.find((l: any) =>
                 String(l.message ?? '').startsWith('Workflow will pause until')
             )
             expect(pauseLog).toBeUndefined()
-            // executeCurrentAction advances past the email step after the inline send — the
-            // response's nextActionId proves the workflow continued to the next action.
             expect(res.body.nextActionId).toBe('exit')
         })
     })

@@ -13,7 +13,6 @@ const cleanUtmCampain = (utmCampaign: string) => {
 }
 
 export function processEvent(event: PluginEvent, _: LegacyTransformationPluginMeta) {
-    // Some events (such as $identify) don't have properties
     if (event.properties && event.properties['utm_campaign']) {
         const cleanCampaign = cleanUtmCampain(event.properties['utm_campaign'])
         if (event.properties['$set']) {
@@ -27,6 +26,5 @@ export function processEvent(event: PluginEvent, _: LegacyTransformationPluginMe
             event.properties['$set_once'] = { initial_campaign: cleanCampaign }
         }
     }
-    // Return the event to be ingested, or return null to discard
     return event
 }

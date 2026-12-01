@@ -21,8 +21,6 @@ import { currentRuntimeContractHash } from './filter-runtime'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
 import { execHog } from './hog-exec'
 
-// Module-level constants for fixed regex patterns to avoid recompilation
-// These patterns are compiled once at module load and reused for all events
 const HREF_REGEX = createTrackedRE2(/(?::|")href="(.*?)"/, undefined, 'hog-filtering:href')
 const TEXT_REGEX = createTrackedRE2(/(?::|")text="(.*?)"/g, undefined, 'hog-filtering:text')
 const ID_REGEX = createTrackedRE2(/(?::|")attr_id="(.*?)"/g, undefined, 'hog-filtering:id')
@@ -35,7 +33,6 @@ const ELEMENT_REGEX = createTrackedRE2(
 const hogFunctionFilterDuration = new Histogram({
     name: 'cdp_hog_function_filter_duration_ms',
     help: 'Processing time for filtering a function',
-    // We have a timeout so we don't need to worry about much more than that
     buckets: [0, 10, 20, 50, 100, 200, 300, 500, 1000],
     labelNames: ['type'],
 })
@@ -46,28 +43,12 @@ const hogFunctionFilterOutcomes = new Counter({
     labelNames: ['result', 'result_type'],
 })
 
-/**
- * Where a filter threw, rather than how many threw.
- *
- * This counts every exception the catch block below sees. The `filtering_failed` app metric is
- * pushed onto the returned `metrics` array in that same block, but most callers discard the array.
- * This counter therefore covers a strictly larger population than the app metric, so read its
- * per-caller rate on its own rather than as a share of that metric.
- *
- * That rate is what the dead-letter work needs, because only the two `build_*` callers turn a
- * filter error into a parked record.
- */
 const hogFunctionFilterErrors = new Counter({
     name: 'cdp_hog_function_filter_error',
     help: 'A filter threw while being evaluated, by the code path that asked for it',
     labelNames: ['caller', 'type', 'reason', 'class'],
 })
 
-/**
- * `not_compiled` and `no_bytecode` break every event for a destination, the rest only the events
- * whose shape the filter cannot handle. The thrown message never becomes a label, because it
- * carries filter expressions and its cardinality is unbounded.
- */
 type FilterErrorReason = 'not_compiled' | 'no_bytecode' | 'prefilter' | 'vm_error' | 'unknown'
 
 const hogFunctionPreFilterCounter = new Counter({
@@ -79,22 +60,18 @@ const hogFunctionPreFilterCounter = new Counter({
 interface HogFilterResult {
     match: boolean
     error?: unknown
-    /** Set beside `error`. Who has to act on it, see HogErrorClass. */
     errorClass?: HogErrorClass
     logs: LogEntry[]
     metrics: MinimalAppMetric[]
 }
 
 function getElementsChainHref(elementsChain: string): string {
-    // Adapted from SQL: extract(elements_chain, '(?::|\")href="(.*?)"'),
     const hrefMatch = HREF_REGEX.exec(elementsChain)
     return hrefMatch ? hrefMatch[1] : ''
 }
 
 function getElementsChainTexts(elementsChain: string): string[] {
-    // Adapted from SQL: arrayDistinct(extractAll(elements_chain, '(?::|\")text="(.*?)"')),
     const textMatches = new Set<string>()
-    // Reset lastIndex for global regex reuse
     TEXT_REGEX.lastIndex = 0
     let textMatch
     while ((textMatch = TEXT_REGEX.exec(elementsChain)) !== null) {
@@ -104,9 +81,7 @@ function getElementsChainTexts(elementsChain: string): string[] {
 }
 
 function getElementsChainIds(elementsChain: string): string[] {
-    // Adapted from SQL: arrayDistinct(extractAll(elements_chain, '(?::|\")attr_id="(.*?)"')),
     const idMatches = new Set<string>()
-    // Reset lastIndex for global regex reuse
     ID_REGEX.lastIndex = 0
     let idMatch
     while ((idMatch = ID_REGEX.exec(elementsChain)) !== null) {
@@ -116,9 +91,7 @@ function getElementsChainIds(elementsChain: string): string[] {
 }
 
 function getElementsChainElements(elementsChain: string): string[] {
-    // Adapted from SQL: arrayDistinct(extractAll(elements_chain, '(?:^|;)(a|button|form|input|select|textarea|label)(?:\\.|$|:)'))
     const elementMatches = new Set<string>()
-    // Reset lastIndex for global regex reuse
     ELEMENT_REGEX.lastIndex = 0
     let elementMatch
     while ((elementMatch = ELEMENT_REGEX.exec(elementsChain)) !== null) {
@@ -131,12 +104,10 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
     const properties = event.properties ? parseJSON(event.properties) : {}
     const elementsChain = event.elements_chain ?? properties['$elements_chain']
 
-    // Handle timestamp conversion
     const eventTimestamp = DateTime.fromISO(event.timestamp).isValid
         ? event.timestamp
         : clickHouseTimestampToISO(event.timestamp)
 
-    // Handle person
     let person: HogFunctionFilterGlobals['person'] = null
     let pdi: HogFunctionFilterGlobals['pdi'] = null
 
@@ -158,7 +129,6 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
         }
     }
 
-    // Initialize response with basic structure
     const response: HogFunctionFilterGlobals = {
         event: event.event,
         uuid: event.uuid,
@@ -185,7 +155,6 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
         variables: {},
     }
 
-    // Handle groups from RawClickHouseEvent
     const groupProperties = [
         event.group0_properties,
         event.group1_properties,
@@ -207,7 +176,6 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
         }
     })
 
-    // Extract group IDs from properties
     for (let i = 0; i < 5; i++) {
         const groupIdKey = `$group_${i}` as keyof HogFunctionFilterGlobals
         const groupIdValue = properties[groupIdKey]
@@ -217,7 +185,6 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
         }
     }
 
-    // Handle elements_chain processing with lazy evaluation
     if (elementsChain) {
         const cache: Record<string, any> = {}
         Object.defineProperties(response, {
@@ -254,9 +221,6 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
 export function convertToHogFunctionFilterGlobal(
     globals: Pick<HogFunctionInvocationGlobals, 'event' | 'person' | 'groups' | 'variables'>
 ): HogFunctionFilterGlobals {
-    // Rehydrated invocation events (e.g. a rerun of a janitor-recorded poison pill,
-    // whose stored globals are trimmed) can arrive without `properties` — default it
-    // rather than dereferencing undefined.
     const properties = globals.event.properties ?? {}
     const elementsChain = globals.event.elements_chain ?? properties['$elements_chain']
 
@@ -303,7 +267,6 @@ export function convertToHogFunctionFilterGlobal(
     }
 
     for (const group of Object.values(globals.groups || {})) {
-        // Find the group information and update the relevant properties - NOTE: The typing is tricky here hence the any cast
         const groupKey = `group_${group.index}`
 
         if (groupKey in response) {
@@ -319,8 +282,6 @@ export function convertToHogFunctionFilterGlobal(
         }
     }
 
-    // The elements_chain_* fields are stored as materialized columns in ClickHouse.
-    // We use the same formula to calculate them here.
     if (elementsChain) {
         const cache: Record<string, any> = {}
         Object.defineProperties(response, {
@@ -356,7 +317,6 @@ export function convertToHogFunctionFilterGlobal(
 
 const HOG_FILTERING_TIMEOUT_MS = 100
 
-/** Mirrors the filter compiler: only an entry of type events with an id constrains the name. */
 export function rejectsEventName(filters: HogFunctionType['filters'], eventName: string): boolean {
     if (!filters?.events?.length || filters.actions?.length) {
         return false
@@ -374,17 +334,6 @@ export const filteredMetric = (source: { team_id: number; id: string }): Minimal
     count: 1,
 })
 
-/**
- * Shared utility to check if an event matches the filters of a HogFunction.
- * Used by both the HogExecutorService (for destinations) and HogTransformerService (for transformations).
- */
-/**
- * Named so a filter error can be attributed to the code path that asked for it.
- *
- * Only the two `build_*` callers run before an invocation exists, so only their errors become
- * dead-letter records. Everything else here is either the ingestion transformer or a filter
- * evaluated while an invocation is already running.
- */
 export type FilterCaller =
     | 'build_hog_function_invocations'
     | 'build_hogflow_invocations'
@@ -399,7 +348,6 @@ export type FilterCaller =
 export async function filterFunctionInstrumented(options: {
     fn: HogFunctionType | HogFlow
     filterGlobals: HogFunctionFilterGlobals
-    /** Optional filters to use instead of those on the function */
     filters: HogFunctionType['filters']
     caller: FilterCaller
 }): Promise<HogFilterResult> {
@@ -416,13 +364,9 @@ export async function filterFunctionInstrumented(options: {
         metrics,
     }
 
-    // Narrows what the catch block can blame. Each step sets it before the call that can throw.
     let reason: FilterErrorReason = 'unknown'
 
     try {
-        // If there are no filters (only bytecode exists then on the filter object)
-        // everything matches no need to execute bytecode (lets save those cpu cycles)
-        // The stamp is metadata about the bytecode, not a filter.
         const filterKeys = Object.keys(filters ?? {}).filter((key) => key !== 'bytecode_contract')
         if (filters && filterKeys.length === 1 && 'bytecode' in filters) {
             hogFunctionPreFilterCounter.inc({ result: 'bytecode_execution_skipped__no_filters' })
@@ -466,7 +410,6 @@ export async function filterFunctionInstrumented(options: {
             throw execHogOutcome.error ?? execHogOutcome.execResult?.error ?? new Error('Unknown error')
         }
 
-        // Metric the actual result of the filter to investigate if we get anything other than booleans
         hogFunctionFilterOutcomes.inc({
             result: JSON.stringify(execHogOutcome.execResult.result),
             result_type: typeof execHogOutcome.execResult.result,
@@ -520,7 +463,6 @@ function classifyFilterError(
     switch (reason) {
         case 'not_compiled':
         case 'no_bytecode':
-            // Nothing ran. The function cannot work until its owner saves it again.
             return 'legacy'
         case 'vm_error':
             return classifyHogError(error, {
@@ -529,7 +471,6 @@ function classifyFilterError(
             })
         case 'prefilter':
         case 'unknown':
-            // Our own code threw before or around the VM.
             return 'platform'
     }
 }

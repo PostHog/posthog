@@ -1,7 +1,6 @@
 import { HogFlow } from '../../schema/hogflow'
 import { CyclotronJobInvocationHogFunction } from '../../types'
 
-// The trigger event of every transactional email run. Among emails, only transactional templates can be sensitive.
 export const TRANSACTIONAL_EMAIL_EVENT = '$transactional_email'
 
 export const hasSensitiveMessageStep = (hogFlow: Partial<Pick<HogFlow, 'actions'>> | undefined): boolean =>

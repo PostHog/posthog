@@ -2,12 +2,6 @@ import { PluginEvent, PluginInput, PluginMeta } from '~/plugin-scaffold'
 
 import { processEvent } from './index'
 
-/**
- * Given a url, construct a page view event.
- *
- * @param $current_url The current url of the page view
- * @returns A new PostHog page view event
- */
 function buildEventWithName(eventName: string): PluginEvent {
     const event: PluginEvent = {
         distinct_id: 'distinct_id',

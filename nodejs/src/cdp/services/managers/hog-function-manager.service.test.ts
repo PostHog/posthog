@@ -151,7 +151,6 @@ describe('HogFunctionManager', () => {
             'testKey'
         )
 
-        // This is normally dispatched by django
         manager['onHogFunctionsReloaded'](teamId1, [hogFunctions[0].id])
 
         items = await manager.getHogFunctionsForTeam(teamId1, ['destination'])
@@ -204,11 +203,11 @@ describe('HogFunctionManager', () => {
             )
 
             expect(result[teamId1]).toHaveLength(2)
-            expect(result[teamId1]).toContain(hogFunctions[0].id) // destination function
-            expect(result[teamId1]).toContain(hogFunctions[1].id) // transformation function
+            expect(result[teamId1]).toContain(hogFunctions[0].id)
+            expect(result[teamId1]).toContain(hogFunctions[1].id)
 
             expect(result[teamId2]).toHaveLength(1)
-            expect(result[teamId2]).toContain(hogFunctions[2].id) // destination function
+            expect(result[teamId2]).toContain(hogFunctions[2].id)
         })
 
         it('returns empty arrays for teams with no matching functions', async () => {
@@ -236,12 +235,11 @@ describe('HogFunctionManager', () => {
             const result = await manager.getHogFunctionIdsForTeams([teamId1], ['transformation'])
 
             expect(result[teamId1]).toHaveLength(1)
-            expect(result[teamId1]).toContain(hogFunctions[1].id) // only the transformation function
-            expect(result[teamId1]).not.toContain(hogFunctions[0].id) // not the destination function
+            expect(result[teamId1]).toContain(hogFunctions[1].id)
+            expect(result[teamId1]).not.toContain(hogFunctions[0].id)
         })
 
         it('handles disabled functions', async () => {
-            // Disable a function
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `UPDATE posthog_hogfunction SET enabled=false, updated_at = NOW() WHERE id = $1`,
@@ -249,7 +247,6 @@ describe('HogFunctionManager', () => {
                 'testKey'
             )
 
-            // This is normally dispatched by django
             manager['onHogFunctionsReloaded'](teamId1, [hogFunctions[0].id])
 
             const result = await manager.getHogFunctionIdsForTeams([teamId1], ['destination'])
@@ -273,7 +270,6 @@ describe('HogFunctionManager', () => {
             'testKey'
         )
 
-        // This is normally dispatched by django
         manager['onHogFunctionsReloaded'](teamId1, [hogFunctions[0].id])
 
         items = await manager.getHogFunctionsForTeam(teamId1, ['destination'])
@@ -284,7 +280,6 @@ describe('HogFunctionManager', () => {
     it('does not return deleted functions when fetched by id', async () => {
         expect(await manager.getHogFunction(hogFunctions[0].id)).toMatchObject({ id: hogFunctions[0].id })
 
-        // Soft-delete without disabling, as deletion via the django API leaves `enabled` untouched
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `UPDATE posthog_hogfunction SET deleted=true, updated_at = NOW() WHERE id = $1`,
@@ -292,7 +287,6 @@ describe('HogFunctionManager', () => {
             'testKey'
         )
 
-        // This is normally dispatched by django
         manager['onHogFunctionsReloaded'](teamId1, [hogFunctions[0].id])
 
         expect(await manager.getHogFunction(hogFunctions[0].id)).toEqual(null)
@@ -307,9 +301,6 @@ describe('Hogfunction Manager - Execution Order', () => {
     let teamId2: number
 
     beforeEach(async () => {
-        // Setup fake timers but exclude nextTick and setImmediate
-        // faking them can cause tests to hang or timeout
-
         hub = await createHub()
         manager = new HogFunctionManagerService(hub.postgres, hub.pubSub, hub.encryptedFields)
 
@@ -350,7 +341,6 @@ describe('Hogfunction Manager - Execution Order', () => {
     })
 
     it('maintains correct execution order after individual reloads', async () => {
-        // Initial order check
         let teamFunctions = await manager.getHogFunctionsForTeam(teamId, ['transformation'])
         expect(teamFunctions).toHaveLength(3)
         expect(teamFunctions.map((f) => ({ name: f.name, order: f.execution_order }))).toEqual([
@@ -359,9 +349,6 @@ describe('Hogfunction Manager - Execution Order', () => {
             { name: 'fn3', order: 3 },
         ])
 
-        // change order in database and reload single functions to simulate changes over the django API.
-
-        // Update fn2's to be last
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `UPDATE posthog_hogfunction SET execution_order = 3, updated_at = NOW() WHERE id = $1`,
@@ -369,7 +356,6 @@ describe('Hogfunction Manager - Execution Order', () => {
             'testKey'
         )
 
-        // therefore fn3's execution order should be 2
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `UPDATE posthog_hogfunction SET execution_order = 2, updated_at = NOW() WHERE id = $1`,
@@ -386,21 +372,18 @@ describe('Hogfunction Manager - Execution Order', () => {
             { name: 'fn2', order: 3 },
         ])
 
-        // change fn1 to be last
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `UPDATE posthog_hogfunction SET execution_order = 3, updated_at = NOW() WHERE id = $1`,
             [hogFunctions[0].id],
             'testKey'
         )
-        // change fn3 to be first
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `UPDATE posthog_hogfunction SET execution_order = 1, updated_at = NOW() WHERE id = $1`,
             [hogFunctions[2].id],
             'testKey'
         )
-        // change fn2 to be second
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `UPDATE posthog_hogfunction SET execution_order = 2, updated_at = NOW() WHERE id = $1`,
@@ -445,14 +428,13 @@ describe('Hogfunction Manager - Execution Order', () => {
 
         expect(teamFunctions).toHaveLength(3)
         expect(teamFunctions.map((f) => ({ name: f.name, order: f.execution_order }))).toEqual([
-            { name: 'fn2', order: 1 }, // First because execution_order=1 and earlier created_at
-            { name: 'fn3', order: 1 }, // Second because execution_order=1 but later created_at
-            { name: 'fn1', order: null }, // Last because null execution_order
+            { name: 'fn2', order: 1 },
+            { name: 'fn3', order: 1 },
+            { name: 'fn1', order: null },
         ])
     })
 
     it('should maintain order with mixed execution orders and timestamps', async () => {
-        // Create functions with different timestamps and execution orders
         await insertHogFunction(hub.postgres, teamId2, {
             name: 'fn1',
             execution_order: 2,
@@ -485,10 +467,10 @@ describe('Hogfunction Manager - Execution Order', () => {
 
         expect(teamFunctions).toHaveLength(4)
         expect(teamFunctions.map((f) => ({ name: f.name, order: f.execution_order }))).toEqual([
-            { name: 'fn3', order: 1 }, // First because execution_order=1 and earlier created_at
-            { name: 'fn4', order: 1 }, // Second because execution_order=1 but later created_at
-            { name: 'fn1', order: 2 }, // Third because execution_order=2
-            { name: 'fn2', order: null }, // Last because null execution_order
+            { name: 'fn3', order: 1 },
+            { name: 'fn4', order: 1 },
+            { name: 'fn1', order: 2 },
+            { name: 'fn2', order: null },
         ])
     })
 })
@@ -527,7 +509,6 @@ describe('sanitize', () => {
 
         manager.sanitize([item])
 
-        // Should preserve the original object
         expect(item.encrypted_inputs).toEqual({
             apiKey: {
                 value: 'test-key',
@@ -561,7 +542,6 @@ describe('sanitize', () => {
 
         manager.sanitize([item])
 
-        // Should decrypt and parse the string
         expect(item.encrypted_inputs).toEqual({
             apiKey: {
                 value: 'test-key',
@@ -585,7 +565,6 @@ describe('sanitize', () => {
 
         manager.sanitize([item])
 
-        // Should preserve the original invalid string
         expect(item.encrypted_inputs).toBe('invalid-encrypted-string')
     })
 
@@ -606,7 +585,6 @@ describe('sanitize', () => {
 
         manager.sanitize(items)
 
-        // Should preserve undefined value
         expect(items[0].encrypted_inputs).toBeUndefined()
     })
 })

@@ -28,7 +28,6 @@ import { createInvocationResult } from '../utils/invocation-utils'
 const nativeDestinationExecutionDuration = new Histogram({
     name: 'cdp_native_execution_duration_ms',
     help: 'Processing time and success status of native plugins',
-    // We have a timeout so we don't need to worry about much more than that
     buckets: [0, 10, 20, 50, 100, 200],
 })
 
@@ -55,10 +54,6 @@ const convertFetchResponse = (response: FetchResponse, text: string): Response =
     return modifiedResponse
 }
 
-/**
- * NOTE: This is a consumer to take care of native plugins.
- */
-
 export class NativeDestinationExecutorService {
     constructor(private serverConfig: CdpFetchConfig) {}
 
@@ -66,17 +61,13 @@ export class NativeDestinationExecutorService {
         invocation: CyclotronJobInvocationHogFunction
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation)
-        // Debug logs dump the resolved inputs and request options, which carry integration secrets and
-        // credential headers. The logs reach the test API response and stored function logs.
         const sensitiveValues = getSensitiveValues(invocation.hogFunction, invocation.state.globals.inputs ?? {})
         const addLog = createAddLogFunction(result.logs, sensitiveValues)
 
-        // Upsert the tries count on the metadata
         const metadata = (invocation.queueMetadata as { tries: number }) || { tries: 0 }
         metadata.tries = metadata.tries + 1
         result.invocation.queueMetadata = metadata
 
-        // Indicates if a retry is possible. Once we have peformed 1 successful non-GET request, we can't retry.
         let retriesPossible = true
         let retryAfterMs: number | undefined
 
@@ -94,7 +85,6 @@ export class NativeDestinationExecutorService {
             const isTestFunction = invocation.hogFunction.name.includes(CDP_TEST_ID)
             const start = performance.now()
 
-            // All native plugin options are done as inputs
             const config = invocation.state.globals.inputs
 
             if (config.debug_mode) {
@@ -143,7 +133,6 @@ export class NativeDestinationExecutorService {
                     }
 
                     if (isTestFunction && options?.method?.toUpperCase() !== 'GET') {
-                        // For testing we mock out all non-GET requests
                         addLog('info', 'Fetch called but mocked due to test function', {
                             url: endpoint,
                             options: fetchOptions,
@@ -156,7 +145,6 @@ export class NativeDestinationExecutorService {
                             metric_name: 'fetch',
                             count: 1,
                         })
-                        // Simulate a mini bit of fetch delay
                         await new Promise((resolve) => setTimeout(resolve, 200))
                         return convertFetchResponse(
                             {
@@ -195,8 +183,6 @@ export class NativeDestinationExecutorService {
                         ) {
                             retriesPossible = false
                         }
-                        // Only the copies that get surfaced are masked. The destination's own code
-                        // still receives the raw body below, so it can branch on what came back.
                         const reportableResponseText = redactSensitiveValues(
                             fetchResponseText ?? 'unknown',
                             sensitiveValues
@@ -211,7 +197,6 @@ export class NativeDestinationExecutorService {
 
                         retryAfterMs = parseRetryAfterMs(fetchResponse)
 
-                        // If it's retriable and we have retries left, we can trigger a retry, otherwise we just pass through to the function
                         if (retriesPossible || (options?.throwHttpErrors ?? true)) {
                             throw new FetchError(
                                 `Error executing function on event ${
@@ -222,8 +207,6 @@ export class NativeDestinationExecutorService {
                     }
 
                     if (method !== 'GET') {
-                        // If we have got to this point with anything other than a GET request, we can't retry for the risk of duplicating data
-                        // as retries apply to the entire invocation, not just the http request.
                         retriesPossible = false
                     }
 
@@ -260,12 +243,9 @@ export class NativeDestinationExecutorService {
                 }
             }
         } catch (e) {
-            // A destination's own error can quote a credential. The error reaches the server log, the
-            // test API response and the stored invocation result.
             e = redactError(e, sensitiveValues)
             if (e instanceof FetchError) {
                 if (retriesPossible) {
-                    // We have retries left so we can trigger a retry
                     result.finished = false
                     result.invocation.queue = 'hog'
                     result.invocation.queuePriority = metadata.tries

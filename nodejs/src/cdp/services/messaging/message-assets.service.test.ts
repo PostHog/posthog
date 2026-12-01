@@ -102,8 +102,6 @@ describe('MessageAssetsService', () => {
             )
 
             expect(row).not.toBeNull()
-            // The raw `<`/`>`/`&` from the text body are HTML-escaped so they can't
-            // break the surrounding <pre> markup or inject anything.
             expect(row!.html).toContain('<pre')
             expect(row!.html).toContain('hi &lt;bob&gt; &amp; co')
             expect(row!.html).not.toContain('hi <bob>')
@@ -116,9 +114,6 @@ describe('MessageAssetsService', () => {
         })
 
         it('substitutes a placeholder body when the rendered HTML exceeds the Kafka message-size budget', () => {
-            // 5 MiB of 'a' — comfortably over the 4 MiB threshold. If we let this through the
-            // producer would blow up mid-flush, take the whole batch's Promise.all with it, and
-            // the "View email" chip would 404 for every recipient in that batch.
             const oversized = 'a'.repeat(5 * 1024 * 1024)
 
             const row = service.buildRowForEmail(invocationWithAction('flow-1'), emailParams({ html: oversized }))
@@ -126,8 +121,6 @@ describe('MessageAssetsService', () => {
             expect(row).not.toBeNull()
             expect(row!.html).not.toContain('a'.repeat(1024))
             expect(row!.html).toContain('Email too large to capture')
-            // Everything else on the row must be preserved so the tab shows the correct
-            // recipient/subject/timing even when the body itself was too big.
             expect(row!.recipient).toBe('recipient@example.com')
             expect(row!.subject).toBe('Welcome aboard')
         })
@@ -191,8 +184,6 @@ describe('MessageAssetsService', () => {
 
     describe('buildRowForPush', () => {
         it('names the person as the recipient, matching how email fills that column', () => {
-            // The Assets tab shows `recipient` as its RECIPIENT column, and for email that is the
-            // address — so a push has to name who it reached, not which providers carried it.
             const row = service.buildRowForPush(
                 invocationWithAction('flow-1', 7),
                 pushParams(),
@@ -209,23 +200,16 @@ describe('MessageAssetsService', () => {
             expect(row!.status).toBe('sent')
             expect(row!.html).toContain('Your order shipped')
             expect(row!.html).toContain('Track it in the app')
-            // The delivering channels are not part of what the recipient saw, so they stay out of the
-            // snapshot for the same reason the custom `data` payload does.
             expect(row!.html).not.toContain('Firebase')
         })
 
         it('captures nothing when the push reached no device', () => {
-            // An asset is a snapshot of what a recipient received, so a send that reached nobody has
-            // nothing to show — it would render as an ordinary row with a blank recipient. The attempt
-            // stays visible through the `push_skipped` metric and the run log explaining why.
             const row = service.buildRowForPush(invocationWithAction('flow-1'), pushParams(), [], pushRecipient)
 
             expect(row).toBeNull()
         })
 
         it('renders the iOS subtitle, which the recipient sees as a second line', () => {
-            // Delivered via the APNS alert, so a snapshot without it doesn't match the notification
-            // that actually arrived on the device.
             const row = service.buildRowForPush(
                 invocationWithAction('flow-1'),
                 pushParams({ apns: { subtitle: 'Your account is ready' } }),
@@ -237,8 +221,6 @@ describe('MessageAssetsService', () => {
         })
 
         it('keeps the custom data payload out of the stored preview', () => {
-            // `data` is app routing context rather than something the recipient saw, and can carry
-            // arbitrary customer values we should not re-render in the UI.
             const row = service.buildRowForPush(
                 invocationWithAction('flow-1'),
                 pushParams({ data: { internal_ref: 'super-secret-value' } }),
@@ -347,8 +329,6 @@ describe('MessageAssetsService', () => {
 
             service.queueInvocationResults([resultWith([row])])
 
-            // No throw — the surrounding consumer batch must not be aborted just
-            // because a few asset rows didn't make it to Kafka.
             await expect(service.flush()).resolves.toBeUndefined()
         })
 
@@ -359,8 +339,6 @@ describe('MessageAssetsService', () => {
             service.queueInvocationResults([resultWith([row])])
             await service.flush()
 
-            // Second flush with no new queuing is a no-op — failed rows are gone,
-            // we don't get a second produce attempt against the broker.
             await service.flush()
             expect(outputs.produce).toHaveBeenCalledTimes(1)
         })

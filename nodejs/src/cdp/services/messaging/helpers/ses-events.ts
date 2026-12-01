@@ -2,17 +2,16 @@ import { z } from 'zod'
 
 const SesMailSchema = z.object({
     timestamp: z.string(),
-    source: z.string(), // From address
+    source: z.string(),
     messageId: z.string(),
     destination: z.array(z.string()),
     headersTruncated: z.boolean().optional(),
     headers: z.array(z.object({ name: z.string(), value: z.string() })).optional(),
     commonHeaders: z
-        // A `to` of another shape only turns off the status update, never the whole record.
         .object({ subject: z.string().optional(), to: z.array(z.string()).nullish().catch(undefined) })
         .passthrough()
         .optional(),
-    tags: z.record(z.string(), z.array(z.string())).optional(), // your message tags: { user_id: ["u_123"] }
+    tags: z.record(z.string(), z.array(z.string())).optional(),
 })
 
 const SesCommonEventBase = z.object({
@@ -44,8 +43,6 @@ const SesClickEventSchema = SesCommonEventBase.extend({
     click: z.object({
         ipAddress: z.string().optional(),
         link: z.string(),
-        // Echoes the `ses:tags` we set on each anchor at send time, as {name: [value]}.
-        // Some SES Click events send `null` here instead of omitting the field.
         linkTags: z.record(z.string(), z.array(z.string())).nullish(),
         userAgent: z.string().optional(),
         timestamp: z.string(),
@@ -108,7 +105,6 @@ const SesRejectEventSchema = SesCommonEventBase.extend({
     reject: z.object({ reason: z.string().optional() }).optional(),
 })
 
-// Acknowledged so SNS doesn't retry forever; details aren't surfaced.
 const SesDeliveryDelayEventSchema = SesCommonEventBase.extend({ eventType: z.literal('DeliveryDelay') })
 
 export const SesEventRecordSchema = z.union([

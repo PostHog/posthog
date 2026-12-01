@@ -2,12 +2,6 @@ import { PluginEvent } from '~/plugin-scaffold'
 
 import { LocalMeta, PluginConfig, processEvent, setupPlugin } from './index'
 
-/**
- * Given a url, construct a page view event.
- *
- * @param $current_url The current url of the page view
- * @returns A new PostHog page view event
- */
 function buildPageViewEvent($current_url: string): PluginEvent {
     const event: PluginEvent = {
         properties: { $current_url },
@@ -740,8 +734,6 @@ describe('ParamsToPropertiesPlugin', () => {
                     const processedEvent = processEvent(sourceEvent, testMockMeta)
 
                     if (processedEvent.properties) {
-                        // the setAs options are additive
-
                         if (testOptions['setAsUserProperties'] === 'true') {
                             expect(Object.keys(processedEvent.properties.$set)).toBeDefined()
                             expect(Object.keys(processedEvent.properties.$set).length).toEqual(1)

@@ -9,11 +9,8 @@ import { PosthogJwtAudience } from '../utils/jwt-utils'
 import { ScopedServiceJwt } from '../utils/scoped-service-jwt'
 import { workflowStepDispatchKeyFromInvocation } from '../utils/workflow-step-dispatch-key'
 
-// The token rides the staged fetch verbatim through every engine retry, so it must outlive the whole
-// backoff chain plus queue lag. The claims scope it to one team and workflow, which keeps the window cheap.
 const TOKEN_TTL_SECONDS = 30 * 60
 
-// Its own key, not postHogCreateTask's — see products/workflows/backend/service_jwt.py for why.
 let visionRequestJwt: ScopedServiceJwt | undefined
 const getVisionRequestJwt = (): ScopedServiceJwt =>
     (visionRequestJwt ??= new ScopedServiceJwt(
@@ -29,8 +26,6 @@ registerAsyncFunction('postHogReplayVisionScan', {
             throw new Error("postHogReplayVisionScan call missing 'session_id' property")
         }
 
-        // Both come from the flow-spawned invocation, never from step inputs: the hog_flow_id claim is what
-        // the endpoint trusts, and the dispatch key is also the origin key that wakes this step when the scan ends.
         const hogFlow = (context.invocation as { hogFlow?: HogFlow }).hogFlow
         const idempotencyKey = workflowStepDispatchKeyFromInvocation(context.invocation)
         if (!hogFlow?.id || !idempotencyKey) {

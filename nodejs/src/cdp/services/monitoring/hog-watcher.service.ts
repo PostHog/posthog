@@ -43,7 +43,6 @@ export enum HogWatcherState {
     degraded = 2,
     disabled = 3,
 
-    // These are states that we do not auto transition into - can only be modified by the admin tool
     forcefully_degraded = 11,
     forcefully_disabled = 12,
 }
@@ -53,14 +52,6 @@ export type HogWatcherFunctionState = {
     state: HogWatcherState
 }
 
-/**
- * Compares a watcher read across Redis and Valkey on `state` alone, for `dualRead`.
- *
- * `tokens` is refilled from the wall clock at read time (see `getPersistedStates`), so the two
- * stores disagree on it whenever their reads land on different seconds. Comparing it would leave
- * the mismatch metric permanently saturated, and that metric is the signal we need to trust
- * before moving watcher reads to Valkey. `state` is what decides whether an invocation runs.
- */
 export function sameWatcherState(
     primary: HogWatcherFunctionState | null,
     secondary: HogWatcherFunctionState | null
@@ -68,7 +59,6 @@ export function sameWatcherState(
     return primary?.state === secondary?.state
 }
 
-/** `sameWatcherState` over a keyed batch — the id set has to agree as well as each state. */
 export function sameWatcherStates(
     primary: Record<string, HogWatcherFunctionState>,
     secondary: Record<string, HogWatcherFunctionState>
@@ -100,14 +90,12 @@ type HogFunctionTimingCost = {
 
 type HogFunctionTimingCosts = Partial<Record<HogFunctionTiming['kind'], HogFunctionTimingCost>>
 
-// Check if the result is of type CyclotronJobInvocationHogFunction
 export const isHogFunctionResult = (
     result: CyclotronJobInvocationResult
 ): result is CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> => {
     return 'hogFunction' in result.invocation
 }
 
-// Helper if you don't care about the forced side of things
 export const effectiveState = (state: HogWatcherState) => {
     if (state === HogWatcherState.forcefully_degraded) {
         return HogWatcherState.degraded
@@ -140,8 +128,6 @@ export class HogWatcherService {
         redisReader?: RedisV2
     ) {
         this.redisReader = redisReader ?? redis
-        // Token-bucket rate limiter — `name: 'hog-watcher-2'` produces the same
-        // Redis key prefix this service has used historically (matches BASE_REDIS_KEY).
         this.rateLimiter = new KeyedRateLimiterService(
             {
                 name: 'hog-watcher-2',
@@ -174,7 +160,7 @@ export class HogWatcherService {
 
         this.lazyLoader = new LazyLoader({
             name: 'hog_watcher_lazy_loader',
-            refreshAgeMs: 30_000, // Cache for 30 seconds
+            refreshAgeMs: 30_000,
             refreshJitterMs: 10_000,
             loader: async (ids) => await this.getPersistedStates(ids),
         })
@@ -204,8 +190,8 @@ export class HogWatcherService {
                 hog_function_type: hogFunction.type,
                 hog_function_name: hogFunction.name,
                 hog_function_template_id: hogFunction.template_id,
-                state: HogWatcherState[state], // Convert numeric state to readable string
-                previous_state: HogWatcherState[previousState], // Convert numeric state to readable string
+                state: HogWatcherState[state],
+                previous_state: HogWatcherState[previousState],
             })
         }
     }
@@ -223,16 +209,6 @@ export class HogWatcherService {
         return HogWatcherState.healthy
     }
 
-    /**
-     * Get the persisted states of a list of hog functions.
-     *
-     * Uses plain hget calls instead of the evalsha Lua script.
-     * The Lua script with cost=0 was doing 2 hget + 2 hset + 1 expire
-     * per call — all writes unnecessary for a read-only check.
-     * Replacing with 2 hget calls eliminates ~60% of internal Redis
-     * operations per read and makes this method safe to route to
-     * read replicas in the future.
-     */
     public async getPersistedStates(
         ids: HogFunctionType['id'][]
     ): Promise<Record<HogFunctionType['id'], HogWatcherFunctionState>> {
@@ -260,7 +236,6 @@ export class HogWatcherService {
                 const [pool, ts] = res?.[resIndex]?.[1] ?? [null, null]
                 const stateVal = res?.[resIndex + 1]?.[1]
 
-                // Same refill calculation as the Lua token bucket script
                 let tokens: number
                 if (pool === null || pool === undefined) {
                     tokens = this.config.bucketSize
@@ -281,9 +256,6 @@ export class HogWatcherService {
         )
     }
 
-    /**
-     * Like getPersistedStates but returns the state of a single hog function
-     */
     public async getPersistedState(id: HogFunctionType['id']): Promise<HogWatcherFunctionState> {
         const res = await this.getPersistedStates([id])
         return res[id]
@@ -293,9 +265,6 @@ export class HogWatcherService {
         return await this.lazyLoader.get(id)
     }
 
-    /**
-     * Like getPersistedStates but returns the effective state (i.e. ignores forcefully set states)
-     */
     public async getEffectiveStates(
         ids: HogFunctionType['id'][]
     ): Promise<Record<HogFunctionType['id'], HogWatcherFunctionState>> {
@@ -308,9 +277,6 @@ export class HogWatcherService {
         )
     }
 
-    /**
-     * Like getPersistedState but returns the effective state (i.e. ignores forcefully set states)
-     */
     public async getEffectiveState(id: HogFunctionType['id']): Promise<HogWatcherFunctionState> {
         const res = await this.getEffectiveStates([id])
         return res[id]
@@ -352,10 +318,8 @@ export class HogWatcherService {
             return {}
         }
 
-        // Extract function IDs from the keys
         const functionIds = stateKeys.map((key: string) => key.replace(`${REDIS_KEY_STATE}/`, ''))
 
-        // Get states for all found function IDs
         return await this.getPersistedStates(functionIds)
     }
 
@@ -386,8 +350,8 @@ export class HogWatcherService {
 
                 const nowSeconds = Math.round(Date.now() / 1000)
 
-                pipeline.getset(`${REDIS_KEY_STATE}/${id}`, state) // Set the state
-                pipeline.setex(`${REDIS_KEY_STATE_LOCK}/${id}`, this.config.stateLockTtl, '1') // Set the lock
+                pipeline.getset(`${REDIS_KEY_STATE}/${id}`, state)
+                pipeline.setex(`${REDIS_KEY_STATE_LOCK}/${id}`, this.config.stateLockTtl, '1')
                 if (forceReset) {
                     pipeline.hset(`${REDIS_KEY_TOKENS}/${id}`, 'pool', newScore)
                     pipeline.hset(`${REDIS_KEY_TOKENS}/${id}`, 'ts', nowSeconds)
@@ -435,7 +399,6 @@ export class HogWatcherService {
             }
 
             if (result.finished) {
-                // Process each timing entry individually instead of totaling them
                 for (const timing of result.invocation.state.timings) {
                     const costConfig = this.costsMapping[timing.kind]
                     if (costConfig) {
@@ -453,16 +416,6 @@ export class HogWatcherService {
         await this.applyCostsAndTransitionStates(Object.values(functionCosts))
     }
 
-    /**
-     * Per-(function, Kafka message) cost reporting for log transformations.
-     *
-     * The events path allocates one CyclotronJobInvocationResult per event; at log-record
-     * volumes that is prohibitive, so the logs transformer reports a single aggregated VM
-     * duration per function per message instead. Cost is derived from that aggregate via the
-     * same piecewise-linear curve (bounds come from this instance's config, so a logs-tuned
-     * HogWatcher charges on a logs-appropriate scale). Everything downstream — token bucket,
-     * state reads, transition rules — is shared with observeResults.
-     */
     public async observeAggregatedResults(
         observations: { hogFunction: HogFunctionType; totalDurationMs: number }[]
     ): Promise<void> {
@@ -492,13 +445,10 @@ export class HogWatcherService {
             return
         }
 
-        // Split reads (state/lock) to the reader and writes (token bucket) to the writer.
-        // These can run concurrently since the reads don't depend on the write results.
         const stateKeys = functionCostEntries.map((fc) => `${REDIS_KEY_STATE}/${fc.functionId}`)
         const lockKeys = functionCostEntries.map((fc) => `${REDIS_KEY_STATE_LOCK}/${fc.functionId}`)
 
         const readStates = async (pool: RedisV2) => {
-            // Single-key pipeline commands avoid CROSSSLOT errors when function IDs map to different cluster slots.
             const results = await pool.usePipeline({ name: 'readStatesForObserve' }, (pipeline) => {
                 stateKeys.forEach((key) => pipeline.get(key))
                 lockKeys.forEach((key) => pipeline.get(key))
@@ -531,7 +481,6 @@ export class HogWatcherService {
 
         const changes: [HogFunctionType, HogWatcherState][] = []
 
-        // Calculate all those that have changed state
         functionCostEntries.map((functionCost, index) => {
             const limit = rateLimitRes[index]?.[1]
             const currentState: HogWatcherState = Number(stateRes.states[index] ?? HogWatcherState.healthy)
@@ -540,12 +489,10 @@ export class HogWatcherService {
 
             if (currentState !== newState) {
                 if (stateRes.locks[index]) {
-                    // We don't want to change the state of a function that is being locked (i.e. recently changed state)
                     return
                 }
 
                 if (currentState === HogWatcherState.disabled || currentState >= HogWatcherState.forcefully_degraded) {
-                    // We never modify the state of a disabled function automatically, or a forcefully set value
                     return
                 }
 
@@ -561,8 +508,6 @@ export class HogWatcherService {
     }
 
     public async observeResultsBuffered(result: CyclotronJobInvocationResult): Promise<void> {
-        // This can be called a bunch of times and will queue up results to be processed
-        // We need to make sure that we only process the results once
         if (!this.queuedResults) {
             let resolvePromise: () => void
             let rejectPromise: (error: unknown) => void

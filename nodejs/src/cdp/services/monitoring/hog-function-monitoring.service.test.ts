@@ -72,7 +72,6 @@ describe('HogFunctionMonitoringService', () => {
                 instance_id: 'action-1',
             }),
         ])
-        // The version is a routing hint, not a column — a stray field breaks the app_metrics2 Kafka table.
         expect(rows.every((row) => !('app_source_version' in row))).toBe(true)
     })
 
@@ -80,7 +79,6 @@ describe('HogFunctionMonitoringService', () => {
         { name: 'no version', source: 'hog_flow', overrides: {} },
         { name: 'an undefined version', source: 'hog_flow', overrides: { app_source_version: undefined } },
         {
-            // A flow loaded without its `version` column: the id is there but the version isn't.
             name: 'a version-less flow',
             source: 'hog_flow',
             overrides: { app_source_version: { id: 'flow-1', version: undefined as unknown as number } },
@@ -106,7 +104,6 @@ describe('HogFunctionMonitoringService', () => {
 
         const rows = await flushedRows()
         const byId = Object.fromEntries(rows.map((row) => [`${row.app_source}:${row.app_source_id}`, row.count]))
-        // The version-agnostic row aggregates both, so per-version reads and total reads agree.
         expect(byId).toEqual({
             'hog_flow:flow-1': 7,
             'hog_flow_version:flow-1/2': 5,
@@ -114,9 +111,6 @@ describe('HogFunctionMonitoringService', () => {
         })
     })
     it('keys the versioned row by the flow, not the batch run its metrics are grouped under', async () => {
-        // Batch-triggered runs put the run id in `app_source_id` so per-run views group correctly.
-        // Keying the mirror off that would mint a fresh id every run, so a broadcast's versions would
-        // never aggregate across its runs and the documented `<flow id>/<version>` read would miss them.
         service.queueAppMetric(
             metric({ app_source_id: 'batch-run-1', app_source_version: { id: 'flow-1', version: 3 } }),
             'hog_flow'
@@ -186,7 +180,6 @@ describe('HogFunctionMonitoringService', () => {
         { event: '$signals_report_ready', hidden: true },
         { event: '$activity_log_entry_created', hidden: false },
     ])('hides the log text of a destination run on $event: $hidden', async ({ event, hidden }) => {
-        // log_entries is readable through HogQL with project query access, without the event's read access.
         const invocation = createExampleInvocation({ team_id: 2 }, { event: { event } as any })
         const result = createInvocationResult(
             invocation,

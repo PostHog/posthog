@@ -17,13 +17,10 @@ import { counterParseError } from './metrics'
 
 type SkipReason = 'unparseable' | 'not_an_sns_envelope' | 'invalid_ses_event' | 'rejected'
 
-// Safe in any order: every write is an atomic upsert, an atomic Redis script or a Kafka append.
 const SES_NOTIFICATIONS_IN_FLIGHT = 10
 
 const sesNotificationRecordedKey = (snsMessageId: string): string =>
     `@posthog/ses-notification-recorded/${snsMessageId}`
-// The workflow email health detector uses clock-hour buckets, so keep bounce and complaint marks beyond its longest
-// window. Keep other SES events at the short TTL to bound their residency in shared Redis.
 const WORKFLOW_EMAIL_HEALTH_LONGEST_WINDOW_SECONDS = 24 * 60 * 60
 const SES_NOTIFICATION_DEFAULT_TTL_SECONDS = 60 * 60
 const SES_HEALTH_NOTIFICATION_TTL_SECONDS = WORKFLOW_EMAIL_HEALTH_LONGEST_WINDOW_SECONDS + 60 * 60
@@ -41,9 +38,7 @@ const recordedTtlSeconds = (envelope: SnsEnvelope): number => {
             ) {
                 return SES_HEALTH_NOTIFICATION_TTL_SECONDS
             }
-        } catch {
-            // SNS can publish a plain-text notification. The recording service handles those too.
-        }
+        } catch {}
     }
     return SES_NOTIFICATION_DEFAULT_TTL_SECONDS
 }
@@ -71,9 +66,6 @@ const sesRecordedMarksUnavailableCounter = new Counter({
 type RecordedMark = { id: string; ttlSeconds: number }
 type BatchMarks = { skip: Set<string>; recorded: RecordedMark[] }
 
-// A notification that can never record is skipped, as SNS drops it after its last retry, so it cannot hold its
-// partition. Any other error fails the batch so Kafka redelivers it once the datastore recovers, which can count
-// a half-recorded notification again.
 export class CdpSesWebhooksConsumer extends CdpConsumerBase {
     protected name = 'CdpSesWebhooksConsumer'
     private kafkaConsumer: KafkaConsumerInterface
@@ -113,7 +105,6 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
             }
         }
         await Promise.all(Array.from({ length: SES_NOTIFICATIONS_IN_FLIGHT }, recordNext))
-        // Flush a failed batch too: its recorded opens already grew the unique-person counters, which a redelivery won't.
         try {
             await this.emailTrackingService.flush()
         } catch (error) {
@@ -148,7 +139,6 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
             marks.recorded.push({ id: envelope.MessageId, ttlSeconds })
             return null
         } catch (error) {
-            // A ZodError is an SES event that does not match the schema, so every retry fails the same way.
             if (error instanceof ZodError) {
                 return 'invalid_ses_event'
             }
@@ -163,7 +153,6 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
         }
     }
 
-    // The queue keys each message by its SNS MessageId.
     private async recordedEarlier(notifications: QueuedNotification[]): Promise<Set<string>> {
         const refreshes = new Map<string, number>()
         for (const notification of notifications) {
@@ -178,7 +167,6 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
             return new Set()
         }
         const results = await this.recordedMarksPipeline('read', (pipeline) => {
-            // One command per key, because a multi-key command fails with CROSSSLOT across cluster slots.
             for (const [id, ttlSeconds] of refreshes) {
                 pipeline.getex(sesNotificationRecordedKey(id), 'EX', ttlSeconds)
             }
@@ -197,7 +185,6 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
         })
     }
 
-    // failOpen does not cover a pool that cannot hand out a client in time, so that error is caught here.
     private async recordedMarksPipeline(
         operation: 'read' | 'write',
         addCommands: (pipeline: RedisClientPipeline) => void

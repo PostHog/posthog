@@ -383,7 +383,6 @@ describe('SegmentDestinationExecutorService', () => {
                 phoneNumber: null,
                 dataFields: {
                     plan: 'enterprise',
-                    // The customer-facing case: a property that is only set on some events
                     last_seen_at: null,
                     company: '',
                 },

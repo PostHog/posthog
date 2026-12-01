@@ -15,11 +15,6 @@ const hogflowDuplicateInvocationDetectedTotal = new Counter({
     labelNames: ['workflow_id'],
 })
 
-/**
- * Detects duplicate workflow invocations via a SET-NX key per (workflow, event, action).
- * Every observation fires against both Redis and Valkey in parallel; the store this feature
- * currently reads from is the one whose verdict drives the duplicate-detected metric.
- */
 export class HogFlowDuplicateObserverService {
     constructor(
         private readonly redis: RedisV2,
@@ -36,9 +31,6 @@ export class HogFlowDuplicateObserverService {
         }
         const key = `hogflow:observe:${invocation.functionId}:${eventUuid}:${currentAction.id}`
 
-        // SET ... NX GET (Redis 7+ / Valkey 7.2+) sets the key when absent and returns the
-        // existing value when present — one round-trip instead of GET-then-SETNX. ioredis 4.x
-        // types only describe 'OK' | null for the return, so we cast to the actual GET payload.
         const setNxGet = (client: RedisClient): Promise<string | null> =>
             client.set(key, invocation.id, ['EX', String(DUPLICATE_OBSERVATION_TTL_SECONDS), 'NX', 'GET']) as Promise<
                 string | null

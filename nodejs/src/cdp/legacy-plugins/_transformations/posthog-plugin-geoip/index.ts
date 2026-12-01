@@ -44,7 +44,7 @@ export const processEvent = (event: PluginEvent, { geoip }: LegacyTransformation
     if (ip && !event.properties?.$geoip_disable) {
         ip = String(ip)
         if (ip === '127.0.0.1') {
-            ip = '13.106.122.3' // Spoofing an Australian IP address for local development
+            ip = '13.106.122.3'
         }
         const response = geoip.locate(ip)
         if (response) {
@@ -52,7 +52,6 @@ export const processEvent = (event: PluginEvent, { geoip }: LegacyTransformation
             if (response.city) {
                 location['city_name'] = response.city.names?.en
                 if (typeof response.city.confidence === 'number') {
-                    // NOTE: Confidence is part of the enterprise maxmind DB, not typically installed
                     location['city_confidence'] = response.city.confidence
                 }
             }
@@ -60,7 +59,6 @@ export const processEvent = (event: PluginEvent, { geoip }: LegacyTransformation
                 location['country_name'] = response.country.names?.en
                 location['country_code'] = response.country.isoCode
                 if (typeof response.country.confidence === 'number') {
-                    // NOTE: Confidence is part of the enterprise maxmind DB, not typically installed
                     location['country_confidence'] = response.country.confidence ?? null
                 }
             }
@@ -71,7 +69,6 @@ export const processEvent = (event: PluginEvent, { geoip }: LegacyTransformation
             if (response.postal) {
                 location['postal_code'] = response.postal.code
                 if (typeof response.postal.confidence === 'number') {
-                    // NOTE: Confidence is part of the enterprise maxmind DB, not typically installed
                     location['postal_code_confidence'] = response.postal.confidence ?? null
                 }
             }
@@ -87,7 +84,6 @@ export const processEvent = (event: PluginEvent, { geoip }: LegacyTransformation
                     location[`subdivision_${index + 1}_name`] = subdivision.names?.en
 
                     if (typeof subdivision.confidence === 'number') {
-                        // NOTE: Confidence is part of the enterprise maxmind DB, not typically installed
                         location[`subdivision_${index + 1}_confidence`] = subdivision.confidence ?? null
                     }
                 }

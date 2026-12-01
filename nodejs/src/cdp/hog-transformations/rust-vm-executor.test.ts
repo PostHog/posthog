@@ -30,7 +30,6 @@ const rustResult = (overrides: Partial<ReturnType<typeof mockHogvmNode.executeSy
     ...overrides,
 })
 
-// Distinct bytecode per value: "_H" header, version 1, push int, RETURN.
 const program = (value: number): unknown[] => ['_H', 1, 33, value, 38]
 const COUNT_TO_20000 = ['_H', 1, 33, 0, 33, 20000, 36, 0, 15, 40, 9, 33, 1, 36, 0, 6, 37, 0, 39, -16, 36, 0, 38, 35]
 const RETURN_EVENT_UUID = ['_H', 1, 32, 'uuid', 32, 'event', 1, 2, 38]
@@ -101,8 +100,6 @@ describe('RustVmExecutor', () => {
         rustVmExecution.reset()
         rustVmProgramRegistrations.reset()
         executor = new RustVmExecutor({ mmdb: { kind: 'file', path: process.env.MMDB_FILE_LOCATION! } })
-        // `clearAllMocks` resets call data but not implementations, so a case that makes a mock
-        // throw would leak into every case after it. Re-establish the working defaults here.
         liveHandles = new Set()
         mockHogvmNode.init.mockImplementation(realHogvmNode.init)
         mockHogvmNode.registerProgram.mockImplementation((bytecode) => {
@@ -228,7 +225,6 @@ describe('RustVmExecutor', () => {
     })
 
     it('redacts sensitive values from fallback logs', () => {
-        // Marshalling errors and panic messages can embed values from the invocation globals.
         const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {})
         mockHogvmNode.executeRegisteredSync.mockImplementation(() => {
             throw new Error('failed to convert value "secret-token" at inputs')

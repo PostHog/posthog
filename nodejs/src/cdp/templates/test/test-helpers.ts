@@ -35,9 +35,6 @@ import {
 import { cloneInvocation, createInvocation } from '../../utils/invocation-utils'
 import { compileHog } from '../compiler'
 
-/**
- * Sets templating value of 'hog' or 'liquid' on hog inputs based on the template used.
- */
 export function propagateTemplatingFromSchema(template: any, input: any): any {
     const templatedInputs = { ...input }
 
@@ -51,7 +48,6 @@ export function propagateTemplatingFromSchema(template: any, input: any): any {
                     }
                     templatedInputs[field.key]['templating'] = 'hog'
                 }
-                // If False, do not set templating field
             } else {
                 if (!templatedInputs[field.key] || typeof templatedInputs[field.key] !== 'object') {
                     templatedInputs[field.key] = { value: templatedInputs[field.key] }
@@ -85,7 +81,6 @@ const compileObject = async (
         }
         return res
     } else if (typeof obj === 'string') {
-        // If the string looks like a Liquid template, render it first
         if (templating_engine === 'liquid') {
             const rendered = formatLiquidInput(obj, globals || createGlobals())
             return await compileHog(`return f'${rendered}'`)
@@ -113,7 +108,6 @@ export const compileInputs = async (
 
     const allInputs = { ...defaultInputs, ..._inputs }
 
-    // Don't compile inputs that don't support templating
     const compiledEntries = await Promise.all(
         Object.entries(allInputs).map(async ([key, value]) => {
             const schema = template.inputs_schema.find((input) => input.key === key)
@@ -259,10 +253,6 @@ export class TemplateTester {
         return isNativeHogFunction({ template_id: this.template.id }) ? this.nativeExecutor : this.hogExecutor
     }
 
-    /*
-    we need transformResult to be able to test the geoip template
-    the same way we did it here https://github.com/PostHog/posthog-plugin-geoip/blob/a5e9370422752eb7ea486f16c5cc8acf916b67b0/index.test.ts#L79
-    */
     async beforeEach() {
         Settings.defaultZone = 'UTC'
         const requestModule = require('~/common/utils/request')
@@ -307,7 +297,6 @@ export class TemplateTester {
         }
 
         const globals = this.createGlobals(_globals)
-        // Pass globals to compileInputs so Liquid templates are rendered before hog compilation
         const compiledInputs = await compileInputs(this.template, _inputs, globals)
 
         const { code, ...partialTemplate } = this.template
@@ -327,8 +316,6 @@ export class TemplateTester {
 
         const globalsWithInputs = await this.hogExecutor.hogExecutor.buildInputsWithGlobals(hogFunction, globals)
         const invocation = createInvocation(globalsWithInputs, hogFunction)
-        // Workflow-only async functions read the flow id and step id off the invocation the way
-        // HogFlowFunctionsService sets them; there is no flow in this harness, so inject them.
         if (_options?.hogFlow) {
             ;(invocation as { hogFlow?: Partial<HogFlow> }).hogFlow = _options.hogFlow
         }
@@ -426,8 +413,6 @@ export class TemplateTester {
         return this.hogExecutor.executeFetch(invocation)
     }
 
-    // Set before invoke(): the internal-route handler consumes it inline, then the VM
-    // pauses — resume with resumeInvocation to run the Hog code after the call.
     mockInternalFetchResponse(response: { status: number; body: unknown }): void {
         this.mockInternalFetch.mockResolvedValue({
             status: response.status,
@@ -537,7 +522,6 @@ export const generateTestData = (
                 val = chance.integer()
                 break
             default:
-                // covers string
                 switch (getFormat(input)) {
                     case 'date': {
                         const d = chance.date()

@@ -15,9 +15,6 @@ const getCustomerTasksJwt = (): ScopedServiceJwt =>
         defaultConfig.CUSTOMER_ANALYTICS_ACCOUNTS_JWT_SECRET
     ))
 
-// The workflow step test panel mocks async functions by default, so `mock` runs these checks too.
-// A payload the mock accepts but the endpoint rejects lets an author ship a step that only ever
-// worked in the test panel.
 const parseTaskPayload = (args: any[]): { payload: Record<string, unknown>; assigneeId: number | undefined } => {
     const [payload] = args as [Record<string, unknown> | undefined]
     if (typeof payload?.name !== 'string' || !payload.name.trim()) {
@@ -47,7 +44,6 @@ registerAsyncFunction('postHogCreateCustomerTask', {
             throw new Error('Customer analytics tasks can only be created inside a workflow')
         }
 
-        // Bind both the request and token to the trusted run and step, never to user input.
         let idempotencyKey = `${context.invocation.id}:${actionId}`
         if (customerTaskIdempotencyVersion === 1) {
             if (typeof actionStepCount !== 'number' || !Number.isSafeInteger(actionStepCount) || actionStepCount < 0) {
@@ -77,8 +73,6 @@ registerAsyncFunction('postHogCreateCustomerTask', {
             timestamp: DateTime.now(),
             message: 'Customer task creation was mocked. No task was created or permissions checked.',
         })
-        // Only the field the endpoint returns, so a mapping built against a mocked test still
-        // resolves live. The template checks the ID is a UUID, so the placeholder must be one.
         return { status: 201, body: { id: '00000000-0000-4000-8000-000000000000' } }
     },
 })

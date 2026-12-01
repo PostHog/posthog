@@ -12,12 +12,10 @@ export const onEvent = async (
 ): Promise<void> => {
     const event = _event.event
     if (event.startsWith('$')) {
-        // only process a specific set of custom events
         if (!['$identify', '$groupidentify', '$set', '$unset', '$create_alias'].includes(event)) {
             return
         }
     }
-    // Ignore plugin events
     if (event.startsWith('plugin')) {
         return
     }

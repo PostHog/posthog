@@ -97,7 +97,6 @@ describe('RecipientPreferencesService', () => {
             })
             .build()
 
-        // Hacky but we just want to test the service, so we'll add the inputs to the invocation
         const inputs = Object.entries(action.config.inputs).reduce(
             (acc, [key, value]) => {
                 acc[key] = value.value
@@ -106,7 +105,6 @@ describe('RecipientPreferencesService', () => {
             {} as Record<string, any>
         )
 
-        // HogFlow only overlaps HogFunctionType structurally; updated_at diverges (Date|number vs string)
         return createExampleInvocation(hogFlow as unknown as Parameters<typeof createExampleInvocation>[0], {
             inputs,
         })
@@ -282,8 +280,8 @@ describe('RecipientPreferencesService', () => {
                 const action = createEmailAction('test@example.com', categoryId)
                 const invocation = createFunctionStepInvocation(action)
                 const recipient = createRecipient('test@example.com', {
-                    '123e4567-e89b-12d3-a456-426614174000': 'OPTED_IN', // Opted in for this category
-                    $all: 'OPTED_OUT', // But opted out of all marketing
+                    '123e4567-e89b-12d3-a456-426614174000': 'OPTED_IN',
+                    $all: 'OPTED_OUT',
                 })
 
                 mockRecipientsManagerGet.mockResolvedValue(recipient)
@@ -312,7 +310,6 @@ describe('RecipientPreferencesService', () => {
                     const result = await service.shouldSkipAction(invocation, action)
 
                     expect(result).toBeNull()
-                    // Transactional messages bypass the opt-out lookup entirely
                     expect(mockRecipientsManagerGet).not.toHaveBeenCalled()
                 }
             )
@@ -321,8 +318,8 @@ describe('RecipientPreferencesService', () => {
                 const action = createEmailAction('test@example.com', '123e4567-e89b-12d3-a456-426614174000')
                 const invocation = createFunctionStepInvocation(action)
                 const recipient = createRecipient('test@example.com', {
-                    '123e4567-e89b-12d3-a456-426614174000': 'OPTED_OUT', // Opted out for this category
-                    $all: 'OPTED_IN', // But opted in for all marketing
+                    '123e4567-e89b-12d3-a456-426614174000': 'OPTED_OUT',
+                    $all: 'OPTED_IN',
                 })
 
                 mockRecipientsManagerGet.mockResolvedValue(recipient)
@@ -386,8 +383,6 @@ describe('RecipientPreferencesService', () => {
             })
 
             describe('when the recipient is on the suppression list', () => {
-                // A hard bounce must block even transactional messages, ahead of the transactional
-                // opt-out bypass. Soft bounces alone must not.
                 const insertSuppressionRow = async (email: string, hardBounced = false): Promise<void> => {
                     await hub.postgres.query(
                         PostgresUse.COMMON_WRITE,
@@ -428,8 +423,6 @@ describe('RecipientPreferencesService', () => {
                     expect(result).toBeNull()
                 })
 
-                // Suppressed cc and bcc addresses are removed at send time, and a deliverable cc address
-                // replaces a suppressed `to`. The step is skipped only when no cc address is left.
                 it.each([
                     ['a suppressed cc', 'legit-to@example.com', { cc: 'suppressed-cc@example.com' }, {}, null],
                     ['a suppressed bcc', 'legit-to@example.com', { bcc: 'suppressed-bcc@example.com' }, {}, null],
@@ -467,8 +460,6 @@ describe('RecipientPreferencesService', () => {
                     await insertSuppressionRow('suppressed-to@example.com')
                     const action = createEmailAction(to, '123e4567-e89b-12d3-a456-426614174000', 'marketing')
                     const invocation = createFunctionStepInvocation(action)
-                    // Inject the cc/bcc into the resolved invocation inputs (this is what the
-                    // executor sees at send time after template resolution).
                     Object.assign(invocation.state.globals!.inputs!.email as object, extraInputs)
                     invocation.state.send = { tracking: { captureEngagement: false }, ...copies }
                     mockRecipientsManagerGet.mockResolvedValue(null)
@@ -550,8 +541,8 @@ describe('RecipientPreferencesService', () => {
                 const action = createSmsAction('+1234567890', '123e4567-e89b-12d3-a456-426614174000')
                 const invocation = createFunctionStepInvocation(action)
                 const recipient = createRecipient('+1234567890', {
-                    '123e4567-e89b-12d3-a456-426614174000': 'OPTED_IN', // Opted in for this category
-                    $all: 'OPTED_OUT', // But opted out of all marketing
+                    '123e4567-e89b-12d3-a456-426614174000': 'OPTED_IN',
+                    $all: 'OPTED_OUT',
                 })
 
                 mockRecipientsManagerGet.mockResolvedValue(recipient)
@@ -603,8 +594,6 @@ describe('RecipientPreferencesService', () => {
                 updated_at: Date.now(),
             })
 
-            // Push is keyed by the recipient's distinct_id (from the triggering event), not an email/phone
-            // 'to' field — that is the identifier the device token was registered under.
             it.each([
                 ['opted out', 'OPTED_OUT', 'opted_out'],
                 ['opted in', 'OPTED_IN', null],
@@ -752,7 +741,6 @@ describe('RecipientPreferencesService', () => {
         })
 
         beforeAll(() => {
-            // One pool for the block: RedisV2 has no close, so a pool per test would leave its connections open.
             valkey = createFrequencyCapValkeyPool(defaultConfig)!
         })
 
@@ -802,11 +790,9 @@ describe('RecipientPreferencesService', () => {
                 return cappedService.checkFrequencyCap(invocation, action)
             }
 
-            // The email queue runs the step a second time after the hog queue routed it there and paced it.
             expect(await visitAt(start)).toEqual({ capped: false })
             expect(await visitAt(start + 23 * hour)).toEqual({ capped: false })
 
-            // The slot frees a day after the second run moved it, not a day after the first check.
             invocation.state.actionStepCount = 3
             expect(await visitAt(start + 25 * hour)).toEqual({
                 capped: true,

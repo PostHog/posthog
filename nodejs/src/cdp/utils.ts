@@ -12,14 +12,11 @@ import { ClickHouseTimestamp, ISOTimestamp, RawClickHouseEvent, Team, TimestampF
 import { CdpInternalEvent } from './schema'
 import { HogFunctionInvocationGlobals, HogFunctionType, LogEntry, LogEntrySerialized, MinimalLogEntry } from './types'
 
-// ID of functions that are hidden from normal users and used by us for special testing
-// For example, transformations use this to only run if in comparison mode
 export const CDP_TEST_ID = '[CDP-TEST-HIDDEN]'
 export const MAX_LOG_LENGTH = 10000
 const TRUNCATION_SUFFIX = '... (truncated)'
 const REDACTED = '***REDACTED***'
 
-// Sync with person.py and constants.tsx
 export const PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES = ['email', 'name', 'username']
 
 export const getPersonDisplayName = (team: Team, distinctId: string, properties: Record<string, any>): string => {
@@ -33,10 +30,6 @@ export const getPersonDisplayName = (team: Team, distinctId: string, properties:
     return (customIdentifier || String(distinctId))?.trim()
 }
 
-// TRICKY: the timestamp can be an ISO one, for example when it comes from the test api, so both
-// formats are accepted. Returns null rather than throwing, because a test-invocation body can carry
-// a `clickhouse_event` that is not an event at all, such as the `{}` a caller sends for an optional
-// field it has no value for.
 export function parseClickHouseEventTimestamp(timestamp: unknown): ISOTimestamp | null {
     if (typeof timestamp !== 'string') {
         return null
@@ -56,7 +49,6 @@ export function isConvertibleClickHouseEvent(event: unknown): event is RawClickH
     )
 }
 
-// that we can keep to as a contract
 export function convertToHogFunctionInvocationGlobals(
     event: RawClickHouseEvent,
     team: Team,
@@ -97,8 +89,6 @@ export function convertToHogFunctionInvocationGlobals(
             properties,
             timestamp: eventTimestamp,
             captured_at: eventCapturedAt,
-            // The events page reads flag calls from flag_evaluations only when the link names the event.
-            // On flag_evaluations_mode 2 a flag call has no events row, so a link without the name finds nothing.
             url:
                 event.event === '$feature_flag_called'
                     ? `${eventUrl}?event=${encodeURIComponent(event.event)}`
@@ -138,7 +128,7 @@ export function convertBatchHogFlowRequestToHogFunctionInvocationGlobals({
             event: '$batch_hog_flow_invocation',
             properties: {},
             uuid: new UUIDT().toString(),
-            distinct_id: '', // Not applicable for batch processing but left here for compatibility
+            distinct_id: '',
             elements_chain: '',
             timestamp: DateTime.now().toISO(),
             url: '',
@@ -170,13 +160,8 @@ export function convertAccountBatchHogFlowRequestToHogFunctionInvocationGlobals(
         },
         event: {
             event: '$batch_hog_flow_invocation',
-            // $groups drives the worker's group hydration, so account actions defaulting to
-            // {groups.<type>.id} resolve without any account-specific plumbing.
             properties: { $groups: { [groupType]: externalId } },
             uuid: new UUIDT().toString(),
-            // The account's group key doubles as the invocation's distinct_id so
-            // invocation_results are filterable per account. Account runs carry no person;
-            // the hogflow worker skips person resolution for account audiences.
             distinct_id: externalId,
             elements_chain: '',
             timestamp: DateTime.now().toISO(),
@@ -209,8 +194,6 @@ export function convertInternalEventToHogFunctionInvocationGlobals(
 
     let properties = data.event.properties
 
-    // KLUDGE: spread the properties of the exception event that caused the internal issue event
-    // so those properties can be used to filter CDP destinations for error tracking alerts
     if (
         isInternalErrorTrackingEvent(data.event) &&
         'exception_props' in properties &&
@@ -229,11 +212,11 @@ export function convertInternalEventToHogFunctionInvocationGlobals(
         event: {
             uuid: data.event.uuid,
             event: data.event.event,
-            elements_chain: '', // Not applicable but left here for compatibility
+            elements_chain: '',
             distinct_id: data.event.distinct_id,
             properties: properties,
             timestamp: data.event.timestamp,
-            captured_at: null, // Not applicable for internal events
+            captured_at: null,
             url: data.event.url ?? '',
         },
         person,
@@ -248,9 +231,6 @@ export const gzipObject = async <T extends object>(object: T): Promise<string> =
         gzip(payload, (err, result) => (err ? rej(err) : res(result)))
     )
     const res = buffer.toString('base64')
-
-    // NOTE: Base64 encoding isn't as efficient but we would need to change the kafka producer/consumers to use ucs2 or something
-    // as well in order to support binary data better
 
     return res
 }
@@ -271,14 +251,9 @@ export const fixLogDeduplication = (logs: LogEntry[]): LogEntrySerialized[] => {
         return []
     }
 
-    // Start with a timestamp that is guaranteed to be before the first log entry
     let previousTimestamp = sortedLogs[0].timestamp.minus(1)
 
     sortedLogs.forEach((logEntry) => {
-        // TRICKY: The clickhouse table dedupes logs with the same timestamp - we need to ensure they are unique by simply plus-ing 1ms
-        // if the timestamp is the same as the previous one
-        // Changes the caller's entry in place, not only the copy below. HogFunctionMonitoringService relies on this to
-        // send the same timestamps to the logs product, and its test fails by 1 ms if this stops.
         if (logEntry.timestamp <= previousTimestamp) {
             logEntry.timestamp = previousTimestamp.plus(1)
         }
@@ -319,35 +294,19 @@ export function filterExists<T>(value: T): value is NonNullable<T> {
     return Boolean(value)
 }
 
-// Keys whose value is a credential however the request built it, for example a Basic `Authorization`
-// header that a destination derives from an API key. No collected input value matches a derived value.
 const LOGGED_CREDENTIAL_KEY =
     /authorization|cookie|token|secret|password|passcode|credential|api[-_]?key|private[-_]?key|signing[-_]?key/i
 
-// Header names that carry a credential. Matched against the keys of a dictionary input, so a
-// free-form headers map still gets its credential masked without the whole map being treated as
-// secret (which would hide ordinary headers like Content-Type from the person configuring it).
 const CREDENTIAL_HEADER_NAMES =
     /^(authorization|proxy-authorization|cookie|x-api-key|api-?key|x-auth-token|auth-?token|access-?token|x-auth|token|secret|x-secret)$/i
 
-/**
- * Every configured secret for a hog function, so callers can mask them out of anything they surface.
- *
- * A destination's error text is not safe just because we wrote the format string: it routinely
- * embeds the third party's response body, and an API that rejects a credential tends to quote the
- * credential back. Anything built from a response body has to go through `redactSensitiveValues`
- * with this list before it reaches a log, an error, or ClickHouse.
- */
 export const getSensitiveValues = (hogFunction: HogFunctionType, inputs: Record<string, any>): string[] => {
     const values: string[] = []
 
     const collectStringValues = (obj: any, depth = 0): void => {
-        // The depth limit stops a self-referencing object from recursing forever.
         if (!obj || typeof obj !== 'object' || depth > 10) {
             return
         }
-        // Assume the values are the sensitive parts. Some integrations nest them, for example a
-        // Google Cloud key file under `key_info`, so nested objects and arrays are collected too.
         Object.values(obj).forEach((val: any) => {
             if (typeof val === 'string') {
                 values.push(val)
@@ -357,10 +316,6 @@ export const getSensitiveValues = (hogFunction: HogFunctionType, inputs: Record<
         })
     }
 
-    // A webhook's `headers` is free-form, so it is not marked secret, but it is where a credential
-    // most often sits — and a webhook whose credential is rejected is exactly the case that gets it
-    // quoted back. Mask values under header names that carry one, whatever the secret flag says.
-    // Every entry of a secret dictionary is a credential, whatever its header name.
     const collectCredentialHeaders = (obj: any, anyHeaderName: boolean): void => {
         if (!obj || typeof obj !== 'object') {
             return
@@ -370,7 +325,6 @@ export const getSensitiveValues = (hogFunction: HogFunctionType, inputs: Record<
                 return
             }
             values.push(val)
-            // Sent as "Bearer abc" but usually quoted back as bare "abc", so mask both forms.
             const withoutScheme = val.replace(/^(bearer|basic|token)\s+/i, '')
             if (withoutScheme !== val) {
                 values.push(withoutScheme)
@@ -382,8 +336,6 @@ export const getSensitiveValues = (hogFunction: HogFunctionType, inputs: Record<
         if (schema.type === 'dictionary') {
             collectCredentialHeaders(inputs[schema.key], !!schema.secret)
         }
-        // A function keeps the schema it was saved with, so a credential input that a later template
-        // version marks secret is still `secret: false` on older functions.
         if (
             schema.secret ||
             LOGGED_CREDENTIAL_KEY.test(schema.key) ||
@@ -395,8 +347,6 @@ export const getSensitiveValues = (hogFunction: HogFunctionType, inputs: Record<
             if (typeof value === 'string') {
                 values.push(value)
             } else if (schema.type === 'integration_multi' && Array.isArray(value)) {
-                // integration_multi resolves to an array of integration objects, each carrying its own
-                // sensitive_config (e.g. APNs signing_key, FCM access_token_raw) — mask every one.
                 value.forEach((item) => collectStringValues(item))
             } else if (
                 (schema.type === 'dictionary' ||
@@ -409,14 +359,9 @@ export const getSensitiveValues = (hogFunction: HogFunctionType, inputs: Record<
         }
     })
 
-    // We don't want to add "REDACTED" for empty strings
     return values.filter((v) => v.trim())
 }
 
-/**
- * Sensitive values from the function config alone, before any template resolves. Covers an error
- * raised while the inputs are still being built, when the resolved values do not exist yet.
- */
 export const getConfiguredSensitiveValues = (hogFunction: HogFunctionType): string[] => {
     const configured = Object.fromEntries(
         Object.entries({ ...hogFunction.inputs, ...hogFunction.encrypted_inputs }).map(([key, input]) => [
@@ -428,9 +373,6 @@ export const getConfiguredSensitiveValues = (hogFunction: HogFunctionType): stri
 }
 
 export const redactSensitiveValues = (message: string, sensitiveValues?: string[]): string => {
-    // Callers pass `err.message` straight from a catch, where `err` is `any` and need not be an
-    // Error at all, so a non-string reaches this despite the signature. Hand it back untouched
-    // rather than throwing inside the code path that is reporting someone else's failure.
     if (!message || typeof message !== 'string' || !sensitiveValues?.length) {
         return message
     }
@@ -440,15 +382,10 @@ export const redactSensitiveValues = (message: string, sensitiveValues?: string[
         if (typeof sensitiveValue !== 'string' || !sensitiveValue) {
             return
         }
-        // Logged objects are JSON-encoded, which escapes quotes, backslashes and newlines, so a secret
-        // such as a PEM private key no longer matches its raw form inside the message.
         const jsonEncoded = JSON.stringify(sensitiveValue).slice(1, -1)
-        // Hog prints a string inside a list or dict with its own escaping, which an interpolated
-        // response body carries into a message.
         const hogPrinted = escapeString(sensitiveValue).slice(1, -1)
         for (const form of [sensitiveValue, jsonEncoded, hogPrinted]) {
             variants.add(form)
-            // A thrown Hog error prints its message with each `'` escaped as `\'`.
             variants.add(form.replaceAll("'", "\\'"))
         }
     })
@@ -456,9 +393,6 @@ export const redactSensitiveValues = (message: string, sensitiveValues?: string[
         return message
     }
 
-    // Replace every value in one pass over the original text, longest first. Replacing the values one
-    // after another rescans the markers that earlier passes inserted, so a value that occurs inside
-    // the marker, such as `*`, multiplies the message length on every pass.
     const pattern = new RegExp(
         [...variants]
             .sort((a, b) => b.length - a.length)
@@ -469,8 +403,6 @@ export const redactSensitiveValues = (message: string, sensitiveValues?: string[
     return message.replace(pattern, REDACTED)
 }
 
-// Redacts each string before the outer JSON encoding. A value that is already a JSON string, such as a
-// request body, is otherwise escaped a second time and no longer matches the escaped secret.
 const serializeRedactedLogArg = (arg: unknown, sensitiveValues: string[]): unknown => {
     if (typeof arg === 'string') {
         return arg
@@ -483,8 +415,6 @@ const serializeRedactedLogArg = (arg: unknown, sensitiveValues: string[]): unkno
     })
 }
 
-// Masks secrets in a caught error but keeps the error itself, so `instanceof` retry checks and
-// `String(error)` behave as before.
 export const redactError = (error: any, sensitiveValues: string[]): any => {
     if (typeof error === 'string') {
         return redactSensitiveValues(error, sensitiveValues)
@@ -508,16 +438,12 @@ export const sanitizeLogMessage = (args: any[], sensitiveValues?: string[], maxL
 
     let truncateAt = maxLength
 
-    // Check if we're in the middle of a surrogate pair
     if (truncateAt > 0 && truncateAt < message.length + TRUNCATION_SUFFIX.length) {
         const charAtTruncate = message.charCodeAt(truncateAt)
         const charBeforeTruncate = message.charCodeAt(truncateAt - 1)
 
-        // If we're about to cut after a high surrogate or before a low surrogate
         if ((charBeforeTruncate & 0xfc00) === 0xd800 || (charAtTruncate & 0xfc00) === 0xdc00) {
-            // Move back to avoid cutting through the surrogate pair
             truncateAt--
-            // If we moved back and are still at a high surrogate, move back one more
             if (truncateAt > 0 && (message.charCodeAt(truncateAt - 1) & 0xfc00) === 0xd800) {
                 truncateAt--
             }

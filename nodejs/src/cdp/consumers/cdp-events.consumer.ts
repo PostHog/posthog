@@ -39,8 +39,6 @@ const isEventObject = (value: unknown): value is RawClickHouseEvent =>
 
 type TeamWithEventNameGate = { team: Team; gate: EventNameGate }
 
-// Runs outside the pipelines' per-event error handling, so a malformed stored filter admits the source here
-// and its filter run records the failure, as before.
 const rejectsEventNameSafely = (filters: HogFunctionType['filters'], eventName: string): boolean => {
     try {
         return rejectsEventName(filters, eventName)
@@ -61,9 +59,7 @@ export class CdpEventsConsumer<
     private hogFunctionPipeline: HogFunctionInvocationPipeline
     private hogFlowPipeline: HogFlowInvocationPipeline
     private deadLetterService: CdpDeadLetterService
-    /** The message each set of globals was built from, so a failure can find its bytes. */
     private messageByGlobals = new WeakMap<HogFunctionInvocationGlobals, Message>()
-    // Shadow scaffolding while the skip is off: a rejected event that still gets invoked is one the skip would drop.
     private rejectedByName = new WeakSet<HogFunctionInvocationGlobals>()
 
     constructor(
@@ -113,24 +109,19 @@ export class CdpEventsConsumer<
 
     public async processBatch(
         invocationGlobals: HogFunctionInvocationGlobals[],
-        /** Runs after the build and before anything is queued, so a throw here queues nothing. */
         beforeQueue?: () => Promise<void>
     ): Promise<{ backgroundTask: Promise<any>; invocations: CyclotronJobInvocation[] }> {
         if (!invocationGlobals.length) {
-            // A batch whose every message failed to parse or was skipped still has records and metrics to write.
             await beforeQueue?.()
             return { backgroundTask: this.flushMonitoring(), invocations: [] }
         }
 
-        // TODO: Add a helper to hog functions to determine if they require groups or not and then only load those
         await this.groupsManager.addGroupsToGlobalsList(invocationGlobals)
 
         const [hogBuild, hogflowBuild] = await Promise.all([
             this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: runsOnEvents,
-                // Drops a function whose event filter names only other events, so its filter never runs.
-                // filterFunctionInstrumented records a `filtered` metric in that case, so this records the same metric.
                 invocationFilterFn: (fn, globals) => {
                     if (!rejectsEventNameSafely(fn.filters, globals.event.event)) {
                         return true
@@ -139,9 +130,6 @@ export class CdpEventsConsumer<
                     return false
                 },
             }),
-            // Source-compatibility lives in the consumer. The events consumer matches event-triggered
-            // flows only; other trigger types (data-warehouse-table, batch, schedule, webhook, manual)
-            // are dispatched from their respective consumers and never reach the executor from here.
             this.hogFlowPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 eligibilityFn: (flow, globals) => {
                     if (!triggersOnEvents(flow)) {
@@ -169,29 +157,17 @@ export class CdpEventsConsumer<
         try {
             await beforeQueue?.()
         } catch (error) {
-            // The build already wrote the masking claims. The batch is read again after this throw. A
-            // claim left in place would mask the retried event as a duplicate.
             await Promise.all([hogBuild.release(), hogflowBuild.release()])
             throw error
         }
 
-        // Emit a `running` lifecycle row for each freshly-created invocation.
-        // This fires ONCE per invocation_id at creation — not on every dequeue
-        // — so the runs UI can show in-flight work without us writing duplicate
-        // running rows across fetch retries. The terminal row is queued later
-        // by the cyclotron worker; both collapse under the same `invocation_id`
-        // via ReplacingMergeTree, with the terminal row's later `version`
-        // superseding the running row on FINAL queries.
         for (const invocation of invocationsToBeQueued) {
             this.invocationResultsService.invocationResultsRowsService.queueLifecycleRow(invocation, 'running')
         }
 
-        // Turn any $push_notification_opened events in this batch into `push_opened` app-metrics. Queued
-        // here (synchronously) so the monitoring flush in the background task below picks them up.
         await this.trackPushNotificationOpens(invocationGlobals)
 
         return {
-            // This is all IO so we can set them off in the background and start processing the next batch
             backgroundTask: Promise.all([
                 instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
                     this.hogQueue.queueInvocations(hogInvocations)
@@ -219,18 +195,11 @@ export class CdpEventsConsumer<
         })
     }
 
-    // Resolve each $push_notification_opened event's workflow and queue its push_opened app-metric.
-    // The attribution + spoof guard live in buildPushOpenedMetric (pure + unit-tested).
     private async trackPushNotificationOpens(globals: HogFunctionInvocationGlobals[]): Promise<void> {
         const opens = globals.filter((g) => g.event.event === PUSH_NOTIFICATION_OPENED_EVENT)
         if (!opens.length) {
             return
         }
-        // Match each open's workflow id against the flows its own team owns, which the hog flow pipeline
-        // already loaded for this batch (warm by-team cache). Resolving against that bounded, team-owned
-        // set rather than looking up the client-supplied id directly keeps a spoofed id from hitting
-        // Postgres or polluting the shared by-id cache with negative entries. Best-effort: a lookup
-        // failure here must not abort the batch (that would stall all event processing and force a replay).
         try {
             const teamIds = Array.from(new Set(opens.map((g) => g.project.id)))
             const flowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
@@ -267,7 +236,6 @@ export class CdpEventsConsumer<
                 this.deadLetterService.recordMessageFailure(message, { step, error })
         const skip = this.config.CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES
         const gates = new Map<number, EventNameGate>()
-        // Queued once the whole batch parsed, so a batch read again after a failed lookup records them once.
         const skippedMetrics: EventNameGate[] = []
         const invocationGlobals = await parseBatch<TeamWithEventNameGate>(messages, {
             errorLog: 'Error parsing message',
@@ -281,8 +249,6 @@ export class CdpEventsConsumer<
                 }
                 const buildGlobals = (team: Team, clickHouseEvent: RawClickHouseEvent) => {
                     const globals = convertToHogFunctionInvocationGlobals(clickHouseEvent, team, this.config.SITE_URL)
-                    // The one place holding both. A failure found later in the pipeline carries
-                    // these globals, and this is how it gets back to the bytes to park.
                     this.messageByGlobals.set(globals, message)
                     return globals
                 }
@@ -292,8 +258,6 @@ export class CdpEventsConsumer<
                     counterTeamIdSource.labels({ source: 'header' }).inc()
                     const headerEventName = readEventNameHeader(message)
                     counterEventNameSource.labels({ source: headerEventName === null ? 'none' : 'header' }).inc()
-                    // The body stays unparsed until `toGlobals` runs, and it only runs for a team that
-                    // has a destination or a flow. Most events belong to a team with neither.
                     return {
                         teamId: headerTeamId,
                         toGlobals: ({ team, gate }) => {
@@ -307,9 +271,6 @@ export class CdpEventsConsumer<
                             }
                             const clickHouseEvent = parseEvent()
                             if (clickHouseEvent.team_id !== headerTeamId) {
-                                // The loaded team comes from the header and the event data comes from
-                                // the body. Building globals from two teams would evaluate one team's
-                                // event against another team's destinations and send it there.
                                 counterTeamIdHeaderMismatch.inc()
                                 throw new Error('team_id_header_mismatch')
                             }
@@ -331,14 +292,7 @@ export class CdpEventsConsumer<
             },
             loadTeam: (teamId) => this.loadTeamWithEventNameGate(teamId, gates),
             onInvalidTeamId: () => counterParseError.labels({ error: 'invalid_team_id' }).inc(),
-            // Parked rather than dropped: a schema we cannot read today is often one a later
-            // version can.
             onError: park('parse'),
-            // A lookup error that repeats stops the partition when it fails the batch, so this parks the
-            // message for a replay. The loaders send the team ids of the whole batch in one query, so one
-            // failed query parks every message in it. With the dead-letter topic off, nothing keeps the
-            // message, so the error fails the batch. A failed query that covers enough of the batch trips
-            // the dead-letter circuit breaker, which also fails the batch.
             parkLookupError: park('lookup'),
         })
         for (const gate of skippedMetrics) {
@@ -349,7 +303,6 @@ export class CdpEventsConsumer<
         return invocationGlobals
     }
 
-    // Looks up per message, so a failed lookup parks only its own message.
     private async loadTeamWithEventNameGate(
         teamId: number,
         gates: Map<number, EventNameGate>
@@ -363,7 +316,6 @@ export class CdpEventsConsumer<
             buildEventNameGate({
                 hogFunctions: work.hogFunctions,
                 hogFlows: work.hogFlows,
-                // Push open tracking reads these for any team with a flow, whatever the flows' filters.
                 alsoAdmitted: work.hogFlows.length ? [PUSH_NOTIFICATION_OPENED_EVENT] : [],
             })
         gates.set(teamId, gate)
@@ -382,7 +334,6 @@ export class CdpEventsConsumer<
         await super.start()
         await this.startQueueProducers()
         await this.deadLetterService.checkTopic()
-        // Start consuming messages
         await this.kafkaConsumer.connect(async (messages) => {
             logger.info('🔁', `${this.name} - handling batch`, {
                 size: messages.length,
@@ -390,8 +341,6 @@ export class CdpEventsConsumer<
 
             return await instrumentFn('cdpConsumer.handleEachBatch', async () => {
                 const invocationGlobals = await this._parseKafkaBatch(messages)
-                // Awaited, not backgrounded: the offsets for these messages are stored once this
-                // handler resolves, so a record has to exist by then or the event is gone.
                 const { backgroundTask } = await this.processBatch(invocationGlobals, () =>
                     this.deadLetterService.produceForBatch(messages)
                 )
@@ -406,7 +355,6 @@ export class CdpEventsConsumer<
         await this.kafkaConsumer.disconnect()
         logger.info('💤', 'Stopping job queues...')
         await this.stopQueueProducers()
-        // IMPORTANT: super always comes last
         await super.stop()
         logger.info('💤', 'Consumer stopped!')
     }

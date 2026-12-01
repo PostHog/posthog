@@ -38,7 +38,6 @@ const constants = {
     channel: 's2s',
 }
 
-// TODO: handle "context.channel" better
 const generic = {
     'context.os.name': 'properties.$os',
     'context.browser': 'properties.$browser',
@@ -88,8 +87,6 @@ function set(target: any, path: any, value: any) {
     for (let i = 0; i < len; i++) {
         const prop = keys[i]
 
-        // Only the payload's own properties are built here, so skip an inherited key and
-        // ignore an inherited value when deciding whether to create a new level below.
         if (prop === '__proto__') {
             return
         }
@@ -115,7 +112,6 @@ function isObject(val: any) {
     return val !== null && (typeof val === 'object' || typeof val === 'function')
 }
 
-// Ref: https://github.com/jonschlinkert/get-value
 function get(target: any, path: any, options: any = {}) {
     if (!isObject(options)) {
         options = { default: options }
@@ -231,7 +227,7 @@ export async function setupPlugin({ config, global }: { config: any; global: any
 
 function getElementByOrderZero(json: any) {
     if (!json.elements || !Array.isArray(json.elements)) {
-        return null // or whatever default value you'd like to return
+        return null
     }
     return json.elements.find((x: any) => x.order === 0) || null
 }
@@ -252,46 +248,35 @@ export const onEvent = async (
     { config, global, fetch }: LegacyDestinationPluginMeta
 ): Promise<void> => {
     const laudspeakerPayload: LaudspeakerPayload = {}
-    // add const value props
     constructPayload(laudspeakerPayload, event, constants, true)
 
-    // add generic props
     constructPayload(laudspeakerPayload, event, generic)
 
-    // get specific event props
     const eventName = get(event, 'event')
     const { type, mapping } = eventToMapping[eventName as keyof typeof eventToMapping] || eventToMapping['default']
 
-    //set laud payload type
     set(laudspeakerPayload, 'type', type)
 
-    // set laud event props
     constructPayload(laudspeakerPayload, event, mapping)
 
-    // add all pther posthog keys under props not starting with $ to laud payload properties
     Object.keys(event.properties).forEach((propKey) => {
         if (propKey.slice(0, 1) != '$' && event.properties[propKey] != undefined && event.properties[propKey] != null) {
             set(laudspeakerPayload, `properties.${propKey}`, event.properties[propKey])
         }
     })
 
-    //check for messageId
-    //add if not
     if (!('messageId' in laudspeakerPayload)) {
         if ('$insert_id' in event.properties) {
             laudspeakerPayload.messageId = event.properties['$insert_id']
         }
     }
 
-    //check for event name
-    //add if not
     if (!('event' in laudspeakerPayload)) {
         if ('event' in event) {
             laudspeakerPayload.event = event['event']
         }
     }
 
-    // add top level element if there is a click, change, or submit
     if (['click', 'change', 'submit'].includes(laudspeakerPayload.event || '')) {
         if (!laudspeakerPayload.context) {
             laudspeakerPayload.context = {}

@@ -29,7 +29,6 @@ const meta = {
 
 describe('the semver flattener plugin', () => {
     test('processEvent adds properties when they match config', () => {
-        // Create a random event
         const event0: PluginEvent = createEvent({
             uuid: 'the-uuid',
             event: 'booking completed',

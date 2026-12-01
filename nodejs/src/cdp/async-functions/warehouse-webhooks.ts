@@ -16,7 +16,6 @@ registerAsyncFunction('produceToWarehouseWebhooks', {
             )
         }
 
-        // Use explicit schema_id from Hog code args, or fall back to inputs for backward compat
         const schemaId = explicitSchemaId ?? context.invocation.hogFunction.inputs?.schema_id?.value
         if (!schemaId || typeof schemaId !== 'string') {
             throw new Error(
@@ -30,10 +29,6 @@ registerAsyncFunction('produceToWarehouseWebhooks', {
             payload,
         })
 
-        // Async handlers must leave a return value on the resumed VM stack so the trailing
-        // POP from the expression statement has something to pop. fetch / sendEmail defer this
-        // push to executeFetch / executeSendEmail once the real I/O completes; we finish our
-        // work synchronously here, so we push immediately.
         result.invocation.state.vmState?.stack.push(null)
     },
 

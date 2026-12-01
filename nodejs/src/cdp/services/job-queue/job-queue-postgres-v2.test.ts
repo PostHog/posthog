@@ -446,20 +446,18 @@ describe('CyclotronJobQueuePostgresV2', () => {
                     { ...baseInvocation, id: pending.id },
                     { ...baseInvocation, id: released.id },
                     { ...baseInvocation, id: brokenPg.id },
-                    { ...baseInvocation, id: uuidv4() }, // not in pendingJobs
+                    { ...baseInvocation, id: uuidv4() },
                 ])
             ).resolves.toBeUndefined()
 
             expect(pending.heartbeat).toHaveBeenCalledTimes(1)
             expect(released.heartbeat).toHaveBeenCalledTimes(1)
             expect(brokenPg.heartbeat).toHaveBeenCalledTimes(1)
-            // released-race stays quiet (debug), real Postgres failure gets a warn
             expect(warnSpy).toHaveBeenCalledTimes(1)
             expect(warnSpy).toHaveBeenCalledWith(
                 'CyclotronV2 heartbeat failed',
                 expect.objectContaining({ error: 'Connection terminated unexpectedly' })
             )
-            // pendingJobs is unchanged — heartbeat is not a terminal transition
             expect((queue as any).pendingJobs.size).toBe(3)
 
             warnSpy.mockRestore()

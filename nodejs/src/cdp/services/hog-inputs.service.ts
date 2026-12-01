@@ -37,8 +37,6 @@ export const EXTEND_OBJECT_KEY = '$$_extend_object'
 
 const EMAIL_INPUT_TYPES = ['native_email', 'email']
 
-// Email fields that become headers or the plain-text part, where an HTML entity shows up literally.
-// `html` and `preheader` are not here: both are written into the HTML body, so their output stays escaped.
 const EMAIL_PLAIN_TEXT_FIELDS = [
     'subject',
     'text',
@@ -74,28 +72,22 @@ export class HogInputsService {
         signal?: AbortSignal,
         { recipientIdentifier = (email: string) => email }: BuildInputsOptions = {}
     ): Promise<Record<string, any>> {
-        // TODO: Load the values from the integrationManager
         const newGlobals: HogFunctionInvocationGlobalsWithInputs = {
             ...globals,
             inputs: {},
         }
         const ownInputs: HogFunctionType['inputs'] = {
-            // Include the inputs from the hog function
             ...hogFunction.inputs,
             ...hogFunction.encrypted_inputs,
-            // Plus any additional inputs
             ...additionalInputs,
         }
         const inputs: HogFunctionType['inputs'] = {
             ...ownInputs,
-            // and decode any integration inputs (and push subscription inputs when newGlobals provided)
             ...(await this.loadIntegrationInputs(hogFunction, newGlobals, { throwIfMissingIn: ownInputs })),
         }
 
-        // One budget for the whole invocation, so many small liquid leaves cannot add up to a stall.
         const liquidBudget = new LiquidRenderBudget(signal)
 
-        // Build a lookup of schema types for rendering and post-render coercion
         const schemaTypes: Record<string, string> = {}
         for (const schema of hogFunction.inputs_schema ?? []) {
             schemaTypes[schema.key] = schema.type
@@ -107,13 +99,10 @@ export class HogInputsService {
 
             if (templating === 'liquid') {
                 let value = input.value
-                // `design` is the email editor's state and is never sent. Its JSON-encoded strings escape quotes
-                // as \", which Liquid cannot parse. validation.py drops it the same way before it compiles hog.
                 if (EMAIL_INPUT_TYPES.includes(schemaTypes[key]) && value?.design !== undefined) {
                     const { design: _design, ...rest } = value
                     value = rest
                 }
-                // A device shows push text literally, so an HTML entity would reach the person as written.
                 const plainTextKeys = EMAIL_INPUT_TYPES.includes(schemaTypes[key])
                     ? new Set(EMAIL_PLAIN_TEXT_FIELDS.map((field) => `${key}.${field}`))
                     : hogFunction.template_id === NATIVE_PUSH_TEMPLATE_ID
@@ -142,7 +131,6 @@ export class HogInputsService {
             return input.value
         }
 
-        // Add unsubscribe url if we have an email input here
         const emailInputSchema = hogFunction.inputs_schema?.find((input) => EMAIL_INPUT_TYPES.includes(input.type))
         const emailInput = hogFunction.inputs?.[emailInputSchema?.key ?? '']
 
@@ -150,7 +138,6 @@ export class HogInputsService {
             if (!this.recipientTokensService) {
                 throw new Error('HogInputsService was constructed without messaging preference URL support')
             }
-            // If we have an email value then we template it out to get the email address
             const emailValue = await _formatInput(emailInput, emailInputSchema.key)
             if (emailValue?.to?.email) {
                 const identifier = recipientIdentifier(emailValue.to.email)
@@ -180,8 +167,6 @@ export class HogInputsService {
 
             let inputsResult = await _formatInput(input, key)
 
-            // Safety net: coerce string results to booleans for boolean schema fields.
-            // Handles edge cases where Liquid templating returns strings for boolean fields.
             if (schemaTypes[key] === 'boolean' && typeof inputsResult === 'string') {
                 const lower = inputsResult.trim().toLowerCase()
                 inputsResult = lower === 'true' || lower === '1'
@@ -247,8 +232,6 @@ export class HogInputsService {
         return result
     }
 
-    // The fetch step swaps these values for the token wherever they appear in the request, so they must not be
-    // something a request can contain unless the function read it from these inputs.
     private accessTokenPlaceholder(integrationId: number): string {
         const base = accessTokenPlaceholderBase(integrationId)
         return signedAccessTokenPlaceholder(base, this.encryptedFields.sign(ACCESS_TOKEN_PLACEHOLDER_PURPOSE, base))
@@ -261,7 +244,6 @@ export class HogInputsService {
             .map((signature) => signedAccessTokenPlaceholder(base, signature))
     }
 
-    // IMPORTANT: Check the team ID is correct — never resolve an integration from another team.
     private resolveIntegration(
         integration: IntegrationType | null | undefined,
         teamId: HogFunctionType['team_id'],
@@ -270,17 +252,12 @@ export class HogInputsService {
         if (!integration || integration.team_id !== teamId) {
             return null
         }
-        // A `posthog` connection holds its creator's grant into another project, and only the creator
-        // may use it. A function runs for the whole team, so resolving one would hand that grant to
-        // every member who can edit or test functions.
         if (integration.kind === 'posthog') {
             return null
         }
         if (isWarehouseSourceIntegration(integration)) {
             return null
         }
-        // An undecryptable field still holds ciphertext, so never hand out the secrets. The id stays so a
-        // per-channel push send can fail just this channel.
         if (decryptFailed) {
             return markServerResolvedIntegration({ $integration_id: integration.id, ...integration.config })
         }
@@ -297,19 +274,10 @@ export class HogInputsService {
         })
     }
 
-    /**
-     * Puts the resolved integration back in place of each reference that the job queue stored.
-     * Inputs of jobs queued before references existed hold the resolved values, so they pass through unchanged.
-     * A reference must carry a valid server signature, and a reference without one fails the invocation.
-     * Returns the same object when there is no reference to resolve.
-     */
     public async resolveIntegrationRefs(
         hogFunction: HogFunctionType,
         inputs: Record<string, any>
     ): Promise<Record<string, any>> {
-        // Only an integration input holds a value that the server resolved, and only with an integration the
-        // function config selects for that key. A reference elsewhere came from event data (a mapping can reuse an
-        // integration key for event JSON), and resolving it would put a secret where the event sender chose.
         const configuredIds = configuredIntegrationIds(hogFunction)
         const refEntries = Object.entries(inputs).filter(
             ([key, value]) =>
@@ -320,8 +288,6 @@ export class HogInputsService {
             return inputs
         }
 
-        // Mapping B can use mapping A's integration key for event JSON, so the config check alone lets an event
-        // name an integration that the function selects elsewhere. The signature proves the server wrote the ref.
         const isTrustedRef = (key: string, ref: IntegrationInputRef): boolean =>
             Boolean(configuredIds.get(key)?.has(String(ref[INTEGRATION_REF_KEY]))) &&
             isSignedIntegrationRef(this.encryptedFields, hogFunction.team_id, key, ref)
@@ -335,8 +301,6 @@ export class HogInputsService {
         const integrations = await this.integrationManager.getMany(ids)
         const decryptFailures = await this.integrationManager.getDecryptFailures(ids)
 
-        // An empty value would reach the third party as a request with no credentials, so a reference that
-        // does not resolve fails the invocation.
         const resolveRef = (key: string, value: unknown): unknown => {
             if (!isIntegrationRef(value)) {
                 return value
@@ -367,10 +331,8 @@ export class HogInputsService {
     public async loadIntegrationInputs(
         hogFunction: HogFunctionType,
         newGlobals?: HogFunctionInvocationGlobalsWithInputs,
-        // Loading covers every mapping, so only the inputs this invocation uses may fail it.
         options?: { throwIfMissingIn?: HogFunctionType['inputs'] }
     ): Promise<Record<string, { value: Record<string, any> | Record<string, any>[] | null }>> {
-        // Single integration inputs map a key to one id; integration_multi maps a key to a list of ids.
         const singleInputsToLoad: Record<string, number> = {}
         const multiInputsToLoad: Record<string, number[]> = {}
 
@@ -411,7 +373,6 @@ export class HogInputsService {
             this.resolveIntegration(integrations[id], hogFunction.team_id, (decryptFailures[id]?.length ?? 0) > 0)
 
         Object.entries(singleInputsToLoad).forEach(([key, id]) => {
-            // Without this the template runs with an empty connection, and a URL built from it fails far from the cause.
             const isUsed = options?.throwIfMissingIn?.[key]?.value === id
             if (isUsed && (!integrations[id] || integrations[id].team_id !== hogFunction.team_id)) {
                 throw new HogConfigurationError(
@@ -430,7 +391,6 @@ export class HogInputsService {
         Object.entries(multiInputsToLoad).forEach(([key, ids]) => {
             const usedValue = options?.throwIfMissingIn?.[key]?.value
             const usedIds = Array.isArray(usedValue) ? usedValue : []
-            // Only classify this team's rows, so another team's IDs can't be probed through the error.
             if (
                 ids.some(
                     (id) =>
@@ -458,7 +418,6 @@ const allInputSchemas = (hogFunction: HogFunctionType): NonNullable<HogFunctionT
     ...(hogFunction.mappings?.flatMap((m) => m.inputs_schema ?? []) ?? []),
 ]
 
-// For each integration input key, the ids that the function config or any of its mappings selects.
 const configuredIntegrationIds = (hogFunction: HogFunctionType): Map<string, Set<string>> => {
     const integrationKeys = new Set(
         allInputSchemas(hogFunction)
@@ -482,8 +441,6 @@ const configuredIntegrationIds = (hogFunction: HogFunctionType): Map<string, Set
     return ids
 }
 
-// A row with the `warehouse_source_type` key holds data warehouse source credentials. They are never Hog function
-// inputs. This matches the Python check: the key blocks with any value, and a config that is not an object blocks too.
 const isWarehouseSourceIntegration = (integration: { config?: unknown } | null | undefined): boolean => {
     const config = integration?.config
     if (config === null || config === undefined) {
@@ -507,12 +464,8 @@ export const formatHogInput = async (
     key?: string,
     signal?: AbortSignal
 ): Promise<any> => {
-    // Similar to how we generate the bytecode by iterating over the values,
-    // here we iterate over the object and replace the bytecode with the actual values
-    // bytecode is indicated as an array beginning with ["_H"] (versions 1+) or ["_h"] (version 0)
-
     if (bytecode === null || bytecode === undefined) {
-        return bytecode // Preserve null and undefined values
+        return bytecode
     }
 
     if (Array.isArray(bytecode) && (bytecode[0] === '_h' || bytecode[0] === '_H')) {
@@ -521,12 +474,8 @@ export const formatHogInput = async (
             throw error ?? result?.error
         }
         if (!result?.finished) {
-            // An uncaught hog exception comes back as an unfinished run with the error attached.
-            // Other VM messages can echo an argument, and an argument can be a secret input.
             const message: string = result?.error?.message ?? ''
             const detail = message.startsWith('Global variable not found') ? `: ${message}` : ''
-            // Only the kind travels, so the caller can classify the failure. The VM error itself stays
-            // behind: a serialized cause chain would print its message, and that can hold a secret.
             const kind: unknown = result?.error?.kind
             const cause = isHogVMErrorKind(kind)
                 ? new HogVMException(`Input field ${key} could not be evaluated`, kind)
@@ -578,8 +527,6 @@ const LIQUID_LIMIT_REASONS: [string, string][] = [
     ['parse length limit', 'parse_length'],
 ]
 
-// Exported at 0 from startup, so a restarted pod shows a counter reset instead of hiding the failures
-// it counts before its first scrape.
 for (const reason of [...LIQUID_LIMIT_REASONS.map(([, reason]) => reason), 'data', 'contract']) {
     liquidRenderFailures.inc({ reason }, 0)
 }
@@ -587,14 +534,9 @@ for (const reason of [...LIQUID_LIMIT_REASONS.map(([, reason]) => reason), 'data
 const liquidFailureReason = (message: string, kind: HogVMErrorKind): string =>
     LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind
 
-// Only the time limit can pass on another attempt. The other limits fail the same way every time.
 export const isLiquidRenderTimeout = (error: unknown): boolean =>
     error instanceof Error && isHogLimitError(error) && liquidFailureReason(error.message, 'limit') === 'time'
 
-/**
- * A parse error or a refused filter fails the template on every event. Any other render error is
- * the template meeting this event's values, so another event may pass. A budget is a limit.
- */
 const liquidErrorKind = (error: unknown): HogVMErrorKind => {
     const { name, message } = error instanceof Error ? error : { name: '', message: String(error) }
     if (message.includes('limit exceeded')) {
@@ -606,7 +548,6 @@ const liquidErrorKind = (error: unknown): HogVMErrorKind => {
     return 'contract'
 }
 
-// A key is plain text when it or any object it sits in is listed, such as `data.url` under `data`.
 const isPlainTextKey = (key: string | undefined, plainTextKeys: ReadonlySet<string> | undefined): boolean => {
     let current = key
     while (current && plainTextKeys) {
@@ -637,7 +578,6 @@ export const formatLiquidInput = (
                 escapeHtml: !isPlainTextKey(key, plainTextKeys),
             })
         } catch (error) {
-            // The renderer's message names the template line the owner has to fix, so it stays as is.
             const message = error instanceof Error ? error.message : String(error)
             const kind = liquidErrorKind(error)
             liquidRenderFailures.inc({ reason: liquidFailureReason(message, kind) })
@@ -661,10 +601,6 @@ export const formatLiquidInput = (
     return value
 }
 
-/**
- * Finds the app identifier (project_id for Firebase, bundle_id for APNS) from resolved
- * integration inputs. Used to key the $device_push_subscription_<appIdentifier> person property.
- */
 export function getAppIdentifierForPush(
     integrationInputs: Record<string, { value: Record<string, any> | Record<string, any>[] | null }>
 ): string | null {

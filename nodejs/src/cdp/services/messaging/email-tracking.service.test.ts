@@ -133,9 +133,6 @@ describe('EmailTrackingService', () => {
             expect(extractTarget(addTrackingToEmail(html, invocation, signer))).toBe(expected)
         })
 
-        // The pixel and redirect URLs are the only tracking carrier for a provider whose opens and
-        // clicks we record ourselves, so a version missing here means those engagement metrics never
-        // split by version however the send path is configured.
         it('carries the sending version into the pixel and redirect codes', () => {
             const flowInvocation = { ...invocation, state: { ...invocation.state, renderedWorkflowVersion: 7 } }
             const html = '<body><a href="https://example.com/">x</a></body>'
@@ -143,7 +140,7 @@ describe('EmailTrackingService', () => {
             const out = addTrackingToEmail(html, flowInvocation, signer)
             const codes = [...out.matchAll(/ph_id=([A-Za-z0-9_.-]+)/g)].map((match) => match[1])
 
-            expect(codes).toHaveLength(2) // one redirect, one pixel
+            expect(codes).toHaveLength(2)
             for (const code of codes) {
                 expect(signer.parse(code)?.workflowVersion).toBe(7)
             }
@@ -210,8 +207,6 @@ describe('EmailTrackingService', () => {
                 const out = sesTrack(
                     '<body><a href="https://example.com/a">a</a><a href="https://example.com/b">b</a></body>'
                 )
-                // A wrapper here would bury the destination inside a per-send URL that SES then
-                // reports verbatim as click.link, which is what makes per-link counts impossible.
                 expect(out).not.toContain('/public/m/redirect')
                 expect(out).toContain('<a href="https://example.com/a" ses:tags="phl:0">')
                 expect(out).toContain('<a href="https://example.com/b" ses:tags="phl:1">')
@@ -543,8 +538,6 @@ describe('EmailTrackingService', () => {
                     '<a SES:NO-TRACK href="https://example.com/reset">x</a>',
                 ],
             ])('translates the %s opt-out into ses:no-track', (_name, anchor, inv, translated) => {
-                // SES honors only its own attribute, so without this the anchor is still rewritten
-                // to awstrack.me and app deeplinks stop resolving.
                 const out = addTrackingToEmail(`<body>${anchor}</body>`, inv, signer, false, 'ses')
                 expect(out).toBe(`<body>${translated}</body>`)
             })
@@ -600,10 +593,7 @@ describe('EmailTrackingService', () => {
                 'https://example.com/?q=\uFFFD\uFFFD\uFFFD\u{1F600}',
             ],
             ['https://example.com/path', 'https://example.com/path'],
-            // Non-entity ampersands (legacy unencoded HTML) pass through untouched.
             ['https://example.com/?a=1&b=2', 'https://example.com/?a=1&b=2'],
-            // Out-of-range code points (> 0x10FFFF) must not throw RangeError;
-            // the entity is left as-is.
             ['https://example.com/?x=&#x200000;', 'https://example.com/?x=&#x200000;'],
             ['https://example.com/?x=&#2097152;', 'https://example.com/?x=&#2097152;'],
         ])('decodes %s to %s', (input, expected) => {
@@ -634,9 +624,6 @@ describe('EmailTrackingService', () => {
             server.close()
         })
 
-        // In production, opens/clicks come from SES webhooks. In dev/test (which jest runs as)
-        // there is no SES, so the pixel/redirect handlers themselves emit the metric — these
-        // tests run in test env and exercise that path.
         describe('handleEmailTrackingRedirect', () => {
             const trackingCode = (): string =>
                 signer.generate({ functionId: hogFunction.id, id: invocationId, teamId: team.id })
@@ -650,7 +637,6 @@ describe('EmailTrackingService', () => {
 
             const realNow = Date.now
             let clock: jest.SpyInstance
-            // Shifts the clock instead of freezing it, because waitForExpect reads Date.now for its timeout.
             const setClock = (at: number): void => {
                 const offset = at - realNow()
                 clock.mockImplementation(() => realNow() + offset)
@@ -779,8 +765,6 @@ describe('EmailTrackingService', () => {
                 ],
                 [
                     'carries markup in its target',
-                    // The URL parser percent-encodes markup in a query or a hierarchical path, but keeps it raw in
-                    // the opaque path of a mailto: URL, so only this target depends on the page escaping it.
                     () =>
                         `/public/m/redirect?target=${encodeURIComponent('mailto:"><script>alert(1)</script>@example.com')}`,
                     'mailto:&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;@example.com',
@@ -1053,14 +1037,11 @@ describe('EmailTrackingService', () => {
         })
 
         describe('SES webhook', () => {
-            // The route enforces a real SNS signature; verifying it needs AWS's private key, so we
-            // stub the check and let a posted SNS envelope flow through the real handler + service.
             let verifySignatureSpy: jest.SpyInstance
             let captureEngagementSpy: jest.SpyInstance
             let consumer: CdpSesWebhooksConsumer
             const allowedTopics = process.env.SES_ALLOWED_SNS_TOPIC_ARNS
 
-            // The allowlist is read when the API starts, so a test that changes it restarts both.
             const startApiAndConsumer = (): void => {
                 api = new CdpApi(hub, createCdpConsumerDeps(hub), {
                     hogQueue: createMockJobQueue(),
@@ -1112,15 +1093,11 @@ describe('EmailTrackingService', () => {
                 functionId: string
                 parentRunId?: string
                 workflowVersion?: number
-                // Sends the bounce as SES reports it for a transactional email with this message id.
                 transactionalMessageId?: string
                 actionId?: string
                 sentTags?: Record<string, string[]>
-                // An unsigned SES tag claiming a creation time, as a forged notification could add.
                 messageCreatedMs?: string
-                // The creation time the email worker signs into its own header.
                 signedCreatedMs?: number
-                // Replaces that header's value, as a forged notification could.
                 createdHeader?: string
                 headerCode?: string
                 distinctId?: string
@@ -1270,7 +1247,6 @@ describe('EmailTrackingService', () => {
                 })
 
                 const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
-                // Permanent bounces emit the rollup plus the hard-only sub-metric
                 expect(metrics.map((m) => m.value.metric_name)).toEqual(['email_bounced', 'email_bounced_hard'])
                 expect(metrics[0].value).toMatchObject({
                     team_id: team.id,
@@ -1333,7 +1309,6 @@ describe('EmailTrackingService', () => {
                             messageCreatedMs,
                         })
 
-                        // Recording flushes the status row before the batch completes.
                         expect(mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_EMAIL_STATUS)).toEqual([
                             expect.objectContaining({
                                 key: messageId,
@@ -1962,7 +1937,6 @@ describe('EmailTrackingService', () => {
 
                 await waitForExpect(() => {
                     const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
-                    // Permanent bounces emit the rollup plus the hard-only sub-metric
                     expect(metrics.map((m) => m.value.metric_name)).toEqual(['email_bounced', 'email_bounced_hard'])
                     expect(metrics[0].value).toMatchObject({
                         team_id: team.id,
@@ -1980,9 +1954,6 @@ describe('EmailTrackingService', () => {
             })
 
             it('attributes the bounce to the version that sent it, not the version live when it lands', async () => {
-                // The workflow has been republished since the send. Reading the version off the flow
-                // manager here would blame v5 for v2's bounce — which is precisely the comparison
-                // ("did the new version bounce more?") the versioned series exists to answer.
                 const hogFlow = await insertHogFlow(hub.postgres, {
                     ...new FixtureHogFlowBuilder().withTeamId(team.id).build(),
                     version: 5,
@@ -1993,10 +1964,7 @@ describe('EmailTrackingService', () => {
                 await waitForExpect(() => {
                     const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
                     const versioned = metrics.filter((m) => m.value.app_source === 'hog_flow_version')
-                    // Permanent bounces emit the rollup plus the hard-only sub-metric, so both mirror.
                     expect(versioned.map((m) => m.value.app_source_id)).toEqual([`${hogFlow.id}/2`, `${hogFlow.id}/2`])
-                    // Mirrored, not moved — the version-agnostic series every existing reader uses
-                    // still carries the same two rows.
                     expect(
                         metrics.filter((m) => m.value.app_source === 'hog_flow').map((m) => m.value.metric_name)
                     ).toEqual(['email_bounced', 'email_bounced_hard'])
@@ -2179,11 +2147,6 @@ describe('EmailTrackingService', () => {
     })
 
     describe('SES webhook writes to the suppression list', () => {
-        // EmailSuppressionService reads its threshold from `hub.EMAIL_SUPPRESSION_*` (via CdpConfig),
-        // not directly from process.env. The outer beforeEach recreates `hub` per test, so overriding
-        // here doesn't leak across tests — no restore in afterEach needed. Threshold=1 keeps the test
-        // to a single POST — the counter arithmetic is not what this test is guarding, the write-path
-        // wiring is.
         let api: CdpApi
         let app: express.Application
         let server: Server
@@ -2321,8 +2284,6 @@ describe('EmailTrackingService', () => {
             const res = await postTransientBounce(hogFlow.id, email)
             expect(res.status).toBe(200)
 
-            // Recording awaits the suppression write, so the row is present once the batch
-            // completes — no waitForExpect needed.
             const result = await hub.postgres.query<{
                 identifier: string
                 source: string
@@ -2416,11 +2377,6 @@ describe('EmailTrackingService', () => {
             ])
         })
 
-        // The webhook write and the pre-send read are covered separately. This joins them end to end:
-        // a real SES envelope over the HTTP route, then the check every email step runs before sending.
-        // It fails if a Permanent bounce stops marking the row, which would keep sending transactional
-        // email to a dead address, or if a soft bounce or complaint starts marking it, which would drop
-        // invoices and password resets for a working address.
         it.each([
             ['a transient bounce', postTransientBounce, false],
             ['a complaint', postComplaint, false],
@@ -2464,9 +2420,6 @@ describe('EmailTrackingService', () => {
                 expected: 'user-from-event',
             },
             {
-                // Empty event.distinct_id means no distinct_id resolved upstream; we must NOT derive
-                // one from globals.person — person.id is the uuid (phantom person) and person.distinct_id
-                // is the same source already folded into event.distinct_id.
                 name: 'ignores globals.person and returns undefined when event.distinct_id is empty',
                 globals: { event: { distinct_id: '' }, person: { id: 'person-uuid', distinct_id: 'person-distinct' } },
                 expected: undefined,
@@ -2483,8 +2436,6 @@ describe('EmailTrackingService', () => {
 
     describe('METRIC_NAME_TO_EVENT_NAME allowlist', () => {
         it('maps every email metric we want to surface and excludes internal ones', () => {
-            // Adding entries here changes the set of events customers can build insights on top of —
-            // treat as a public-API change. Removing entries leaves customers with broken insights.
             expect(METRIC_NAME_TO_EVENT_NAME).toEqual({
                 email_sent: '$workflows_email_sent',
                 email_failed: '$workflows_email_failed',

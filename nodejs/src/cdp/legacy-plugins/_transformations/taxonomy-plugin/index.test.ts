@@ -18,7 +18,6 @@ describe('taxonomy-plugin', () => {
         it('should transform to camelCase', () => {
             const testCases = [
                 ['user_signed_up', 'userSignedUp'],
-                // NOTE: This is how the legacy plugin worked - its a bug
                 ['User Logged In', 'user Logged In'],
                 ['checkout-completed', 'checkoutCompleted'],
             ]
@@ -53,7 +52,6 @@ describe('taxonomy-plugin', () => {
         it('should transform to snake_case', () => {
             const testCases = [
                 ['userSignedUp', 'user_signed_up'],
-                // NOTE: This is how the legacy plugin worked - its a bug
                 ['User Logged In', 'user _logged _in'],
                 ['checkout-completed', 'checkout_completed'],
             ]
@@ -71,7 +69,7 @@ describe('taxonomy-plugin', () => {
         it('should transform to kebab-case', () => {
             const testCases = [
                 ['userSignedUp', 'user-signed-up'],
-                ['User Logged In', 'user -logged -in'], // NOTE: This is how the legacy plugin worked - its a bug
+                ['User Logged In', 'user -logged -in'],
                 ['checkout_completed', 'checkout-completed'],
             ]
 

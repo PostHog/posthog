@@ -50,10 +50,8 @@ export const setupPlugin = async (meta: PubSubMeta): Promise<void> => {
         })
         global.pubSubTopic = global.pubSubClient.topic(config.topicId)
 
-        // topic exists
         await global.pubSubTopic.getMetadata()
     } catch (error) {
-        // some other error? abort!
         if (!error.message.includes('NOT_FOUND')) {
             throw new Error(error)
         }
@@ -62,7 +60,6 @@ export const setupPlugin = async (meta: PubSubMeta): Promise<void> => {
         try {
             await global.pubSubTopic.create()
         } catch (error) {
-            // a different worker already created the table
             if (!error.message.includes('ALREADY_EXISTS')) {
                 throw error
             }
@@ -81,7 +78,6 @@ export async function onEvent(fullEvent: ProcessedPluginEvent, { global, config,
         let ingestedProperties = properties
         let elements = []
 
-        // only move prop to elements for the $autocapture action
         if (event === '$autocapture' && properties?.['$elements']) {
             const { $elements, ...props } = properties
             ingestedProperties = props

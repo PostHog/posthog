@@ -157,8 +157,6 @@ describe('HogFunctionHandler', () => {
             null
         )
 
-        // Simple hog function that prints the inputs
-
         template = await insertHogFunctionTemplate(hub.postgres, {
             id: `template-test-hogflow-executor-${team.id}`,
             name: 'Test Template',
@@ -292,7 +290,6 @@ describe('HogFunctionHandler', () => {
         })
 
         it('should render a group property referenced in a function input template', async () => {
-            // {groups.organization.properties.owner_name} compiled to hog bytecode
             action.config.inputs.name = {
                 value: '{groups.organization.properties.owner_name}',
                 templating: 'hog',
@@ -379,7 +376,6 @@ describe('HogFunctionHandler', () => {
 
     describe('missing variable references', () => {
         beforeEach(() => {
-            // {variables.coupon} compiled to hog bytecode; the run has no `coupon` variable
             action.config.inputs.name = {
                 value: '{variables.coupon}',
                 templating: 'hog',
@@ -401,7 +397,6 @@ describe('HogFunctionHandler', () => {
             )
             expect(warnings).toHaveLength(1)
             expect(warnings[0].message).toContain('coupon')
-            // Rendering is unchanged: the step still executes, with the reference rendered empty
             expect(handlerResult.error).toBeUndefined()
             expect(mockFetch).toHaveBeenCalled()
         })
@@ -413,8 +408,6 @@ describe('HogFunctionHandler', () => {
             })
             await hogFunctionHandler.execute({ invocation, action, result: firstResult })
 
-            // Simulate a continuation: the rendered function state is carried on the action,
-            // exactly as the handler persists it for a paused function
             invocation.state.currentAction!.hogFunctionState = {
                 globals: { ...createExampleHogFlowInvocation(invocation.hogFlow).state.event, inputs: {} } as any,
                 timings: [],
@@ -565,16 +558,12 @@ describe('HogFunctionHandler', () => {
         expect(invocationResult.logs[0].message).toContain(
             `[Action:function] Recipient has opted out, skipping message delivery.`
         )
-        // A broadcast's audience breakdown counts opt-outs from this metric. It is not billable.
         expect(invocationResult.metrics).toEqual([
             expect.objectContaining({ metric_kind: 'email', metric_name: 'email_opted_out', count: 1 }),
         ])
         expect(mockFetch).not.toHaveBeenCalled()
     })
 
-    // Guards the fix that split suppression from opt-out: previously both branches collapsed to a
-    // single "opted out" log with no metric, so a customer couldn't tell why a workflow send was
-    // skipped or measure suppression volume from the app-metrics view.
     it.each([
         ['a workflow run', undefined],
         ['a broadcast run', 'broadcast-run-id'],
@@ -610,7 +599,6 @@ describe('HogFunctionHandler', () => {
         }
     )
 
-    // A broadcast run carries a parentRunId, and its run view reads metrics keyed on that ID.
     it.each([
         ['a workflow run', undefined],
         ['a broadcast run', 'broadcast-run-id'],
@@ -653,7 +641,6 @@ describe('HogFunctionHandler', () => {
 
     it.each([
         ['another send took the freed slot', 1 * hour, { capped: true, nextSlotAt: 1_800_000_000_000 + 3 * hour }, 1],
-        // A worker backlog can wake the send after the hold ended. It must not claim a slot that freed late.
         ['the send wakes after the hold ended', 3 * hour, { capped: false }, 0],
     ])(
         'should hold a capped send until the next slot, then skip it when %s',
@@ -746,7 +733,6 @@ describe('HogFunctionHandler', () => {
     })
 
     it('should skip, not hold, a capped send that resumes on the email queue', async () => {
-        // A hold here would drop the pending send that the email queue continuation carries.
         ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockResolvedValueOnce({
             capped: true,
             nextSlotAt: Date.now() + hour,
@@ -787,7 +773,6 @@ describe('HogFunctionHandler', () => {
 
             const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
 
-            // Flow continues to the next action (a skip, not a failure branch), and nothing was sent.
             expect(handlerResult.nextAction?.id).toBe('exit')
             expect(mockFetch).not.toHaveBeenCalled()
             expect(invocationResult.logs[0].message).toContain('no reachable mail servers')
@@ -961,9 +946,6 @@ describe('HogFunctionHandler', () => {
         }
     }
 
-    // The billing kind is the whole point of the per-channel handlers: push bills at its own rate
-    // (roughly half of email), so a completed invocation must emit exactly one billable_invocation
-    // carrying the handler's billing type — never fall back to another channel's kind.
     it.each(
         (
             [
@@ -1044,7 +1026,6 @@ describe('HogFunctionHandler', () => {
         }
     )
 
-    // A push with no device token finishes unskipped, so only the send knows nobody was reached.
     it.each([
         ['reached a device', true, true],
         ['found no device token', false, false],
@@ -1097,10 +1078,6 @@ describe('HogFunctionHandler', () => {
         }
     })
 
-    // Live edits reach runs already in flight, so a run that entered on one version can send its
-    // message under a newer one. The conversion belongs to the version whose message the person
-    // received — the same version `email_sent` is counted under — so a send re-pins the attribution
-    // version. A non-message step must leave it alone.
     it.each([
         { billingType: 'email' as const, renderedVersion: 3, expected: 3, billedVersion: 3 },
         { billingType: 'email' as const, renderedVersion: 2, expected: 2, billedVersion: 2 },
@@ -1119,7 +1096,6 @@ describe('HogFunctionHandler', () => {
             if (billingType === 'email') {
                 await useEmailStep()
             }
-            // The run entered on v1; v3 is what is live now and what this step executes under.
             const republished = {
                 ...invocation,
                 hogFlow: { ...invocation.hogFlow, version: 3 },
@@ -1589,7 +1565,6 @@ describe('HogFunctionHandler', () => {
     })
 
     it('should not emit a billable_invocation metric if function is not finished', async () => {
-        // Mock the executeWithAsyncFunctions to return a non-finished result
         jest.spyOn(mockHogFlowFunctionsService, 'executeWithAsyncFunctions').mockResolvedValueOnce({
             finished: false,
             invocation: invocation as any,
@@ -1654,10 +1629,8 @@ describe('HogFunctionHandler', () => {
             (metric) => metric.metric_name === 'billable_invocation'
         )
 
-        // Ensure NO billing metrics are emitted when recipient has opted out
         expect(billableMetrics).toHaveLength(0)
 
-        // Verify the function was still marked as finished with the right log
         expect(invocationResult.logs).toHaveLength(1)
         expect(invocationResult.logs[0].message).toContain('Recipient has opted out')
     })
@@ -1822,7 +1795,6 @@ describe('HogFunctionHandler', () => {
         })
 
         it('links the AI task in the wait log, whatever the step stores', async () => {
-            // Serve the per-team template under the real id, because other test files share the template table.
             const awaitedTemplateId = TASK_TEMPLATE_ID
             const getTemplate =
                 mockHogFunctionTemplateManager.getHogFunctionTemplate.bind(mockHogFunctionTemplateManager)
@@ -2001,7 +1973,6 @@ describe('HogFunctionHandler', () => {
                 expect(invocationResult.invocation.state.currentAction?.resumeResult).toBeUndefined()
                 expect(await finishedCount('completed')).toBe(1)
                 const waited = await register.getSingleMetric('cdp_hogflow_awaited_step_wait_seconds')!.get()
-                // prom-client types histogram values without metricName, but the runtime sets it.
                 const sum = waited.values.find(
                     (v) =>
                         (v as { metricName?: string }).metricName?.endsWith('_sum') && v.labels.outcome === 'completed'

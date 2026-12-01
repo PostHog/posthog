@@ -144,8 +144,6 @@ export class ScheduledRuns {
             return
         }
         const rows = this.deps.invocationResults.invocationResultsRowsService
-        // Queued before queueInvocations serializes the invocations, so the
-        // `state.firstScheduledAt` stamp reaches cyclotron.
         invocations.forEach((invocation) => rows.queueLifecycleRow(invocation, 'running'))
         try {
             await this.deps.queue.queueInvocations(invocations, { oneInsert: true })
@@ -166,8 +164,6 @@ export class ScheduledRuns {
                 'hog_flow'
             )
         )
-        // Only the lifecycle sink, which swallows its own produce failures. Flushing every sink
-        // would fail an enqueued run on an unrelated sink's error, and the caller would retry it.
         await rows.flush()
     }
 }

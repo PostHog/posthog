@@ -29,26 +29,17 @@ const HOG_FUNCTION_FIELDS = [
     'batch_export_id',
     'created_at',
     'updated_at',
-    // Only the transformer reads the source, so other types skip the text.
     "CASE WHEN type = 'transformation' THEN hog END AS hog",
 ]
 
 export type HogFunctionTeamInfo = Pick<HogFunctionType, 'id' | 'team_id' | 'type'>
 
-// /**
-//  * Sorts HogFunctions by their execution_order and creation date.
-//  * Functions with no execution_order are placed at the end.
-//  * When execution_order is the same, earlier created functions come first.
-//  */
 const sortHogFunctions = (functions: HogFunctionType[]): HogFunctionType[] => {
     return [...functions].sort((a, b) => {
-        // If either execution_order is null/undefined, it should go last
         if (a.execution_order == null && b.execution_order == null) {
-            // Both are null/undefined, sort by creation date - ISO dates are lexicographically sortable
             return a.created_at.localeCompare(b.created_at)
         }
 
-        // Null/undefined values go last
         if (a.execution_order == null) {
             return 1
         }
@@ -56,12 +47,10 @@ const sortHogFunctions = (functions: HogFunctionType[]): HogFunctionType[] => {
             return -1
         }
 
-        // If execution orders are different, sort by them
         if (a.execution_order !== b.execution_order) {
             return a.execution_order - b.execution_order
         }
 
-        // If execution orders are the same, sort by creation date
         return a.created_at.localeCompare(b.created_at)
     })
 }
@@ -99,7 +88,6 @@ export class HogFunctionManagerService {
     public async getHogFunctionsForTeams(
         teamIds: Team['id'][],
         types: HogFunctionTypeType[],
-        /** Optional way to pre-filter hog functions before returning them */
         filterFn?: (hogFunction: HogFunctionType) => boolean
     ): Promise<Record<Team['id'], HogFunctionType[]>> {
         const result = teamIds.reduce<Record<Team['id'], HogFunctionType[]>>((acc, teamId) => {
@@ -144,7 +132,6 @@ export class HogFunctionManagerService {
             return result
         }
 
-        // For each team, filter functions by type and collect their IDs
         Object.entries(teamHogFunctions).forEach(([teamId, teamFns]) => {
             if (teamFns) {
                 result[parseInt(teamId)] = teamFns.filter((fn) => types.includes(fn.type)).map((fn) => fn.id)
@@ -234,20 +221,16 @@ export class HogFunctionManagerService {
 
     public sanitize(items: HogFunctionType[]): void {
         items.forEach((item) => {
-            // Decrypt inputs
             const encryptedInputs = item.encrypted_inputs
 
             if (!Array.isArray(item.inputs_schema)) {
-                // NOTE: The sql lib can sometimes return an empty object instead of an empty array
                 item.inputs_schema = []
             }
 
-            // Handle case where encrypted_inputs is already an object
             if (encryptedInputs && typeof encryptedInputs === 'object' && !Array.isArray(encryptedInputs)) {
                 return
             }
 
-            // Handle case where encrypted_inputs is a string that needs decryption
             if (typeof encryptedInputs === 'string') {
                 try {
                     const decrypted = this.encryptedFields.decrypt(encryptedInputs)
@@ -267,7 +250,6 @@ export class HogFunctionManagerService {
                     }
                 }
             }
-            // For any other case (null, undefined, unexpected types), leave as-is
         })
     }
 }

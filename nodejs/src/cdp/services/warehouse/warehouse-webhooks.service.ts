@@ -12,12 +12,6 @@ const warehouseWebhookPendingPayloads = new Gauge({
     help: 'Number of warehouse webhook payloads queued and waiting to be flushed to Kafka.',
 })
 
-/**
- * Collects and flushes warehouse source webhook payloads produced by hog function
- * invocations. Lifecycle mirrors `HogFunctionMonitoringService`: callers push
- * payloads in via `queueInvocationResults` (or `queue` directly) and trigger a
- * batch emit via `flush()`.
- */
 export class WarehouseWebhooksService {
     private queuedPayloads: WarehouseWebhookPayload[] = []
 
@@ -41,8 +35,6 @@ export class WarehouseWebhooksService {
         }
     }
 
-    // Required by ResultSink. This sink holds nothing of its own: it writes through the shared
-    // Kafka outputs, which the server disconnects separately on shutdown.
     async stop(): Promise<void> {
         return Promise.resolve()
     }

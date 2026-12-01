@@ -10,8 +10,6 @@ import { RerunJobQueues } from '../rerun/rerun-paginator.service'
 import { CyclotronV2DequeuedJob } from '../services/cyclotron-v2/types'
 import { CdpRerunWorkerConsumer, pageRetryDelayMs } from './cdp-rerun-worker.consumer'
 
-// Minimal stub for a job queue backend — the consumer only calls the producer
-// lifecycle hooks; the paginator (which would call queueInvocations) is stubbed.
 const buildMockJobQueues = (): RerunJobQueues => {
     const stub = () =>
         ({
@@ -69,28 +67,20 @@ describe('CdpRerunWorkerConsumer', () => {
 
     beforeEach(async () => {
         hub = await createHub()
-        // The worker needs the cyclotron-v2 node db to exist; pretend it does so the
-        // consumer constructs cleanly. Real queue interactions are mocked below.
         hub.CYCLOTRON_NODE_DATABASE_URL = 'postgres://posthog:posthog@localhost:5432/test_cyclotron_node'
 
         consumer = new CdpRerunWorkerConsumer(hub, createCdpConsumerDeps(hub), buildMockJobQueues())
 
-        // Replace the paginator with a stub so we exercise the consumer's
-        // ack/reschedule/fail decisions without hitting ClickHouse. The catch
-        // path also calls `writeWrapperFailure` so the stub stubs that too.
         mockProcessPage = jest.fn()
         consumer['paginator'] = {
             processPage: mockProcessPage,
             writeWrapperFailure: jest.fn().mockResolvedValue(undefined),
         } as any
 
-        // Don't start the real cyclotron worker loop — job queue producers are
-        // already stubbed via buildMockJobQueues.
         consumer['worker'] = null
     })
 
     afterEach(async () => {
-        // stop() touches the worker and cyclotron client; both are stubbed/null above.
         await consumer.stop().catch(() => undefined)
         await closeHub(hub)
     })
@@ -131,7 +121,6 @@ describe('CdpRerunWorkerConsumer', () => {
             expect(job.reschedule).toHaveBeenCalledTimes(1)
             const rescheduleArg = job.reschedule.mock.calls[0][0]!
             expect(rescheduleArg.scheduledAt).toBeInstanceOf(Date)
-            // Persisted state matches the new state returned by the paginator.
             const persisted = parseJSON(rescheduleArg.state!.toString('utf8')) as RerunJobState
             expect(persisted.progress.queued).toBe(200)
             expect(persisted.progress.cursor).toEqual(nextState.progress.cursor)
@@ -172,7 +161,6 @@ describe('CdpRerunWorkerConsumer', () => {
             const state = buildState()
             const job = jobWithState(state)
 
-            // Make processPage take long enough for two heartbeat ticks.
             mockProcessPage.mockImplementation(async () => {
                 await new Promise<void>((resolve) => {
                     setTimeout(() => resolve(), 25_000)
@@ -216,9 +204,6 @@ describe('CdpRerunWorkerConsumer', () => {
     })
 
     describe('pageRetryDelayMs', () => {
-        // A retry storm against a ClickHouse that is already degraded is what
-        // produces the streak in the first place, so the delay has to grow with
-        // it while a healthy page keeps the flat cadence.
         it.each([
             [0, 500],
             [1, 1000],

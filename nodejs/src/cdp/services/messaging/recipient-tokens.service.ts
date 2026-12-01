@@ -6,11 +6,8 @@ import { RecipientManagerRecipient } from '../managers/recipients-manager.servic
 
 type PreferencesRecipient = Pick<RecipientManagerRecipient, 'team_id' | 'identifier'>
 
-/** The workflow email a preferences link came from, so an opt-out can be counted against it. */
 export type PreferencesTokenSource = {
-    /** The key the email's other metrics use: the batch run id for a broadcast, otherwise the hog flow id. */
     appSourceId: string
-    /** The email action id. */
     instanceId?: string
     workflowId?: string
     invocationId?: string
@@ -30,13 +27,11 @@ export type ValidatedPreferencesToken =
           workflow_version?: number
       }
 
-// CAN-SPAM requires an opt-out link to work for at least 30 days after the email is sent.
 const PREFERENCES_TOKEN_MAX_AGE = '60d'
 
 export function preferencesTokenSourceForInvocation(
     invocation: Pick<CyclotronJobInvocationHogFunction, 'id' | 'functionId' | 'parentRunId' | 'state'>
 ): PreferencesTokenSource | undefined {
-    // Hog function destinations send email too, but only hog flow metrics are keyed this way.
     if (!('hogFlow' in invocation)) {
         return undefined
     }
@@ -63,7 +58,6 @@ export class RecipientTokensService {
         try {
             const decoded = this.jwt.verify(token, PosthogJwtAudience.SUBSCRIPTION_PREFERENCES, {
                 ignoreVerificationErrors: true,
-                // Older tokens carry a 7 day `exp` claim, so the age check uses `iat` only.
                 ignoreExpiration: true,
                 maxAge: PREFERENCES_TOKEN_MAX_AGE,
             })
@@ -116,7 +110,7 @@ export class RecipientTokensService {
 
     public generatePreferencesUrl(recipient: PreferencesRecipient, source?: PreferencesTokenSource): string {
         const token = this.generatePreferencesToken(recipient, source)
-        return `${this.siteUrl}/messaging-preferences/${token}/` // NOTE: Trailing slash is required for the preferences page to work
+        return `${this.siteUrl}/messaging-preferences/${token}/`
     }
 
     public generateOneClickUnsubscribeUrl(recipient: PreferencesRecipient, source?: PreferencesTokenSource): string {

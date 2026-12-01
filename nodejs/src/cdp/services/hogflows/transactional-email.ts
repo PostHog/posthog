@@ -271,14 +271,10 @@ const ScheduledAtSchema = z.string().datetime({ offset: true })
 
 export const RescheduleRequestSchema = z.object({ scheduled_at: ScheduledAtSchema })
 
-// What Django sends to run a transactional email's workflow once.
 export const TransactionalEmailRequestSchema = z.object({
     to: z.string().email({ pattern: RECIPIENT_ADDRESS_PATTERN }),
-    // The person the send is tracked against. Django falls back to the recipient's address.
     distinct_id: z.string().min(1),
-    // The caller's `message_data`, available to the template as `variables`.
     variables: z.record(z.string(), z.any()).default({}),
-    // The caller's `Idempotency-Key`. A repeat with the same key and request returns the first send.
     idempotency_key: z.string().min(1).max(255).optional(),
     scheduled_at: ScheduledAtSchema.optional(),
 })
@@ -365,8 +361,6 @@ export const transactionalEmailStageDurationMs = new Histogram({
 
 export type TransactionalEmailRoute = 'single' | 'batch'
 
-// The stages of a request run back to back, so starting a stage ends the one before it. finish() records each stage
-// once, with its summed time, so a stage entered twice (idempotency) still counts as one observation per request.
 export class TransactionalEmailStageTimer {
     private readonly startedAt = performance.now()
     private current: { stage: TransactionalEmailStage; startedAt: number } | null = null

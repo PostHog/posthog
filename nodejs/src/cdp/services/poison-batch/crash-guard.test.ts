@@ -18,7 +18,6 @@ import {
 } from './crash-guard'
 
 describe('CrashGuard', () => {
-    // The impact dashboard and the shadow rollout read these counters.
     const counter = async (name: string, labels: Record<string, string>): Promise<number> =>
         (await register.getSingleMetric(name)!.get()).values.find((v) =>
             Object.entries(labels).every(([k, value]) => v.labels[k] === value)
@@ -104,8 +103,6 @@ describe('CrashGuard', () => {
         }
     )
 
-    // A crash in another partition or a rebalance replays the fetch from the same offset, and the replay can hold
-    // more messages than the fetch that was set aside.
     it.each([
         ['the same fetch', poisoned, [poisoned]],
         ['a fetch that grew', [...poisoned, ...messages(0, 105, 5)], [poisoned, messages(0, 105, 5)]],
@@ -228,7 +225,6 @@ describe('CrashGuard', () => {
 
     it('expires a key it never cleared, keeps the highest offset that crashed, and deletes the key once the batch succeeds', async () => {
         await expect(guard.run(messages(3, 0, 5), crash)).rejects.toThrow()
-        // A fetch right after a restart can return fewer messages than the fetch that crashed.
         await expect(guard.run(messages(3, 0, 2), crash)).rejects.toThrow()
 
         const left = await storedKey(3, 0)
@@ -306,7 +302,6 @@ describe('CrashGuard', () => {
             guard = new CrashGuard(settings(valkey, mode), group, produce)
             await crashRepeatedly(messages(0, 0, 5))
 
-            // Consumer v1 commits a batch whose background task rejects, so a failed set aside must reject run itself.
             const tracking = guard.run(messages(0, 0, 5), consume)
             if (failsIn === 'run') {
                 await expect(tracking).rejects.toThrow()
@@ -320,7 +315,6 @@ describe('CrashGuard', () => {
     )
 
     it('processes the batch when Valkey is unreachable', async () => {
-        // Nothing listens on port 1.
         const unreachable = createCrashGuardValkeyPool({ ...defaultConfig, CDP_VALKEY_PORT: 1 })
         const unavailableBefore = await counter('cdp_batch_attempts_marked_total', { group, outcome: 'unavailable' })
         const consume = jest.fn(succeed)
@@ -336,7 +330,6 @@ describe('CrashGuard', () => {
     })
 
     it('processes the batch when the Valkey connection drops after it was established', async () => {
-        // A proxy stands in for Valkey, so the test can cut a connection the pool already holds.
         const sockets: Socket[] = []
         const proxy: Server = createServer((client) => {
             const upstream = connect(defaultConfig.CDP_VALKEY_PORT, '127.0.0.1')
@@ -370,7 +363,6 @@ describe('CrashGuard', () => {
     })
 
     it('counts on a fresh connection after an established one stops answering', async () => {
-        // The proxy silences the connections the pool already holds, while new connections still work.
         const clients: Socket[] = []
         const sockets: Socket[] = []
         const silenced = new Set<Socket>()
@@ -437,7 +429,6 @@ describe('CrashGuard', () => {
         ['CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS', NaN],
         ['CDP_BATCH_QUARANTINE_VALKEY_TIMEOUT_MS', 2.5],
         ['CDP_BATCH_QUARANTINE_MAX_FLAGGED_PARTITIONS', 0],
-        // The take back after a timeout needs two Valkey timeouts and a margin before the consumer gives up.
         ['CONSUMER_BACKGROUND_TASK_TIMEOUT_MS', 1500],
     ])('refuses %s set to %p', (name, value) => {
         expect(() =>

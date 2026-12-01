@@ -77,7 +77,6 @@ import { EncryptedFields } from './utils/encryption-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 
-/** Union of every output name resolved by `createCdpOutputsRegistry()`. */
 export type CdpOutput =
     | AppMetricsOutput
     | LogEntriesOutput
@@ -97,24 +96,12 @@ export interface CdpValkeyShadowPools {
 
 export interface CdpCoreServices {
     redis: RedisV2
-    /**
-     * Valkey pools used for dual-write/read. Consumers that build their own
-     * redis-backed services (e.g. CdpEventsConsumer's HogRateLimiterService) read this
-     * to construct the Valkey-bound twin.
-     */
     valkeyShadow: CdpValkeyShadowPools
     hogFunctionManager: HogFunctionManagerService
     hogFlowManager: HogFlowManagerService
     hogWatcher: HogWatcherService
-    /**
-     * Valkey-bound twin of `hogWatcher`. Use at call sites alongside `hogWatcher` via
-     * `dualRead` / `dualWrite`, which decide which of the two results the caller sees.
-     * Constructed with `sendEvents: false` so it never emits duplicate billable team events.
-     */
     hogWatcherMirror: HogWatcherService
-    /** Hog execution with async functions (fetch, email, push). Its `hogExecutor` is the synchronous core. */
     hogExecutorAsync: HogExecutorAsyncService
-    /** Rebuilds the templated/resolved input bundle for a hog function — used by the rerun path to re-derive `inputs` after they're stripped from the persisted payload. */
     hogInputsService: HogInputsService
     hogFunctionTemplateManager: HogFunctionTemplateManagerService
     hogFlowFunctionsService: HogFlowFunctionsService
@@ -124,27 +111,21 @@ export interface CdpCoreServices {
     emailSuppressionService: EmailSuppressionService
     emailValidationService: EmailValidationService
     teamWorkflowsConfigService: TeamWorkflowsConfigService
-    /** Point lookups for realtime/behavioral cohort membership (behavioral cohorts DB). */
     cohortMembershipRepository: CohortMembershipRepository
     hogFlowExecutor: HogFlowExecutorService
     hogFunctionMonitoringService: HogFunctionMonitoringService
     workflowsActivationReporter: WorkflowsActivationReporter
     cdpUsageReporter: CdpUsageReporterService
     capturedEventsService: CapturedEventsService
-    /** Per-invocation lifecycle row producer for the new runs/invocations UI + rerun path. */
     hogInvocationResultsService: HogInvocationResultsService
-    /** Fans `CyclotronJobInvocationResult` batches across monitoring / warehouse / captured-events. */
     invocationResultsService: InvocationResultsService
     nativeDestinationExecutorService: NativeDestinationExecutorService
     segmentDestinationExecutorService: SegmentDestinationExecutorService
     recipientTokensService: RecipientTokensService
-    /** Resolved outputs shared across every CDP service/consumer. */
     outputs: CdpOutputs
     emailService: EmailService
     attachmentStore: S3AttachmentStore | null
-    /** Buffers rendered-email asset rows and bulk-flushes them at the batch boundary. */
     messageAssetsService: MessageAssetsService
-    /** Buffers transactional email status rows. `invocationResultsService.flush()` produces them. */
     emailStatusService: EmailStatusService
     emailTrackingService: EmailTrackingService
 }
@@ -261,29 +242,13 @@ export interface CdpCoreServicesDeps {
     personRepository: PersonReadRepository
     consistentPersonReader?: ConsistentPersonReader
     integrationManager: IntegrationManagerService
-    /** Registry of producers backing the CDP outputs (DEFAULT / MSK / Warpstream-ingestion / Warehouse). */
     cdpProducerRegistry: KafkaProducerRegistry<CdpProducerName>
     internalCaptureService: InternalCaptureService
-    /**
-     * SES Valkey pool shared with the SES rate limiter, opened only on pods whose
-     * capabilities actually execute email actions (hogflow/email cyclotron workers)
-     * and on cdp-api, which checks a transactional email's recipient against the
-     * MX-verdict cache. `null` on every other CDP consumer so idle pods don't hold
-     * open connections against the SES Valkey instance.
-     */
     emailValidationValkey: RedisV2 | null
-    /**
-     * Dedicated frequency cap Valkey pool, opened only on the same pods as `emailValidationValkey`.
-     * `null` elsewhere, and when no host is configured, which turns the cap off.
-     */
     frequencyCapValkey: RedisV2 | null
     sandboxEmail?: SandboxEmailRuntime | null
 }
 
-/**
- * Creates a Redis reader pool, using a dedicated reader host if configured,
- * otherwise falling back to the writer pool.
- */
 export function createCdpReaderRedisPool(
     config: Pick<
         CdpCoreServicesConfig,
@@ -314,7 +279,6 @@ export function createCdpReaderRedisPool(
             poolMaxSize: config.REDIS_POOL_MAX_SIZE,
         })
 
-        // Non-blocking startup health check — surfaces misconfig immediately in logs
         void readerPool
             .useClient({ name: 'startup-ping', timeout: 5000 }, (client) => client.ping())
             .catch((err) => {
@@ -360,8 +324,6 @@ function failOpenOnAnyError(pool: RedisV2): RedisV2 {
             failOpen(options, () => pool.useClient({ ...options, failOpen: false }, callback)),
         usePipeline: async (options, callback) => {
             const results = await failOpen(options, () => pool.usePipeline({ ...options, failOpen: false }, callback))
-            // ioredis resolves a pipeline whose commands failed, with the errors in the results, so the catch above
-            // never sees a command that timed out inside a pipeline.
             const commandError = results?.find(([error]) => error)?.[0]
             if (options.failOpen && commandError) {
                 countFailedOpen(options, commandError)
@@ -371,14 +333,6 @@ function failOpenOnAnyError(pool: RedisV2): RedisV2 {
     }
 }
 
-/**
- * Creates writer + reader pools for the shadow Valkey instance used in dual-write/read mode.
- * Throws when CDP_VALKEY_HOST is unset: a CDP process that cannot reach Valkey is
- * misconfigured, and failing at startup surfaces that here rather than as mirror warn logs
- * from every consumer.
- *
- * The reader falls back to the writer pool when CDP_VALKEY_READER_HOST is unset.
- */
 export function createCdpValkeyShadowPools(
     config: Pick<
         CdpCoreServicesConfig,
@@ -404,17 +358,10 @@ export function createCdpValkeyShadowPools(
         `[${name}] shadow valkey writer=${config.CDP_VALKEY_HOST}:${config.CDP_VALKEY_PORT} reader=${config.CDP_VALKEY_READER_HOST || '<falling back to writer>'}`
     )
 
-    // commandTimeout aborts in-flight commands at the ioredis protocol level, so a slow Valkey
-    // doesn't tie up a pool client until the kernel TCP timeout. Pair this with the race-timeout
-    // in dual-store's secondary path (which only stops awaiting); together they prevent leaks
-    // on bad Valkey health.
     const shadowCommandTimeoutMs = 1000
 
     const tls = config.CDP_VALKEY_TLS ? {} : undefined
 
-    // The config is required, but reachability is not fatal: features not named in
-    // CDP_VALKEY_READ_FEATURES still read from Redis, so an unreachable Valkey must not take
-    // CDP down at boot. Features that have moved over surface it as failing reads instead.
     const createShadowPool = (host: string, port: number, poolName: string, role: string): RedisV2 => {
         const pool = failOpenOnAnyError(
             createRedisV2PoolFromConfig({
@@ -482,8 +429,6 @@ export function createCdpCoreServices(
     const valkeyShadow = createCdpValkeyShadowPools(config, redisName)
     limitNewConnectionsWith(redis)
 
-    // Every CDP process funnels through here, so this is the one place the per-feature read
-    // source has to be applied for `dualRead` / `dualWrite` to see it.
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
     const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
@@ -509,10 +454,6 @@ export function createCdpCoreServices(
 
     const hogWatcher = new HogWatcherService(deps.teamManager, hogWatcherConfig, redis, redisReader)
 
-    // Valkey-bound twin of the watcher. `sendEvents: false` so it never emits duplicate
-    // billable team events on state transitions; the Prom counter
-    // `cdp_hog_function_state_change` may double-emit when both pools detect the same
-    // transition — rare, accepted during dual-write mode.
     const hogWatcherMirror = new HogWatcherService(
         deps.teamManager,
         { ...hogWatcherConfig, sendEvents: false },
@@ -525,9 +466,6 @@ export function createCdpCoreServices(
     const outputs = createCdpOutputsRegistry().build(deps.cdpProducerRegistry, config)
     const messageAssetsService = new MessageAssetsService(outputs)
     const emailStatusService = new EmailStatusService(outputs, config)
-    // Constructed here (rather than below with the other messaging services) so it can be threaded
-    // into EmailService — the pre-send suppression check lives there so every send path shares one
-    // choke point regardless of whether the invocation came from a workflow action or a hog function.
     const emailSuppressionService = new EmailSuppressionService(deps.postgres, {
         transientBounceThreshold: config.EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD,
         globalHardBounceEnforce: config.EMAIL_SUPPRESSION_GLOBAL_HARD_BOUNCE_ENFORCE,
@@ -541,14 +479,9 @@ export function createCdpCoreServices(
         deps.consistentPersonReader
     )
     const workflowsActivationReporter = new WorkflowsActivationReporter(deps.teamManager, deps.postgres)
-    // Per-workflow send pacing rides the SES Valkey pool, which is only populated on pods that
-    // execute email actions — exactly where the limit is enforced. Null elsewhere disables it.
-    // cdp-api also gets the pool, but its sends are all test sends, which skip both limits.
     const workflowEmailRateLimiter = deps.emailValidationValkey
         ? new RateLimiterService(deps.emailValidationValkey, { name: 'workflow-email' })
         : null
-    // Separate limiter instance from the per-workflow one so the two show up under different
-    // `limiter` labels on the shared claim metrics. Same Valkey pool, different bucket keys.
     const teamEmailRateLimiter = deps.emailValidationValkey
         ? new RateLimiterService(deps.emailValidationValkey, { name: 'team-email' })
         : null
@@ -594,7 +527,6 @@ export function createCdpCoreServices(
             backoffBaseMs: config.CDP_FETCH_BACKOFF_BASE_MS,
             backoffMaxMs: config.CDP_FETCH_BACKOFF_MAX_MS,
         },
-        // Valkey-only: push is pre-release, so it moved over whole rather than dual-writing.
         valkeyShadow.writer,
         personsManager,
         workflowsActivationReporter,
@@ -646,13 +578,8 @@ export function createCdpCoreServices(
               }
             : undefined
     )
-    // MX verdicts live on the dedicated SES Valkey (same instance as the SES rate
-    // limiter, separate pool). The pool is created by the server only on pods
-    // whose capabilities execute email actions and on cdp-api; everywhere else
-    // this is null and EmailValidationService degrades to the local cache + DNS.
     const emailValidationService = new EmailValidationService(deps.emailValidationValkey)
     const cohortMembershipRepository = new PostgresCohortMembershipRepository(deps.postgres)
-    // Observer writes to both stores; the read source decides which verdict drives the metric.
     const hogFlowDuplicateObserver = new HogFlowDuplicateObserverService(redis, valkeyShadow.writer)
     const cdpUsageReporter = new CdpUsageReporterService(
         createUsageIngestionClient(config, 'cdp'),

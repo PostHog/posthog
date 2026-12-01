@@ -14,7 +14,6 @@ jest.mock('../utils/invocation-utils', () => ({
         .mockResolvedValue({ invocations: [], metrics: [], logs: [], buildFailures: [] }),
 }))
 
-// Mock the rate limiter to give us deterministic control
 jest.mock('../../common/services/keyed-rate-limiter.service', () => ({
     KeyedRateLimiterService: jest.fn().mockImplementation(() => ({
         rateLimitGrouped: jest.fn(),
@@ -107,8 +106,6 @@ describe('HogFunctionInvocationPipeline', () => {
 
         rateLimitGroupedMock = (pipeline as any).hogRateLimiter.rateLimitGrouped as jest.Mock
         rateLimitGroupedMock.mockResolvedValue([])
-        // Both pools return the same result while reads still come from the primary, so the
-        // mirror shares the primary's mock rather than drifting to a stale default.
         ;(pipeline as any).hogRateLimiterMirror.rateLimitGrouped = rateLimitGroupedMock
     })
 
@@ -154,9 +151,6 @@ describe('HogFunctionInvocationPipeline', () => {
     })
 
     it('rejects rather than dropping an event when no dead-letter service can keep it', async () => {
-        // This pipeline is built without a dead-letter service by the person-update, data
-        // warehouse, internal-event and replay consumers. Returning [] there loses the event with
-        // no record and no metric, so the batch has to fail instead.
         jest.mocked(buildHogFunctionInvocations).mockRejectedValue(new Error('builder walked off a cliff'))
 
         await expect(

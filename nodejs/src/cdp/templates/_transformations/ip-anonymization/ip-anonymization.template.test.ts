@@ -47,14 +47,7 @@ describe('ip-anonymization.template', () => {
     })
 
     it('should handle invalid IP address format', async () => {
-        const invalidIPs = [
-            '89.160.20', // missing octet
-            '', // empty string
-            'abc.def.ghi.jkl', // non-numeric
-            '256.256.256.256', // values > 255
-            '1.2.3.4.5', // too many octets
-            'not an ip',
-        ]
+        const invalidIPs = ['89.160.20', '', 'abc.def.ghi.jkl', '256.256.256.256', '1.2.3.4.5', 'not an ip']
 
         for (const invalidIP of invalidIPs) {
             mockGlobals = tester.createGlobals({

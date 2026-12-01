@@ -48,7 +48,6 @@ import { invocationToV2JobInit } from './job-queue/job-queue-postgres-v2'
 import { createInvocationSanitizer } from './job-queue/shared'
 import { SELF_LOOP_DEPTH_PROPERTY, selfLoopGuardCounter } from './self-loop-guard'
 
-// Mock before importing fetch
 jest.mock('~/common/utils/request', () => {
     const original = jest.requireActual('~/common/utils/request')
     return {
@@ -62,7 +61,6 @@ jest.mock('~/common/utils/request', () => {
 import { fetch, SecureRequestError } from '~/common/utils/request'
 
 const cleanLogs = (logs: string[]): string[] => {
-    // Replaces the function time with a fixed value to simplify testing
     return logs.map((log) => {
         return log.replace(/Function completed in \d+(\.\d+)?ms/, 'Function completed in REPLACEDms')
     })
@@ -122,7 +120,6 @@ describe('Hog Executor', () => {
                 hogInputsService,
                 emailService,
                 recipientTokensService,
-                // No push sends in this suite - the push queue type is covered by push-notification.service.test.ts
                 pushNotificationService: undefined as any,
             }
         )
@@ -137,7 +134,6 @@ describe('Hog Executor', () => {
     })
 
     afterEach(async () => {
-        // Ensure any spies (e.g., execHog, Math.random, Date.now) are restored between tests
         jest.restoreAllMocks()
         await closeHub(hub)
     })
@@ -156,7 +152,6 @@ describe('Hog Executor', () => {
 
             const values = executor.hogExecutor.getSensitiveValues(hogFunction, inputs)
 
-            // Without integration_multi + array handling these secrets leak into team-visible logs.
             expect(values).toContain('fcm-secret-token')
             expect(values).toContain('apns-signing-key-secret')
         })
@@ -331,7 +326,6 @@ describe('Hog Executor', () => {
 
             const messages = result.logs.map((x) => x.message)
             expect(messages.join('\n')).not.toContain('super secret')
-            // result.error is persisted and shown in the Invocations tab, so it must be masked too.
             expect(result.error).toContain('***REDACTED***')
             expect(result.error).not.toContain('super secret')
             expect(messages).toEqual(
@@ -410,7 +404,6 @@ describe('Hog Executor', () => {
 
             const result = await executor.execute(invocation, undefined, previousResult)
 
-            // No new logs are produced before async fetch, so previous logs/metrics/events should persist
             expect(result.logs.map((l) => l.message)).toEqual(['Prev log'])
             expect(result.metrics).toEqual(previousResult.metrics)
             expect(result.capturedPostHogEvents).toEqual(previousResult.capturedPostHogEvents)
@@ -419,14 +412,12 @@ describe('Hog Executor', () => {
     })
 
     describe('inputs omitted from the job queue', () => {
-        // return inputs
         const RETURN_INPUTS = ['_h', 32, 'inputs', 1, 1, 38]
         const TYPED_SECRET = 'fake-typed-api-key-value'
         const INTEGRATION_SECRET = 'fake-integration-auth-token'
 
         type PersistedForm = 'postgres' | 'kafka'
 
-        // What the worker reads back off each queue, before it attaches the loaded function.
         const persistAndLoad = (
             invocation: CyclotronJobInvocationHogFunction,
             form: PersistedForm,
@@ -519,7 +510,6 @@ describe('Hog Executor', () => {
                     twilio: { account_sid: 'AC-fake', auth_token: INTEGRATION_SECRET },
                     headers: { Authorization: `Bearer ${TYPED_SECRET}`, 'X-Twilio-Token': INTEGRATION_SECRET },
                 })
-                // The next step of this run reuses the values, and the queue drops them again when it stores the job.
                 expect(result.invocation.state.globals.inputs.api_key).toBe(TYPED_SECRET)
                 expect(persistAndLoad(result.invocation, form).serialized).not.toContain(TYPED_SECRET)
             }
@@ -652,7 +642,6 @@ describe('Hog Executor', () => {
     })
 
     describe('persisted integration references', () => {
-        // return inputs.twilio.auth_token
         const RETURN_TWILIO_AUTH_TOKEN = ['_h', 32, 'auth_token', 32, 'twilio', 32, 'inputs', 1, 3, 38]
 
         it.each([
@@ -691,7 +680,6 @@ describe('Hog Executor', () => {
 
             expect(result.error).toBeUndefined()
             expect(result.execResult).toBe(expected)
-            // The resolved secret must not go back into the state that the queue persists.
             expect(result.invocation.state.globals.inputs.twilio).toEqual(persistedValue(team.id, integration.id))
         })
 
@@ -720,10 +708,6 @@ describe('Hog Executor', () => {
 
     describe('mappings', () => {
         it('rebuilds mapping inputs when an invocation arrives without inputs (rerun path)', async () => {
-            // The rerun path strips `inputs` from the persisted globals and lets
-            // the executor rebuild them. For mapping destinations the mapping's
-            // own inputs (e.g. Google Ads `gclid`) must be re-merged — otherwise
-            // they resolve to nothing and the function early-exits on rerun.
             const hog = `return inputs.gclid`
             const mappingFn = createHogFunction({
                 hog,
@@ -754,7 +738,6 @@ describe('Hog Executor', () => {
                     properties: { email: 'test@posthog.com', $initial_gclid: 'INITIAL_TOKEN_ABC' },
                 },
             })
-            // Simulate the rerun blob: inputs are stripped before persistence.
             expect(invocation.state.globals.inputs).toBeUndefined()
 
             const res = await executor.execute(invocation)
@@ -821,7 +804,7 @@ describe('Hog Executor', () => {
             jest.spyOn(hogExecModule, 'execHog').mockResolvedValue({
                 execResult: {
                     finished: true,
-                    result: null, // falsy value
+                    result: null,
                     state: { syncDuration: 0, maxMemUsed: 1024 * 0.17, ops: 28, stack: [] },
                 },
                 error: undefined,
@@ -837,7 +820,6 @@ describe('Hog Executor', () => {
         })
 
         it('sets execResult when VM returns an object synchronously', async () => {
-            // This tests a simple return statement without any async functions
             const fn = createHogFunction({
                 ...HOG_EXAMPLES.simple_return_object,
                 ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -973,7 +955,6 @@ describe('Hog Executor', () => {
             })
         }
 
-        // Provide pre-built inputs so buildInputsWithGlobals is skipped
         const createTicketInvocation = () =>
             createExampleInvocation(
                 createHogFunction({
@@ -995,8 +976,6 @@ describe('Hog Executor', () => {
             dump: () => Promise.resolve(),
         })
 
-        // In the test env the secret defaults on (mirroring Django), so the JWT path is the
-        // default; legacy tests opt out the same way an unprovisioned environment does.
         const disableTicketJwt = () => {
             ;(executor as any).deps.conversationsTicketsJwt = new ScopedServiceJwt(
                 PosthogJwtAudience.CONVERSATIONS_TICKETS,
@@ -1034,8 +1013,6 @@ describe('Hog Executor', () => {
                 expect(result.invocation.state.vmState!.stack).toEqual([
                     { status: 200, body: { id: TICKET_UUID, status: 'new' } },
                 ])
-                // No credential is needed or persisted: the team secret is never read and
-                // nothing lands in queueParameters (job rows stay free of auth material).
                 expect(getTeamSpy).not.toHaveBeenCalled()
                 expect(result.invocation.queueParameters).toBeUndefined()
             })
@@ -1173,8 +1150,6 @@ describe('Hog Executor', () => {
                 mockExecHogForAsyncFunction('postHogGetTicket', [{ ticket_id: TICKET_UUID }])
                 const result = await executor.execute(createTicketInvocation())
 
-                // A 200 header with an unreadable body is not a success: it retries like any
-                // other failed attempt instead of silently returning an empty ticket.
                 expect(fetchSpy).toHaveBeenCalledTimes(3)
                 const [pushed] = result.invocation.state.vmState!.stack as [{ status: number; body: string }]
                 expect(pushed.status).toEqual(500)
@@ -1222,8 +1197,6 @@ describe('Hog Executor', () => {
 
                 const result = await executor.executeWithAsyncFunctions(invocation)
 
-                // Neither ticket call sets queueParameters, so without a shared budget both
-                // would run inline in the same worker slot regardless of maxAsyncFunctions.
                 expect(fetchSpy).toHaveBeenCalledTimes(1)
                 expect(result.error).toContain('Max async functions reached')
                 expect(result.finished).toBe(true)
@@ -1317,8 +1290,6 @@ describe('Hog Executor', () => {
                 hub.CUSTOMER_ANALYTICS_ACCOUNTS_JWT_SECRET
             ).verify(headers['Authorization'].replace('Bearer ', ''))
 
-        // In the test env the secret defaults on (mirroring Django), so the JWT path is the
-        // default; legacy tests opt out the same way an unprovisioned environment does.
         const disableAccountJwt = () => {
             ;(executor as any).deps.customerAnalyticsAccountsJwt = new ScopedServiceJwt(
                 PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS,
@@ -1327,9 +1298,6 @@ describe('Hog Executor', () => {
         }
 
         describe('scoped JWT path', () => {
-            // Transport behavior (retries, 4xx pass-through, async budget) is shared with the
-            // ticket actions and covered by their suite; these pin the account-specific wiring.
-
             it('postHogGetAccount mints a team+account pinned token for the internal route and needs no team secret', async () => {
                 const fetchSpy = jest
                     .spyOn(requestModule, 'internalFetch')
@@ -1341,8 +1309,6 @@ describe('Hog Executor', () => {
 
                 expect(fetchSpy).toHaveBeenCalledTimes(1)
                 const [url, options] = fetchSpy.mock.calls[0] as unknown as [string, FetchOptions]
-                // URL-encoded in the query string; the claim carries the raw value Django reads
-                // back from the decoded query param.
                 expect(url).toEqual(
                     `${hub.INTERNAL_API_BASE_URL}/api/projects/1/internal/customer_analytics/account?external_id=acme%20corp%2F1`
                 )
@@ -1356,8 +1322,6 @@ describe('Hog Executor', () => {
                 expect(result.invocation.state.vmState!.stack).toEqual([
                     { status: 200, body: { external_id: 'acme corp/1', name: 'Acme' } },
                 ])
-                // No credential is needed or persisted: the team secret is never read and
-                // nothing lands in queueParameters (job rows stay free of auth material).
                 expect(getTeamSpy).not.toHaveBeenCalled()
                 expect(result.invocation.queueParameters).toBeUndefined()
             })
@@ -1368,8 +1332,6 @@ describe('Hog Executor', () => {
                     .mockResolvedValue(mockInternalResponse(200, { ok: true }))
 
                 mockExecHogForAsyncFunction('postHogUpdateAccount', [
-                    // A Hog-provided updates.external_id must not redirect the write away from
-                    // the account the token is pinned to.
                     { external_id: 'acme-1', updates: { tags: ['enterprise'], external_id: 'other-account' } },
                 ])
                 const invocation = createAccountInvocation()
@@ -1458,13 +1420,6 @@ describe('Hog Executor', () => {
             return createExampleInvocation(createHogFunction({ bytecode }), { inputs: {} })
         }
 
-        // Regression test for a stack-empty crash when an async function with no
-        // meaningful return value is called as an expression statement.
-        // The bytecode compiler emits a trailing POP after every expression
-        // statement, but the generic async function path in execute() never pushed
-        // a return value onto the resumed VM stack — so when the cyclotron worker
-        // resumed the invocation, the POP fired against an empty stack and raised
-        // "Invalid HogQL bytecode, stack is empty, can not pop".
         it('finishes cleanly when called as an expression statement', async () => {
             const invocation = await buildInvocation(`produceToWarehouseWebhooks({'foo': 'bar'}, 'test-schema-id')`)
 
@@ -1505,7 +1460,6 @@ describe('Hog Executor', () => {
 
             const result = await executor.execute(invocation)
 
-            // The fetch case handler only picks url/method/body/headers — internal is never passed
             expect(result.invocation.queueParameters).toBeDefined()
             expect((result.invocation.queueParameters as any).type).toBe('fetch')
             expect((result.invocation.queueParameters as any).internal).toBeUndefined()
@@ -1563,11 +1517,9 @@ describe('Hog Executor', () => {
         ): Promise<CyclotronJobInvocationHogFunction> => {
             const invocation = createExampleInvocation(hogFunction)
 
-            // Execute just to have an expecting stack
             const res = await executor.execute(invocation)
             expect(res.invocation.queueParameters?.type).toBe('fetch')
 
-            // Simulate what the callback does
             invocation.queue = 'hog'
             invocation.queueParameters = {
                 type: 'fetch',
@@ -1593,7 +1545,6 @@ describe('Hog Executor', () => {
                 expect.any(Object)
             )
 
-            // General check for clearance of the invocation
             expect(result.finished).toBe(false)
             expect(result.error).toBeUndefined()
             expect(result.invocation.queue).toBe('hog')
@@ -1602,7 +1553,6 @@ describe('Hog Executor', () => {
             expect(result.invocation.queuePriority).toEqual(0)
             expect(result.invocation.queueScheduledAt).toBeUndefined()
 
-            // State checks
             expect(result.invocation.state.attempts).toBe(0)
             expect(result.invocation.state.timings.slice(-1)).toEqual([
                 expect.objectContaining({
@@ -1618,7 +1568,6 @@ describe('Hog Executor', () => {
                 },
             ])
 
-            // Now also exposed on the execResult for callers of execute()
             expect(result.execResult).toEqual({ status: 200, body: 'Hello, world!' })
         })
 
@@ -1638,34 +1587,29 @@ describe('Hog Executor', () => {
 
             let result = await executor.executeFetch(invocation)
 
-            // Should be scheduled for retry
             expect(result.invocation.state.attempts).toBe(1)
             expect(result.logs.map((log) => log.message)).toEqual([
                 'HTTP fetch failed on attempt 1 with status code 500. Retrying.',
             ])
-            expect(result.invocation.queuePriority).toBe(1) // Priority decreased
+            expect(result.invocation.queuePriority).toBe(1)
             expect(result.invocation.queueScheduledAt?.toISO()).toMatchInlineSnapshot(`"2025-01-01T00:00:01.500Z"`)
             expect(result.invocation.state.vmState!.stack.length).toBe(vmStateStackLength)
 
-            // Execute the retry
             result = await executor.executeFetch(result.invocation)
             expect(result.invocation.state.attempts).toBe(2)
             expect(result.logs.map((log) => log.message)).toEqual([
                 'HTTP fetch failed on attempt 2 with status code 500. Retrying.',
             ])
-            expect(result.invocation.queuePriority).toBe(2) // Priority decreased
+            expect(result.invocation.queuePriority).toBe(2)
             expect(result.invocation.queueScheduledAt?.toISO()).toMatchInlineSnapshot(`"2025-01-01T00:00:02.500Z"`)
             expect(result.invocation.state.vmState!.stack.length).toBe(vmStateStackLength)
-            // Execute the final retry
             result = await executor.executeFetch(result.invocation)
             expect(result.logs.map((log) => log.message)).toEqual([
                 'HTTP fetch failed on attempt 3 with status code 500.',
             ])
-            // All values reset due to no longer retrying
             expect(result.invocation.state.attempts).toBe(0)
-            expect(result.invocation.queuePriority).toBe(0) // Priority reset as we are no longer retrying
+            expect(result.invocation.queuePriority).toBe(0)
             expect(result.invocation.queueScheduledAt).toBeUndefined()
-            // Should now be complete with failure response
             expect(result.invocation.state.vmState!.stack.length).toBe(vmStateStackLength + 1)
             const response = result.invocation.state.vmState!.stack.slice(-1)[0]
             expect(response).toMatchInlineSnapshot(`
@@ -1725,12 +1669,6 @@ describe('Hog Executor', () => {
         })
 
         describe('aws_sigv4', () => {
-            // `secret: true` HogFunction inputs land in `encrypted_inputs` after
-            // Django's `move_secret_inputs` runs on save. The Node manager decrypts
-            // `encrypted_inputs` in memory before the executor sees the function, so
-            // by the time we reach the fetch path it's a plaintext map keyed by
-            // input name. Seed *that* field — not `inputs` — so the tests mirror the
-            // production data shape for the Kinesis template.
             const seedAwsCredentialInputs = (invocation: CyclotronJobInvocationHogFunction) => {
                 invocation.hogFunction.encrypted_inputs = {
                     ...(invocation.hogFunction.encrypted_inputs ?? {}),
@@ -1773,10 +1711,6 @@ describe('Hog Executor', () => {
                 )
             })
 
-            // Customer impact this prevents: the original bug ticket had a request
-            // signed at T, queued behind a timed-out attempt, then retried >5 min
-            // later — AWS rejected the retry with InvalidSignatureException because
-            // the X-Amz-Date inside the Authorization no longer matched server time.
             it('produces a fresh signature on retry instead of reusing the original', async () => {
                 const receivedAuthHeaders: string[] = []
                 const receivedAmzDates: string[] = []
@@ -1806,10 +1740,6 @@ describe('Hog Executor', () => {
                 let result = await executor.executeFetch(invocation)
                 expect(result.invocation.state.attempts).toBe(1)
 
-                // Simulate the cyclotron queue + backoff: by the time the retry
-                // actually runs, >6 minutes have passed. With the old "sign once
-                // in Hog" path this would push the signature past AWS's 5-minute
-                // window and the retry would 400 with InvalidSignatureException.
                 const retryTime = DateTime.fromObject({ year: 2025, month: 1, day: 1 }, { zone: 'UTC' }).plus({
                     minutes: 6,
                 })
@@ -1823,9 +1753,6 @@ describe('Hog Executor', () => {
                 expect(result.error).toBeUndefined()
             })
 
-            // Defense in depth: queue payloads should never carry a stale
-            // Authorization, but if one ever leaks in (e.g. through a custom
-            // template that sets it directly), it must not be used.
             it('overwrites any stale Authorization header sitting in the queue payload', async () => {
                 let receivedAuth: string | undefined
                 mockRequest.mockImplementation((req: any, res: any) => {
@@ -1853,10 +1780,6 @@ describe('Hog Executor', () => {
                 expect(receivedAuth).toContain('AKIDEXAMPLE/20250101/us-east-1/kinesis/aws4_request')
             })
 
-            // Defense in depth for an unusual case: if a custom template wires
-            // up the credential as a non-secret input (`secret: false`), the value
-            // will live on `inputs` rather than `encrypted_inputs`. The lookup
-            // must fall through to `inputs` so signing still works.
             it('falls back to plaintext inputs when encrypted_inputs does not carry the credential', async () => {
                 let receivedAuth: string | undefined
                 mockRequest.mockImplementation((req: any, res: any) => {
@@ -1936,9 +1859,6 @@ describe('Hog Executor', () => {
                 expect(authorization).toBe(resigned.Authorization)
             })
 
-            // If the input referenced by `*_input` is missing or non-string we must
-            // NOT fall through and ship an unsigned request to AWS — that'd 403 and
-            // potentially leak the request body in error logs.
             it('errors loudly when the referenced credential input is missing', async () => {
                 mockRequest.mockImplementation((req: any, res: any) => {
                     res.writeHead(200, { 'Content-Type': 'text/plain' })
@@ -1952,7 +1872,6 @@ describe('Hog Executor', () => {
                     headers: { 'Content-Type': 'application/x-amz-json-1.1' },
                     aws_sigv4: sigv4Refs,
                 })
-                // Intentionally do NOT seed inputs.
 
                 const result = await executor.executeFetch(invocation)
 
@@ -1965,12 +1884,8 @@ describe('Hog Executor', () => {
         })
 
         describe('standard_webhooks', () => {
-            // Secret from the Standard Webhooks spec's reference example. The tests
-            // recompute the expected signature with the base64-decoded key, exactly
-            // as a receiver's verification library would.
             const KEY = Buffer.from('MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', 'base64')
             const BODY = '{"test": 2432232314}'
-            // Shaped like what the fetch async function puts on the queue payload.
             const SIGNING_REFS = {
                 secret_input: 'signing_secret',
                 webhook_id: '4f6c9f2a-5b1e-4f5b-9d3c-2a7e8c1d0b64',
@@ -2024,15 +1939,11 @@ describe('Hog Executor', () => {
                     expect(result.error).toBeUndefined()
                     expect(receivedBody).toBe(sentBody)
                     expect(receivedId).toBe(SIGNING_REFS.webhook_id)
-                    // Date.now is mocked to 2025-01-01T00:00:00Z in beforeEach
                     expect(receivedTimestamp).toBe('1735689600')
                     expect(receivedSignature).toBe(expectedSignature(receivedId!, receivedTimestamp!, receivedBody!))
                 }
             )
 
-            // The spec wants webhook-id constant across retries (the receiver's
-            // idempotency key) while the timestamp must be fresh so the retry
-            // stays within the receiver's tolerance window.
             it('keeps webhook-id constant across retries while refreshing the timestamp and signature', async () => {
                 const receivedIds: string[] = []
                 const receivedTimestamps: string[] = []
@@ -2091,7 +2002,6 @@ describe('Hog Executor', () => {
                     headers: { 'Content-Type': 'application/json' },
                     standard_webhooks: SIGNING_REFS,
                 })
-                // Intentionally do NOT seed inputs.
 
                 const result = await executor.executeFetch(invocation)
 
@@ -2384,7 +2294,6 @@ describe('Hog Executor', () => {
 
             const result = await executor.executeFetch(invocation)
 
-            // Should be scheduled for retry
             expect(result.invocation.queue).toBe('hog')
             expect(result.invocation.queueScheduledAt).toMatchInlineSnapshot(`"2025-01-01T00:00:01.500Z"`)
             expect(result.logs.map((log) => log.message)).toMatchInlineSnapshot(`
@@ -2404,7 +2313,6 @@ describe('Hog Executor', () => {
 
             const result = await executor.executeFetch(invocation)
 
-            // Should not be scheduled for retry
             expect(result.invocation.queue).toBe('hog')
             expect(result.invocation.queueScheduledAt).toBeUndefined()
             expect(result.logs.map((log) => log.message)).toMatchInlineSnapshot(`
@@ -2448,7 +2356,7 @@ describe('Hog Executor', () => {
             const result = await executor.executeFetch(invocation)
 
             expect(result.invocation.queue).toBe('hog')
-            expect(result.invocation.queueScheduledAt).toBeUndefined() // Should not retry
+            expect(result.invocation.queueScheduledAt).toBeUndefined()
             expect(result.logs.map((log) => log.message)).toMatchInlineSnapshot(`
                 [
                   "HTTP fetch failed on attempt 1 with status code (none). Error: Response body length does not match content-length header.",
@@ -2571,7 +2479,6 @@ describe('Hog Executor', () => {
                 }
             `)
 
-            // Check it doesn't do it for redirect
             invocation = await createFetchInvocation({
                 url: 'https://nasty.com?redirect=https://googleads.googleapis.com/1234',
                 method: 'POST',
@@ -2794,9 +2701,6 @@ describe('Hog Executor', () => {
 
                 const maxRetries = executor['config'].fetchRetries
                 let result = await executor.executeFetch(invocation)
-                // Verify every intermediate attempt also logged at 'info' — regression guard
-                // against any future change that re-raises retry logs to 'error' when the
-                // status is in the non-failure list.
                 expect(result.logs.every((l) => l.level === 'info')).toBe(true)
 
                 for (let attempt = 1; attempt < maxRetries; attempt++) {
@@ -2835,7 +2739,6 @@ describe('Hog Executor', () => {
                 invocation = await createFetchInvocation({ url: `${baseUrl}/test`, method: 'GET' })
                 setNonFailureConfig(invocation, ['4xx', 500])
 
-                // 500 is retriable — drain retries until terminal
                 const maxRetries = executor['config'].fetchRetries
                 result = await executor.executeFetch(invocation)
                 for (let attempt = 1; attempt < maxRetries; attempt++) {
@@ -2962,7 +2865,6 @@ describe('Hog Executor', () => {
                 },
             } as const
 
-            // Seed this destination's own self-loop depth (keyed by its function id).
             const setSelfLoopDepth = (invocation: CyclotronJobInvocationHogFunction, depth: number): void => {
                 invocation.state.globals.event.properties = {
                     ...invocation.state.globals.event.properties,
@@ -2970,8 +2872,6 @@ describe('Hog Executor', () => {
                 }
             }
 
-            // Seed a high depth for a DIFFERENT function - simulates an event that passed
-            // through an unrelated deep chain. Must not count toward this destination.
             const setOtherFunctionDepth = (invocation: CyclotronJobInvocationHogFunction, depth: number): void => {
                 invocation.state.globals.event.properties = {
                     ...invocation.state.globals.event.properties,
@@ -2979,7 +2879,6 @@ describe('Hog Executor', () => {
                 }
             }
 
-            // Capture the body sent to the (mocked) ingest endpoint without a real network call.
             const captureIngestFetch = (): { getBody: () => string | undefined } => {
                 let sentBody: string | undefined
                 ;(fetch as jest.Mock).mockImplementationOnce((_url: string, options: any) => {
@@ -3007,13 +2906,9 @@ describe('Hog Executor', () => {
 
                 const result = await executor.executeFetch(invocation)
 
-                // Detection failing must not surface as a destination error.
                 expect(result.error).toBeUndefined()
             })
 
-            // Every hop under the cap is allowed and its outgoing body stamped with this
-            // destination's next depth - including hop 0 (a fresh external event), which a
-            // legitimate run always is.
             it.each([
                 { case: 'fresh hop 0 (a legitimate external run)', depth: 0, stampedTo: 1, post: 'legacy' },
                 { case: 'mid-chain under the cap', depth: 2, stampedTo: 3, post: 'legacy' },
@@ -3035,7 +2930,6 @@ describe('Hog Executor', () => {
 
                 const result = await executor.executeFetch(invocation)
 
-                // Fetch proceeds, body carries this destination's incremented depth, nothing blocked.
                 expect(result.error).toBeUndefined()
                 expect(
                     SELF_POSTS[post].sentProperties(parseJSON(sent.getBody()!))[SELF_LOOP_DEPTH_PROPERTY][
@@ -3045,9 +2939,6 @@ describe('Hog Executor', () => {
                 expect(await readActionCount('enforce', 'blocked')).toBe(blockedBefore)
             })
 
-            // The whole point of per-function depth: an event that arrived carrying a huge
-            // depth for a DIFFERENT function is treated as depth 0 here, so a legitimately
-            // running destination is never blocked by an unrelated deep chain.
             it('enforce: does NOT block when the high depth belongs to another function', async () => {
                 mockOwnTeam()
                 const invocation = await createFetchInvocation({
@@ -3061,7 +2952,6 @@ describe('Hog Executor', () => {
 
                 const result = await executor.executeFetch(invocation)
 
-                // Allowed, stamped as this destination's first hop, not blocked.
                 expect(result.error).toBeUndefined()
                 expect(parseJSON(sent.getBody()!).properties[SELF_LOOP_DEPTH_PROPERTY][invocation.hogFunction.id]).toBe(
                     1
@@ -3225,8 +3115,6 @@ describe('Hog Executor', () => {
                 ...createExampleInvocation(hogFunction),
                 queue: 'email',
                 queuePriority: 1,
-                // originPriority 0 also guards the restore against a `||`-style
-                // fallback that would treat a falsy origin priority as absent.
                 queueMetadata: { originQueue: 'hogflow', originPriority: 0 },
             }
 
@@ -3297,10 +3185,6 @@ describe('Hog Executor', () => {
         })
 
         it('should stash the origin queue priority when the send happens mid-run', async () => {
-            // A send from the hogflow queue runs the hog program first, which clones the
-            // invocation and resets queuePriority to 0 before the email is detected and routed.
-            // The stashed origin priority must come from the entry invocation, otherwise the job
-            // returns to the hogflow queue at priority 0 and jumps ahead of every other run.
             const hogFunction = createHogFunction({ name: 'Email function' })
             const invocation: CyclotronJobInvocationHogFunction = {
                 ...createExampleInvocation(hogFunction, { inputs: {} }, 'hogflow'),

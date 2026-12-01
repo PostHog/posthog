@@ -30,9 +30,6 @@ describe('cyclotron schema', () => {
         })
 
         it('passes through non-critical fields so reruns keep inputs/request', () => {
-            // The rerun path casts the validated globals to WithInputs and relies on
-            // extra fields surviving — a switch to a strict schema would silently
-            // strip them and break replay.
             const globals = { ...createHogExecutionGlobals({}), inputs: { url: 'https://x' }, custom: 1 } as any
             const parsed = HogFunctionInvocationGlobalsSchema.safeParse(globals)
             expect(parsed.success).toBe(true)

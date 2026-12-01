@@ -38,7 +38,7 @@ describe('`Event and Timestamp` mode', () => {
         const event2 = processEvent(
             {
                 ...createPageview(),
-                timestamp: '2020-05-02T20:59:59.999888Z', // note milliseconds are different
+                timestamp: '2020-05-02T20:59:59.999888Z',
             },
             meta
         )

@@ -99,7 +99,6 @@ describe('geoip.template', () => {
 
         expect(response.finished).toBe(true)
         expect(response.error).toBeUndefined()
-        // Check $set properties
         expect((response.execResult as any).properties.$set).toMatchInlineSnapshot(`
             {
               "$geoip_accuracy_radius": 22,
@@ -120,7 +119,6 @@ describe('geoip.template', () => {
             }
         `)
 
-        // Check $set_once properties
         expect((response.execResult as any).properties.$set_once).toMatchInlineSnapshot(`
             {
               "$initial_geoip_accuracy_radius": 22,
@@ -143,7 +141,6 @@ describe('geoip.template', () => {
     })
 
     it('should set properties to null if no values present', async () => {
-        // First call beforeEach with a transform function to remove city data
         await tester.beforeEach()
 
         const actualResult = tester.geoIp?.city('216.160.83.56')
@@ -153,7 +150,6 @@ describe('geoip.template', () => {
             city: undefined,
         } as any)
 
-        // Then create the mock globals and run the test
         mockGlobals = tester.createGlobals({
             event: {
                 properties: {
@@ -222,7 +218,6 @@ describe('geoip.template', () => {
 
         expect(response.finished).toBe(true)
         expect(response.error).toBeUndefined()
-        // Verify the event was not modified
         expect((response.execResult as any).properties).toEqual({
             $ip: '216.160.83.56',
             $geoip_disable: true,

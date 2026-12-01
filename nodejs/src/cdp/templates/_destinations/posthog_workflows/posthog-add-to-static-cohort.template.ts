@@ -32,7 +32,6 @@ print(response.body.detail)
             type: 'number',
             label: 'Static cohort',
             required: true,
-            // The callback compares this value with the cohorts the saved workflow names, so it can't be a template.
             templating: false,
             description: 'The static cohort to add the person to.',
         },

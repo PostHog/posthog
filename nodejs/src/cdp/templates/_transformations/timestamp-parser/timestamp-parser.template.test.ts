@@ -33,8 +33,6 @@ describe('timestamp-parser.template', () => {
     })
 
     it('parses a numeric unix timestamp in seconds', async () => {
-        // 2024-01-01T13:37:00Z as unix seconds. Cast because the globals type declares a string
-        // timestamp, but SDKs can send a numeric one, which this template handles.
         mockGlobals = tester.createGlobals({
             event: { timestamp: 1704116220 as unknown as string, properties: {} },
         })
@@ -47,8 +45,6 @@ describe('timestamp-parser.template', () => {
     })
 
     it('reads a pre-2001 millisecond timestamp as milliseconds, not seconds', async () => {
-        // 2000-01-01T00:00:00Z in milliseconds. Below the old threshold, this was misread as
-        // seconds and produced a year around 31970.
         mockGlobals = tester.createGlobals({
             event: { timestamp: 946684800000 as unknown as string, properties: {} },
         })
