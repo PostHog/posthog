@@ -4,6 +4,9 @@ import { z } from 'zod'
 import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/error_tracking/api'
 import { withUiApp } from '@/resources/ui-apps'
+import hooks_errorTrackingReleasesList from '@/tools/errorTracking/releaseMetadataHooks'
+import hooks_errorTrackingReleasesRetrieve from '@/tools/errorTracking/releaseMetadataHooks'
+import { withToolHooks } from '@/tools/tool-hooks'
 import { withPostHogUrl, pickResponseFields, withTextProjection, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
@@ -522,35 +525,29 @@ const errorTrackingReleasesList = (): ToolBase<
 > => ({
     name: 'error-tracking-releases-list',
     schema: ErrorTrackingReleasesListSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingReleasesListSchema>>) => {
-        const projectId = await context.stateManager.getProjectId()
-        const result = await context.api.request<Schemas.PaginatedErrorTrackingReleaseList>({
-            method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/`,
-            query: {
-                limit: params.limit,
-                offset: params.offset,
-                project: params.project,
-                version: params.version,
-            },
-        })
-        const filtered = {
-            ...result,
-            results: (result.results ?? []).map((item: any) =>
-                pickResponseFields(item, [
-                    'id',
-                    'hash_id',
-                    'version',
-                    'project',
-                    'created_at',
-                    'metadata.git.commit_id',
-                    'metadata.git.branch',
-                    'metadata.git.repo_name',
-                ])
-            ),
-        } as typeof result
-        return await withPostHogUrl(context, filtered, '/error-tracking')
-    },
+    handler: withToolHooks(
+        hooks_errorTrackingReleasesList,
+        async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingReleasesListSchema>>) => {
+            const projectId = await context.stateManager.getProjectId()
+            const result = await context.api.request<Schemas.PaginatedErrorTrackingReleaseList>({
+                method: 'GET',
+                path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/`,
+                query: {
+                    limit: params.limit,
+                    offset: params.offset,
+                    project: params.project,
+                    version: params.version,
+                },
+            })
+            const filtered = {
+                ...result,
+                results: (result.results ?? []).map((item: any) =>
+                    pickResponseFields(item, ['id', 'hash_id', 'version', 'project', 'created_at', 'metadata'])
+                ),
+            } as typeof result
+            return await withPostHogUrl(context, filtered, '/error-tracking')
+        }
+    ),
 })
 
 const ErrorTrackingReleasesRetrieveSchema = () => {
@@ -564,24 +561,25 @@ const errorTrackingReleasesRetrieve = (): ToolBase<
 > => ({
     name: 'error-tracking-releases-retrieve',
     schema: ErrorTrackingReleasesRetrieveSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingReleasesRetrieveSchema>>) => {
-        const projectId = await context.stateManager.getProjectId()
-        const result = await context.api.request<Schemas.ErrorTrackingRelease>({
-            method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/${encodeURIComponent(String(params.id))}/`,
-        })
-        const filtered = pickResponseFields(result, [
-            'id',
-            'hash_id',
-            'version',
-            'project',
-            'created_at',
-            'metadata.git.commit_id',
-            'metadata.git.branch',
-            'metadata.git.repo_name',
-        ]) as typeof result
-        return filtered
-    },
+    handler: withToolHooks(
+        hooks_errorTrackingReleasesRetrieve,
+        async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingReleasesRetrieveSchema>>) => {
+            const projectId = await context.stateManager.getProjectId()
+            const result = await context.api.request<Schemas.ErrorTrackingRelease>({
+                method: 'GET',
+                path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/${encodeURIComponent(String(params.id))}/`,
+            })
+            const filtered = pickResponseFields(result, [
+                'id',
+                'hash_id',
+                'version',
+                'project',
+                'created_at',
+                'metadata',
+            ]) as typeof result
+            return filtered
+        }
+    ),
 })
 
 const ErrorTrackingSettingsGetSchema = () => z.object({})

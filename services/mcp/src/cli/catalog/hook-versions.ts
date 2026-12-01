@@ -5,6 +5,7 @@
 export const HOOK_SOURCE_HASHES: Record<string, readonly string[]> = {
     'dataWarehouse/viewGetHooks': ['6253b448a1b3'],
     'engineeringAnalytics/redactFailureLogsHooks': ['a8555081ec4e'],
+    'errorTracking/releaseMetadataHooks': ['004d67ad16a0'],
     'experiments/createExperimentHooks': ['8d6b7735b62e'],
     'experiments/getExperimentHooks': ['79c8b4a2e561'],
     'experiments/launchExperimentHooks': ['9d9eb475d9af', '7d03249c12d1'],
