@@ -1,8 +1,11 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -172,6 +175,21 @@ describe('agentTranscriptSceneLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.submission).toEqual(expect.objectContaining({ status: 'submitted' }))
+    })
+
+    it('loads the submission when the organization arrives after the page opens', async () => {
+        useUploadEndpointMocks([200, PRESIGNED_UPLOAD])
+        organizationLogic.mount()
+        organizationLogic.actions.loadCurrentOrganizationSuccess(null)
+
+        logic = agentTranscriptSceneLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        organizationLogic.actions.loadCurrentOrganizationSuccess(MOCK_DEFAULT_ORGANIZATION)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values).toMatchObject({ submission: NOT_STARTED, submissionLoadFailed: false })
     })
 
     it.each<[string, File, string]>([
