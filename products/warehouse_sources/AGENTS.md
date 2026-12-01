@@ -47,14 +47,14 @@ and [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_im
 
 ### Boundaries
 
-- **Other products import this product only through `backend/facade/`.** `[lint: hoglint]` The product is isolated in `hoglint.ledger`. A facade returns contracts, never ORM objects, and a contract carries no `job_inputs` or secret. To expose more, add a function to a facade module. Do not edit `hoglint.ledger` or `hoglint.exceptions.toml` to make a check pass.
-- **This product never imports signals, revenue analytics or another product that depends on it.** `[review]` Those products import warehouse*sources, so the import would make a cycle. Add a `register*\*`hook to`external_product_hooks.py` instead. When nothing registers, the pipeline does nothing.
-- **A vendor directory imports only `sources.sdk` and itself.** `[lint: sources-vendors-use-sdk, sources-vendors-independent]` See [`sources/AGENTS.md`](sources/AGENTS.md).
+- **Other products import this product only through `backend/facade/`.** `[review]` The product is isolated in `hoglint.ledger`. `hoglint public-surface` reports an import past the facade, but it does not block. A facade returns contracts, never ORM objects, and a contract carries no `job_inputs` or secret. To expose more, add a function to a facade module. Do not edit `hoglint.ledger` or `hoglint.exceptions.toml` to make a check pass.
+- **This product never imports signals, revenue analytics or another product that depends on it.** `[review]` Those products import this product, so the import would make a cycle. Add a registration hook (`register_...`) to `external_product_hooks.py` instead. When nothing registers, the pipeline does nothing.
+- **A vendor directory imports only `sources.sdk` and itself.** `[lint: hoglint sources-vendors-use-sdk, hoglint sources-vendors-independent]` See [`sources/AGENTS.md`](sources/AGENTS.md).
 - **Source capabilities never import `data_warehouse` types.** `[review]` The source says what it supports. `data_warehouse` builds the `DataWarehouseTable` rows, viewsets and HogQL from that answer.
 
 ### Behavior lives on the source
 
-- **The presentation layer never branches on a source type.** `[lint: .github/scripts/check-dwh-source-agnostic.py]` No `ExternalDataSourceType.<NAME>` or `is_direct_<engine>` in `backend/presentation/`. The guard baseline is empty, so any new reference fails CI.
+- **The presentation layer never branches on a source type.** `[lint: check-dwh-source-agnostic.py]` No `ExternalDataSourceType.<NAME>` or `is_direct_<engine>` in `backend/presentation/`. The guard baseline is empty, so any new reference fails CI.
 - **The pipeline and the workflow do not branch on a source type either.** `[review]` A value the caller reads is a flag on `_BaseSource` with a safe default. Methods that only some sources have are a capability mixin, dispatched with `isinstance`. Direct-query engine behavior dispatches on `source.direct_engine`.
 
 ### Stores that own one resource
@@ -63,12 +63,12 @@ and [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_im
 - **Only `logic/source_credentials.py` reads or writes the `Integration` rows that hold typed-in source credentials.** `[review]`
 - **Every reader that reports a source status uses `effective_source_status` (`backend/source_status.py`).** `[review]`
 - **Stopping a schema's sync tears down its in-flight run through `backend/sync_teardown.py`.** `[review]` Setting `should_sync=False` alone leaves the workflow, the job and the queued batches alive.
-- **A run outside the schema's schedule starts through `backend/ad_hoc_sync.py`.** `[review]` The schedule's stored input is always billable.
+- **A run outside the schema's schedule starts through `backend/ad_hoc_sync.py`.** `[review]` The schedule's stored input is always billable, so a run that must not be billed, or that must stage a reset first, cannot use the schedule. The partition-tuning staff actions in `logic/schema_staff_actions.py` keep their own copy of the sequence on purpose.
 
 ### Temporal
 
 - **A change to the commands that a workflow body emits is gated with `workflow.patched(...)`.** `[review]` `external_data_job.py` and `post_import_job.py` have long-running executions. Read `.claude/rules/temporal-workflow-versioning.md` first.
-- **A workflow never reads a flag, a setting, the clock or the database.** `[review]` An activity decides and returns the value. The workflow carries it as recorded history. `create_job_model.py` and `destinations/enablement.py` show the pattern.
+- **A workflow never gates its commands on a flag, a database read or the wall clock that it reads in the workflow body.** `[review]` An activity decides and returns the value. The workflow carries it as recorded history. `create_job_model.py` and `destinations/enablement.py` show the pattern. Static config, such as a task queue name from `settings`, and `workflow.now()` are safe.
 - **A new post-import step is a `POST_IMPORT_STEPS` entry, not new code in the workflow body.** `[review]` The gate runs on the activity side, so the command sequence stays a loop over recorded step keys.
 - **Code on the `django.setup()` path never imports temporalio, deltalake or pyarrow.** `[review]` This covers models, `AppConfig.ready()` and the facade modules that they load. Put a value that a model needs in a leaf module, as `retry_limits.py` and `schema_flags.py` do. Import `facade/temporal.py` only from the worker bootstrap and activity modules. Setup-time code uses `facade/hooks.py`.
 
@@ -87,6 +87,7 @@ and [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_im
 
 ## Tests
 
-- Vendor tests follow [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_imports/sources/AGENTS.md) and run in their own CI job with no Postgres, ClickHouse, Redis or Kafka.
-- Product tests go in `backend/tests/`. `backend/test/` holds only helpers that other tests import.
+- Source tests follow [`backend/temporal/data_imports/sources/AGENTS.md`](backend/temporal/data_imports/sources/AGENTS.md).
+- Tests under `sources/<vendor>/` run in their own CI job with no Postgres, ClickHouse, Redis or Kafka. See [`sources/AGENTS.md`](sources/AGENTS.md). Tests of the in-tree sources under `backend/` run in the product shard, which has these services.
+- A test sits in the `tests/` directory next to the module that it tests. `backend/tests/` holds API tests and tests that cover more than one module. `backend/test/` holds helpers that other tests import.
 - Run the tests for the files you change: `hogli test products/warehouse_sources/backend/<path>`.
