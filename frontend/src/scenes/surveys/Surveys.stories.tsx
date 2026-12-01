@@ -1,5 +1,6 @@
 import { Meta, StoryObj } from '@storybook/react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { useDelayedOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { App } from 'scenes/App'
 import { SurveysTabs } from 'scenes/surveys/surveysLogic'
@@ -699,4 +700,31 @@ export const SurveyNotFound: Story = {
     parameters: {
         pageUrl: urls.survey('1234566789'),
     },
+}
+
+const MOCK_HOSTED_SURVEY_WITH_MANY_QUESTIONS: Survey = {
+    ...MOCK_DRAFT_SURVEY,
+    id: '0187c279-bcae-0000-34f5-4f121921f099',
+    type: SurveyType.ExternalSurvey,
+    questions: Array.from({ length: 30 }, (_, i) => ({
+        type: SurveyQuestionType.SingleChoice as const,
+        question: `Question number ${i + 1}?`,
+        choices: ['A', 'B', 'C'],
+    })),
+}
+
+export const HostedSurveyEditorWithManyQuestions: Story = {
+    parameters: {
+        pageUrl: urls.survey(MOCK_HOSTED_SURVEY_WITH_MANY_QUESTIONS.id) + '?edit=true',
+        featureFlags: [FEATURE_FLAGS.SURVEYS_HOSTED_EDITOR],
+        testOptions: { waitForSelector: '.HostedSurveyCanvasLayout' },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                [`/api/projects/:team_id/surveys/${MOCK_HOSTED_SURVEY_WITH_MANY_QUESTIONS.id}/`]:
+                    MOCK_HOSTED_SURVEY_WITH_MANY_QUESTIONS,
+            },
+        }),
+    ],
 }

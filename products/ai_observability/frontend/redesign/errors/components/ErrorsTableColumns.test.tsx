@@ -6,13 +6,13 @@ import { initKeaTests } from '~/test/init'
 
 import type { ErrorListItemApi } from '../../../generated/api.schemas'
 import type { CellLoads } from '../../shared/cellLoads'
-import type { ErrorFirstSeen } from '../errorFirstSeenLogic'
+import type { FirstSeen } from '../../shared/firstSeen'
 import { makeErrorListItem } from '../testFixtures'
 import { errorsTableColumns } from './ErrorsTableColumns'
 
 const READ = { firstSeen: '2026-09-02T08:30:00Z', checkedFrom: '2026-08-02' }
 
-function changeCell(firstSeen: CellLoads<ErrorFirstSeen>): string {
+function changeCell(firstSeen: CellLoads<FirstSeen>): string {
     initKeaTests()
     const { container } = render(
         <LemonTable<ErrorListItemApi>
@@ -35,7 +35,7 @@ function changeCell(firstSeen: CellLoads<ErrorFirstSeen>): string {
 describe('errorsTableColumns', () => {
     afterEach(cleanup)
 
-    it.each<[string, CellLoads<ErrorFirstSeen>, string]>([
+    it.each<[string, CellLoads<FirstSeen>, string]>([
         ['its first seen is not read yet', new Map(), 'was 0'],
         ['its first seen is loading', new Map([['error-1', { status: 'loading' }]]), 'was 0'],
         ['its first seen failed', new Map([['error-1', { status: 'error' }]]), 'was 0'],

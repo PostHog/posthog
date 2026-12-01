@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, router, transaction
 from django.db.models import Q, QuerySet
@@ -27,7 +28,6 @@ from celery import Task, shared_task
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
-from posthog.models.instance_setting import get_instance_setting
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
@@ -61,6 +61,7 @@ from products.stamphog.backend.logic.broadcast_requests import (
     OpenedBroadcastRequest,
     open_broadcast_request,
 )
+from products.stamphog.backend.logic.broadcast_settings import broadcast_channel
 from products.stamphog.backend.logic.decision_fingerprint import WITHHELD_RUN_OUTPUT_KEY
 from products.stamphog.backend.logic.github_client import StamphogGitHubClient
 from products.stamphog.backend.logic.installations import (
@@ -221,7 +222,7 @@ def _self_driving_pr_author_login() -> str | None:
     when the App slug isn't configured, so callers fail closed instead of trusting an identity they
     can't verify (the same posture as ``allow_any_bot=False`` on the approval writes).
     """
-    slug = get_instance_setting("GITHUB_APP_SLUG")
+    slug = settings.GITHUB_APP_SLUG
     return f"{slug}[bot]" if slug else None
 
 
@@ -2199,11 +2200,13 @@ def request_manual_review(
             f"Auto-approval is not connected and enabled for {repository} in this project. "
             "Connect the repository in the auto-approval settings and turn on reviews first.",
         )
-    if allow_broadcast is not None and not repo_config.broadcast_enabled:
+    channel = broadcast_channel(repo_config, using=router.db_for_write(StamphogRepoConfig))
+    if allow_broadcast is not None and channel is None:
         raise ReviewRequestRefusedError(
             ReviewRequestRefusal.BROADCAST_OFF,
-            "Broadcasting isn't turned on for this repository. A manager can turn it on through the API by "
-            "setting broadcast_enabled and a Slack channel in the repository's auto-approval config.",
+            "Broadcasting isn't turned on for this repository. A manager can turn it on for the whole project "
+            "with a Slack channel in the auto-approval project settings. A repository with broadcast_enabled "
+            "set to false stays out.",
         )
     repo = repo_config.repository
     try:
@@ -2274,7 +2277,7 @@ def request_manual_review(
         created=queued.created,
         broadcast_request=queued.allow_broadcast.request,
         broadcast_request_created=queued.allow_broadcast.created,
-        broadcast_request_channel_name=repo_config.broadcast_slack_channel_name,
+        broadcast_request_channel_name=channel.channel_name if channel is not None else "",
     )
 
 

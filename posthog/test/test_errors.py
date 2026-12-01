@@ -18,6 +18,7 @@ from posthog.errors import (
     CHQueryErrorBadGet,
     CHQueryErrorCannotParseBool,
     CHQueryErrorCannotParseUuid,
+    CHQueryErrorInvalidBase64Decode,
     CHQueryErrorInvalidJoinOnExpression,
     CHQueryErrorMalformedCsvRow,
     CHQueryErrorNotImplemented,
@@ -481,6 +482,68 @@ class TestWrapClickhouseQueryError:
         assert wrapped.code == 117
         assert wrapped.code_name == "malformed_csv_row"
         assert wrapped.nested is None
+
+    @parameterized.expand(
+        [
+            (
+                "native_client",
+                ServerException(
+                    "DB::Exception: Invalid base64Decode value (private-token-value), cannot be decoded: "
+                    "while executing 'FUNCTION base64Decode(private-property) -> base64Decode(private-property) "
+                    "String : 3'. Stack trace: private-stack-frame",
+                    code=117,
+                    nested=ServerException("private nested detail", code=1000),
+                ),
+            ),
+            (
+                "http_client",
+                _http_client_error(
+                    117,
+                    "Invalid base64Decode value (private-token-value), cannot be decoded: "
+                    "while executing 'FUNCTION base64Decode(private-property)'",
+                    "INCORRECT_DATA",
+                ),
+            ),
+        ]
+    )
+    def test_invalid_base64_decode_is_a_user_error_without_the_value(self, _name: str, raw: Exception) -> None:
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, CHQueryErrorInvalidBase64Decode)
+        assert wrapped.message == (
+            "A value passed to `base64Decode` isn't valid base64. Check that it has `=` padding and only base64 "
+            "characters. For URL-safe base64, replace `-` with `+` and `_` with `/` first. To get an empty string "
+            "for invalid values instead, use `tryBase64Decode`."
+        )
+        assert "private" not in wrapped.message
+        assert wrapped.code == 117
+        assert wrapped.code_name == "invalid_base64_decode"
+        assert wrapped.nested is None
+        assert classify_query_error(raw) == QueryErrorCategory.USER_ERROR
+        assert classify_query_error(wrapped) == QueryErrorCategory.USER_ERROR
+
+    @parameterized.expand(
+        [
+            (
+                "function_name_in_query_context",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION base64Decode(private-property)'",
+            ),
+            (
+                "phrase_in_a_query_literal",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION concat('DB::Exception: Invalid base64Decode value (', private-property)'",
+            ),
+        ]
+    )
+    def test_incorrect_data_that_is_not_a_base64_failure_stays_internal(self, _name: str, message: str) -> None:
+        raw = ServerException(message, code=117)
+
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, InternalCHQueryError)
+        assert not isinstance(wrapped, ExposedCHQueryError)
+        assert classify_query_error(raw) == QueryErrorCategory.ERROR
 
     @parameterized.expand(
         [
