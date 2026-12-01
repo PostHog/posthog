@@ -718,21 +718,19 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             ).exclude(deleted=True)
         )
         self.user_access_control.preload_object_access_controls(cast(list[Model], candidates))
-        editable = [
-            saved_query
-            for saved_query in candidates
-            if self.user_access_control.check_access_level_for_object(saved_query, "editor")
-        ]
-        if not editable:
-            return response.Response(status=status.HTTP_202_ACCEPTED)
         user = cast(User, request.user)
-        database = Database.create_for(team_id=self.team_id, user=user, trigger="saved_query_resume_access_check")
-        for saved_query in editable:
-            try:
-                assert_user_can_read_saved_query(saved_query, user, database=database)
-            except (exceptions.PermissionDenied, exceptions.ValidationError):
-                continue
-            unsuspend_saved_query(saved_query)
+        database: Database | None = None
+        for saved_query in candidates:
+            if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
+                if database is None:
+                    database = Database.create_for(
+                        team_id=self.team_id, user=user, trigger="saved_query_resume_access_check"
+                    )
+                try:
+                    assert_user_can_read_saved_query(saved_query, user, database=database)
+                except (exceptions.PermissionDenied, exceptions.ValidationError):
+                    continue
+                unsuspend_saved_query(saved_query)
         return response.Response(status=status.HTTP_202_ACCEPTED)
 
     @extend_schema(
