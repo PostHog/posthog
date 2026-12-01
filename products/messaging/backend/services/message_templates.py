@@ -18,9 +18,6 @@ from products.messaging.backend.facade.contracts import EmailTemplateSummary, Me
 from products.messaging.backend.models import MessageCategory, MessageTemplate
 from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT_DESIGN_KEY, without_email_document
 
-# Turns on sending templates over the API, and making them transactional.
-TRANSACTIONAL_EMAIL_API_FLAG = "workflows-transactional-email-api"
-
 
 def get_email_content(team_id: int, template_id: UUID) -> dict | None:
     template = MessageTemplate.objects.filter(team_id=team_id, id=template_id, deleted=False).first()

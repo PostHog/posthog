@@ -8,7 +8,6 @@ import api from 'lib/api'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
-import { getDefaultFunnelMetric } from 'scenes/experiments/utils'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
@@ -23,6 +22,7 @@ import type { BillingType } from '~/types'
 
 import type { ExperimentSavedMetricLinkedExperimentApi } from 'products/experiments/frontend/generated/api.schemas'
 import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
+import { getDefaultFunnelMetric } from 'products/experiments/frontend/utils'
 
 export interface SharedMetricLogicProps {
     sharedMetricId?: number | null

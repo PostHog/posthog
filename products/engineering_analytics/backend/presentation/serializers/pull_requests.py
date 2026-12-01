@@ -249,8 +249,8 @@ class PRCostSummarySerializer(DataclassSerializer):
                 "Parallel jobs add up, so this is compute time spent, not wall-clock run duration.",
             },
             "estimated_cost_usd": {
-                "help_text": "Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x "
-                "reference rate). Null when no job was costable.",
+                "help_text": "Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner "
+                "minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.",
                 "allow_null": True,
             },
             "costed_jobs": {"help_text": "Jobs counted in the estimate (billable Linux runner, finished)."},
@@ -290,8 +290,9 @@ class PushCISampleSerializer(DataclassSerializer):
             "head_sha": {"help_text": "Head commit SHA of this push (CI round)."},
             "started_at": {"help_text": "Earliest workflow-run start on this push."},
             "wall_seconds": {
-                "help_text": "Wall-clock CI seconds for this push: earliest run start to latest completed "
-                "run end. Null while nothing has completed.",
+                "help_text": "Wall-clock CI seconds for this push, from the earliest start to the latest completed "
+                "end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, "
+                "sets neither end. Null until a run that did CI work completes.",
                 "allow_null": True,
             },
             "failed": {
