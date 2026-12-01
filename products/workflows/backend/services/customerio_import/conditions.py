@@ -186,7 +186,7 @@ def _ignoring_case(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _compared_without_case(value: str) -> bool:
-    # A value without letters, such as a number or a date, keeps the runtime's numeric and date comparison.
+    # A value without letters, such as a number, keeps the runtime's numeric comparison.
     # A pattern reads a missing property as the text "null", so the word null stays a plain comparison too.
     return value.lower() != value.upper() and value.lower() != "null"
 
