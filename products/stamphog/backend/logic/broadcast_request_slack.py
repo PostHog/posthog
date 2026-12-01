@@ -24,6 +24,7 @@ from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import SlackIntegration
+from posthog.models.user_integration import UserIntegration
 from posthog.slack.channels import (
     MAX_BUTTON_TEXT_CHARS,
     MAX_SECTION_CHARS,
@@ -31,7 +32,6 @@ from posthog.slack.channels import (
     SlackPostRefused,
     clip_text,
     context_block,
-    fields_block,
     post_message,
     post_with_join,
     section_block,
@@ -54,24 +54,29 @@ ACTIONS_BLOCK_ID = "stamphog_broadcast_actions"
 _SOURCE = "stamphog"
 ALLOW_BROADCAST_HINT = (
     "Next time, comment `@posthog stamp --allow-broadcast` on the pull request, or set `allow_broadcast` "
-    "in the MCP review request. Stamphog reviews it first and posts in this channel only if it doesn't approve."
+    "in the MCP review request. Auto-approval reviews it first and posts here only if it doesn't approve."
 )
 # Enough findings to say why stamphog did not approve. The full review is on the pull request.
 _MAX_FINDINGS = 5
 _MAX_FINDING_CHARS = 300
+_MAX_REFUSAL_FILES = 3
+_MAX_REQUESTED_CHARS = 300
 _MAX_TITLE_CHARS = 200
 # The length of BroadcastRequestDelivery.permalink.
 _MAX_PERMALINK_CHARS = 512
 # Slack renders a mention only for an id of this shape, so any other stored value is shown as text.
 _SLACK_USER_ID = re.compile(r"^[UW][A-Z0-9]{2,}$")
 
-_STATUS_LINES: dict[BroadcastRequestStatus, str] = {
-    # A new run can start at the same head, for example after new evidence, so this line names no commits.
-    BroadcastRequestStatus.PENDING: "Stamphog is reviewing again.",
-    BroadcastRequestStatus.STAMPHOG_APPROVED: "✅ Stamphog approved the new commits. No review needed.",
-    BroadcastRequestStatus.MERGED: "Merged.",
-    BroadcastRequestStatus.CLOSED: "Closed without merging.",
+# Every state leads the first line, so a person scrolling the channel reads it at the left edge.
+_STATE_LABELS: dict[BroadcastRequestStatus, str] = {
+    BroadcastRequestStatus.OPEN: "👀 *Review wanted:*",
+    BroadcastRequestStatus.PENDING: "👀 *Review wanted:*",
+    BroadcastRequestStatus.STAMPHOG_APPROVED: "✅ *New commits auto-approved:*",
+    BroadcastRequestStatus.MERGED: "🟣 *Merged:*",
+    BroadcastRequestStatus.CLOSED: "⚫ *Closed without merging:*",
 }
+# A new run can start at the same head, for example after new evidence, so this line names no commits.
+_REVIEWING_AGAIN = "Auto-approval is reviewing again."
 # People can still say they will look while stamphog reviews new commits.
 _STATUSES_WITH_BUTTONS = frozenset({BroadcastRequestStatus.OPEN, BroadcastRequestStatus.PENDING})
 
@@ -113,6 +118,14 @@ class CardLooker:
 
 
 @frozen
+class CardRefusal:
+    """Why stamphog's gates keep a pull request for a person, in words for the reviewer."""
+
+    reason: str
+    files: tuple[str, ...] = ()
+
+
+@frozen
 class BroadcastRequestCard:
     """Everything the card shows. Strings are raw here and escaped when rendered."""
 
@@ -132,6 +145,11 @@ class BroadcastRequestCard:
     findings: tuple[str, ...]
     stamphog_failed: bool
     note: str
+    author_login: str
+    # The author as a Slack member of the card's workspace. Empty when PostHog cannot tell who they are.
+    author_slack_user_id: str
+    # The asker wrote the pull request, so "Asked by" already names the author.
+    asked_by_author: bool
     requester_slack_user_id: str
     requester_name: str
     lookers: tuple[CardLooker, ...]
@@ -139,6 +157,8 @@ class BroadcastRequestCard:
     requester_card_count: int | None = None
     # A card that a pull request link opened, whose poster may not know the command that asks Stamphog first.
     from_link_post: bool = False
+    # Set for a gate refusal whose verdict GitHub already shows. The card shows it in place of the findings.
+    refusal: CardRefusal | None = None
 
 
 def _mention_or_name(slack_user_id: str, name: str) -> str:
@@ -147,7 +167,7 @@ def _mention_or_name(slack_user_id: str, name: str) -> str:
     return escape_slack_mrkdwn(name or slack_user_id)
 
 
-def _join_names(names: Sequence[str]) -> str:
+def join_names(names: Sequence[str]) -> str:
     if len(names) <= 1:
         return "".join(names)
     return f"{', '.join(names[:-1])} and {names[-1]}"
@@ -159,14 +179,21 @@ def _link(url: str, label: str) -> str:
 
 
 def _heading(card: BroadcastRequestCard) -> str:
+    """The ask and the title, then one line with the link, the size, an author who did not ask, and who GitHub asked."""
     title = escape_slack_mrkdwn(clip_text(card.title, _MAX_TITLE_CHARS))
-    return clip_text(f"*{_link(card.pr_url, f'{card.repository}#{card.pr_number}')}* · {title}", MAX_SECTION_CHARS)
+    first_line = f"{state} {title}" if (state := _state_label(card)) else f"*{title}*"
+    meta = [_link(card.pr_url, f"{card.repository}#{card.pr_number}"), _size(card)]
+    if not card.asked_by_author and (card.author_slack_user_id or card.author_login):
+        meta.append(f"by {_mention_or_name(card.author_slack_user_id, card.author_login)}")
+    if requested := _requested(card):
+        meta.append(f"Requested: {requested}")
+    return clip_text(f"{first_line}\n{' · '.join(meta)}", MAX_SECTION_CHARS)
 
 
-def _status_line(card: BroadcastRequestCard) -> str:
+def _state_label(card: BroadcastRequestCard) -> str:
     if card.status == BroadcastRequestStatus.APPROVED:
-        return f"✅ Approved by {escape_slack_mrkdwn(card.approved_by_login)}"
-    return _STATUS_LINES.get(card.status, "")
+        return f"✅ *Approved by {escape_slack_mrkdwn(card.approved_by_login)}:*"
+    return _STATE_LABELS.get(card.status, "")
 
 
 def _size(card: BroadcastRequestCard) -> str:
@@ -175,20 +202,46 @@ def _size(card: BroadcastRequestCard) -> str:
 
 
 def _requested(card: BroadcastRequestCard) -> str:
-    if not card.requested_on_github:
-        return "No one"
-    return clip_text(", ".join(escape_slack_mrkdwn(name) for name in card.requested_on_github), 1900)
+    names = [name for name in card.requested_on_github if name]
+    return clip_text(", ".join(escape_slack_mrkdwn(name) for name in names), _MAX_REQUESTED_CHARS)
 
 
-def _notes(card: BroadcastRequestCard) -> str:
+def _clip_at_sentence(text: str, limit: int) -> str:
+    """``text`` cut to the last full sentence that fits ``limit``, or to the last whole word when no sentence fits."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    sentence_end = max(cut.rfind(f"{mark} ") for mark in ".!?")
+    if sentence_end > 0:
+        return cut[: sentence_end + 1]
+    word_end = cut[: limit - 1].rfind(" ")
+    return (cut[:word_end] if word_end > 0 else cut[: limit - 1]) + "…"
+
+
+def _refusal_line(refusal: CardRefusal) -> str:
+    line = f"*Needs a person:* {escape_slack_mrkdwn(refusal.reason)}"
+    if refusal.files:
+        names = [escape_slack_mrkdwn(name) for name in refusal.files[:_MAX_REFUSAL_FILES]]
+        if len(refusal.files) > _MAX_REFUSAL_FILES:
+            names.append(f"{len(refusal.files) - _MAX_REFUSAL_FILES} more")
+        line += f" ({join_names(names)})"
+    return clip_text(f"{line}.", MAX_SECTION_CHARS)
+
+
+def _reason(card: BroadcastRequestCard) -> str:
     if card.stamphog_failed:
-        return "*Stamphog's notes*\nStamphog couldn't finish its review."
+        return "*Needs a person:* auto-approval couldn't finish its review."
+    # A gate refusal's note speaks to the author, so the gate result says it for the reviewer instead.
+    if card.refusal is not None:
+        return _refusal_line(card.refusal)
     if not card.findings:
         return ""
     lines = [
-        f"• {escape_slack_mrkdwn(clip_text(finding, _MAX_FINDING_CHARS))}" for finding in card.findings[:_MAX_FINDINGS]
+        f"• {escape_slack_mrkdwn(_clip_at_sentence(finding, _MAX_FINDING_CHARS))}"
+        for finding in card.findings[:_MAX_FINDINGS]
     ]
-    return clip_text("*Stamphog's notes*\n" + "\n".join(lines), MAX_SECTION_CHARS)
+    return clip_text("*Flagged by auto-approval:*\n" + "\n".join(lines), MAX_SECTION_CHARS)
 
 
 def _asked_by(card: BroadcastRequestCard) -> str:
@@ -206,7 +259,7 @@ def _looking(card: BroadcastRequestCard) -> str:
         return ""
     names = [_mention_or_name(looker.slack_user_id, looker.display_name) for looker in card.lookers]
     verb = "is" if len(names) == 1 else "are"
-    return clip_text(f"👀 {_join_names(names)} {verb} looking", MAX_SECTION_CHARS)
+    return clip_text(f"👀 {join_names(names)} {verb} looking", MAX_SECTION_CHARS)
 
 
 def button_value(card: BroadcastRequestCard) -> str:
@@ -252,13 +305,12 @@ def _verbatim(block: dict[str, Any]) -> dict[str, Any]:
 
 def card_blocks(card: BroadcastRequestCard) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = [section_block(_heading(card))]
-    if status_line := _status_line(card):
-        blocks.append(section_block(status_line))
-    blocks.append(fields_block([f"*Size*\n{_size(card)}", f"*Requested on GitHub*\n{_requested(card)}"]))
-    if notes := _notes(card):
-        blocks.append(section_block(notes))
+    if card.status == BroadcastRequestStatus.PENDING:
+        blocks.append(section_block(_REVIEWING_AGAIN))
     if card.note:
         blocks.append(section_block(clip_text(f"*Note*\n{escape_slack_mrkdwn(card.note)}", MAX_SECTION_CHARS)))
+    if reason := _reason(card):
+        blocks.append(section_block(reason))
     context = [line for line in (_asked_by(card), _looking(card)) if line]
     blocks.extend(context_block(line) for line in context)
     if card.status in _STATUSES_WITH_BUTTONS:
@@ -345,6 +397,45 @@ def card_workspace(team_id: int, integration_id: int) -> str | None:
         return IntegrationManager.slack.oauth.get(team_id, integration_id).integration_id
     except IntegrationNotFound:
         return None
+
+
+def slack_member_id(team_id: int, integration_id: int, *, user_id: int, email: str) -> str:
+    """The Slack member id of a PostHog user in the card's workspace, or "" when there is none. Never raises.
+
+    A Slack account the user linked in PostHog wins. Otherwise the workspace directory is asked for the email.
+    """
+    try:
+        integration = IntegrationManager.slack.oauth.get(team_id, integration_id)
+    except IntegrationNotFound:
+        return ""
+    workspace = integration.integration_id
+    if not workspace:
+        return ""
+    linked = (
+        UserIntegration.objects.filter(
+            user_id=user_id, kind=UserIntegration.IntegrationKind.SLACK, config__slack_team_id=workspace
+        )
+        .order_by("-created_at")
+        .values_list("integration_id", flat=True)
+        .first()
+    )
+    if linked:
+        return linked
+    if not email:
+        return ""
+    try:
+        member = SlackIntegration(integration, source=_SOURCE).client.users_lookupByEmail(email=email).get("user") or {}
+    except SlackApiError as e:
+        if str(e.response.get("error") or "") != "users_not_found":
+            logger.warning("stamphog_broadcast_member_lookup_failed", error=str(e))
+        return ""
+    except Exception as e:
+        logger.warning("stamphog_broadcast_member_lookup_failed", error=str(e))
+        return ""
+    # The lookup also finds Slack Connect guests, whose email their own workspace's admin controls.
+    if member.get("team_id") != workspace:
+        return ""
+    return str(member.get("id") or "")
 
 
 def find_card_integration(team_id: int) -> int | None:
@@ -468,7 +559,7 @@ def ping_lookers(card: BroadcastRequestCard, channel_id: str, ts: str, *, review
         return
     text = f"{' '.join(mentions)} new commits were pushed."
     if reviewing:
-        text += " Stamphog is reviewing them."
+        text += " Auto-approval is reviewing them."
     try:
         post_message(_slack(card.team_id, card.integration_id), channel_id, [section_block(text)], text, thread_ts=ts)
     except Exception as e:
