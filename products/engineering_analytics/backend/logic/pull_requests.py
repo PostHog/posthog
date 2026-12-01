@@ -1,3 +1,4 @@
+import sys
 from dataclasses import replace
 from datetime import datetime
 
@@ -73,7 +74,7 @@ def build_ci_failure_logs(*, curated: CuratedGitHubSource, pr_number: int, repo:
 
 def build_pr_cost(*, curated: CuratedGitHubSource, pr_number: int, repo: str | None) -> PRCostSummary:
     owner, name = _require_repo(repo)
-    # The spend read runs first because it is the one that resolves the pull request.
+    # The spend read's header lookup raises NotFoundError for an unknown PR, so it runs before the cost query.
     llm_spend = query_pr_llm_spend(curated=curated, pr_number=pr_number, repo_owner=owner, repo_name=name)
     summary = query_pr_cost(curated=curated, pr_number=pr_number, repo_owner=owner, repo_name=name)
     return replace(summary, llm_spend=llm_spend)
@@ -152,7 +153,9 @@ def build_pull_request_list(
     limit: int | None = None,
     offset: int | None = None,
 ) -> PullRequestList:
-    parsed_from, parsed_to = _parse_window(curated.team, date_from, date_to, default=_DEFAULT_WINDOW, max_days=None)
+    parsed_from, parsed_to = _parse_window(
+        curated.team, date_from, date_to, default=_DEFAULT_WINDOW, max_days=sys.maxsize
+    )
     try:
         parsed_state = PRState(state) if state else None
     except ValueError:

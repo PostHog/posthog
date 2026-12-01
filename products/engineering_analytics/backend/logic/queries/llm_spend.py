@@ -324,7 +324,7 @@ def query_pr_llm_spend(
     if not head_branch or created_at is None or head_branch == base_branch:
         return None
     # The spend join scans the events table across the PR's whole lifetime, so it can time out.
-    # The spend is optional, so a failure leaves it null and keeps the cost summary.
+    # The spend is optional, so a failure of that join returns None.
     try:
         spend = query_llm_spend_by_pr(
             curated=curated,

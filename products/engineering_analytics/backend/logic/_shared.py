@@ -15,7 +15,7 @@ _DEFAULT_WINDOW = f"-{DEFAULT_WINDOW.days}d"
 _MAX_WINDOW_DAYS = 366
 
 # The offsets relative_date_parse gives a meaning to. It reads any other string that is not ISO 8601 as now.
-_RELATIVE_DATE = re.compile(r"-?\d*[hdwmqyMs](Start|End)?")
+_RELATIVE_DATE = re.compile(r"-?(\d+[hdwmqyMs]|\d*[hdwmqy](Start|End))")
 
 
 def _parse_date(team: Team, value: str, *, param: str) -> datetime:
@@ -32,12 +32,7 @@ def _parse_date(team: Team, value: str, *, param: str) -> datetime:
 
 
 def _parse_window(
-    team: Team,
-    date_from: str | None,
-    date_to: str | None,
-    *,
-    default: str,
-    max_days: int | None = _MAX_WINDOW_DAYS,
+    team: Team, date_from: str | None, date_to: str | None, *, default: str, max_days: int = _MAX_WINDOW_DAYS
 ) -> tuple[datetime, datetime | None]:
     """Resolve the window in the team's timezone. Raises ValueError when a date does not parse, or the
     window is reversed or spans more than ``max_days``."""
@@ -46,7 +41,7 @@ def _parse_window(
     span_days = ((parsed_to or datetime.now(tz=parsed_from.tzinfo)) - parsed_from).days
     if span_days < 0:
         raise ValueError("date_to must be on or after date_from")
-    if max_days is not None and span_days > max_days:
+    if span_days > max_days:
         raise ValueError(f"date window spans {span_days} days; the maximum is {max_days}")
     return parsed_from, parsed_to
 

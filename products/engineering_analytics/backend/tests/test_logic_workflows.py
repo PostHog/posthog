@@ -308,7 +308,18 @@ class TestDateGrammar(SimpleTestCase):
         assert _parse_date(self.team, value, param="date_from").tzinfo is not None
 
     @parameterized.expand(
-        [("banana",), ("yesterday-ish",), ("all",), ("+7d",), ("-7D",), ("7 days",), ("2026-02-31",), ("-1x",)]
+        [
+            ("banana",),
+            ("yesterday-ish",),
+            ("all",),
+            ("+7d",),
+            ("-7D",),
+            ("7 days",),
+            ("2026-02-31",),
+            ("-1x",),
+            ("d",),
+            ("-h",),
+        ]
     )
     def test_rejects_anything_else_naming_the_parameter(self, value: str) -> None:
         with pytest.raises(ValueError, match=r"^date_to must be an ISO 8601 date"):
