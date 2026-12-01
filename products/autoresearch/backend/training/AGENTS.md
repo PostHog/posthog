@@ -79,7 +79,7 @@ The other half is `../inference/`, which consumes what this package produces and
   - `champion_validated_dates`: the prediction dates with a realized result for the champion after this run, read through `latest_validation_runs()` in `../evaluation/history.py` (at most `EVIDENCE_VALIDATION_GROUPS` dates).
   - `first_outcome_due`: when the champion has no validated date, the date its earliest scored prediction date matures (`matures_at()` in `../evaluation/maturity.py`). A champion that has scored nothing yet scores from the completion date at the earliest.
   - `consecutive_failed_runs`: the failed research runs in a row just before this run (`trailing_failed_research_runs()` in `schedule.py`). Rescue runs do not count, and a completed run of any kind ends the streak.
-  The record describes the state at completion. A later rollback of the run's champion does not recompute it.
+    The record describes the state at completion. A later rollback of the run's champion does not recompute it.
 - `explanation.py`
   The `model_explanation` contract: `top_features` (at most `MAX_TOP_FEATURES`, each a `name`, a non-negative `importance` and a `direction` of `positive` or `negative`), plus an optional `method` and `note`. The `complete` serializer enforces it and sorts the features strongest first, and the brief states it.
   Champions written before the contract stored other shapes (`features` or `feature_importances` lists, a `feature` key, `auc_drop_when_shuffled` or `gain` for the importance, prose directions such as `higher -> less likely`). The rows are not backfilled. `normalize_model_explanation()` maps them on read in the facade and drops entries it cannot read, so the API always returns the typed shape.

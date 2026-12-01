@@ -2,6 +2,7 @@ import json
 import hashlib
 from datetime import timedelta
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -705,41 +706,42 @@ class TestCompleteTrainingRun(TeamScopedTestMixin, BaseTest):
     def test_research_evidence_dates_the_champions_first_outcome(
         self, _name, scored_offsets, validated_offsets, expected_validated, expected_due_offset
     ):
-        first = self._run()
-        self._iteration(first, number=0, holdout=0.8)
-        complete_training_run(first)
-        champion = self._champion()
-        today = django_timezone.now().date()
-        for offset in scored_offsets:
-            AutoresearchRun.objects.create(
-                pipeline=self.pipeline,
-                model=champion,
-                run_type=AutoresearchRun.RunType.INFERENCE,
-                status=AutoresearchRun.Status.COMPLETED,
-                rows_scored=100,
-                metrics={"prediction_date": (today + timedelta(days=offset)).isoformat(), "horizon_days": 7},
-            )
-        for offset in validated_offsets:
-            AutoresearchRun.objects.create(
-                pipeline=self.pipeline,
-                run_type=AutoresearchRun.RunType.VALIDATION,
-                status=AutoresearchRun.Status.COMPLETED,
-                metrics={
-                    "prediction_date": (today + timedelta(days=offset)).isoformat(),
-                    "horizon_days": 7,
-                    "per_model": {str(champion.pk): {"n_scored": 100, "realized_auc": 0.7}},
-                },
-            )
+        with time_machine.travel(django_timezone.now(), tick=False):
+            first = self._run()
+            self._iteration(first, number=0, holdout=0.8)
+            complete_training_run(first)
+            champion = self._champion()
+            today = django_timezone.now().date()
+            for offset in scored_offsets:
+                AutoresearchRun.objects.create(
+                    pipeline=self.pipeline,
+                    model=champion,
+                    run_type=AutoresearchRun.RunType.INFERENCE,
+                    status=AutoresearchRun.Status.COMPLETED,
+                    rows_scored=100,
+                    metrics={"prediction_date": (today + timedelta(days=offset)).isoformat(), "horizon_days": 7},
+                )
+            for offset in validated_offsets:
+                AutoresearchRun.objects.create(
+                    pipeline=self.pipeline,
+                    run_type=AutoresearchRun.RunType.VALIDATION,
+                    status=AutoresearchRun.Status.COMPLETED,
+                    metrics={
+                        "prediction_date": (today + timedelta(days=offset)).isoformat(),
+                        "horizon_days": 7,
+                        "per_model": {str(champion.pk): {"n_scored": 100, "realized_auc": 0.7}},
+                    },
+                )
 
-        second = self._run()
-        self._iteration(second, number=0, holdout=0.5)
-        complete_training_run(second)
+            second = self._run()
+            self._iteration(second, number=0, holdout=0.5)
+            complete_training_run(second)
 
-        evidence = self._evidence(second)
-        assert evidence["champion_validated_dates"] == expected_validated
-        assert evidence["first_outcome_due"] == (
-            (today + timedelta(days=expected_due_offset)).isoformat() if expected_due_offset is not None else None
-        )
+            evidence = self._evidence(second)
+            assert evidence["champion_validated_dates"] == expected_validated
+            assert evidence["first_outcome_due"] == (
+                (today + timedelta(days=expected_due_offset)).isoformat() if expected_due_offset is not None else None
+            )
 
     def test_a_failed_evidence_read_never_fails_completion(self):
         def failing_read(*args, **kwargs):

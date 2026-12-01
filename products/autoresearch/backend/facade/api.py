@@ -555,8 +555,14 @@ def _research_evidence(summary: dict[str, Any] | None) -> ResearchEvidence | Non
     if not isinstance(stored, dict):
         return None
     try:
-        return ResearchEvidence(**stored)
-    except (TypeError, ValueError):
+        first_outcome_due = stored.get("first_outcome_due")
+        return ResearchEvidence(
+            research_runs_since_gain=stored["research_runs_since_gain"],
+            champion_validated_dates=stored["champion_validated_dates"],
+            first_outcome_due=date.fromisoformat(first_outcome_due) if first_outcome_due else None,
+            consecutive_failed_runs=stored["consecutive_failed_runs"],
+        )
+    except (KeyError, TypeError, ValueError):
         logger.warning("autoresearch_research_evidence_unreadable")
         return None
 
