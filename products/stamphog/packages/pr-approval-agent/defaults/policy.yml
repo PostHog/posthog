@@ -58,7 +58,7 @@ deny:
                 - '\.pem'
     migrations:
         description: 'Database and schema migrations.'
-        rationale: 'Schema and data migrations need human review, unless a repo attestation proves them.'
+        rationale: 'Schema and data migrations need a second pair of eyes. A repo attestation may lift this only for migrations its check proves simple and safe; the models and code around them are still reviewed as usual.'
         match:
             paths:
                 - 'migrations/'
