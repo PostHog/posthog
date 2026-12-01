@@ -29,7 +29,7 @@ SIGNATURE_REQUEST_INCREMENTAL_FIELDS: list[IncrementalField] = [
 CONSUMPTION_RECORD_INCREMENTAL_FIELDS: list[IncrementalField] = [incremental_field("created_at")]
 
 
-@dataclass
+@dataclass(frozen=True)
 class YousignEndpointConfig:
     name: str
     path: str
