@@ -11,24 +11,16 @@ from parameterized import parameterized
 from products.replay_vision.backend.models import ReplayObservation, ReplayScanner
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ObservationTrigger
 from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerProvider, ScannerType
-from products.replay_vision.backend.tests.helpers import snapshot_for as _snapshot_for
-
-
-def _make_scanner(team, **overrides) -> ReplayScanner:
-    defaults = {
-        "team": team,
-        "name": "my-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "test"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
+from products.replay_vision.backend.tests.helpers import (
+    make_observation,
+    make_scanner,
+    snapshot_for as _snapshot_for,
+)
 
 
 class TestReplayScanner(BaseTest):
     def _create_scanner(self, **overrides) -> ReplayScanner:
-        return _make_scanner(self.team, **overrides)
+        return make_scanner(self.team, **overrides)
 
     def test_create_with_required_fields(self) -> None:
         scanner = self._create_scanner()
@@ -243,16 +235,10 @@ class TestReplayScanner(BaseTest):
 
 class TestReplayObservation(BaseTest):
     def _create_scanner(self, **overrides) -> ReplayScanner:
-        return _make_scanner(self.team, **overrides)
+        return make_scanner(self.team, **overrides)
 
     def _create_observation(self, scanner: ReplayScanner, session_id: str = "abc-123") -> ReplayObservation:
-        # team is auto-populated from scanner by save() override.
-        return ReplayObservation.objects.create(
-            scanner=scanner,
-            session_id=session_id,
-            scanner_snapshot=_snapshot_for(scanner),
-            triggered_by=ObservationTrigger.SCHEDULE,
-        )
+        return make_observation(scanner, session_id=session_id)
 
     def test_create_with_required_fields(self) -> None:
         scanner = self._create_scanner()
@@ -439,7 +425,7 @@ class TestTargetedRecordingsQuery(BaseTest):
         # A query saved before the write-guard (or after targeting was removed) can still carry an
         # experiment_exposure that nothing access-checks. Since the sweep runs the derived query as the
         # creator, an untouched blob would run an unauthorized exposure filter — so it must be cleared.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             query={"kind": "RecordingsQuery", "experiment_exposure": {"experiment_id": 999}},
             experiment_targeting=None,
@@ -450,7 +436,7 @@ class TestTargetedRecordingsQuery(BaseTest):
         # The legacy column's singular `variant` arrives as a one-item `variants`, because the
         # scope shape has only the plural. `resolve_exposure_linkage` folds `variant` into the
         # same one-item list, so both narrow to the same population.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team, query={"kind": "RecordingsQuery"}, experiment_targeting={"experiment_id": 42, "variant": "test"}
         )
         exposure = scanner.targeted_recordings_query().experiment_exposure
@@ -462,7 +448,7 @@ class TestTargetedRecordingsQuery(BaseTest):
     def test_a_scanner_narrowed_only_by_the_scope_column_gets_an_exposure_filter(self) -> None:
         # The regression this guards: reading the legacy stores here returns None for a scope-only
         # scanner, so it sweeps every session its filters match and spends credits on all of them.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             query={"kind": "RecordingsQuery"},
             experiment_targeting=None,
@@ -476,7 +462,7 @@ class TestTargetedRecordingsQuery(BaseTest):
     def test_the_experiment_type_reads_its_scope_from_scanner_config(self) -> None:
         # The experiment type carries no experiment_targeting column value; a sweep that kept
         # reading only the column would scan the team's whole replay population.
-        scanner = _make_scanner(
+        scanner = make_scanner(
             self.team,
             scanner_type=ScannerType.EXPERIMENT,
             scanner_config={"prompt": "p", "experiment_id": 42, "variants": ["control", "test"]},
