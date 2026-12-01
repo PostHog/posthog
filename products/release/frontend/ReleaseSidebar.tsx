@@ -150,7 +150,7 @@ export function ReleaseSidebar(): JSX.Element {
                             target={{
                                 type: entry.type ?? '',
                                 ref: entry.ref,
-                                name: entry.type === 'release' ? 'Release' : entryName(entry),
+                                name: entryName(entry),
                                 href: entry.href,
                             }}
                             dataAttr={`release-sidebar-${kind}-pin`}

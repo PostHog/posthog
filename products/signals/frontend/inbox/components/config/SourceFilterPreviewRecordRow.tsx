@@ -6,6 +6,8 @@ import { TZLabel } from 'lib/components/TZLabel'
 
 import type { SourceFilterPreviewRecordApi } from 'products/signals/frontend/generated/api.schemas'
 
+import { SourceFilterPreviewFailedConditions } from './SourceFilterPreviewFailedConditions'
+
 export interface SourceFilterPreviewRecordRowProps {
     record: SourceFilterPreviewRecordApi
     /** What one record of the source is called, such as "issue". */
@@ -28,12 +30,15 @@ export function SourceFilterPreviewRecordRow({ record, noun }: SourceFilterPrevi
             ) : record.identifier ? (
                 <span className="shrink-0 font-mono text-xs text-secondary">{record.identifier}</span>
             ) : null}
-            <span
-                className={clsx('min-w-0 flex-1 truncate text-sm', !record.title && 'text-muted')}
-                title={record.title ?? undefined}
-            >
-                {record.title ?? 'Untitled'}
-            </span>
+            <div className="flex min-w-0 flex-1 flex-col">
+                <span
+                    className={clsx('truncate text-sm', !record.title && 'text-muted')}
+                    title={record.title ?? undefined}
+                >
+                    {record.title ?? 'Untitled'}
+                </span>
+                <SourceFilterPreviewFailedConditions conditions={record.failed_conditions} />
+            </div>
             {record.malformed && (
                 <Tooltip
                     title="This item is excluded because it contains values that can't be parsed by the filter."
