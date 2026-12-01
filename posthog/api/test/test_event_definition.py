@@ -390,6 +390,8 @@ class TestEventDefinitionAPI(APIBaseTest):
             # Postgres applies the stale cutoff with its own clock, which time_machine does not freeze, so every
             # dated fixture is stale and only the never-seen definition remains.
             ("exclude_stale", {"exclude_stale": "true"}, 1, False),
+            # The inverse keeps every dated fixture and drops the never-seen one.
+            ("only_stale", {"only_stale": "true"}, 5, False),
             ("verified", {"verified": "true"}, 1, False),
             ("names", {"names": "installed_app,purchase"}, 2, False),
             ("tags", {"tags": '["billing"]'}, 2, False),
@@ -1159,6 +1161,29 @@ class TestEventDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
 
         retrieved = self.client.get(f"{url}{used.id}/", {"include": "query_usage"}).json()["query_usage"]
         assert retrieved["total"] == 4
+
+    @parameterized.expand(
+        [
+            ("most_queried", "-query_usage", ["b", "c", "a", "d"]),
+            ("least_queried", "query_usage", ["a", "d", "c", "b"]),
+        ]
+    )
+    def test_orders_by_query_usage_across_pages(self, _name: str, ordering: str, expected: list[str]) -> None:
+        for name in ("a", "b", "c", "d"):
+            EventDefinition.objects.create(team=self.team, name=name)
+        for name, count in (("b", 5), ("c", 1)):
+            create_app_metric2(
+                team_id=self.team.pk,
+                app_source=EVENT_USAGE_APP_SOURCE,
+                instance_id=f"event:{name}",
+                metric_name="viewed",
+                count=count,
+            )
+        url = f"/api/projects/{self.team.pk}/event_definitions/"
+
+        pages = [self.client.get(url, {"ordering": ordering, "limit": 2, "offset": offset}) for offset in (0, 2)]
+
+        assert [row["name"] for page in pages for row in page.json()["results"]] == expected
 
 
 class TestEventDefinitionExcludeStale(APIBaseTest):
