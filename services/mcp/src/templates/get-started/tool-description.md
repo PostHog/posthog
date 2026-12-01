@@ -1,1 +1,1 @@
-The active PostHog project has no events yet, so PostHog queries return no data. This tool returns the steps that install PostHog in the user's app, and whether the first event arrived.
+PostHog lists this tool while the active project has no events, and event queries return no rows until the first event arrives. This tool returns whether the first event arrived, and the steps that install PostHog in the user's app.

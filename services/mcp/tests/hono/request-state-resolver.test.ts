@@ -417,10 +417,25 @@ describe('RequestStateResolver MCP client contexts', () => {
             listed: false,
             exposures: [],
         },
+        {
+            caller: 'an impersonated Claude connector session in the text arm',
+            variant: 'text',
+            impersonated: true,
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector limited to some tools in the text arm',
+            variant: 'text',
+            props: { tools: ['dashboard-get'] },
+            listed: false,
+            exposures: [],
+        },
     ])(
         'lists get-started and reports exposure only to the experiment audience: $caller',
-        async ({ caller, variant, ingestedEvent, props, listed, exposures }) => {
+        async ({ caller, variant, ingestedEvent, impersonated, props, listed, exposures }) => {
             mockDistinctId.current = `distinct-id for ${caller}`
+            mockApiKey.is_impersonated = impersonated
             mockProject.current = { ingested_event: ingestedEvent ?? false }
             const actual = await vi.importActual<typeof import('@/lib/posthog/flags')>('@/lib/posthog/flags')
             vi.mocked(evaluateFeatureFlags).mockImplementationOnce(actual.evaluateFeatureFlags)
