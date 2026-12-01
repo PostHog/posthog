@@ -7,6 +7,7 @@ Who may change what:
 """
 
 import re
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
@@ -98,18 +99,28 @@ def _can_change_workspace_row(integration: WorkspaceIntegration, user: User) -> 
     """The workspace settings live on one row for the Slack workspace, which several organizations can connect to.
 
     So the person needs the install's own permission in each of those organizations. Otherwise an admin of one
-    organization could undo a restriction another organization chose. A Slack admin or owner already controls the
-    whole Slack workspace, so they skip that check.
+    organization could undo a restriction another organization chose. A Slack admin or owner counts only in the
+    organizations where they can open a project, because Slack gives them no rights in PostHog.
     """
-    if is_linked_slack_admin(integration, user):
+    candidates = workspace_integrations(_workspace_id(integration))
+    if is_installer_or_project_admin(integration, user) and _allowed_in_every_organization(candidates, user):
         return True
-    if not is_installer_or_project_admin(integration, user):
+    if not is_linked_slack_admin(integration, user):
         return False
+    return _allowed_in_every_organization(candidates, user, open_projects=accessible_candidates(candidates, user=user))
+
+
+def _allowed_in_every_organization(
+    candidates: list[WorkspaceIntegration], user: User, *, open_projects: Iterable[WorkspaceIntegration] = ()
+) -> bool:
+    open_ids = {candidate.id for candidate in open_projects}
     allowed_by_organization: dict[UUID, bool] = {}
-    for candidate in workspace_integrations(_workspace_id(integration)):
+    for candidate in candidates:
         organization_id = candidate.team.organization_id
         if not allowed_by_organization.get(organization_id):
-            allowed_by_organization[organization_id] = is_installer_or_project_admin(candidate, user)
+            allowed_by_organization[organization_id] = candidate.id in open_ids or is_installer_or_project_admin(
+                candidate, user
+            )
     return all(allowed_by_organization.values())
 
 
@@ -265,8 +276,8 @@ def update_workspace_settings(
     if not _can_change_workspace_row(integration, user):
         raise WorkspaceSettingsError(
             "Only the person who last connected Slack, a Slack admin or owner, or a project admin can change these "
-            "settings. When several PostHog organizations use this Slack workspace, project admins and the "
-            "person who connected Slack need that access in each of them."
+            "settings. When several PostHog organizations use this Slack workspace, you need that access in each "
+            "of them."
         )
     slack_workspace_id = _workspace_id(integration)
     if reactions is not None:

@@ -145,12 +145,15 @@ def is_installer_or_project_admin(integration: WorkspaceIntegration, user: User)
 
 
 def is_linked_slack_admin(integration: WorkspaceIntegration, user: User) -> bool:
-    """Whether the Slack account this person linked is an admin or owner of the Slack workspace."""
+    """Whether the Slack account this person linked is an admin or owner of the Slack workspace.
+
+    This grants access, so it asks Slack each time: a demotion or deactivation in Slack applies at once.
+    """
     slack_user_id = linked_slack_user_id(user=user, slack_team_id=integration.integration_id or "")
     if slack_user_id is None:
         return False
     try:
-        return is_slack_workspace_admin(SlackIntegration(integration), integration, slack_user_id)
+        return is_slack_workspace_admin(SlackIntegration(integration), integration, slack_user_id, refresh=True)
     except Exception:
         logger.warning("slack_app_workspace_settings_admin_check_failed", integration_id=integration.id, exc_info=True)
         return False
