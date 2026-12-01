@@ -20,6 +20,7 @@ INSTRUCTION_DIRS = frozenset({".agents", ".claude"})
 
 CODE_SPAN = re.compile(r"`([^`\s]+)`")
 LINK_TARGET = re.compile(r"\]\(([^)\s]+)\)")
+CODE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1|`[^`\n]*`", re.MULTILINE | re.DOTALL)
 # Placeholders, globs, URLs and absolute paths name no repo path.
 NOT_A_PATH = re.compile(r"[<>*{}]|\.\.\.|^(?:[a-z]+:|/)")
 # `api.py:emit_signal`, `views.py:120-140`, `test.py::TestClass`
@@ -57,18 +58,18 @@ class RepoPaths:
 
 
 def dead_reference(doc: str, token: str, is_link: bool, paths: RepoPaths) -> str | None:
-    if "/" not in token or NOT_A_PATH.search(token):
+    path = token.split("#")[0]
+    if not path or NOT_A_PATH.search(path) or not (is_link or "/" in path):
         return None
-    target = posixpath.normpath(SYMBOL_SUFFIX.sub("", token.split("#")[0]))
+    target = posixpath.normpath(SYMBOL_SUFFIX.sub("", path))
     relative = posixpath.normpath(posixpath.join(posixpath.dirname(doc), target))
     # Agents read a path as written from the repo root, so a link written that way also resolves.
-    if "/" not in target or paths.exists(relative) or paths.exists(target):
+    if paths.exists(relative) or paths.exists(target):
         return None
     if is_link:
         return relative
-    # The scan flags a code span only when its first two segments exist. Otherwise it more often names a
-    # path in another repository, or one relative to a directory the prose names. This misses a
-    # reference into a product or package that was renamed as a whole.
+    # A code span whose first two segments do not exist more often names a path in another repository.
+    # This misses a reference into a product or package that was renamed as a whole.
     return target if "/".join(target.split("/")[:2]) in paths.dirs else None
 
 
@@ -90,8 +91,10 @@ def scan() -> set[str]:
         # Each symlinked CLAUDE.md shares its text with an AGENTS.md, and git still lists a deleted but unstaged file.
         if file.is_symlink() or not file.exists():
             continue
-        for pattern, is_link in ((CODE_SPAN, False), (LINK_TARGET, True)):
-            for match in pattern.finditer(file.read_text(errors="ignore")):
+        text = file.read_text(errors="ignore")
+        # A link written inside code is an example, so only prose links count.
+        for pattern, source, is_link in ((CODE_SPAN, text, False), (LINK_TARGET, CODE.sub("", text), True)):
+            for match in pattern.finditer(source):
                 if dead := dead_reference(doc, match.group(1), is_link, paths):
                     found.add(f"{doc}::{dead}")
     return found

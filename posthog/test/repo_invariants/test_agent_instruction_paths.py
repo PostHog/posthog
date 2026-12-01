@@ -16,7 +16,6 @@ BLOCKING_FROM = date(2026, 12, 8)
 
 
 def test_agent_instruction_files_name_paths_that_exist() -> None:
-    # An agent follows a stale path in an instruction file over the code it can read.
     found = scan()
     baseline = read_baseline()
 
@@ -55,6 +54,9 @@ DOC = ".agents/skills/x/SKILL.md"
         ("packages/browser/src/gone.ts", False, None),
         ("references/gone.md", True, ".agents/skills/x/references/gone.md"),
         ("references/guide.md#section", True, None),
+        ("./gone.md", True, ".agents/skills/x/gone.md"),
+        ("SKILL.md", True, None),
+        ("#section", True, None),
     ],
 )
 def test_dead_reference(token: str, is_link: bool, expected: str | None) -> None:
@@ -64,6 +66,7 @@ def test_dead_reference(token: str, is_link: bool, expected: str | None) -> None
             "products/a/backend/api.py",
             "products/a/backend/api_v2_client.py",
             "products/a/migrations/0001_initial.py",
+            ".agents/skills/x/SKILL.md",
             ".agents/skills/x/references/guide.md",
         ]
     )
