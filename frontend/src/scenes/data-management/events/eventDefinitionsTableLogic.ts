@@ -20,6 +20,7 @@ import {
     eventDefinitionsBulkUpdateHiddenCreate,
     eventDefinitionsBulkUpdateVerifiedCreate,
 } from 'products/event_definitions/frontend/generated/api'
+import { EventDefinitionsListIncludeItem } from 'products/event_definitions/frontend/generated/api.schemas'
 import type {
     EventDefinitionBulkUpdateHiddenResponseApi,
     EventDefinitionBulkUpdateVerifiedResponseApi,
@@ -215,6 +216,7 @@ export interface eventDefinitionsTableLogicValues {
     filters: Filters
     paramsFromFilters: Record<string, any>
     showBulkHide: boolean
+    showQueryUsage: boolean
     showVerifiedFilter: boolean
 }
 
@@ -517,7 +519,8 @@ export interface eventDefinitionsTableLogicMeta {
         showVerifiedFilter: (eventDefinitions: EventDefinitionsPaginatedResponse, filters: Filters) => boolean
         bulkEditLoading: (bulkVerifiedResultLoading: boolean, bulkHiddenResultLoading: boolean) => boolean
         showBulkHide: (showVerifiedFilter: boolean, featureFlags: FeatureFlagsSet) => boolean
-        paramsFromFilters: (filters: Filters) => Record<string, any>
+        showQueryUsage: (featureFlags: FeatureFlagsSet) => boolean
+        paramsFromFilters: (filters: Filters, showQueryUsage: boolean) => Record<string, any>
     }
 }
 
@@ -842,13 +845,20 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                 showVerifiedFilter && !!featureFlags[FEATURE_FLAGS.EVENT_DEFINITIONS_BULK_HIDE],
         ],
         // Convert filters to API params
+        showQueryUsage: [
+            (s) => [s.featureFlags],
+            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.DEFINITION_USAGE_SECTION],
+        ],
         paramsFromFilters: [
-            (s) => [s.filters],
-            (filters: Filters) => {
+            (s) => [s.filters, s.showQueryUsage],
+            (filters: Filters, showQueryUsage: boolean) => {
                 const params: Record<string, any> = {
                     search: filters.event,
                     ordering: filters.ordering,
                     event_type: filters.event_type,
+                }
+                if (showQueryUsage) {
+                    params.include = EventDefinitionsListIncludeItem.QueryUsage
                 }
                 if (filters.tags && filters.tags.length > 0) {
                     params.tags = JSON.stringify(filters.tags)

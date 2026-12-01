@@ -15,6 +15,7 @@ import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonMenu } from 'lib/lemon-ui/LemonMenu'
 import { LemonTable, LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { cn } from 'lib/utils/css-classes'
+import { DefinitionQueryUsageCell } from 'scenes/data-management/definition/usage/DefinitionQueryUsageCell'
 import { DefinitionsSceneTabs } from 'scenes/data-management/DefinitionsSceneTabs'
 import { DefinitionHeader, getEventDefinitionIcon } from 'scenes/data-management/events/DefinitionHeader'
 import { EventDefinitionModal } from 'scenes/data-management/events/EventDefinitionModal'
@@ -44,8 +45,15 @@ const eventTypeOptions: LemonSelectOptions<EventDefinitionType> = [
 ]
 
 export function EventDefinitionsTable(): JSX.Element {
-    const { eventDefinitions, eventDefinitionsLoading, filters, showVerifiedFilter, showBulkHide, bulkEditLoading } =
-        useValues(eventDefinitionsTableLogic)
+    const {
+        eventDefinitions,
+        eventDefinitionsLoading,
+        filters,
+        showVerifiedFilter,
+        showBulkHide,
+        showQueryUsage,
+        bulkEditLoading,
+    } = useValues(eventDefinitionsTableLogic)
     const { loadEventDefinitions, setFilters, applyBulkTagUpdates, bulkUpdateVerified, bulkUpdateHidden } =
         useActions(eventDefinitionsTableLogic)
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
@@ -82,6 +90,19 @@ export function EventDefinitionsTable(): JSX.Element {
             },
             sorter: true,
         },
+        ...(showQueryUsage
+            ? [
+                  {
+                      title: 'Queries · 30d',
+                      key: 'query_usage',
+                      align: 'right',
+                      tooltip: 'How often queries used this event in the last 30 days, including today.',
+                      render: function Render(_, definition: EventDefinition) {
+                          return <DefinitionQueryUsageCell usage={definition.query_usage} />
+                      },
+                  } as LemonTableColumn<EventDefinition, keyof EventDefinition | undefined>,
+              ]
+            : []),
         {
             title: 'Tags',
             key: 'tags',
