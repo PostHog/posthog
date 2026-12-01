@@ -99,6 +99,9 @@ STOP_WORDS = frozenset(
         "your",
     }
 )
+FUNCTION_WORDS = frozenset(
+    {"a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with"}
+)
 # Below this, a search has too few clicks to call it unrelated to the ads that showed on it.
 OFF_TOPIC_MIN_CLICKS = 5
 # Share of the searches mentioning a name that must be comparisons for it to count as a competitor.
@@ -414,6 +417,11 @@ def _word_stems(text: str) -> frozenset[str]:
         for word in WORD.findall(text.lower())
         if _is_meaningful(word) and word not in STOP_WORDS and _is_meaningful(stem := _singular(word))
     )
+
+
+def _close_variant_key(text: str) -> frozenset[str]:
+    # Close variants cover plurals, word order and function words, but not a swapped word, even a generic one.
+    return frozenset(_singular(word) for word in WORD.findall(text.lower()) if word not in FUNCTION_WORDS)
 
 
 def _is_keyword(status: str) -> bool:
@@ -1376,11 +1384,12 @@ class _Recommender:
         for search in converting:
             variants_by_stems[search.stems].append(search)
         converting_stems: set[str] = set().union(*variants_by_stems)
+        keyword_variants = {_close_variant_key(keyword) for keyword in self.keywords}
         recommendations = []
         for query in self.organic.values():
             if (
                 query.query in self.terms
-                or query.query in self.keywords
+                or _close_variant_key(query.query) in keyword_variants
                 or query.position <= 10
                 or query.impressions < threshold
             ):

@@ -947,6 +947,13 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("ranks_on_a_page_no_ad_links_to", "funnel spy", None, "https://example.com/blog"),
             ("landing_page_query_without_a_converting_word", "crm spy", None, "https://example.com/replay"),
             ("already_a_keyword", "funnel analysis", None, None, "funnel analysis"),
+            ("plural_of_a_keyword", "funnel tracking tools", None, None, "funnel tracking tool"),
+            ("keyword_in_another_word_order", "tracking funnel", None, None, "funnel tracking"),
+            ("keyword_with_fewer_words", "funnel tracking tool", "Search", None, "funnel"),
+            ("keyword_with_another_generic_word", "funnel tracking tool", "Search", None, "funnel tracking software"),
+            ("keyword_without_a_function_word", "tracking for funnels", None, None, "funnel tracking"),
+            ("keyword_without_a_short_function_word", "tracking of funnels", None, None, "funnel tracking"),
+            ("keyword_without_a_word_that_changes_intent", "how funnel tracking", "Search", None, "funnel tracking"),
         ]
     )
     def test_keyword_gap_takes_variants_of_converting_searches_or_queries_that_rank_on_a_landing_page(
