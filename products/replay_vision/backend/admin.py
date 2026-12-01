@@ -10,6 +10,7 @@ from products.replay_vision.backend.models import (
     ReplayScanner,
     ReplayVisionLearnedRuleset,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 
 
 @admin.register(ReplayScanner)
@@ -25,6 +26,7 @@ class ReplayScannerAdmin(admin.ModelAdmin):
 
     @admin.display(description="last swept at")
     def sweep_state_last_swept_at(self, obj: ReplayScanner) -> datetime:
+        load_sweep_state_or_default(obj)
         return obj.sweep_state.last_swept_at
 
 

@@ -39,6 +39,7 @@ from products.replay_vision.backend.models.replay_observation_request import (
     ReplayObservationRequest,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 from products.replay_vision.backend.observation_formatting import format_line, plain_snippet, read_output
 from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_requests import (
@@ -242,6 +243,7 @@ class ReplayVisionGatesMixin:
         )
         if scanner is None or not self.user_access_control.check_access_level_for_object(scanner, level):
             return None
+        load_sweep_state_or_default(scanner)
         return scanner
 
     def _observation_for(self, observation_id: str, level: AccessControlLevel = "editor") -> "ReplayObservation | None":
@@ -1918,6 +1920,8 @@ class ListReplayVisionScannersTool(ReplayVisionGatesMixin, MaxTool):
             queryset = queryset.filter(enabled=True)
         readable = self.user_access_control.filter_queryset_by_access_level(queryset).order_by("name", "id")
         listed = list(readable[:_MAX_LISTED])
+        for listed_scanner in listed:
+            load_sweep_state_or_default(listed_scanner)
         scanners = [
             {
                 "scanner_id": str(s.id),
