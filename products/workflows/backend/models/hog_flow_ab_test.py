@@ -16,7 +16,7 @@ class HogFlowABTest(TeamScopedRootMixin, UUIDModel):
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     hog_flow = models.ForeignKey("workflows.HogFlow", on_delete=models.CASCADE, related_name="ab_tests")
     action_id = models.CharField(max_length=200, help_text="The id of the ab_test step that runs this test.")
-    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT.value)
     arms = models.JSONField(
         help_text="[{key, weight, holdout?}] in branch edge order. The first arm is always 'control'."
     )
