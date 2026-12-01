@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
 import time_machine
 from posthog.test.base import _create_event, _create_person, flush_persons_and_events, snapshot_clickhouse_queries
 from unittest.mock import MagicMock
@@ -28,6 +29,8 @@ from products.web_analytics.backend.hogql_queries.stats_table_pre_aggregated imp
 from products.web_analytics.backend.hogql_queries.test.web_preaggregated_test_base import (
     WebAnalyticsPreAggregatedTestBase,
 )
+
+pytestmark = pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
 
 
 @snapshot_clickhouse_queries
