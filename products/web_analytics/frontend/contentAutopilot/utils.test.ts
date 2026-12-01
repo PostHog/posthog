@@ -8,7 +8,6 @@ describe('utils', () => {
     describe('engine identity', () => {
         it.each([
             ['claude-web-search', 'Claude', AI_LAB_SHADES.Anthropic[MAIN_LAB_SHADE]],
-            ['claude-no-search', 'Claude', AI_LAB_SHADES.Anthropic[MAIN_LAB_SHADE - 1]],
             ['openai-web-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
             ['openai-no-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE - 1]],
             ['gemini-google-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
@@ -24,7 +23,7 @@ describe('utils', () => {
             ['an offered engine that is off', 'claude-web-search', false, true, true],
             ['a retired engine that is off', 'exa-answer', false, true, false],
             ['a retired engine the project runs', 'perplexity-web-search', true, true, true],
-            ['a retired engine this deployment cannot run', 'claude-no-search', true, false, false],
+            ['a retired engine this deployment cannot run', 'openai-no-search', true, false, false],
         ])('lists %s: %s', (_name, engine, enabled, available, listed) => {
             expect(settingsEngines([{ engine, enabled, available }]).length === 1).toBe(listed)
         })
