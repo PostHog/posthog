@@ -224,13 +224,16 @@ describe('toV1Event', () => {
         })
     })
 
-    it('overwrites a caller-set capture_internal and keeps a caller-set $lib', () => {
-        const built = build({ properties: { capture_internal: false, $lib: 'custom' } })
-        expect('event' in built && built.event.properties).toEqual({
-            capture_internal: true,
-            $lib: 'custom',
-            $geoip_disable: true,
-        })
+    it.each([
+        [
+            'capture_internal and $lib',
+            { capture_internal: false, $lib: 'custom' },
+            { $lib: 'custom', $geoip_disable: true },
+        ],
+        ['a $geoip_disable opt-out', { $geoip_disable: false }, { $geoip_disable: false }],
+    ])('overwrites capture_internal and keeps caller-set %s', (_name, properties, expected) => {
+        const built = build({ properties })
+        expect('event' in built && built.event.properties).toEqual({ ...expected, capture_internal: true })
     })
 
     const lifted = (id: unknown): Record<string, unknown> => ({ session_id: id, window_id: id })
@@ -261,6 +264,11 @@ describe('toV1Event', () => {
     it.each([
         ['a number', 23, '23'],
         ['an array', ['a', 'b'], '["a","b"]'],
+        [
+            'an object, with keys sorted at every level',
+            { b: 1, a: { d: [{ z: 1, y: 2 }], c: 1 } },
+            '{"a":{"c":1,"d":[{"y":2,"z":1}]},"b":1}',
+        ],
         ['padding', '  user-1  ', 'user-1'],
         ['a NUL', 'a\0b', 'a\uFFFDb'],
         ['200 ASCII bytes', 'x'.repeat(200), 'x'.repeat(200)],

@@ -8,8 +8,7 @@ import { delay } from '~/common/utils/utils'
 
 import type { InternalCaptureEvent } from './internal-capture'
 
-/** Ingestion fills `$lib` and `$lib_version` from this only when the event has no `$lib`, so a value the
- * caller set survives. */
+// Ingestion uses this as `$lib` only when the event has none.
 export const CDP_CAPTURE_V1_SDK_INFO = 'posthog-cdp/0.1.0'
 
 const ANALYTICS_PATH = '/i/v1/analytics/events'
@@ -29,7 +28,7 @@ const OPTION_FOR_LEGACY_PROPERTY: Record<string, string> = {
     $product_tour_id: 'product_tour_id',
 }
 
-/** Quota drops are expected, and legacy capture answered them with a 200, so they are counted but never logged. */
+// Expected drops (legacy answered 200): counted, never logged.
 const QUOTA_DETAILS = new Set([
     'billing_limit_exceeded',
     'events_over_quota',
@@ -38,7 +37,7 @@ const QUOTA_DETAILS = new Set([
     'llm_events_over_quota',
 ])
 
-/** Every per-event `details` value capture v1 sends. Anything else is counted as `other` to keep the label set fixed. */
+// Capture v1 `details` values. Others count as `other`, so the label stays bounded.
 const KNOWN_DETAILS = new Set([
     ...QUOTA_DETAILS,
     'ai_byte_rate_limited',
@@ -104,8 +103,7 @@ export function disableGeoipWithoutClientIp(properties: Record<string, any>): Re
     return properties.$ip ? properties : { $geoip_disable: true, ...properties }
 }
 
-/** Builds the v1 event, or names why capture would refuse it. A wrong JSON type in a top-level field fails the
- * whole v1 request, so every such field is normalized or checked here. */
+// A wrong JSON type in a top-level field fails the whole v1 request, so check them all here.
 export function toV1Event(
     event: InternalCaptureEvent,
     uuid: string,
@@ -122,14 +120,12 @@ export function toV1Event(
         return { invalid: 'invalid_unicode' }
     }
 
-    // Capture v1 reads `capture_internal` only from the batch. The property is kept because legacy capture stored it
-    // on every internal event, and saved queries can filter on it.
+    // v1 reads `capture_internal` only from the batch. The property is kept because saved queries filter on it.
     const properties: Record<string, any> = {
         ...disableGeoipWithoutClientIp(event.properties ?? {}),
         capture_internal: true,
     }
-    // Skew correction is always off. With it on, capture shifts the timestamp by its own receive time, so a resend
-    // is stored with a different timestamp and never collapses with the first copy.
+    // Skew correction would give a resend a different timestamp, so its copies never collapse.
     const options: Record<string, any> = { disable_skew_correction: true }
     delete properties.$ignore_sent_at
     for (const [property, option] of Object.entries(OPTION_FOR_LEGACY_PROPERTY)) {
@@ -148,8 +144,7 @@ export function toV1Event(
         properties,
         options,
     }
-    // Only a well-formed string moves to the event field. Any other value stays in `properties`, where capture
-    // accepts every JSON value, as legacy capture stores it.
+    // Only well-formed strings move to the field. Other values stay in `properties`, as legacy stores them.
     for (const [property, field] of [
         ['$session_id', 'session_id'],
         ['$window_id', 'window_id'],
@@ -163,14 +158,12 @@ export function toV1Event(
     return { event: v1Event }
 }
 
-/** Matches legacy capture (`extract_distinct_id_checked` in `rust/common/types/src/event.rs`): a non-string id
- * becomes its JSON text, NUL becomes U+FFFD, and the id is trimmed. It is cut to the byte limit capture v1 enforces
- * instead of the 200 characters legacy capture keeps. */
+// Matches legacy `extract_distinct_id_checked` (`rust/common/types/src/event.rs`), but cuts to v1's byte limit.
 function normalizeDistinctId(value: unknown): string | undefined {
     if (value === undefined || value === null) {
         return undefined
     }
-    const text = (typeof value === 'string' ? value : JSON.stringify(value)).replace(/\0/g, '\uFFFD').trim()
+    const text = (typeof value === 'string' ? value : JSON.stringify(sortKeys(value))).replace(/\0/g, '\uFFFD').trim()
     if (Buffer.byteLength(text, 'utf8') <= DISTINCT_ID_MAX_BYTES) {
         return text
     }
@@ -184,6 +177,21 @@ function normalizeDistinctId(value: unknown): string | undefined {
         end += char.length
     }
     return text.slice(0, end).trimEnd()
+}
+
+// Legacy capture stringifies with serde_json, whose map type sorts object keys by their bytes.
+function sortKeys(value: unknown): unknown {
+    if (Array.isArray(value)) {
+        return value.map(sortKeys)
+    }
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(
+            Object.keys(value)
+                .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+                .map((key) => [key, sortKeys((value as Record<string, unknown>)[key])])
+        )
+    }
+    return value
 }
 
 function classifyTransportError(error: unknown): 'timeout' | 'connect_timeout' | 'transport' {
@@ -217,8 +225,7 @@ async function readResult(response: FetchResponse, uuid: string): Promise<Captur
     }
 }
 
-/** Allows one log line per key per interval and reports how many it held back, so a capture incident or a quota
- * wave cannot flood the logs while the metrics keep every count. */
+// One log line per key per interval, with a count of the lines held back.
 export class LogGate {
     private state = new Map<string, { loggedAt: number; suppressed: number }>()
 
@@ -239,8 +246,7 @@ export class LogGate {
     }
 }
 
-/** Sends CDP's internal events to capture v1, one event per request. It never throws: a caller that awaits it
- * in a Kafka batch would otherwise redeliver the batch and resend every event in it with a new uuid. */
+// Never throws: a throw in a Kafka batch flush redelivers the batch and resends its events with new uuids.
 export class InternalCaptureV1Client {
     private analyticsUrl: string
     private aiUrl: string
@@ -256,10 +262,10 @@ export class InternalCaptureV1Client {
     ) {
         this.sleep = options.sleep ?? delay
         this.timeoutMs = options.timeoutMs
-        // CAPTURE_INTERNAL_URL ends in the legacy `/capture` path, so only its origin is kept.
+        // CAPTURE_INTERNAL_URL ends in the legacy `/capture` path.
         const analyticsOrigin = new URL(captureUrl).origin
         this.analyticsUrl = `${analyticsOrigin}${ANALYTICS_PATH}`
-        // Capture-analytics still routes `$ai_*` events to the AI topic, so it is the fallback without an AI URL.
+        // capture-analytics still routes `$ai_*` events, so it is the fallback.
         this.aiUrl = aiCaptureUrl ? `${new URL(aiCaptureUrl).origin}${AI_PATH}` : `${analyticsOrigin}${ANALYTICS_PATH}`
     }
 
@@ -284,8 +290,7 @@ export class InternalCaptureV1Client {
             return 'dropped'
         }
         const uuid = built.event.uuid
-        // The body, and with it the uuid, is reused on every attempt. Both copies of a resend that capture already
-        // stored then share a key, and ClickHouse collapses them when it merges.
+        // Reused on every attempt, so copies of a resend share a uuid and ClickHouse collapses them.
         const body = JSON.stringify({
             created_at: now,
             capture_internal: true,
@@ -316,8 +321,7 @@ export class InternalCaptureV1Client {
             } catch (error) {
                 const reason = classifyTransportError(error)
                 requestsCounter.inc({ lane, status: reason })
-                // A response timeout is not retried: the attempt may already be stored, and each one holds the
-                // caller for the full request timeout.
+                // Not after a response timeout: the event may be stored, and each wait holds the flush.
                 if (reason !== 'timeout' && attempt < MAX_ATTEMPTS) {
                     retriesCounter.inc({ lane, reason })
                     await this.sleep(retryAfterMs(undefined))
