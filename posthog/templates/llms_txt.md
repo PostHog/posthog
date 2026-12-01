@@ -7,9 +7,9 @@
 
 ## Use PostHog from an agent
 
-- Set up PostHog in a codebase with hog, PostHog's command line: install it with `npm install -g hog`, run `hog setup` in the app's folder, and follow the steps it returns. It logs the user in through the browser, where a new user can sign up, and checks that events arrive. For an account on EU Cloud, add `--region eu` to the answers `hog setup` asks for. [hog README](https://github.com/PostHog/posthog/blob/master/hog/README.md)
+- Set up PostHog in a codebase with hog, PostHog's command line: install it with `npm install -g hog` or [another method](https://github.com/PostHog/posthog/blob/master/hog/README.md#install), run `hog setup` in the app's folder, and follow the steps it returns until events arrive. Its browser login lets a new user sign up, and only the user approves it. For an account on EU Cloud, pass `--region eu` with the answers `hog setup` asks for.
 - Or install and configure the PostHog SDK with the setup agent: `npx @posthog/wizard@latest`.
-- Add PostHog MCP to your agent: `hog mcp add`, or `npx @posthog/wizard mcp add` without hog.
+- Add PostHog MCP to your agent: `hog mcp add`, or `npx @posthog/wizard mcp add` when hog can't add it to your agent.
 - [MCP server](https://mcp.posthog.com/mcp): Connect an MCP client here to query data and manage flags, insights, experiments and more.
 - [MCP server docs](https://posthog.com/docs/model-context-protocol): How to connect and authenticate.
 - [Agent sign-up and authentication](https://posthog.com/auth.md): Create an account or authenticate an existing user.
