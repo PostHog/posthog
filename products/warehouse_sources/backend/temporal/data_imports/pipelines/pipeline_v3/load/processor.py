@@ -1,5 +1,6 @@
 import uuid
 import socket
+import asyncio
 import dataclasses
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -670,7 +671,9 @@ def _run_post_load_for_already_processed_batch(export_signal: ExportSignalMessag
         # column decides that. The rows are already in the table, so they are not read again.
         internal_schema = HogQLSchema()
         internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(delta_table.schema()))
-        internal_schema.add_pyarrow_table(read_parquet_first_values(export_signal.s3_path))
+        # In a thread, because this coroutine runs on the consumer's event loop, and a truncated read
+        # sleeps and reads again.
+        internal_schema.add_pyarrow_table(await asyncio.to_thread(read_parquet_first_values, export_signal.s3_path))
         table_schema_dict = internal_schema.to_hogql_types()
 
         post_load_result = await run_post_load_operations(
