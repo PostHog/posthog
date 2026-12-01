@@ -601,14 +601,14 @@ describe('dataNodeLogic', () => {
     const personsExactQuery = 'SELECT count(*) FROM persons'
 
     it.each([
-        { kind: NodeKind.ActorsQuery, estimate: 9990, rawIds: 10000, totalCount: 9995, approximate: false },
-        { kind: NodeKind.ActorsQuery, estimate: 9000, rawIds: 10001, totalCount: 9000, approximate: true },
-        { kind: NodeKind.EventsQuery, estimate: 10001, rawIds: undefined, totalCount: 10001, approximate: false },
+        { kind: NodeKind.ActorsQuery, estimate: 999990, rawIds: 1000000, totalCount: 999995, approximate: false },
+        { kind: NodeKind.ActorsQuery, estimate: 900000, rawIds: 1000001, totalCount: 900000, approximate: true },
+        { kind: NodeKind.EventsQuery, estimate: 1000001, rawIds: undefined, totalCount: 1000001, approximate: false },
     ])(
         'counts a $kind with $rawIds raw ids as $totalCount, approximate: $approximate',
         async ({ kind, estimate, rawIds, totalCount, approximate }) => {
             mockedQuery.mockImplementation(async (query: any) => ({
-                results: query.query === personsExactQuery ? [[9995]] : [[estimate, rawIds]],
+                results: query.query === personsExactQuery ? [[999995]] : [[estimate, rawIds]],
             }))
             logic = dataNodeLogic({
                 autoLoad: false,
