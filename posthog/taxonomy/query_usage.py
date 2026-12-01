@@ -1,8 +1,9 @@
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, date, datetime, time, timedelta
-from typing import TYPE_CHECKING, Any
+from functools import wraps
+from typing import TYPE_CHECKING, Any, Concatenate
 from zoneinfo import ZoneInfo
 
 from django.core.cache import cache
@@ -16,9 +17,11 @@ from rest_framework.exceptions import APIException
 from rest_framework.request import Request
 
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.errors import ClickHouseAtCapacity, ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
+from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE, PROPERTY_USAGE_APP_SOURCE
 
 if TYPE_CHECKING:
     from posthog.models import Team
@@ -178,6 +181,26 @@ def summarize_query_usage(
     return QueryUsage(total=sum(day.count for day in daily), previous_total=previous_total, daily=daily)
 
 
+FEATURE_BY_APP_SOURCE = {
+    EVENT_USAGE_APP_SOURCE: Feature.EVENT_DEFINITION_SCENE,
+    PROPERTY_USAGE_APP_SOURCE: Feature.PROPERTY_DEFINITION_SCENE,
+}
+
+
+def _tagged_as_definition_page[**P, R](
+    fetch: Callable[Concatenate["Team", str, P], R],
+) -> Callable[Concatenate["Team", str, P], R]:
+    @wraps(fetch)
+    def tagged(team: "Team", app_source: str, *args: P.args, **kwargs: P.kwargs) -> R:
+        with tags_context(
+            product=Product.PRODUCT_ANALYTICS, feature=FEATURE_BY_APP_SOURCE[app_source], team_id=team.pk
+        ):
+            return fetch(team, app_source, *args, **kwargs)
+
+    return tagged
+
+
+@_tagged_as_definition_page
 def fetch_query_usage(
     team: "Team",
     app_source: str,

@@ -11,6 +11,7 @@ from django.test import SimpleTestCase
 from clickhouse_driver.errors import NetworkError, SocketTimeoutError
 from parameterized import parameterized
 
+from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags
 from posthog.errors import ClickHouseClusterMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE, PROPERTY_USAGE_APP_SOURCE
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
@@ -140,6 +141,32 @@ class TestQueryUsageUnavailable(SimpleTestCase):
             self.assertRaises(TooManyDefinitionsToOrderByUsage),
         ):
             fetch_query_usage_totals(team, EVENT_USAGE_APP_SOURCE, "event:")
+
+
+class TestQueryUsageQueryTags(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("events", EVENT_USAGE_APP_SOURCE, Feature.EVENT_DEFINITION_SCENE),
+            ("properties", PROPERTY_USAGE_APP_SOURCE, Feature.PROPERTY_DEFINITION_SCENE),
+        ]
+    )
+    def test_every_read_carries_the_definition_page_tags(self, _name: str, app_source: str, feature: Feature) -> None:
+        cache.clear()
+        team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
+        sent_tags = []
+        # The reads in order: the current window, the coverage lookup, and the previous window, which runs only
+        # because the coverage lookup returns a row.
+        results = iter([[], [(1,)], []])
+
+        def run_query(*args, **kwargs):
+            tags = get_query_tags()
+            sent_tags.append((tags.product, tags.feature, tags.team_id))
+            return next(results)
+
+        with patch("posthog.taxonomy.query_usage.sync_execute", side_effect=run_query):
+            fetch_query_usage(team, app_source, ["event:signed_up"], with_previous=True)
+
+        assert sent_tags == [(Product.PRODUCT_ANALYTICS, feature, 1)] * 3
 
 
 class TestFetchQueryUsage(ClickhouseTestMixin, BaseTest):
