@@ -1403,7 +1403,11 @@ class TestPropertyDefinitionExampleValues(ClickhouseTestMixin, APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        examples = {row["name"]: row["example_values"] for row in response.json()["results"]}
+        examples = {
+            row["name"]: row["example_values"]
+            for row in response.json()["results"]
+            if row["name"] in {"plan", "never_seen", "secret"}
+        }
         assert (examples["plan"], examples["never_seen"], examples["secret"]) == (
             ["basic", "enterprise", "free"],
             [],
