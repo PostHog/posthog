@@ -961,6 +961,10 @@ def add_user_app_context(
         for resource in ACCESS_CONTROL_RESOURCES:
             with tracer.start_as_current_span(f"template.rbac.effective.{resource}"):
                 effective_access[resource] = user_access_control.effective_access_level_for_resource(resource)
+        # Not a settings resource of its own, but a board grant must open the boards scene when dashboard access is none
+        effective_access["dashboard_v2_board"] = user_access_control.effective_access_level_for_resource(
+            "dashboard_v2_board"
+        )
         posthog_app_context["effective_resource_access_control"] = effective_access
     with tracer.start_as_current_span("template.rbac.levels"):
         resource_access: dict[str, Any] = {}

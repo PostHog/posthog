@@ -15,6 +15,8 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
+from products.access_control.backend.facade.object_names import resolve_object_names
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade.enums import BoardManagedBy
@@ -256,6 +258,15 @@ class TestDashboardV2Boards(APIBaseTest):
 
         assert [row["title"] for row in self.client.get(self._url()).json()["results"]] == ["Granted"]
         assert self.client.get(self._url(granted["uid"])).status_code == status.HTTP_200_OK
+        # The boards scene opens on this, so a board grant alone must count as access.
+        assert (
+            UserAccessControl(user=member, team=self.team).effective_access_level_for_resource("dashboard_v2_board")
+            == "viewer"
+        )
+        # Central access settings name the rule's board, which they need to edit or remove it.
+        assert (
+            resolve_object_names("dashboard_v2_board", [granted["id"]], self.team.id)[granted["id"]].name == "Granted"
+        )
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:
         uid = self._create(_board()).json()["uid"]

@@ -398,7 +398,7 @@ export const sceneToAccessControlResourceType: Partial<
 
     // Dashboards
     [Scene.Dashboard]: AccessControlResourceType.Dashboard,
-    [Scene.DashboardV2]: AccessControlResourceType.Dashboard,
+    [Scene.DashboardV2]: [AccessControlResourceType.Dashboard, AccessControlResourceType.DashboardV2Board],
     [Scene.Dashboards]: AccessControlResourceType.Dashboard,
     [Scene.DashboardTemplateCopy]: AccessControlResourceType.Dashboard,
 
