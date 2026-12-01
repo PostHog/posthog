@@ -5,7 +5,8 @@ import { cn } from 'lib/utils/css-classes'
 
 const BROADCAST_HTML_SANITIZE_CONFIG = {
     ALLOWED_TAGS: ['a', 'b', 'br', 'code', 'em', 'i', 'li', 'ol', 'p', 's', 'strong', 'u', 'ul'],
-    ALLOWED_ATTR: ['href', 'title', 'target', 'rel'],
+    // No `rel`, so an author cannot write `rel="opener"`. Browsers already imply noopener for `target="_blank"`.
+    ALLOWED_ATTR: ['href', 'title', 'target'],
 }
 
 /** Links inherit the surrounding text color, so the same markup reads right in the sidebar card and the Today banner. */

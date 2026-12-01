@@ -5,7 +5,7 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { lazyWithRetry } from 'lib/utils/retryImport'
 import { isExternalLink } from 'lib/utils/url'
 
-import { captureBroadcastEvent } from './navPanelAdEvents'
+import { broadcastCtaClickHandlers, captureBroadcastEvent } from './navPanelAdEvents'
 import { AdvertisementCard, BroadcastPayload, NavPanelPlacement, broadcastDismissKey } from './navPanelAdShared'
 import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
 import { findProductPushDisplay } from './navPanelProductPushDisplay'
@@ -59,13 +59,7 @@ export function NavPanelBroadcastAd({
                                         size="xsmall"
                                         to={cta.href}
                                         targetBlank={isExternalLink(cta.href)}
-                                        onClick={() =>
-                                            captureBroadcastEvent('ctaClicked', broadcast, placement, {
-                                                cta_text: cta.text,
-                                                cta_href: cta.href,
-                                                cta_index: index,
-                                            })
-                                        }
+                                        {...broadcastCtaClickHandlers(broadcast, cta, index, placement)}
                                         data-attr="nav-panel-broadcast-cta"
                                     >
                                         {cta.text}

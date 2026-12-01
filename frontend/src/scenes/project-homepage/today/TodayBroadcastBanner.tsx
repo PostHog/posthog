@@ -5,7 +5,7 @@ import { IconExternal, IconMegaphone } from '@posthog/icons'
 import { Button, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@posthog/quill'
 
 import { BroadcastHtml } from 'lib/components/NavPanelAdvertisement/BroadcastHtml'
-import { captureBroadcastEvent } from 'lib/components/NavPanelAdvertisement/navPanelAdEvents'
+import { broadcastCtaClickHandlers, captureBroadcastEvent } from 'lib/components/NavPanelAdvertisement/navPanelAdEvents'
 import {
     BroadcastPayload,
     NAV_PANEL_PLACEMENT,
@@ -59,13 +59,7 @@ export function TodayBroadcastBanner({ broadcast }: { broadcast: BroadcastPayloa
                             size="sm"
                             nativeButton={false}
                             render={<LinkPrimitive to={cta.href} target={external ? '_blank' : undefined} />}
-                            onClick={() =>
-                                captureBroadcastEvent('ctaClicked', broadcast, NAV_PANEL_PLACEMENT.TODAY_HOME, {
-                                    cta_text: cta.text,
-                                    cta_href: cta.href,
-                                    cta_index: index,
-                                })
-                            }
+                            {...broadcastCtaClickHandlers(broadcast, cta, index, NAV_PANEL_PLACEMENT.TODAY_HOME)}
                             data-attr="today-broadcast-banner-cta"
                         >
                             {cta.text}
