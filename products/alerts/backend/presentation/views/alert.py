@@ -120,6 +120,7 @@ from products.alerts.backend.facade.contracts import (
     MovedAlertCheck,
     MovedAlertCheckPage,
     MovedAlertHistoryUnavailable,
+    NewAlertThreshold,
     PlatformCannotOwn,
 )
 from products.alerts.backend.facade.destinations import (
@@ -155,11 +156,11 @@ from products.alerts.backend.facade.platform import (
     moved_alert_statuses,
     native_insight_alert_ids_by_insight,
     native_insight_alert_matches,
-    native_insight_alert_view,
     native_insight_alert_views,
     platform_subscriber_ids,
     platform_takes_new_alert_with,
     queue_delivery_test,
+    rowless_insight_alert_view,
     set_moved_alert_subscribers,
     set_native_subscribers,
     subscribers_with_insight_access,
@@ -186,6 +187,7 @@ from products.alerts_platform.backend.facade.api import (
     delete_source_destination_rows,
     list_source_destinations,
     lock_source_configuration,
+    owned_copies_by_legacy_id,
     record_managed_request,
     record_source_destination,
     redact_destination_data as redact_platform_destination_data,
@@ -1017,13 +1019,17 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             data.pop("checks_total", None)
         return data
 
-    def add_threshold(self, threshold_data, validated_data):
-        threshold_instance = Threshold.objects.create(
+    def _new_threshold(self, threshold_data, validated_data) -> Threshold:
+        return Threshold(
             **threshold_data,
             team_id=self.context["team_id"],
             created_by=self.context["request"].user,
             insight_id=validated_data["insight"].id,
         )
+
+    def add_threshold(self, threshold_data, validated_data):
+        threshold_instance = self._new_threshold(threshold_data, validated_data)
+        threshold_instance.save()
         return threshold_instance
 
     @transaction.atomic
@@ -1070,16 +1076,31 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
                 raise ValidationError({refusal.field: [refusal.message]})
             if native:
                 return self._create_native(validated_data, subscribed_users, threshold_data)
-            if threshold_data:
-                threshold_instance = self.add_threshold(threshold_data, validated_data)
-                validated_data["threshold"] = threshold_instance
+            new_threshold = (
+                NewAlertThreshold(
+                    configuration=threshold_data.get("configuration"),
+                    name=threshold_data.get("name", ""),
+                    created_by_id=self.context["request"].user.id,
+                )
+                if threshold_data
+                else None
+            )
 
             instance: AlertConfiguration = super().create(validated_data)
             if instance.schedule_start_time is not None:
                 instance.next_check_at = next_check_at_after_schedule_restriction_change(instance)
                 instance.save(update_fields=["next_check_at"])
-            if hand_over_new_alert(team_id=instance.team_id, alert_id=instance.id, at=timezone.now()):
+            if hand_over_new_alert(
+                team_id=instance.team_id, alert_id=instance.id, at=timezone.now(), threshold=new_threshold
+            ):
                 instance.refresh_from_db(fields=["owner", "owner_changed_at"])
+                if threshold_data:
+                    threshold = self._new_threshold(threshold_data, validated_data)
+                    threshold.id = instance.id
+                    threshold.created_at = instance.created_at
+                    instance.threshold = threshold
+            elif threshold_data:
+                instance.refresh_from_db(fields=["threshold"])
 
         if instance.platform_owned:
             # The hand-over above copied the alert before it had subscribers.
@@ -1323,7 +1344,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         for insight_id in sorted(insight_ids):
             if not lock_insight_for_evaluation(team_id=instance.team_id, insight_id=insight_id):
                 raise ValidationError({"insight": ["The insight no longer exists. Refresh the alert."]})
-        view = native_insight_alert_view(instance.team_id, instance.id, lock=True)
+        view = rowless_insight_alert_view(instance.team_id, instance.id, lock=True)
         locked = AlertConfiguration.from_platform_view(view, team_id=instance.team_id) if view is not None else None
         if locked is None:
             raise Http404
@@ -2535,16 +2556,36 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             alert_id = uuid.UUID(str(self.kwargs[self.lookup_url_kwarg or self.lookup_field]))
         except ValueError:
             return None
-        view = native_insight_alert_view(self.team_id, alert_id)
+        if self._rows_of([alert_id]):
+            # A row hidden by the read gates or a list filter is not an alert with no row.
+            return None
+        view = rowless_insight_alert_view(self.team_id, alert_id)
         alert = AlertConfiguration.from_platform_view(view, team_id=self.team_id) if view is not None else None
-        if alert is None:
-            return None
-        # The same read gates `safely_get_queryset` applies to a row.
-        if not self._viewable_insights().filter(id=alert.insight_id).exists():
-            return None
-        if _token_lacks_metrics_scope(self.request) and alert.insight.alertable_query_kind == NodeKind.METRICS_QUERY:
-            return None
-        return alert
+        return next(iter(self._readable([alert])), None) if alert is not None else None
+
+    def _rows_of(self, alert_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
+        """Which of these ids the team keeps an insight row under, whatever the read gates allow."""
+        if not alert_ids:
+            return set()
+        return set(
+            AlertConfiguration.objects.filter(team_id=self.team_id, id__in=list(alert_ids)).values_list("id", flat=True)
+        )
+
+    def _readable(self, alerts: Collection[AlertConfiguration]) -> list[AlertConfiguration]:
+        """The alerts presented from the platform that pass the read gates `safely_get_queryset` applies
+        to a row, on their insight as the platform keeps it."""
+        if not alerts:
+            return []
+        viewable = set(
+            self._viewable_insights().filter(id__in={alert.insight_id for alert in alerts}).values_list("id", flat=True)
+        )
+        lacks_metrics_scope = _token_lacks_metrics_scope(self.request)
+        return [
+            alert
+            for alert in alerts
+            if alert.insight_id in viewable
+            and not (lacks_metrics_scope and alert.insight.alertable_query_kind == NodeKind.METRICS_QUERY)
+        ]
 
     def _platform_matches(self, *, search: str | None) -> list[NativeConfigurationMatch]:
         """The insight alerts with no insight row, and the copies the platform owns, that pass the
@@ -2654,6 +2695,20 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             native_insight_alert_views(self.team_id, [key.id for key in listed if key.native]), team_id=self.team_id
         )
         loaded.update(native)
+        # A copy whose row was deleted is listed from the copy, under its row's id, through the same gates.
+        unloaded = [key.id for key in listed if not key.native and key.id not in loaded]
+        with_rows = self._rows_of(unloaded)
+        rowless_copies = owned_copies_by_legacy_id(
+            team_id=self.team_id,
+            source_kind=SourceKind.INSIGHT,
+            legacy_configuration_ids=[alert_id for alert_id in unloaded if alert_id not in with_rows],
+        )
+        loaded.update(
+            (alert.id, alert)
+            for alert in self._readable(
+                list(AlertConfiguration.from_platform_views(rowless_copies.values(), team_id=self.team_id).values())
+            )
+        )
         if searched:
             for key in listed:
                 if key.id in loaded:
@@ -2752,7 +2807,7 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def _alert_watches(self, alert_id: uuid.UUID, insight_id: int) -> bool:
         if AlertConfiguration.objects.filter(team_id=self.team_id, id=alert_id, insight_id=insight_id).exists():
             return True
-        view = native_insight_alert_view(self.team_id, alert_id)
+        view = rowless_insight_alert_view(self.team_id, alert_id)
         native = AlertConfiguration.from_platform_view(view, team_id=self.team_id) if view is not None else None
         return native is not None and native.insight_id == insight_id
 
@@ -3364,30 +3419,8 @@ class _ThresholdsSerializer(serializers.ListSerializer):
         return super().to_representation(thresholds)
 
 
-def _copy_bounds(alerts: list[AlertConfiguration]) -> dict[str, Any] | None:
-    """The bounds a threshold shows in place of its row's, or None to keep the row's.
-
-    Edits to an alert the insight stack owns still write the row, so one such alert keeps the row current
-    and the row's bounds stay. Otherwise the oldest moved alert's copy wins, so the answer stays the same
-    between reads."""
-    if not alerts or not all(alert.platform_owned for alert in alerts):
-        return None
-    for alert in sorted(alerts, key=lambda alert: (alert.created_at, alert.id)):
-        if alert.threshold is not None:
-            return alert.threshold.configuration
-    return None
-
-
 class ThresholdWithAlertSerializer(ThresholdSerializer):
     alerts = _ShownAlertsSerializer(child=AlertSerializer(), read_only=True, source="alertconfiguration_set")
-
-    def to_representation(self, instance: Threshold) -> dict[str, Any]:
-        # Serializing `alerts` first shows each moved alert with its copy's threshold, in place.
-        data = super().to_representation(instance)
-        shown = _copy_bounds(list(instance.alertconfiguration_set.all()))
-        if shown is not None:
-            data["configuration"] = self.fields["configuration"].to_representation(shown)
-        return data
 
     class Meta(ThresholdSerializer.Meta):
         fields = [*ThresholdSerializer.Meta.fields, "alerts"]
@@ -3411,9 +3444,11 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
         # An alert can move to another insight and keep its threshold, so each embedded alert passes
         # the same gates on its own insight. Prefetched, so the page's alerts are the same objects its
         # thresholds then serialize.
-        return queryset.filter(insight_id__in=viewable.values("id")).prefetch_related(
-            Prefetch("alertconfiguration_set", queryset=self._readable_alerts())
-        )
+        # Platform-owned alerts list from their copies, which hold the current threshold.
+        insight_owned = self._readable_alerts().exclude(owner=PlatformAlertOwner.PLATFORM)
+        return queryset.filter(
+            insight_id__in=viewable.values("id"), id__in=insight_owned.values("threshold_id")
+        ).prefetch_related(Prefetch("alertconfiguration_set", queryset=insight_owned))
 
     def _readable_alerts(self) -> QuerySet[AlertConfiguration]:
         alerts = AlertConfiguration.objects.filter(
@@ -3439,25 +3474,44 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
         try:
             return super().retrieve(request, *args, **kwargs)
         except Http404:
-            held = next((t for t in self._platform_only_thresholds() if str(t.id) == str(kwargs.get("pk"))), None)
+            ids = {str(kwargs.get("pk")), *self._alert_ids_by_row_threshold(str(kwargs.get("pk")))}
+            held = next((t for t in self._platform_only_thresholds() if str(t.id) in ids), None)
             if held is None:
                 raise
             return Response(self.get_serializer(held).data)
 
+    def _alert_ids_by_row_threshold(self, pk: str) -> builtins.list[str]:
+        """The platform-owned alerts whose row still names this threshold row. The alert API shows that row's
+        id until the row is deleted, so it keeps finding the alert's threshold here."""
+        try:
+            threshold_id = uuid.UUID(pk)
+        except ValueError:
+            return []
+        alerts = self._readable_alerts().filter(owner=PlatformAlertOwner.PLATFORM, threshold_id=threshold_id)
+        return [str(alert_id) for alert_id in alerts.values_list("id", flat=True)]
+
     def _platform_only_thresholds(self) -> builtins.list[Threshold]:
-        """The thresholds of this insight's alerts that only the platform holds: those of alerts with no
-        insight row, and of moved alerts whose row has no threshold. Each carries its alert's id."""
+        """The thresholds of this insight's alerts that the platform owns, read from their copies, with or
+        without an insight row. Each carries its alert's id."""
         raw_insight_id = str(self.parents_query_dict.get("insight_id"))
         if not raw_insight_id.isdigit():
             return []
         insight_id = int(raw_insight_id)
+        # The row's threshold is loaded only for its name, which a copy made before it stored names lacks.
         moved = list(
             self._readable_alerts()
-            .filter(insight_id=insight_id, owner=PlatformAlertOwner.PLATFORM, threshold__isnull=True)
-            .select_related("team", "insight", "created_by")
+            .filter(insight_id=insight_id, owner=PlatformAlertOwner.PLATFORM)
+            .select_related("team", "insight", "created_by", "threshold")
         )
         _show_copy_settings(moved)
-        alerts = [alert for alert in moved if alert.threshold is not None]
+        alerts = []
+        for alert in moved:
+            if alert.threshold is None:
+                continue
+            # One id whether or not the row has a threshold, so deleting the legacy rows keeps the listing.
+            alert.threshold.id = alert.id
+            alert.threshold.created_at = alert.created_at
+            alerts.append(alert)
         native_ids = native_insight_alert_ids_by_insight(self.team_id, [insight_id]).get(insight_id, [])
         if native_ids and self._readable_insight(insight_id):
             views = native_insight_alert_views(self.team_id, native_ids)
