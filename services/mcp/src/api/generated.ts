@@ -2203,6 +2203,7 @@ export namespace Schemas {
      * * `external_data_schema` - external_data_schema
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `file_system` - file_system
      * * `file_system_shortcut` - file_system_shortcut
      * * `group` - group
@@ -2330,6 +2331,7 @@ export namespace Schemas {
       ExternalDataSchema: 'external_data_schema',
       ExternalDataSource: 'external_data_source',
       FeatureFlag: 'feature_flag',
+      FeatureRequest: 'feature_request',
       FileSystem: 'file_system',
       FileSystemShortcut: 'file_system_shortcut',
       Group: 'group',
@@ -2457,6 +2459,7 @@ export namespace Schemas {
        * * `external_data_schema` - external_data_schema
        * * `external_data_source` - external_data_source
        * * `feature_flag` - feature_flag
+       * * `feature_request` - feature_request
        * * `file_system` - file_system
        * * `file_system_shortcut` - file_system_shortcut
        * * `group` - group
@@ -2707,6 +2710,7 @@ export namespace Schemas {
        * * `external_data_schema` - external_data_schema
        * * `external_data_source` - external_data_source
        * * `feature_flag` - feature_flag
+       * * `feature_request` - feature_request
        * * `file_system` - file_system
        * * `file_system_shortcut` - file_system_shortcut
        * * `group` - group
@@ -2893,6 +2897,7 @@ export namespace Schemas {
      * * `export` - export
      * * `external_data_source` - external_data_source
      * * `feature_flag` - feature_flag
+     * * `feature_request` - feature_request
      * * `heatmap` - heatmap
      * * `hog_flow` - hog_flow
      * * `inbox` - inbox
@@ -2954,6 +2959,7 @@ export namespace Schemas {
       Export: 'export',
       ExternalDataSource: 'external_data_source',
       FeatureFlag: 'feature_flag',
+      FeatureRequest: 'feature_request',
       Heatmap: 'heatmap',
       HogFlow: 'hog_flow',
       Inbox: 'inbox',
@@ -3018,6 +3024,7 @@ export namespace Schemas {
        * * `export` - export
        * * `external_data_source` - external_data_source
        * * `feature_flag` - feature_flag
+       * * `feature_request` - feature_request
        * * `heatmap` - heatmap
        * * `hog_flow` - hog_flow
        * * `inbox` - inbox
@@ -3126,6 +3133,7 @@ export namespace Schemas {
        * * `external_data_schema` - external_data_schema
        * * `external_data_source` - external_data_source
        * * `feature_flag` - feature_flag
+       * * `feature_request` - feature_request
        * * `file_system` - file_system
        * * `file_system_shortcut` - file_system_shortcut
        * * `group` - group
@@ -3291,6 +3299,7 @@ export namespace Schemas {
        * * `export` - export
        * * `external_data_source` - external_data_source
        * * `feature_flag` - feature_flag
+       * * `feature_request` - feature_request
        * * `heatmap` - heatmap
        * * `hog_flow` - hog_flow
        * * `inbox` - inbox
@@ -3380,6 +3389,7 @@ export namespace Schemas {
        * * `export` - export
        * * `external_data_source` - external_data_source
        * * `feature_flag` - feature_flag
+       * * `feature_request` - feature_request
        * * `heatmap` - heatmap
        * * `hog_flow` - hog_flow
        * * `inbox` - inbox
@@ -11078,6 +11088,7 @@ export namespace Schemas {
       GooglePubsub: 'google-pubsub',
       GoogleCloudServiceAccount: 'google-cloud-service-account',
       GoogleCloudStorage: 'google-cloud-storage',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
@@ -14640,173 +14651,6 @@ export namespace Schemas {
       session_id: string | null;
       /** True when a scout (scheduled agent) ran the query. */
       is_scout: boolean;
-    }
-
-    /**
-     * * `2` - Favorite founder
-     * * `5` - Pineapple on pizza
-     * * `10` - Tabs or spaces
-     * * `13` - Dark or light mode
-     * * `18` - Ship on a Friday
-     * * `21` - Coffee or tea
-     */
-    export type AdventCalendarDayEnum = typeof AdventCalendarDayEnum[keyof typeof AdventCalendarDayEnum];
-
-
-    export const AdventCalendarDayEnum = {
-      Number2: 2,
-      Number5: 5,
-      Number10: 10,
-      Number13: 13,
-      Number18: 18,
-      Number21: 21,
-    } as const;
-
-    /**
-     * * `james` - James
-     * * `tim` - Tim
-     * * `yes` - Yes
-     * * `no` - No
-     * * `tabs` - Tabs
-     * * `spaces` - Spaces
-     * * `dark` - Dark mode
-     * * `light` - Light mode
-     * * `coffee` - Coffee
-     * * `tea` - Tea
-     */
-    export type AdventCalendarOptionEnum = typeof AdventCalendarOptionEnum[keyof typeof AdventCalendarOptionEnum];
-
-
-    export const AdventCalendarOptionEnum = {
-      James: 'james',
-      Tim: 'tim',
-      Yes: 'yes',
-      No: 'no',
-      Tabs: 'tabs',
-      Spaces: 'spaces',
-      Dark: 'dark',
-      Light: 'light',
-      Coffee: 'coffee',
-      Tea: 'tea',
-    } as const;
-
-    export interface AdventCalendarAnswer {
-      /** The calendar day of the question the person answers.
-       *
-       * * `2` - Favorite founder
-       * * `5` - Pineapple on pizza
-       * * `10` - Tabs or spaces
-       * * `13` - Dark or light mode
-       * * `18` - Ship on a Friday
-       * * `21` - Coffee or tea */
-      day: AdventCalendarDayEnum;
-      /** The option the person picks. It must be one of the two options of that day's question.
-       *
-       * * `james` - James
-       * * `tim` - Tim
-       * * `yes` - Yes
-       * * `no` - No
-       * * `tabs` - Tabs
-       * * `spaces` - Spaces
-       * * `dark` - Dark mode
-       * * `light` - Light mode
-       * * `coffee` - Coffee
-       * * `tea` - Tea */
-      option: AdventCalendarOptionEnum;
-    }
-
-    export interface AdventCalendarDoorOpen {
-      /** The calendar day of the door. */
-      day: number;
-      /** When the server stored the person's first open of this door. Opening it again keeps this time. */
-      opened_at: string;
-      /**
-         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
-         * @items.minimum 1
-         * @items.maximum 24
-         */
-      ticket_days: number[];
-      /** True only when this request stored the person's first open of this door and that open counts as a raffle ticket, because it came on the door's day in their time zone. False when the door was already open, and false for a first open on any other day. */
-      ticket_earned: boolean;
-    }
-
-    export interface AdventCalendarDoorOpenRequest {
-      /**
-         * The calendar day of the door, 1 to 24.
-         * @minimum 1
-         * @maximum 24
-         */
-      day: number;
-      /**
-         * The slug of the hoggy the door showed: lowercase letters, digits and hyphens, at most 64 characters.
-         * @maxLength 64
-         * @pattern ^[a-z0-9-]+$
-         */
-      hoggy: string;
-      /**
-         * The browser's offset from UTC in minutes, east positive, from -720 to 840. A later rule uses it to tell which local day the person opened the door on.
-         * @minimum -720
-         * @maximum 840
-         */
-      utc_offset_minutes: number;
-      /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
-      user_uuid?: string;
-    }
-
-    export interface AdventCalendarShare {
-      /** One option of the question.
-       *
-       * * `james` - James
-       * * `tim` - Tim
-       * * `yes` - Yes
-       * * `no` - No
-       * * `tabs` - Tabs
-       * * `spaces` - Spaces
-       * * `dark` - Dark mode
-       * * `light` - Light mode
-       * * `coffee` - Coffee
-       * * `tea` - Tea */
-      option: AdventCalendarOptionEnum;
-      /** Percent of all answers to the question that picked this option, rounded to a whole number. 0 for every option while the question has no answers. */
-      share: number;
-    }
-
-    export interface AdventCalendarQuestionResult {
-      /** The calendar day of the question.
-       *
-       * * `2` - Favorite founder
-       * * `5` - Pineapple on pizza
-       * * `10` - Tabs or spaces
-       * * `13` - Dark or light mode
-       * * `18` - Ship on a Friday
-       * * `21` - Coffee or tea */
-      day: AdventCalendarDayEnum;
-      /** The option the signed-in person picked, or null when they have not answered this question.
-       *
-       * * `james` - James
-       * * `tim` - Tim
-       * * `yes` - Yes
-       * * `no` - No
-       * * `tabs` - Tabs
-       * * `spaces` - Spaces
-       * * `dark` - Dark mode
-       * * `light` - Light mode
-       * * `coffee` - Coffee
-       * * `tea` - Tea */
-      answer: AdventCalendarOptionEnum | null;
-      /** Each option of the question, in the calendar's order, with its share of all answers. */
-      shares: AdventCalendarShare[];
-    }
-
-    export interface AdventCalendarResults {
-      /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
-      questions: AdventCalendarQuestionResult[];
-      /**
-         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
-         * @items.minimum 1
-         * @items.maximum 24
-         */
-      ticket_days: number[];
     }
 
     /**
@@ -19307,6 +19151,11 @@ export namespace Schemas {
          */
       readonly next_research_at: string | null;
       /**
+         * How many research runs in a row failed, when they push next_research_at back. From the second failed run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the backoff. Null when the schedule is not backing off.
+         * @nullable
+         */
+      readonly research_backoff_failed_runs: number | null;
+      /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
          */
@@ -19513,6 +19362,23 @@ export namespace Schemas {
       output_person_property?: string;
       /** Write the champion's score to output_person_property on each scored person at every live scoring run. Default: false. Needed to target people by score in feature flags, cohorts, workflows and insights. Prediction events, validation and segments work without it. Turning it off, or archiving or deleting the pipeline while it is on, removes the property from the people it scored. */
       write_person_property?: boolean;
+    }
+
+    /**
+     * Facts the backend computed from its own rows when the run completed, to check the agent's verdict against.
+     */
+    export interface AutoresearchResearchEvidence {
+      /** Completed research runs since the last run that promoted a model that beat the champion, this run included. A run that only refreshed the champion is not a gain. Rescue runs do not count. */
+      research_runs_since_gain: number;
+      /** Prediction dates with a realized result for the champion after this run. */
+      champion_validated_dates: number;
+      /**
+         * UTC date on which the champion's first prediction date matures and can be checked against real outcomes. Null once the champion has a validated date.
+         * @nullable
+         */
+      first_outcome_due: string | null;
+      /** Failed research runs in a row just before this run. Rescue runs do not count. */
+      consecutive_failed_runs: number;
     }
 
     /**
@@ -19915,6 +19781,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly verdict_next_run_in_days: number | null;
+      /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
+      readonly research_evidence: AutoresearchResearchEvidence | null;
       /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
       readonly iterations: readonly IterationTrail[];
       /** Error message if the run failed. */
@@ -25102,10 +24970,10 @@ export namespace Schemas {
     } as const;
 
     /**
-     * * `pending` - Waiting for Stamphog
+     * * `pending` - Waiting for auto-approval
      * * `open` - Waiting for a person
      * * `approved` - Approved by a person
-     * * `stamphog_approved` - Approved by Stamphog
+     * * `stamphog_approved` - Auto-approved
      * * `merged` - Merged
      * * `closed` - Closed
      */
@@ -30923,10 +30791,10 @@ export namespace Schemas {
       readonly id: string;
       /** 'pending' while auto-approval reviews the head, so nothing is posted yet. 'open' when auto-approval did not approve and the request waits for a person. 'approved' when a person approved the current head; a new push sets 'open' again. 'stamphog_approved' when auto-approval approved, so no person needs to look. 'merged' or 'closed' when the pull request merged or closed. Only 'pending', 'open' and 'approved' are active, and a pull request has at most one active request.
        *
-       * * `pending` - Waiting for Stamphog
+       * * `pending` - Waiting for auto-approval
        * * `open` - Waiting for a person
        * * `approved` - Approved by a person
-       * * `stamphog_approved` - Approved by Stamphog
+       * * `stamphog_approved` - Auto-approved
        * * `merged` - Merged
        * * `closed` - Closed */
       readonly status: BroadcastRequestStatusEnum;
@@ -31004,6 +30872,20 @@ export namespace Schemas {
        * * `missing` - Missing
        * * `unavailable` - Unavailable */
       owners_file: OwnersFileStatusEnum;
+    }
+
+    export interface CodeReviewApprovalProjectSettings {
+      /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+      broadcast_slack_channel_id?: string;
+      /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
+      broadcast_slack_channel_name?: string;
+      /**
+         * When a manager last saved the settings. Null while the defaults apply.
+         * @nullable
+         */
+      updated_at?: string | null;
     }
 
     /**
@@ -31188,9 +31070,12 @@ export namespace Schemas {
       readonly routing_fork_labels: CodeReviewApprovalRepositoryRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       readonly review_on_clean_external_review: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      readonly broadcast_enabled: boolean;
-      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+      /**
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      readonly broadcast_enabled: boolean | null;
+      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
       readonly broadcast_slack_channel_id: string;
       /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
       readonly broadcast_slack_channel_name: string;
@@ -31246,10 +31131,13 @@ export namespace Schemas {
       routing_fork_labels?: CodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      broadcast_enabled?: boolean;
       /**
-         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      broadcast_enabled?: boolean | null;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
          * @maxLength 64
          */
       broadcast_slack_channel_id?: string;
@@ -31359,7 +31247,7 @@ export namespace Schemas {
          * @nullable
          */
       summary?: string | null;
-      /** Whether a standing stamphog approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
+      /** Whether a standing auto-approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
       auto_approved?: boolean;
     }
 
@@ -32334,6 +32222,24 @@ export namespace Schemas {
       has_more: boolean;
     }
 
+    export interface CohortUsedInExperiment {
+      /** Experiment database ID */
+      id: number;
+      /** Experiment display name; falls back to 'Unnamed' when empty */
+      name: string;
+    }
+
+    export interface CohortUsedInExperimentsBlock {
+      /** Experiments that filter on this cohort and that the caller can view, capped at 100 results */
+      results: CohortUsedInExperiment[];
+      /** Total number of experiments filtering on this cohort that the caller can view, before truncation */
+      total: number;
+      /** Number of experiments filtering on this cohort that the caller cannot view. They prevent the cohort from being deleted but never appear in results or total */
+      hidden: number;
+      /** True when more experiments exist beyond the truncation cap */
+      has_more: boolean;
+    }
+
     export interface CohortUsedInFlag {
       /** Feature flag database ID */
       id: number;
@@ -32410,6 +32316,8 @@ export namespace Schemas {
       test_account_filters: CohortUsedInEnvironmentsBlock;
       /** Active workflows that trigger on this cohort or branch on its membership. While any exist, the cohort cannot be deleted or edited in a way that stops it updating in real time. */
       workflows: CohortUsedInWorkflowsBlock;
+      /** Experiments that are not archived or deleted and whose exposure criteria, metrics or linked shared metrics filter on this cohort. While any exist, the cohort cannot be deleted. */
+      experiments: CohortUsedInExperimentsBlock;
     }
 
     /**
@@ -40341,6 +40249,14 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
+    export type Type = typeof Type[keyof typeof Type];
+
+
+    export const Type = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface UserBasicType {
       distinct_id: string;
       email: string;
@@ -40350,6 +40266,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
+      type?: Type | null;
       uuid: string;
     }
 
@@ -46128,6 +46045,25 @@ export namespace Schemas {
       Reject: 'reject',
     } as const;
 
+    export interface QueryUsageDay {
+      /** Day in the project's timezone. */
+      date: string;
+      /** Query executions on this day. */
+      count: number;
+    }
+
+    export interface QueryUsage {
+      /** Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today. */
+      total: number;
+      /**
+         * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+         * @nullable
+         */
+      previous_total: number | null;
+      /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
+      daily: QueryUsageDay[];
+    }
+
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -46142,7 +46078,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46170,6 +46107,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -46189,7 +46128,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46217,6 +46157,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -46257,7 +46199,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical: boolean;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events: boolean | null;
@@ -46277,6 +46220,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly group_type_index: number | null;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     export interface ErrorDetail {
@@ -47084,6 +47029,18 @@ export namespace Schemas {
       Suppressed: 'suppressed',
     } as const;
 
+    /**
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release
+     */
+    export type ResolvedUntilEnum = typeof ResolvedUntilEnum[keyof typeof ResolvedUntilEnum];
+
+
+    export const ResolvedUntilEnum = {
+      NextOccurrence: 'next_occurrence',
+      NewRelease: 'new_release',
+    } as const;
+
     export interface ErrorTrackingIssueBulkRequest {
       /** Which mutation to apply to every listed issue.
        *
@@ -47100,6 +47057,11 @@ export namespace Schemas {
       status?: ErrorTrackingIssueWritableStatusEnum;
       /** Assignment target. Required when action is assign; null unassigns. */
       assignee?: ErrorTrackingIssueAssigneeWrite | null;
+      /** What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssueCohortRead {
@@ -47642,6 +47604,17 @@ export namespace Schemas {
       source: string;
     }
 
+    export interface ErrorTrackingIssueReleaseRead {
+      /** ID of the release. */
+      id: string;
+      /** Version of the release, as the build reported it. */
+      version: string;
+      /** Project the release belongs to. */
+      project: string;
+      /** When the release was created. Releases are ordered by it. */
+      created_at: string;
+    }
+
     /**
      * Read-only serializer for issue contract types returned by the facade.
      */
@@ -47661,6 +47634,18 @@ export namespace Schemas {
       cohort: ErrorTrackingIssueCohortRead | null;
       /** The enabled tags that are applied to the issue. Only issue detail returns it, and only while the project has an enabled tag. */
       tags?: ErrorTrackingIssueTagRead[];
+      /**
+         * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+         * @nullable
+         */
+      resolved_at: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until: ResolvedUntilEnum | null;
+      /** The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release. */
+      latest_release: ErrorTrackingIssueReleaseRead | null;
     }
 
     export interface ErrorTrackingIssueRedirectResponse {
@@ -48035,6 +48020,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     export interface ErrorTrackingIssuesListQueryRequest {
@@ -50951,6 +50941,8 @@ export namespace Schemas {
       readonly last_calculated_at: string;
       readonly created_by: UserBasic;
       post_to_slack?: boolean;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     /**
@@ -62374,6 +62366,32 @@ export namespace Schemas {
       TransactionalPush: 'transactional_push',
     } as const;
 
+    export type WorkflowKindEnum = typeof WorkflowKindEnum[keyof typeof WorkflowKindEnum];
+
+
+    export const WorkflowKindEnum = {
+      Messaging: 'messaging',
+      Automation: 'automation',
+      Loop: 'loop',
+      Broadcast: 'broadcast',
+      TransactionalEmail: 'transactional_email',
+      TransactionalPush: 'transactional_push',
+    } as const;
+
+    /**
+     * * `email` - Email
+     * * `sms` - SMS
+     * * `push` - Push
+     */
+    export type MessageChannelEnum = typeof MessageChannelEnum[keyof typeof MessageChannelEnum];
+
+
+    export const MessageChannelEnum = {
+      Email: 'email',
+      Sms: 'sms',
+      Push: 'push',
+    } as const;
+
     export interface HogFlowMasking {
       /**
          * Seconds (60 to ~94M / 3y) to suppress repeat firings of the same hash.
@@ -62696,6 +62714,10 @@ export namespace Schemas {
        * * `transactional_email_keys` - Transactional email keys
        * * `transactional_push` - Transactional push notifications */
       origin_product?: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels: readonly MessageChannelEnum[];
       /**
          * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
          * @maxLength 255
@@ -63075,6 +63097,10 @@ export namespace Schemas {
       readonly version: number;
       readonly status: HogFlowStateEnum;
       readonly origin_product: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels: readonly MessageChannelEnum[];
       readonly created_at: string;
       readonly created_by: UserBasic;
       readonly updated_at: string;
@@ -63480,6 +63506,10 @@ export namespace Schemas {
        * * `transactional_email_keys` - Transactional email keys
        * * `transactional_push` - Transactional push notifications */
       readonly origin_product: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels: readonly MessageChannelEnum[];
       readonly created_at: string;
       readonly created_by: UserBasic;
       readonly updated_at: string;
@@ -70251,6 +70281,7 @@ export namespace Schemas {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -70309,6 +70340,7 @@ export namespace Schemas {
       Firebase: 'firebase',
       Github: 'github',
       Gitlab: 'gitlab',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
@@ -70367,6 +70399,7 @@ export namespace Schemas {
        * * `firebase` - Firebase
        * * `github` - Github
        * * `gitlab` - Gitlab
+       * * `google-admob` - Google Admob
        * * `google-ads` - Google Ads
        * * `google-analytics` - Google Analytics
        * * `google-calendar` - Google Calendar
@@ -70536,6 +70569,7 @@ export namespace Schemas {
        * * `firebase` - Firebase
        * * `github` - Github
        * * `gitlab` - Gitlab
+       * * `google-admob` - Google Admob
        * * `google-ads` - Google Ads
        * * `google-analytics` - Google Analytics
        * * `google-calendar` - Google Calendar
@@ -72699,34 +72733,31 @@ export namespace Schemas {
     }
 
     /**
-     * * `personal_api_key` - personal_api_key
-     * * `project_secret_api_key` - project_secret_api_key
-     * * `team_secret_token` - team_secret_token
-     * * `oauth_access_token` - oauth_access_token
-     * * `oauth_refresh_token` - oauth_refresh_token
+     * * `personal_api_key` - Personal API key
+     * * `project_secret_api_key` - Project secret API key
+     * * `oauth_access_token` - OAuth access token
+     * * `oauth_refresh_token` - OAuth refresh token
      */
-    export type LeakedKeyReportResponseTypeEnum = typeof LeakedKeyReportResponseTypeEnum[keyof typeof LeakedKeyReportResponseTypeEnum];
+    export type LeakedKeyTypeEnum = typeof LeakedKeyTypeEnum[keyof typeof LeakedKeyTypeEnum];
 
 
-    export const LeakedKeyReportResponseTypeEnum = {
+    export const LeakedKeyTypeEnum = {
       PersonalApiKey: 'personal_api_key',
       ProjectSecretApiKey: 'project_secret_api_key',
-      TeamSecretToken: 'team_secret_token',
       OauthAccessToken: 'oauth_access_token',
       OauthRefreshToken: 'oauth_refresh_token',
     } as const;
 
     export interface LeakedKeyReportResponse {
-      /** Whether a matching PostHog key or token was found. It was revoked, or, for team_secret_token, its project admins were told to rotate it. */
+      /** Whether a matching PostHog key or token was found and revoked. */
       found: boolean;
-      /** The type of key that was found and revoked, or null if no match was found. team_secret_token means the string is a legacy feature flags secure API key: its migrated project secret API key row was removed, but the legacy key itself cannot be auto-rotated, so project admins are emailed to rotate it.
+      /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
        *
-       * * `personal_api_key` - personal_api_key
-       * * `project_secret_api_key` - project_secret_api_key
-       * * `team_secret_token` - team_secret_token
-       * * `oauth_access_token` - oauth_access_token
-       * * `oauth_refresh_token` - oauth_refresh_token */
-      type: LeakedKeyReportResponseTypeEnum | null;
+       * * `personal_api_key` - Personal API key
+       * * `project_secret_api_key` - Project secret API key
+       * * `oauth_access_token` - OAuth access token
+       * * `oauth_refresh_token` - OAuth refresh token */
+      type: LeakedKeyTypeEnum | null;
     }
 
     export interface LegacyDesktopAccessResponse {
@@ -77868,6 +77899,7 @@ export namespace Schemas {
        * * `external_data_schema` - external_data_schema
        * * `external_data_source` - external_data_source
        * * `feature_flag` - feature_flag
+       * * `feature_request` - feature_request
        * * `file_system` - file_system
        * * `file_system_shortcut` - file_system_shortcut
        * * `group` - group
@@ -80193,6 +80225,8 @@ export namespace Schemas {
     /**
      * * `auto` - Automatic
      * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
      * * `slider` - Slider
      * * `table` - Editable table
      */
@@ -80202,9 +80236,36 @@ export namespace Schemas {
     export const NotebookAppInputKindEnum = {
       Auto: 'auto',
       Select: 'select',
+      QuerySelect: 'query_select',
+      DateRange: 'date_range',
       Slider: 'slider',
       Table: 'table',
     } as const;
+
+    export interface NotebookAppSelection {
+      /**
+         * Result column whose selected value sets the input.
+         * @maxLength 256
+         */
+      column: string;
+      /**
+         * Published input to update.
+         * @maxLength 80
+         */
+      variable: string;
+      /**
+         * Tab to open after selection.
+         * @maxLength 80
+         */
+      tab_id?: string;
+      /**
+         * Optional Hog condition over row, value, and inputs.
+         * @maxLength 1200
+         */
+      condition?: string;
+      /** Hog bytecode compiled by the server for this selection. */
+      condition_bytecode?: unknown[];
+    }
 
     /**
      * * `output` - Output
@@ -80270,10 +80331,17 @@ export namespace Schemas {
          * @maxLength 80
          */
       variable?: string;
+      /**
+         * End date variable for a date range.
+         * @maxLength 80
+         */
+      end_variable?: string;
       /** Control used for an input.
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
+       * * `query_select` - Query dropdown
+       * * `date_range` - Date range
        * * `slider` - Slider
        * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
@@ -80284,11 +80352,18 @@ export namespace Schemas {
          */
       table_columns?: string[];
       /**
+         * Column supplying choices for a query dropdown.
+         * @maxLength 256
+         */
+      option_column?: string;
+      /**
          * Allowed values for a dropdown.
          * @maxItems 100
          * @items.maxLength 1000
          */
       options?: string[];
+      /** Action when a viewer selects a result. */
+      selection?: NotebookAppSelection | null;
       /** Slider minimum. */
       min?: number;
       /** Slider maximum. */
@@ -80384,6 +80459,29 @@ export namespace Schemas {
       node_id: string;
       dataframe: string;
       upstream: string[];
+    }
+
+    export interface NotebookAppComputeRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      /** @maxLength 200 */
+      node_id: string;
+    }
+
+    export interface NotebookAppComputeResult {
+      text?: string;
+      columns?: string[];
+      rows?: unknown[][];
+    }
+
+    export interface NotebookAppDraftComputeRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      /** @maxLength 200 */
+      node_id: string;
+      layout: NotebookAppLayout;
     }
 
     export interface NotebookAppDraftQueryRequest {
@@ -87346,6 +87444,28 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ScoreDefinition[];
+    }
+
+    export interface ServiceAccount {
+      /** Stable identifier of the service account. */
+      readonly id: string;
+      /** Display name of the service account. */
+      readonly name: string;
+      /** User identity used for permissions and object attribution. */
+      readonly user: UserBasic;
+      /** Whether credentials can authenticate as this account. */
+      readonly is_active: boolean;
+      /** When the service account was created. */
+      readonly created_at: string;
+    }
+
+    export interface PaginatedServiceAccountList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: ServiceAccount[];
     }
 
     /**
@@ -94315,6 +94435,21 @@ export namespace Schemas {
       source_url?: string | null;
     }
 
+    export interface PatchedCodeReviewApprovalProjectSettingsWrite {
+      /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * @maxLength 64
+         */
+      broadcast_slack_channel_id?: string;
+      /**
+         * Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go.
+         * @maxLength 255
+         */
+      broadcast_slack_channel_name?: string;
+    }
+
     /**
      * On fork pull requests, routing adds the mapped label instead of requesting a review from the team, so an outside author cannot notify it. Keys are owners.yaml team slugs such as 'team-devex', values are GitHub label names. A team with no entry gets a review request as usual. Sending the field replaces the whole map, and an empty object removes every label.
      */
@@ -94358,10 +94493,13 @@ export namespace Schemas {
       routing_fork_labels?: PatchedCodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
-      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-      broadcast_enabled?: boolean;
       /**
-         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+         * @nullable
+         */
+      broadcast_enabled?: boolean | null;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
          * @maxLength 64
          */
       broadcast_slack_channel_id?: string;
@@ -95607,7 +95745,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at?: string | null;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly last_seen_at?: string | null;
@@ -95635,6 +95774,8 @@ export namespace Schemas {
       post_to_slack?: boolean;
       default_columns?: string[];
       readonly media_preview_urls?: readonly string[];
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage?: QueryUsage | null;
     }
 
     /**
@@ -95647,7 +95788,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical?: boolean;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events?: boolean | null;
@@ -95667,6 +95809,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly group_type_index?: number | null;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage?: QueryUsage | null;
     }
 
     export interface PatchedEnvironmentMappingUpdate {
@@ -95822,6 +95966,11 @@ export namespace Schemas {
          * @nullable
          */
       description?: string | null;
+      /** What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.
+       *
+       * * `next_occurrence` - Next occurrence
+       * * `new_release` - New release */
+      resolved_until?: ResolvedUntilEnum | null;
     }
 
     /**
@@ -97541,6 +97690,10 @@ export namespace Schemas {
        * * `transactional_email_keys` - Transactional email keys
        * * `transactional_push` - Transactional push notifications */
       readonly origin_product?: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind?: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels?: readonly MessageChannelEnum[];
       readonly created_at?: string;
       readonly created_by?: UserBasic;
       readonly updated_at?: string;
@@ -101676,6 +101829,14 @@ export namespace Schemas {
       archived?: boolean;
     }
 
+    export interface PatchedServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name?: string;
+    }
+
     export type PatchedSessionRecordingExternalReferencesItem = { [key: string]: unknown };
 
     export interface PatchedSessionRecording {
@@ -102027,8 +102188,8 @@ export namespace Schemas {
          */
       repositories?: string[];
       /**
-         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-         * @maxItems 16
+         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+         * @maxItems 17
          */
       write_scopes?: string[];
       /**
@@ -104727,6 +104888,24 @@ export namespace Schemas {
       timestamp: string;
     }
 
+    export interface PeopleFirstSeenRequest {
+      /** Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago. */
+      date_from?: string;
+      /** End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now. */
+      date_to?: string;
+      /**
+         * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+         * @nullable
+         */
+      filter_test_accounts?: boolean | null;
+      /**
+         * The UUIDs of the people on a page of the list, from 1 to 100. Items come back in this order, once per person.
+         * @minItems 1
+         * @maxItems 100
+         */
+      person_ids: string[];
+    }
+
     export interface PeopleImport {
       /** The static cohort that fills with the imported people. */
       cohort_id: number;
@@ -104758,6 +104937,19 @@ export namespace Schemas {
          */
       rows: PeopleImportCreateRowsItem[];
     }
+
+    export interface PeopleNewCount {
+      /** How many of the people the list shows have no AI activity in the 30 days before the range starts, under the test-account filter only. The new people view lists them. */
+      count: number;
+    }
+
+    export type PeopleOrder = typeof PeopleOrder[keyof typeof PeopleOrder];
+
+
+    export const PeopleOrder = {
+      LastSeen: 'last_seen',
+      Cost: 'cost',
+    } as const;
 
     export interface PersonBulkDeleteRequest {
       /** A list of PostHog person UUIDs to delete (max 1000). */
@@ -104797,6 +104989,74 @@ export namespace Schemas {
     export interface PersonDeletePropertyRequest {
       /** A property key, or a list of property keys, to remove from this person. */
       $unset: string | string[];
+    }
+
+    export interface PersonFirstSeen {
+      /** The person's UUID. */
+      personId: string;
+      /** The time of the person's earliest AI event from the checked date to the end of the range, whatever day it falls on. Null when they have none there. */
+      firstSeen: string | null;
+      /** Whether the person has no AI activity in the 30 days before the range starts, under the test-account filter only. */
+      isNew: boolean;
+    }
+
+    export interface PersonFirstSeenList {
+      /** One item per requested person, once each, in the order first requested. */
+      items: PersonFirstSeen[];
+      /** The lookback bound: the date 30 days before the range starts. Nothing before it was read, so a person first seen on it may have been active earlier. */
+      checkedFrom: string;
+    }
+
+    export interface TracePerson {
+      distinctId: string;
+      label: string;
+    }
+
+    /**
+     * A person with AI events in range. Every field reads only their events in range that match the property filters
+     * and scopes. Whether they are new comes from the first seen sub-resource.
+     */
+    export interface PersonListItem {
+      /** The person's UUID. */
+      id: string;
+      /** The latest identified distinct id among the person's events in range, or their latest anonymous one when they are anonymous, labeled by the project's display name properties, else by the distinct id. An anonymous person is labeled Anonymous and the first 8 characters of their distinct id. */
+      person: TracePerson;
+      /** Whether every event of the person in range has the trace id as its distinct id, which is what an SDK sends when no user was identified. */
+      anonymous: boolean;
+      /** How many sessions the person's events in range carry. */
+      sessionCount: number;
+      /** How many traces have an event of the person in range. */
+      traceCount: number;
+      /** The summed cost in USD of the person's own events in range. A trace shared with other people adds only the person's events. Null when none of their events reports a cost. */
+      cost: number | null;
+      /** The time of the person's earliest event in range. */
+      firstSeenInRange: string;
+      /** The time of the person's latest event in range. */
+      lastSeen: string;
+    }
+
+    export interface PersonListCounts {
+      /** How many people in range are anonymous, whether or not they are listed. */
+      anonymous: number;
+    }
+
+    export interface PersonList {
+      /** How many people the list holds across every page, only new ones in the new view. */
+      count: number;
+      /** A page of people in the requested order. */
+      results: PersonListItem[];
+      /** How many people in range are anonymous, the same on every page and in the new people view. The number of new people is its own sub-resource, because only it and the new people view read the lookback. */
+      counts: PersonListCounts;
+      /** How many days before the range starts a person's AI activity makes them not new, the same for the new people view and the new people count. */
+      lookbackDays: number;
+      /** Whether the people in range are all anonymous, so hiding anonymous people lists nobody until users are identified. False while a person search, the new people view, a scope or a property filter narrows the list. */
+      needsIdentification: boolean;
+      /** The order the people are sorted by: the one the request asked for, or last seen when it asked for none. */
+      order: PeopleOrder;
+      /** URL of the next page, or null on the last page. */
+      next: string | null;
+      /** URL of the previous page, or null on the first page. */
+      previous: string | null;
     }
 
     /**
@@ -110528,6 +110788,42 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `event` - Event
+     * * `person` - Person
+     */
+    export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
+
+
+    export const QueryBatchPropertyTypeEnum = {
+      Event: 'event',
+      Person: 'person',
+    } as const;
+
+    export interface QueryBatchProperty {
+      /**
+         * The property's name, such as `$browser`.
+         * @maxLength 400
+         */
+      key: string;
+      /** Whether `key` is an event or a person property.
+       *
+       * * `event` - Event
+       * * `person` - Person */
+      type: QueryBatchPropertyTypeEnum;
+      /**
+         * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
+         * @maxLength 40
+         */
+      operator: string;
+      /**
+         * The values the operator compares against. Left out for `is_set` and `is_not_set`.
+         * @maxItems 100
+         * @items.maxLength 1000
+         */
+      value?: string[];
+    }
+
+    /**
      * SQL variable values by variable ID, as `/query` takes in `variables_override`.
      * @nullable
      */
@@ -110624,6 +110920,11 @@ export namespace Schemas {
          * @maxLength 64
          */
       tile?: string;
+      /**
+         * Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets.
+         * @maxItems 50
+         */
+      properties?: QueryBatchProperty[];
     }
 
     export interface QueryBatchRequest {
@@ -110642,6 +110943,95 @@ export namespace Schemas {
          * @nullable
          */
       dashboard?: number | null;
+    }
+
+    /**
+     * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestVariables = { [key: string]: unknown } | null;
+
+    /**
+     * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestFilters = { [key: string]: unknown } | null;
+
+    export interface QueryEstimateRequest {
+      /**
+         * The SQL editor query to estimate, HogQL or raw Trino SQL.
+         * @maxLength 100000
+         */
+      query: string;
+      /** True when the query is raw Trino SQL. False when it is HogQL. */
+      send_raw_query?: boolean;
+      /**
+         * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+         * @nullable
+         */
+      variables?: QueryEstimateRequestVariables;
+      /**
+         * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+         * @nullable
+         */
+      filters?: QueryEstimateRequestFilters;
+    }
+
+    export interface QueryEstimateTable {
+      /** Trino catalog the query reads. */
+      catalog: string;
+      /** Schema the table lives in. */
+      schema: string;
+      /** Table name. */
+      table: string;
+      /**
+         * Bytes of live data files, or null when the table is not in the storage listing.
+         * @nullable
+         */
+      size_bytes: number | null;
+      /** Whether the query limits at least one column of this table. */
+      has_filter: boolean;
+    }
+
+    /**
+     * * `no_filter_on_large_table` - No filter on a large table
+     * * `exceeds_cap` - Exceeds the per-query cap
+     * * `size_unknown` - Size unknown
+     */
+    export type QueryEstimateWarningEnum = typeof QueryEstimateWarningEnum[keyof typeof QueryEstimateWarningEnum];
+
+
+    export const QueryEstimateWarningEnum = {
+      NoFilterOnLargeTable: 'no_filter_on_large_table',
+      ExceedsCap: 'exceeds_cap',
+      SizeUnknown: 'size_unknown',
+    } as const;
+
+    export interface QueryEstimateResponse {
+      /** Tables the query reads. */
+      tables: QueryEstimateTable[];
+      /**
+         * Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.
+         * @nullable
+         */
+      upper_bound_bytes: number | null;
+      /**
+         * Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.
+         * @nullable
+         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+         */
+      estimated_cost_usd: string | null;
+      /**
+         * The organization's per-query scan cap, or null for no cap.
+         * @nullable
+         */
+      cap_bytes: number | null;
+      /** Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure. */
+      exceeds_cap: boolean;
+      /** False when a table has an unknown size, so upper_bound_bytes may be too low. */
+      complete: boolean;
+      /** Things to check before running the query. */
+      warnings: QueryEstimateWarningEnum[];
     }
 
     /**
@@ -119838,8 +120228,8 @@ export namespace Schemas {
          */
       repositories?: string[];
       /**
-         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-         * @maxItems 16
+         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+         * @maxItems 17
          */
       write_scopes?: string[];
       /**
@@ -120198,8 +120588,8 @@ export namespace Schemas {
          */
       repositories?: string[];
       /**
-         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-         * @maxItems 16
+         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+         * @maxItems 17
          */
       readonly write_scopes: readonly string[];
       /**
@@ -122629,24 +123019,45 @@ export namespace Schemas {
 
     /**
      * * `ask_ai` - Do it with PostHog AI
+     * * `open_page` - Open a page in PostHog
+     * * `open_url` - Open a PostHog guide in a new tab
      */
     export type SeasonalActionKindEnum = typeof SeasonalActionKindEnum[keyof typeof SeasonalActionKindEnum];
 
 
     export const SeasonalActionKindEnum = {
       AskAi: 'ask_ai',
+      OpenPage: 'open_page',
+      OpenUrl: 'open_url',
     } as const;
 
     export interface SeasonalAction {
-      /** What the item's button does. ask_ai starts PostHog AI with the prompt.
+      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.
        *
-       * * `ask_ai` - Do it with PostHog AI */
+       * * `ask_ai` - Do it with PostHog AI
+       * * `open_page` - Open a page in PostHog
+       * * `open_url` - Open a PostHog guide in a new tab */
       kind: SeasonalActionKindEnum;
       /**
          * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
          * @nullable
          */
       prompt?: string | null;
+      /**
+         * For open_page, the path inside the project to open, such as /error_tracking. Null for other actions.
+         * @nullable
+         */
+      path?: string | null;
+      /**
+         * For open_page and open_url, the button text. Null for other actions.
+         * @nullable
+         */
+      button_text?: string | null;
+      /**
+         * For open_url, the posthog.com page to open in a new tab. Null for other actions.
+         * @nullable
+         */
+      url?: string | null;
     }
 
     /**
@@ -122687,6 +123098,21 @@ export namespace Schemas {
       Warning: 'warning',
     } as const;
 
+    export interface SeasonalChoice {
+      /** Stable key of the choice within its item, such as insight:abc123. */
+      key: string;
+      /** Name of the thing to act on, such as an insight or a flag. */
+      title: string;
+      /** Short note on why it is listed or its state, such as Pinned. */
+      detail: string;
+      /** The path inside the project to open for this choice. */
+      path: string;
+      /** The button text, or the state to show when the choice is done. */
+      button_text: string;
+      /** Whether this choice is already done, such as an insight with an alert. */
+      done: boolean;
+    }
+
     export interface SeasonalChecklistItem {
       /** Stable key of the item within its campaign. Progress is stored by this key. */
       key: string;
@@ -122719,6 +123145,13 @@ export namespace Schemas {
          * @nullable
          */
       done: boolean | null;
+      /** Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action. */
+      choices: SeasonalChoice[];
+      /**
+         * Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.
+         * @nullable
+         */
+      choices_title: string | null;
     }
 
     export interface SeasonalChecklist {
@@ -122752,6 +123185,26 @@ export namespace Schemas {
       lights: boolean;
       /** Items in order. Items with a broken action are left out. */
       items: SeasonalChecklistItem[];
+      /** Keys of the items the person ticked in this campaign, saved for them in this project. */
+      completed_keys: string[];
+      /** Whether the person chose not to see this checklist again. */
+      dismissed: boolean;
+    }
+
+    export interface SeasonalProgress {
+      /**
+         * Key of the active campaign. A request for another campaign returns 404.
+         * @maxLength 100
+         */
+      campaign: string;
+      /**
+         * Keys of every item the person ticked. Replaces the saved ticks; keys of items the campaign does not have are dropped. At most 20 keys.
+         * @maxItems 20
+         * @items.maxLength 100
+         */
+      completed_keys: string[];
+      /** Whether the person chose not to see the checklist again. */
+      dismissed: boolean;
     }
 
     /**
@@ -122938,6 +123391,12 @@ export namespace Schemas {
       engagement?: boolean;
     };
 
+    /**
+     * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+     * @nullable
+     */
+    export type SendEmailHeaders = {[key: string]: string} | null;
+
     export interface SendEmail {
       /** Email address of the recipient. */
       to: string;
@@ -122985,6 +123444,11 @@ export namespace Schemas {
       capture_engagement?: boolean;
       /** What PostHog tracks for the email your code rendered. `true` tracks opens and clicks and captures engagement events. `false` turns off all of it, now and for any kind of tracking added later. An object sets each kind on its own, and a kind it leaves out keeps its default. Without `clicks`, PostHog follows the matched template's `click_tracking_enabled` setting (unless the send marks `sensitive: true` on a non-sensitive template), and otherwise tracks clicks only when the email is not sensitive. Pass `tracking: true` or `tracking: { clicks: true }` to opt a sensitive email into click tracking, or `tracking: { clicks: false }` to keep links direct even if its matched template opted in. A link with `data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open tracking. A project whose admin turned engagement capture off captures nothing, whatever the send says. The object form needs a JSON body. */
       tracking?: SendEmailTracking;
+      /**
+         * Extra headers for the email your code rendered, as an object of name and value: up to 8 of `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the `List-Unsubscribe` of a marketing email, keeps PostHog's value.
+         * @nullable
+         */
+      headers?: SendEmailHeaders;
       /**
          * When to send the email, as `YYYY-MM-DDThh:mm:ss.sss` followed by a UTC offset, such as `2026-11-20T09:00:00Z` or `2026-11-20T10:00:00+01:00`. Seconds and their fraction are optional. PostHog holds the email until then, at most 7 days after the request, and rounds a finer time up to the next millisecond. A time that has passed sends the email now. Leave it out or send null to send now. Send it once: a JSON body that repeats it keeps the last value, and a form body that repeats it gets a 400. Scheduling is on only in some projects so far, and a project without it refuses a time with a 400.
          * @nullable
@@ -123359,6 +123823,14 @@ export namespace Schemas {
          * @maxItems 1000
          */
       policies?: ToolPolicyEntry[];
+    }
+
+    export interface ServiceAccountWrite {
+      /**
+         * Display name of the service account.
+         * @maxLength 150
+         */
+      name: string;
     }
 
     export interface ServiceEdge {
@@ -123793,11 +124265,6 @@ export namespace Schemas {
          * @items.maxLength 400
          */
       session_ids: string[];
-    }
-
-    export interface TracePerson {
-      distinctId: string;
-      label: string;
     }
 
     export interface SessionPersonItem {
@@ -124484,7 +124951,7 @@ export namespace Schemas {
        * * `monitoring` - monitoring
        * * `ready` - ready */
       state: SignalReportStateEnum;
-      /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes (report_unclear, analysis_wrong, wrong_assignee, wontfix_*) go with state='suppressed' and absorb later signals silently. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
+      /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes go with state='suppressed'. Only 'wontfix_intentional' and 'wontfix_irrelevant' say the issue itself is unwanted, so later matching signals join the dismissed report silently. Every other code leaves the issue open: the next matching signal starts a fresh report linked to this one, and further signals join that report. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
        *
        * * `already_fixed` - Already fixed
        * * `report_unclear` - Report is unclear to me
@@ -124988,7 +125455,7 @@ export namespace Schemas {
        * * `monitoring` - monitoring
        * * `ready` - ready */
       state: SignalReportStateEnum;
-      /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes (report_unclear, analysis_wrong, wrong_assignee, wontfix_*) go with state='suppressed' and absorb later signals silently. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
+      /** Optional canonical reason code recorded with the transition. Must be one of: already_fixed, report_unclear, analysis_wrong, wrong_assignee, wrong_repo, wontfix_intentional, wontfix_irrelevant, fixed_outside_posthog, verified_manually, no_action_needed, pr_merged, other — these match the inbox UI so the rationale renders as a labelled chip rather than a raw code. When the work this report asked for is done, the honest transition is state='resolved' with 'fixed_outside_posthog' (the fix landed without a pull request), 'pr_merged' (a pull request with the fix was merged but did not resolve the report on its own), or 'already_fixed' (it was fixed before the report was filed). Use 'no_action_needed' with state='resolved' when the report was useful but needs no implementation. A report that failed in processing resolves too, so a fix that landed is recorded as a fix rather than as a dismissal. These three codes claim the issue is gone, so a later signal about the same issue starts a fresh report linked to this one. Fixed reason codes require state='suppressed' or state='resolved', not 'potential'. The dismissal codes go with state='suppressed'. Only 'wontfix_intentional' and 'wontfix_irrelevant' say the issue itself is unwanted, so later matching signals join the dismissed report silently. Every other code leaves the issue open: the next matching signal starts a fresh report linked to this one, and further signals join that report. 'wrong_assignee' is accepted from older clients, but a report sent to the wrong person still holds work: remove the person from the report's reviewers with a removal_reason instead of suppressing it. 'wrong_repo' when the agent picked the wrong repository for this report, ideally with corrected_repository naming the right one. The report stays suppressed, but a later matching signal starts a fresh linked report with a new repository selection informed by the project's correction feedback, even when no corrected_repository was supplied. Use 'verified_manually' with state='resolved' to stop Monitoring after manual verification. It requires Monitoring to be enabled and a report with a Monitoring period, and records no automatic verification result or evidence amendment. Use 'other' together with a dismissal_note for anything that doesn't fit a code.
        *
        * * `already_fixed` - Already fixed
        * * `report_unclear` - Report is unclear to me
@@ -125277,8 +125744,8 @@ export namespace Schemas {
          */
       repositories?: string[];
       /**
-         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-         * @maxItems 16
+         * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+         * @maxItems 17
          */
       write_scopes?: string[];
       /**
@@ -126028,6 +126495,7 @@ export namespace Schemas {
     }
 
     /**
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions
      */
@@ -126035,6 +126503,7 @@ export namespace Schemas {
 
 
     export const SlackChannelQuestionModeEnum = {
+      Auto: 'auto',
       Ask: 'ask',
       Never: 'never',
     } as const;
@@ -126052,8 +126521,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126086,8 +126556,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126257,7 +126728,7 @@ export namespace Schemas {
          * @nullable
          */
       slack_workspace_name: string | null;
-      /** Whether this person can change workspace settings: the person who installed Slack, or a project admin. */
+      /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
       can_edit_workspace: boolean;
       /** Settings for everyone in the Slack workspace. */
       workspace: SlackAppWorkspaceSettings;
@@ -126341,8 +126812,6 @@ export namespace Schemas {
          * @nullable
          */
       run_cron_schedule?: string | null;
-      /** Whether the scout files reports in the inbox. False is a dry run: it runs and logs only. */
-      emit?: boolean;
     }
 
     export interface SlackChannelScoutCreateResponse {
@@ -133615,6 +134084,16 @@ export namespace Schemas {
       sessions: TransactionalEmailActivitySession[];
     }
 
+    export interface TransactionalEmailClick {
+      /** When the recipient clicked. */
+      at: string;
+      /**
+         * The link that was clicked, with no path for an email marked sensitive. Null when no engagement event of the click carries a link: the project or the send turned engagement events off, the send named no distinct ID, or the link could not be read.
+         * @nullable
+         */
+      link_url: string | null;
+    }
+
     export interface TransactionalEmailConversions {
       /** Sends in this group that named a person, newest 10,000 at most. */
       sends: number;
@@ -133822,6 +134301,27 @@ export namespace Schemas {
          * @nullable
          */
       median_hours_to_convert: number | null;
+    }
+
+    export interface TransactionalEmailSendActivity {
+      /** The distinct ID the send named. Empty when it named none, and then there are no events. */
+      distinct_id: string;
+      /** When the email went to the provider, or when it was queued if it was never sent. */
+      sent_at: string;
+      /** The person's events in the week before the send, oldest first. */
+      before: TransactionalEmailActivityEvent[];
+      /** The person's events in the week after the send, oldest first. */
+      after: TransactionalEmailActivityEvent[];
+      /** True when older events in the window were left out. */
+      has_more_before: boolean;
+      /** True when later events in the window were left out. */
+      has_more_after: boolean;
+      /** The sessions the returned events belong to, in the order they first appear. */
+      sessions: TransactionalEmailActivitySession[];
+      /** The newest 200 clicks on the email's links, oldest first. */
+      clicks: TransactionalEmailClick[];
+      /** True when older clicks were left out. */
+      has_more_clicks: boolean;
     }
 
     export interface TransactionalEmailStatsRow {
@@ -140929,7 +141429,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -140981,7 +141481,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -141033,7 +141533,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -141085,7 +141585,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -141537,7 +142037,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -141589,7 +142089,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -141628,7 +142128,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -141680,7 +142180,7 @@ export namespace Schemas {
      */
     top_projects?: number | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -142126,6 +142626,17 @@ export namespace Schemas {
     };
 
     export type RolesRoleMembershipsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type ServiceAccountsListParams = {
     /**
      * Number of results to return per page.
      */
@@ -142692,6 +143203,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -142820,6 +143332,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -142934,6 +143447,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -143050,6 +143564,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -144287,6 +144802,164 @@ export namespace Schemas {
       All: 'all',
     } as const;
 
+    export type AiObservabilityPeopleListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only people whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Whether to list anonymous people, whose events carry the trace id as their distinct id.
+     */
+    include_anonymous?: boolean;
+    /**
+     * How many people a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * How many people to skip before the page starts, from 0 to 10000. Defaults to 0.
+     * @minimum 0
+     * @maximum 10000
+     */
+    offset?: number;
+    /**
+     * last_seen lists the most recently seen people first, and cost lists the people whose events cost the most first, with unknown costs last. Ties go by person id. Defaults to last seen.
+     *
+     * * `last_seen` - Last seen
+     * * `cost` - Cost
+     * @minLength 1
+     */
+    order?: AiObservabilityPeopleListOrder;
+    /**
+     * Lists only the person with this UUID.
+     */
+    person_id?: string;
+    /**
+     * Text to look for in the distinct ids of each person's AI events in the date range and in their display name properties, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    person_search?: string;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. A person is listed when one of their events in range matches every filter, and their row counts only such events. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Lists only people with no AI activity in the 30 days before the range starts, a slower read. The response's count follows the view, and its counts field does not.
+     *
+     * * `new` - New
+     * @minLength 1
+     */
+    view?: AiObservabilityPeopleListView;
+    };
+
+    export type AiObservabilityPeopleListOrder = typeof AiObservabilityPeopleListOrder[keyof typeof AiObservabilityPeopleListOrder];
+
+
+    export const AiObservabilityPeopleListOrder = {
+      LastSeen: 'last_seen',
+      Cost: 'cost',
+    } as const;
+
+    export type AiObservabilityPeopleListView = typeof AiObservabilityPeopleListView[keyof typeof AiObservabilityPeopleListView];
+
+
+    export const AiObservabilityPeopleListView = {
+      New: 'new',
+    } as const;
+
+    export type AiObservabilityPeopleRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. The person's row counts only their events that match every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityPeopleNewCountRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only people whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Whether to list anonymous people, whose events carry the trace id as their distinct id.
+     */
+    include_anonymous?: boolean;
+    /**
+     * Lists only the person with this UUID.
+     */
+    person_id?: string;
+    /**
+     * Text to look for in the distinct ids of each person's AI events in the date range and in their display name properties, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    person_search?: string;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. A person is listed when one of their events in range matches every filter, and their row counts only such events. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
     export type AiObservabilitySessionsListParams = {
     /**
      * The nextCursor of the previous page, to read the page after it. Leave it out for the first page.
@@ -145276,7 +145949,7 @@ export namespace Schemas {
      */
     start_date?: string | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -145303,7 +145976,7 @@ export namespace Schemas {
      */
     start_date?: string | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -145330,7 +146003,7 @@ export namespace Schemas {
      */
     start_date?: string | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -145357,7 +146030,7 @@ export namespace Schemas {
      */
     start_date?: string | null;
     /**
-     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
+     * JSON-encoded array of usage type identifiers to filter on. Valid values: event_count_in_period, exceptions_captured_in_period, recording_count_in_period, rows_synced_in_period, free_historical_rows_synced_in_period, survey_responses_count_in_period, mobile_recording_count_in_period, mobile_billable_recording_count_in_period, billable_feature_flag_requests_count_in_period, enhanced_persons_event_count_in_period, ai_event_count_in_period, cdp_billable_invocations_in_period, rows_exported_in_period, ai_credits_used_in_period, signals_credits_used_in_period, signals_spend_credits_used_in_period, posthog_code_credits_used_in_period, posthog_code_token_credits_used_in_period, sandbox_compute_credits_used_in_period, sandbox_compute_cpu_millicore_seconds_in_period, sandbox_compute_memory_mib_seconds_in_period, workflow_emails_sent_in_period, workflow_billable_invocations_in_period, logs_and_traces_mb_in_period, logs_mb_in_period, apm_tracing_mb_in_period, logs_retention_30d_mb_in_period, logs_retention_mb_days_in_period, replay_vision_credits_used_in_period, mcp_event_count_in_period, data_pipelines, group_analytics. E.g. ["event_count_in_period","recording_count_in_period"]. Omit for all types.
      * @nullable
      */
     usage_types?: string | null;
@@ -149866,6 +150539,16 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * Exact release name (app or service name).
+     * @minLength 1
+     */
+    project?: string;
+    /**
+     * Exact release version.
+     * @minLength 1
+     */
+    version?: string;
     };
 
     export type ErrorTrackingSpikeEventsListParams = {
@@ -150134,6 +150817,10 @@ export namespace Schemas {
      */
     fuzzy_search?: boolean;
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsListIncludeItem[];
+    /**
      * Number of results to return per page.
      * @minimum 1
      */
@@ -150172,6 +150859,27 @@ export namespace Schemas {
       Event: 'event',
       EventCustom: 'event_custom',
       EventPosthog: 'event_posthog',
+    } as const;
+
+    export type EventDefinitionsListIncludeItem = typeof EventDefinitionsListIncludeItem[keyof typeof EventDefinitionsListIncludeItem];
+
+
+    export const EventDefinitionsListIncludeItem = {
+      QueryUsage: 'query_usage',
+    } as const;
+
+    export type EventDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: EventDefinitionsRetrieveIncludeItem[];
+    };
+
+    export type EventDefinitionsRetrieveIncludeItem = typeof EventDefinitionsRetrieveIncludeItem[keyof typeof EventDefinitionsRetrieveIncludeItem];
+
+
+    export const EventDefinitionsRetrieveIncludeItem = {
+      QueryUsage: 'query_usage',
     } as const;
 
     export type EventDefinitionsByNameRetrieveParams = {
@@ -153082,6 +153790,7 @@ export namespace Schemas {
      * * `firebase` - Firebase
      * * `github` - Github
      * * `gitlab` - Gitlab
+     * * `google-admob` - Google Admob
      * * `google-ads` - Google Ads
      * * `google-analytics` - Google Analytics
      * * `google-calendar` - Google Calendar
@@ -153151,6 +153860,7 @@ export namespace Schemas {
       Firebase: 'firebase',
       Github: 'github',
       Gitlab: 'gitlab',
+      GoogleAdmob: 'google-admob',
       GoogleAds: 'google-ads',
       GoogleAnalytics: 'google-analytics',
       GoogleCalendar: 'google-calendar',
@@ -155803,6 +156513,10 @@ export namespace Schemas {
      */
     group_type_index?: number;
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsListIncludeItem[];
+    /**
      * Whether to return only (or excluding) feature flag properties ($feature/*). Flags are global, not per-event, so they can't be scoped by event_names/filter_by_event_names — pass is_feature_flag=true to list them all.
      * @nullable
      */
@@ -155821,6 +156535,14 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and `query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. Refused with a 400 when more than 250,000 properties have queries. Omit for the default order.
+     *
+     * * `-query_usage` - Most queried first
+     * * `query_usage` - Least queried first
+     * @minLength 1
+     */
+    ordering?: string;
     /**
      * Comma-separated list of properties to filter
      * @minLength 1
@@ -155847,6 +156569,13 @@ export namespace Schemas {
     verified?: boolean | null;
     };
 
+    export type PropertyDefinitionsListIncludeItem = typeof PropertyDefinitionsListIncludeItem[keyof typeof PropertyDefinitionsListIncludeItem];
+
+
+    export const PropertyDefinitionsListIncludeItem = {
+      QueryUsage: 'query_usage',
+    } as const;
+
     export type PropertyDefinitionsListType = typeof PropertyDefinitionsListType[keyof typeof PropertyDefinitionsListType];
 
 
@@ -155855,6 +156584,20 @@ export namespace Schemas {
       Person: 'person',
       Group: 'group',
       Session: 'session',
+    } as const;
+
+    export type PropertyDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsRetrieveIncludeItem[];
+    };
+
+    export type PropertyDefinitionsRetrieveIncludeItem = typeof PropertyDefinitionsRetrieveIncludeItem[keyof typeof PropertyDefinitionsRetrieveIncludeItem];
+
+
+    export const PropertyDefinitionsRetrieveIncludeItem = {
+      QueryUsage: 'query_usage',
     } as const;
 
     export type PulseBriefConfigsListParams = {

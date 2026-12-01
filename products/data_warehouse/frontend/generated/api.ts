@@ -89,6 +89,8 @@ import type {
     PipelineRowsStatsResponseApi,
     ProvisionWarehouseRequestApi,
     ProvisionWarehouseResponseApi,
+    QueryEstimateRequestApi,
+    QueryEstimateResponseApi,
     QueryHistoryResponseApi,
     QueryTabStateApi,
     QueryTabStateListParams,
@@ -1186,6 +1188,27 @@ export const managedViewsetsUpdate = async (
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(dataWarehouseManagedViewSetApi),
+    })
+}
+
+export const getManagedWarehouseConsoleEstimateCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/estimate/`
+}
+
+/**
+ * Plan the query without running it and report the tables it reads, their stored size and the compute cost of that size, before the monthly free tier. The size counts each table once, so a query that reads a table more than once can scan more. Callers without access to every project of the organization get the tables with unknown sizes.
+ * @summary Estimate a managed warehouse query
+ */
+export const managedWarehouseConsoleEstimateCreate = async (
+    projectId: string,
+    queryEstimateRequestApi: QueryEstimateRequestApi,
+    options?: RequestInit
+): Promise<QueryEstimateResponseApi> => {
+    return apiMutator<QueryEstimateResponseApi>(getManagedWarehouseConsoleEstimateCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(queryEstimateRequestApi),
     })
 }
 
@@ -2986,9 +3009,6 @@ export const getWarehouseTablesCreateFromUploadCreateUrl = (projectId: string) =
  * is always derived from the caller's own team, so a client-supplied
  * `upload_id` can only resolve inside that team's folder, and the table carries no credential (reads
  * fall back to the node role, never a user-supplied key).
- *
- * For a team with object storage sources, the table also gets a file upload source. Its first
- * sync imports the file and turns the same table row into a managed table.
  * @summary Create a warehouse table and FileUpload source from an uploaded file
  */
 export const warehouseTablesCreateFromUploadCreate = async (
@@ -3001,37 +3021,6 @@ export const warehouseTablesCreateFromUploadCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(createTableFromUploadApi),
-    })
-}
-
-export const getWarehouseTablesFileCreateUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/warehouse_tables/file/`
-}
-
-/**
- * Create, Read, Update and Delete Warehouse Tables.
- */
-export const warehouseTablesFileCreate = async (
-    projectId: string,
-    tableApi: NonReadonly<TableApi>,
-    options?: RequestInit
-): Promise<void> => {
-    const formData = new FormData()
-    if (tableApi.deleted !== undefined && tableApi.deleted !== null) {
-        formData.append(`deleted`, tableApi.deleted.toString())
-    }
-    formData.append(`name`, tableApi.name)
-    formData.append(`format`, tableApi.format)
-    formData.append(`url_pattern`, tableApi.url_pattern)
-    formData.append(`credential`, JSON.stringify(tableApi.credential))
-    if (tableApi.options !== undefined) {
-        formData.append(`options`, JSON.stringify(tableApi.options))
-    }
-
-    return apiMutator<void>(getWarehouseTablesFileCreateUrl(projectId), {
-        ...options,
-        method: 'POST',
-        body: formData,
     })
 }
 
