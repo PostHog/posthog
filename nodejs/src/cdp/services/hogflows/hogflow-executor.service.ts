@@ -90,7 +90,6 @@ const PER_SEND_METADATA_KEYS = [
     'teamCappedAt',
     'suppressionLookupAttempts',
     'attachmentLoadRetries',
-    'ownershipCheckRetries',
     'teamBudgetClaimed',
     'workflowRateClaimed',
 ] as const
@@ -394,7 +393,9 @@ export class HogFlowExecutorService {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation)
+            result = await this.executeCurrentAction(nextInvocation, {
+                hogExecutorOptions: { startsDequeue: result === null },
+            })
 
             if (result.finished) {
                 if (result.error) {

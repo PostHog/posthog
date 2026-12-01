@@ -165,10 +165,6 @@ export class CyclotronJobQueueKafka implements JobQueue {
     public async dequeueInvocations(_invocations: CyclotronJobInvocation[]): Promise<void> {}
     public async heartbeatInvocations(_invocations: CyclotronJobInvocation[]): Promise<void> {}
 
-    public stillOwns(_invocation: CyclotronJobInvocation): Promise<boolean> {
-        return Promise.resolve(true)
-    }
-
     public async deliverEmailOnce(_attempt: MessageDeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
         return { kind: 'attempted', outcome: await call() }
     }

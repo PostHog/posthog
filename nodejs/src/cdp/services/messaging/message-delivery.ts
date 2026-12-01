@@ -25,7 +25,7 @@ export type DeliveryResult =
     | { kind: 'attempted'; outcome: SesSendOutcome; carry?: DeliveryCarry }
     | { kind: 'already_sent'; providerMessageId: string | null }
     | { kind: 'already_settled'; state: 'failed'; reason: string | null }
-    | { kind: 'already_settled'; state: 'unknown' }
+    | { kind: 'already_settled'; state: 'unknown'; byObserver?: true }
     | { kind: 'not_attempted'; reason: 'job_lost' }
     | { kind: 'not_attempted'; reason: 'in_flight' | 'claim_failed'; retryAt: Date; carry: DeliveryCarry }
     | { kind: 'not_attempted'; reason: 'retries_exhausted' }
@@ -38,7 +38,8 @@ export type MessageDeliveryOptions = {
     observerMarginMs?: number
     claimRetryDelayMs?: number
     maxNotAttemptedRetries?: number
-    maxConcurrentClaims?: number
+    maxConcurrentStatements?: number
+    maxConcurrentSettles?: number
     settleTimeoutMs?: number
 }
 
@@ -47,6 +48,7 @@ type SettledState = 'sent' | 'not_sent' | 'failed' | 'unknown'
 type ResultLabel =
     | SettledState
     | 'settle_failed'
+    | 'settle_missed'
     | 'already_sent'
     | 'already_failed'
     | 'already_unknown'
@@ -67,19 +69,26 @@ type DeliveryRow = {
 
 const RUN_KEYLESS_LIFETIME = "interval '8 days'"
 
+const CLAIM_ROUNDS = 2
+
+type Claimable = { kind: 'claimable' }
+
 const CLAIM_SQL = `
 INSERT INTO cyclotron_email_deliveries AS d
        (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
 SELECT $1, $2, $3, $4, 'attempt_started', 1, NOW(), $6,
-       GREATEST(COALESCE((SELECT expires_at FROM cyclotron_idempotency_keys WHERE id = $3), NOW() + ${RUN_KEYLESS_LIFETIME}), $6)
+       GREATEST(COALESCE((SELECT expires_at FROM cyclotron_idempotency_keys WHERE id = $3), NOW() + ${RUN_KEYLESS_LIFETIME}),
+                $6::timestamptz + make_interval(secs => $8::float8 / 1000))
  WHERE EXISTS (SELECT 1 FROM cyclotron_jobs
                 WHERE id = $3 AND lock_id = $5 AND status = 'running' AND cancel_requested_at IS NULL)
 ON CONFLICT (message_id) DO UPDATE
    SET state = 'attempt_started', attempt_token = EXCLUDED.attempt_token, unknown_by = NULL, failed_reason = NULL,
-       job_id = EXCLUDED.job_id, attempts = LEAST(d.attempts + 1, 32767), attempt_started_at = NOW(),
-       deadline_at = EXCLUDED.deadline_at, settled_at = NULL, expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
+       job_id = EXCLUDED.job_id, attempt_started_at = NOW(), deadline_at = EXCLUDED.deadline_at, settled_at = NULL,
+       attempts = CASE WHEN d.expires_at <= NOW() THEN 1 ELSE LEAST(d.attempts + 1, 32767) END,
+       provider_message_id = CASE WHEN d.expires_at <= NOW() THEN NULL ELSE d.provider_message_id END,
+       expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
  WHERE d.state = 'not_sent'
-    OR d.expires_at <= NOW()
+    OR (d.expires_at <= NOW() AND d.job_id <> EXCLUDED.job_id)
     OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))
 RETURNING message_id`
 
@@ -96,7 +105,7 @@ SELECT state, attempt_token, provider_message_id, failed_reason,
        deadline_at + make_interval(secs => $2::float8 / 1000) AS observable_at,
        deadline_at + make_interval(secs => $2::float8 / 1000) <= NOW() AS observable
   FROM cyclotron_email_deliveries
- WHERE message_id = $1 AND expires_at > NOW()`
+ WHERE message_id = $1 AND (expires_at > NOW() OR job_id = $3)`
 
 const OBSERVER_UNKNOWN_SQL = `
 UPDATE cyclotron_email_deliveries
@@ -117,7 +126,7 @@ const SETTLED_STATE = {
     unknown: 'unknown',
 } satisfies Record<SesSendOutcome['kind'], SettledState>
 
-class ClaimTimedOut extends Error {}
+class NoConnectionBeforeDeadline extends Error {}
 
 export class MessageDelivery {
     private readonly pool: Pool
@@ -126,7 +135,8 @@ export class MessageDelivery {
     private readonly claimRetryDelayMs: number
     private readonly maxNotAttemptedRetries: number
     private readonly settleTimeoutMs: number
-    private readonly claimSlots: PoolSlots
+    private readonly statementSlots: PoolSlots
+    private readonly settleSlots: PoolSlots
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
@@ -135,7 +145,8 @@ export class MessageDelivery {
         this.claimRetryDelayMs = options.claimRetryDelayMs ?? 5_000
         this.maxNotAttemptedRetries = options.maxNotAttemptedRetries ?? 5
         this.settleTimeoutMs = options.settleTimeoutMs ?? 5_000
-        this.claimSlots = new PoolSlots(options.maxConcurrentClaims ?? 4)
+        this.statementSlots = new PoolSlots(options.maxConcurrentStatements ?? 4)
+        this.settleSlots = new PoolSlots(options.maxConcurrentSettles ?? 2)
     }
 
     async deliverOnce(attempt: MessageDeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
@@ -144,25 +155,37 @@ export class MessageDelivery {
             return { kind: 'attempted', outcome: await call() }
         }
         const token = uuidv4()
-        const claimed = await this.claim(attempt, token)
-        if (claimed === true) {
-            return await this.attempt(mode, attempt, token, call)
-        }
-        const wouldStop =
-            claimed === 'claim_failed'
-                ? this.claimFailed(attempt, token)
-                : await this.readAfterLostClaim(attempt, token)
-        if (mode === 'shadow') {
-            this.count(mode, labelOf(wouldStop), 'stop')
-            logger.info('Shadow email delivery would not have sent this email', {
-                messageId: attempt.messageId,
-                teamId: attempt.teamId,
-                result: labelOf(wouldStop),
-            })
-            return { kind: 'attempted', outcome: await call() }
+        const deadline = Date.now() + attempt.claimTimeoutMs
+        let wouldStop: DeliveryResult = { kind: 'not_attempted', reason: 'job_lost' }
+        for (let round = 0; round < CLAIM_ROUNDS; round++) {
+            const claimed = await this.claim(attempt, token, deadline)
+            if (claimed === true) {
+                return await this.attempt(mode, attempt, token, call)
+            }
+            const read = claimed === 'claim_failed' ? claimed : await this.readAfterLostClaim(attempt, deadline)
+            if (read === 'claim_failed') {
+                wouldStop = this.claimFailed(attempt, token)
+                break
+            }
+            if (read.kind !== 'claimable') {
+                wouldStop = read
+                break
+            }
         }
         this.count(mode, labelOf(wouldStop), 'stop')
-        return wouldStop
+        if (mode === 'enforce') {
+            return wouldStop
+        }
+        logger.info('Shadow email delivery would not have sent this email', {
+            messageId: attempt.messageId,
+            teamId: attempt.teamId,
+            result: labelOf(wouldStop),
+        })
+        const outcome = await call()
+        if (wouldStop.kind === 'not_attempted' && wouldStop.reason === 'claim_failed') {
+            await this.settle(attempt.messageId, token, outcome)
+        }
+        return { kind: 'attempted', outcome }
     }
 
     private async attempt(
@@ -179,8 +202,8 @@ export class MessageDelivery {
             throw error
         }
         const settled = await this.settle(attempt.messageId, token, outcome)
-        this.count(mode, settled ? SETTLED_STATE[outcome.kind] : 'settle_failed', 'send')
-        if (!settled && outcome.kind === 'not_sent') {
+        this.count(mode, settled === 'settled' ? SETTLED_STATE[outcome.kind] : `settle_${settled}`, 'send')
+        if (settled === 'failed' && outcome.kind === 'not_sent') {
             return {
                 kind: 'attempted',
                 outcome,
@@ -190,14 +213,13 @@ export class MessageDelivery {
         return { kind: 'attempted', outcome }
     }
 
-    private async claim(attempt: MessageDeliveryAttempt, token: string): Promise<boolean | 'claim_failed'> {
-        const deadline = Date.now() + attempt.claimTimeoutMs
-        const releaseSlot = await this.claimSlots.acquire(attempt.claimTimeoutMs)
-        if (!releaseSlot) {
-            return 'claim_failed'
-        }
+    private async claim(
+        attempt: MessageDeliveryAttempt,
+        token: string,
+        deadline: number
+    ): Promise<boolean | 'claim_failed'> {
         try {
-            const result = await this.queryBefore(deadline, CLAIM_SQL, [
+            const result = await this.queryBefore(this.statementSlots, deadline, CLAIM_SQL, [
                 attempt.messageId,
                 attempt.teamId,
                 attempt.jobId,
@@ -205,6 +227,7 @@ export class MessageDelivery {
                 attempt.lockId,
                 attempt.callDeadlineAt,
                 attempt.carry?.unsentTokens ?? [],
+                this.observerMarginMs,
             ])
             return result.rowCount === 1
         } catch (error) {
@@ -214,8 +237,6 @@ export class MessageDelivery {
                 error: String(error),
             })
             return 'claim_failed'
-        } finally {
-            releaseSlot()
         }
     }
 
@@ -239,23 +260,27 @@ export class MessageDelivery {
         return { kind: 'not_attempted', reason, retryAt, carry: { ...attempt.carry, notAttemptedRetries: retries } }
     }
 
-    private async readAfterLostClaim(attempt: MessageDeliveryAttempt, token: string): Promise<DeliveryResult> {
+    private async readAfterLostClaim(
+        attempt: MessageDeliveryAttempt,
+        deadline: number
+    ): Promise<DeliveryResult | Claimable | 'claim_failed'> {
         try {
-            return await this.readSettled(attempt, Date.now() + attempt.claimTimeoutMs)
+            return await this.readSettled(attempt, deadline)
         } catch (error) {
             logger.warn('Could not read an email delivery', {
                 messageId: attempt.messageId,
                 teamId: attempt.teamId,
                 error: String(error),
             })
-            return this.claimFailed(attempt, token)
+            return 'claim_failed'
         }
     }
 
-    private async readSettled(attempt: MessageDeliveryAttempt, deadline: number): Promise<DeliveryResult> {
-        const result = await this.queryBefore<DeliveryRow>(deadline, READ_SQL, [
+    private async readSettled(attempt: MessageDeliveryAttempt, deadline: number): Promise<DeliveryResult | Claimable> {
+        const result = await this.queryBefore<DeliveryRow>(this.statementSlots, deadline, READ_SQL, [
             attempt.messageId,
             this.observerMarginMs,
+            attempt.jobId,
         ])
         const row = result.rows[0]
         switch (row?.state) {
@@ -272,7 +297,7 @@ export class MessageDelivery {
                 return { kind: 'not_attempted', reason: 'job_lost' }
             case 'not_sent':
             case undefined:
-                return { kind: 'not_attempted', reason: 'job_lost' }
+                return { kind: 'claimable' }
         }
     }
 
@@ -280,23 +305,26 @@ export class MessageDelivery {
         attempt: MessageDeliveryAttempt,
         row: DeliveryRow,
         deadline: number
-    ): Promise<DeliveryResult> {
+    ): Promise<DeliveryResult | Claimable> {
         if (!row.observable) {
             return this.retryLater(attempt, 'in_flight', new Date(row.observable_at))
         }
-        const written = await this.queryBefore(deadline, OBSERVER_UNKNOWN_SQL, [
+        const written = await this.queryBefore(this.statementSlots, deadline, OBSERVER_UNKNOWN_SQL, [
             attempt.messageId,
             row.attempt_token,
             this.observerMarginMs,
         ])
         if (written.rowCount === 1) {
-            this.count(this.modeOf(attempt.teamId), 'observer_unknown', 'stop')
-            return { kind: 'already_settled', state: 'unknown' }
+            return { kind: 'already_settled', state: 'unknown', byObserver: true }
         }
         return await this.readSettled(attempt, deadline)
     }
 
-    private async settle(messageId: string, token: string, outcome: SesSendOutcome): Promise<boolean> {
+    private async settle(
+        messageId: string,
+        token: string,
+        outcome: SesSendOutcome
+    ): Promise<'settled' | 'missed' | 'failed'> {
         const values = [
             messageId,
             token,
@@ -306,21 +334,31 @@ export class MessageDelivery {
         ]
         for (let tries = 0; tries < 2; tries++) {
             try {
-                await this.queryBefore(Date.now() + this.settleTimeoutMs, SETTLE_SQL, values)
-                return true
+                const result = await this.queryBefore(
+                    this.settleSlots,
+                    Date.now() + this.settleTimeoutMs,
+                    SETTLE_SQL,
+                    values
+                )
+                return result.rowCount === 1 ? 'settled' : 'missed'
             } catch (error) {
                 logger.warn('Could not settle an email delivery', { messageId, error: String(error) })
             }
         }
-        return false
+        return 'failed'
     }
 
     private async queryBefore<R extends QueryResultRow = QueryResultRow>(
+        slots: PoolSlots,
         deadline: number,
         text: string,
         values: unknown[]
     ): Promise<QueryResult<R>> {
-        const client = await this.connectBefore(deadline)
+        const releaseSlot = await slots.acquire(Math.max(1, deadline - Date.now()))
+        if (!releaseSlot) {
+            throw new NoConnectionBeforeDeadline('No delivery slot before the deadline')
+        }
+        const client = await this.connectBefore(deadline, releaseSlot)
         let broken: Error | undefined
         try {
             const query = { text, values, query_timeout: Math.max(1, deadline - Date.now()) }
@@ -330,15 +368,16 @@ export class MessageDelivery {
             throw error
         } finally {
             client.release(broken)
+            releaseSlot()
         }
     }
 
-    private async connectBefore(deadline: number): Promise<PoolClient> {
+    private async connectBefore(deadline: number, releaseSlot: () => void): Promise<PoolClient> {
         const connecting = this.pool.connect()
         let timer: NodeJS.Timeout | undefined
         const timedOut = new Promise<never>((_, reject) => {
             timer = setTimeout(
-                () => reject(new ClaimTimedOut('No connection before the deadline')),
+                () => reject(new NoConnectionBeforeDeadline('No connection before the deadline')),
                 deadline - Date.now()
             )
         })
@@ -346,8 +385,11 @@ export class MessageDelivery {
             return await Promise.race([connecting, timedOut])
         } catch (error) {
             void connecting.then(
-                (client) => client.release(),
-                () => undefined
+                (client) => {
+                    client.release()
+                    releaseSlot()
+                },
+                () => releaseSlot()
             )
             throw error
         } finally {
@@ -367,7 +409,10 @@ function labelOf(result: DeliveryResult): ResultLabel {
         case 'already_sent':
             return 'already_sent'
         case 'already_settled':
-            return result.state === 'failed' ? 'already_failed' : 'already_unknown'
+            if (result.state === 'failed') {
+                return 'already_failed'
+            }
+            return result.byObserver ? 'observer_unknown' : 'already_unknown'
         case 'not_attempted':
             return result.reason
     }

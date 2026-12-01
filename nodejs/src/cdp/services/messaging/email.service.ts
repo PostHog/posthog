@@ -6,7 +6,6 @@ import { Counter, Histogram } from 'prom-client'
 import { CyclotronInvocationQueueParametersEmailType, EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
 import { HogFlowEmailSendingRateLimit, HogFlowEmailSendingRateLimitSchema } from '~/cdp/schema/hogflow'
 import {
-    CyclotronJobInvocation,
     CyclotronJobInvocationHogFunction,
     CyclotronJobInvocationResult,
     HogFunctionType,
@@ -74,7 +73,6 @@ import {
     declaredFileBytes,
     exceedsLargestSend,
     requireAdmission,
-    settledBeforeAbort,
 } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { DeliveryResult, MessageDeliveryAttempt, ProviderCall } from './message-delivery'
@@ -139,12 +137,6 @@ export function threadHeaders(thread: CyclotronInvocationQueueParametersEmailTyp
     ]
 }
 
-const emailSendsStoppedForJobOwnershipTotal = new Counter({
-    name: 'cdp_email_sends_stopped_for_job_ownership_total',
-    help: 'Emails a worker did not send right before the send, by reason: lost_job (a janitor reset gave the job to another worker, which sends it) or check_failed (the ownership read failed or did not answer in time, so the send waits for a retry).',
-    labelNames: ['reason'],
-})
-
 const emailQueueToSendMs = new Histogram({
     name: 'cdp_email_queue_to_send_ms',
     help: 'Milliseconds an email waits on the email queue before its handoff to SES. For source="transactional_api" the wait starts when cdp-api created the job, or at its scheduled time for a scheduled send, so it is the time from the API\'s 202 or the scheduled time to SES and includes every throttled or rate-limited retry. For source="workflow" the wait starts at the job\'s scheduled time: when the job joined the email queue, or when a delayed or rescheduled send became due, so a retried send measures only its last wait. priority_class is the email queue lane. team_capped is true when the team sending cap delayed the send, so that alerts can leave out a wait that the cap causes on purpose. with_files is true for an email that carries attachment files, so plain sends can be read apart from them.',
@@ -197,9 +189,7 @@ const EMAIL_ATTACHMENTS_MISSING = 'attachments_missing'
 const EMAIL_ATTACHMENT_UNAVAILABLE = 'attachment_unavailable'
 const EMAIL_MESSAGE_TOO_LARGE = 'message_too_large'
 const MAX_ATTACHMENT_LOAD_RETRIES = 10
-const MAX_OWNERSHIP_CHECK_RETRIES = 5
 export const ATTACHMENT_SEND_DEADLINE_MS = 17_000
-const OWNERSHIP_CHECK_TIMEOUT_MS = 5_000
 
 class EmailSendDeadlineError extends Error {
     constructor(cause: unknown) {
@@ -207,8 +197,6 @@ class EmailSendDeadlineError extends Error {
         this.name = 'EmailSendDeadlineError'
     }
 }
-
-export type JobOwnershipCheck = (invocation: CyclotronJobInvocation) => Promise<boolean>
 
 export type EmailDeliveryGate = (attempt: MessageDeliveryAttempt, call: ProviderCall) => Promise<DeliveryResult>
 
@@ -578,7 +566,6 @@ export interface EmailServiceConfig {
     templateTagsTeams?: string
     textPartTeams?: string
     attachmentSendDeadlineMs?: number
-    ownershipCheckTimeoutMs?: number
 }
 
 /**
@@ -685,7 +672,6 @@ export class EmailService {
 
     private recipientTokensService: RecipientTokensService
     private workflowRunLinkTagTeams: ValueMatcher<number>
-    private stillOwnsJob: JobOwnershipCheck = () => Promise.resolve(true)
     private deliverOnce: EmailDeliveryGate = async (_attempt, call) => ({ kind: 'attempted', outcome: await call() })
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
@@ -727,10 +713,6 @@ export class EmailService {
         return plainTextFromHtml(params.html)
     }
 
-    public checkJobOwnershipBeforeSend(stillOwnsJob: JobOwnershipCheck): void {
-        this.stillOwnsJob = stillOwnsJob
-    }
-
     public deliverThrough(deliverOnce: EmailDeliveryGate): void {
         this.deliverOnce = deliverOnce
     }
@@ -763,22 +745,6 @@ export class EmailService {
                 )
             }
             return delivery.outcome
-        }
-    }
-
-    private async jobOwnershipBeforeSend(
-        invocation: CyclotronJobInvocation,
-        deadline: AbortSignal
-    ): Promise<'owner' | 'lost_job' | 'check_failed'> {
-        try {
-            const owns = await settledBeforeAbort(deadline, this.stillOwnsJob(invocation))
-            return owns ? 'owner' : 'lost_job'
-        } catch (error) {
-            logger.warn('Could not check job ownership before an email send', {
-                invocationId: invocation.id,
-                error: String(error),
-            })
-            return 'check_failed'
         }
     }
 
@@ -994,41 +960,6 @@ export class EmailService {
             const sendDeadlineAt = Date.now() + sendDeadlineMs
             const deadline = params.attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
             const files = deadline ? await this.loadAttachments(invocation.teamId, params.attachments!, deadline) : []
-            const ownershipCheckRetries: number = invocation.queueMetadata?.ownershipCheckRetries ?? 0
-            const ownershipCheckTimeoutMs = this.sesConfig.ownershipCheckTimeoutMs ?? OWNERSHIP_CHECK_TIMEOUT_MS
-            const halfTheSendTimeLeftMs = Math.max(0, Math.floor((sendDeadlineAt - Date.now()) / 2))
-            const ownership = isTest
-                ? 'owner'
-                : await this.jobOwnershipBeforeSend(
-                      invocation,
-                      AbortSignal.timeout(
-                          deadline ? Math.min(ownershipCheckTimeoutMs, halfTheSendTimeLeftMs) : ownershipCheckTimeoutMs
-                      )
-                  )
-            const sendsAfterFailedChecks =
-                ownership === 'check_failed' && ownershipCheckRetries >= MAX_OWNERSHIP_CHECK_RETRIES
-            if (ownership !== 'owner' && !sendsAfterFailedChecks) {
-                const retries = ownershipCheckRetries + 1
-                emailSendsStoppedForJobOwnershipTotal.inc({ reason: ownership })
-                logger.warn('Stopped an email send right before it because this worker may not hold its job', {
-                    invocationId: invocation.id,
-                    teamId: invocation.teamId,
-                    reason: ownership,
-                })
-                result.finished = false
-                result.invocation.queueParameters = params
-                result.invocation.queueMetadata = {
-                    ...invocation.queueMetadata,
-                    ownershipCheckRetries: retries,
-                    ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
-                    ...(workflowRateClaimed ? { workflowRateClaimed: sendStep } : {}),
-                }
-                result.invocation.queueScheduledAt = DateTime.utc().plus({
-                    milliseconds: pickAttachmentLoadRetryDelayMs(retries),
-                })
-                return result
-            }
-
             const sendOnce = this.sendOnceFor(
                 invocation,
                 isTest,
