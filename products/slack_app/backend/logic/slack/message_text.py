@@ -241,11 +241,19 @@ def _clean_text(value: Any) -> str:
     return _clean(value)
 
 
-_NON_WORD = re.compile(r"\W+")
+_SLACK_LINK = re.compile(r"<[^|>\s]+\|([^>]*)>")
+_MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\(<?[^)>\s]*>?\)")
+_NON_WORD = re.compile(r"[\W_]+")
 
 
 def _words(text: str) -> str:
-    return _NON_WORD.sub("", html.unescape(text)).lower()
+    """The words of ``text`` without markup, so the same message in mrkdwn and Markdown compares equal.
+
+    A link becomes its label, because mrkdwn puts the URL first (`<url|label>`) and Markdown puts
+    it last (`[label](url)`), and the order would hide the match.
+    """
+    text = _MARKDOWN_LINK.sub(r"\1", _SLACK_LINK.sub(r"\1", html.unescape(text)))
+    return _NON_WORD.sub("", text).lower()
 
 
 def _link(url: str, label: str) -> str:

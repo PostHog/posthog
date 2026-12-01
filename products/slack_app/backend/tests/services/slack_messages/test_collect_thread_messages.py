@@ -177,6 +177,14 @@ class TestLabeledMentionsToDisplayNames:
         assert labeled_mentions_to_display_names("just some text") == "just some text"
 
 
+def _rich_text(*parts: dict) -> dict:
+    return {"type": "rich_text", "elements": list(parts)}
+
+
+def _rich_section(*elements: dict) -> dict:
+    return {"type": "rich_text_section", "elements": list(elements)}
+
+
 class TestCollectThreadMessages:
     @pytest.fixture(autouse=True)
     def setup(self, db, monkeypatch):
@@ -408,6 +416,40 @@ class TestCollectThreadMessages:
         result = collect_thread_messages(self.slack, self.integration, "C001", "1.234", our_bot_id=None)
 
         assert [m.user for m in result] == ["PostHog", "andy"]
+
+    def test_reply_from_another_posthog_app_reads_once_and_without_its_footer(self):
+        footer = (
+            "<https://example.com/tasks/1?runId=2|View session> · *Some model* · "
+            "<slack://app?team=T1&id=A1&tab=home|Configure>"
+        )
+        self._set_thread(
+            [
+                {"user": "U_ANDY", "text": "why did the push fail?"},
+                {
+                    "bot_id": "B_OTHER_POSTHOG",
+                    "bot_profile": {"name": "PostHog"},
+                    "text": "It failed with **403**, see [the PR](<https://example.com/pr/1>).",
+                    "blocks": [
+                        _rich_text(
+                            _rich_section(
+                                {"type": "text", "text": "It failed with "},
+                                {"type": "text", "text": "403", "style": {"bold": True}},
+                                {"type": "text", "text": ", see "},
+                                {"type": "link", "url": "https://example.com/pr/1", "text": "the PR"},
+                                {"type": "text", "text": "."},
+                            )
+                        ),
+                        {"type": "context", "elements": [{"type": "mrkdwn", "text": "service: web"}]},
+                        {"type": "context", "elements": [{"type": "mrkdwn", "text": footer}]},
+                    ],
+                },
+            ]
+        )
+        self.mock_get_user_info.return_value = {"user": {"profile": {"display_name": "andy"}}}
+
+        result = collect_thread_messages(self.slack, self.integration, "C001", "1.234", our_bot_id="B_OUR")
+
+        assert result[1].text == "It failed with **403**, see [the PR](<https://example.com/pr/1>).\nservice: web"
 
     def test_registers_rate_limit_retry_handler(self):
         self.slack.client.retry_handlers = []

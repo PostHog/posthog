@@ -555,7 +555,7 @@ def collect_thread_messages(
             SlackThreadMessage(
                 user=username,
                 user_id=user_id or "",
-                text=_resolve_and_decode(slack, integration, slack_message_to_text(msg)),
+                text=_resolve_and_decode(slack, integration, slack_message_to_text(_without_reply_footer(msg))),
                 ts=msg.get("ts") or "",
                 files_json=encode_slack_file_refs(parse_slack_file_refs(msg.get("files"))),
             )
@@ -871,13 +871,43 @@ def reply_footer_block(footer: RunFooter, configure_url: str | None = None) -> d
     """
     segments: list[str] = []
     if footer.task_url:
-        segments.append(f"<{footer.task_url}|View session>")
+        segments.append(f"<{footer.task_url}|{_FOOTER_SESSION_LABEL}>")
     segments.extend(_run_context_segments(footer))
     if configure_url:
-        segments.append(f"<{configure_url}|Configure>")
+        segments.append(f"<{configure_url}|{_FOOTER_CONFIGURE_LABEL}>")
     if not segments:
         return None
     return context_block(" · ".join(segments))
+
+
+_FOOTER_SESSION_LABEL = "View session"
+_FOOTER_CONFIGURE_LABEL = "Configure"
+_RE_REPLY_FOOTER = re.compile(
+    rf"^<[^|>]+\|{_FOOTER_SESSION_LABEL}>( · |$)|( · |^)<slack://app\?[^|>]+\|{_FOOTER_CONFIGURE_LABEL}>$"
+)
+
+
+def _is_reply_footer_block(block: Any) -> bool:
+    """Whether ``block`` is the footer ``reply_footer_block`` builds, on a reply from any PostHog app."""
+    if not isinstance(block, dict) or block.get("type") != "context":
+        return False
+    elements = block.get("elements")
+    if not isinstance(elements, list) or len(elements) != 1 or not isinstance(elements[0], dict):
+        return False
+    text = elements[0].get("text")
+    return isinstance(text, str) and _RE_REPLY_FOOTER.search(text) is not None
+
+
+def _without_reply_footer(msg: dict[str, Any]) -> dict[str, Any]:
+    """``msg`` without the run footer: session links and the model name tell the agent nothing about the thread.
+
+    Our own replies are skipped before this, except a thread root. A reply from another PostHog
+    app (another region, or a test app in the same channel) is not skipped and has the same footer.
+    """
+    blocks = msg.get("blocks")
+    if not isinstance(blocks, list) or not any(_is_reply_footer_block(block) for block in blocks):
+        return msg
+    return {**msg, "blocks": [block for block in blocks if not _is_reply_footer_block(block)]}
 
 
 TURN_FEEDBACK_ACTION_ID = "slack_app_turn_feedback"
