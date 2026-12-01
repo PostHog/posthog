@@ -38,8 +38,8 @@ class CheckoutComResumeConfig:
     syncs one schema, so the unused fields simply stay at their defaults.
     """
 
-    # Disputes paginate with limit/skip; static params are rebuilt from job
-    # inputs on resume.
+    # Disputes (and the dispute evidence and issuing transaction listings) paginate
+    # with limit/skip; static params are rebuilt from job inputs on resume.
     skip: int = 0
     # Report tables checkpoint the last fully-yielded report, so a resume
     # fast-forwards the listing and skips what already synced.
@@ -48,6 +48,9 @@ class CheckoutComResumeConfig:
     # Payments-search tables checkpoint the end of the last fully-processed
     # search window, which becomes the next attempt's range start.
     search_window_to: str | None = None
+    # Issuing transactions page newest-first within a `to`-bounded range (with `skip`
+    # above), so the range end is part of the checkpoint.
+    issuing_range_end: str | None = None
 
 
 def _hosts(environment: str) -> dict[str, str]:
