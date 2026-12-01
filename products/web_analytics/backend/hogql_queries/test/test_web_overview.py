@@ -9,6 +9,8 @@ from posthog.test.base import (
     ClickhouseTestMixin,
     _create_event,
     _create_person,
+    create_person_id_override_by_distinct_id,
+    flush_persons_and_events,
     snapshot_clickhouse_queries,
 )
 from unittest.mock import MagicMock, patch
@@ -26,6 +28,7 @@ from posthog.schema import (
     EventPropertyFilter,
     HogQLQueryModifiers,
     IntervalType,
+    PersonsOnEventsMode,
     PropertyOperator,
     SamplingRate,
     SessionPropertyFilter,
@@ -1379,6 +1382,42 @@ class TestWebOverviewNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
     def test_sessionless_eligibility(self, _name: str, query_kwargs: dict, expected: bool):
         assert self._make_sessionless_runner(**query_kwargs).should_use_sessionless_shape == expected
         assert not self._make_runner(**query_kwargs).should_use_sessionless_shape
+
+    def test_sessionless_counts_a_mid_session_identify_as_one_visitor(self):
+        identifying_session, later_session = str(uuid7("2025-01-13")), str(uuid7("2025-01-14"))
+        _create_person(team_id=self.team.pk, distinct_ids=["anon_c"])
+        _create_person(team_id=self.team.pk, distinct_ids=["user_c"])
+        for distinct_id, session_id, timestamp in [
+            ("anon_c", identifying_session, "2025-01-13T10:00:00Z"),
+            ("user_c", identifying_session, "2025-01-13T10:05:00Z"),
+            ("user_c", later_session, "2025-01-14T10:00:00Z"),
+        ]:
+            _create_event(
+                team=self.team,
+                event="$pageview",
+                distinct_id=distinct_id,
+                timestamp=timestamp,
+                properties={"$session_id": session_id, "$current_url": "https://example.com/"},
+            )
+        flush_persons_and_events()
+        create_person_id_override_by_distinct_id("anon_c", "user_c", self.team.pk)
+
+        with time_machine.travel(self.QUERY_TIMESTAMP, tick=False):
+            sessionless = self._make_sessionless_runner().calculate().results
+            join = (
+                self._make_runner(
+                    modifiers=HogQLQueryModifiers(
+                        personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS
+                    )
+                )
+                .calculate()
+                .results
+            )
+
+        def visitors(results) -> float:
+            return next(item.value for item in results if item.key == "visitors")
+
+        assert (visitors(sessionless), visitors(join)) == (1, 1)
 
     def test_no_join_ineligible_when_team_not_allowlisted_or_test_filters_apply(self):
         runner = self._make_runner()

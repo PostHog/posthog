@@ -7,7 +7,7 @@
 SESSIONLESS_SESSIONS_QUERY = """
 SELECT
     events.$session_id AS session_id,
-    any(events.person_id) AS person_id,
+    argMax(events.person_id, events.timestamp) AS person_id,
     countIf(or(events.event = '$pageview', events.event = '$screen')) AS page_screen_count,
     max(events.event = '$autocapture') AS has_autocapture,
     dateDiff('second', min(events.timestamp), max(events.timestamp)) AS session_duration,
