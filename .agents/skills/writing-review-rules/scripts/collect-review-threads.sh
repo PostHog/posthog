@@ -1,28 +1,37 @@
 #!/usr/bin/env bash
-# Prints one JSON line per review thread on merged PRs that touched the given paths.
-# Keeps threads that a person opened, and PostHog Review findings with their reactions.
-# Usage: collect-review-threads.sh <since YYYY-MM-DD> <path> [<path>...]
+# Prints one JSON line per review thread on merged PRs that touched the given directories.
+# Keeps threads that a person opened, and PostHog Review findings with their reactions and first reply.
+# Usage: collect-review-threads.sh <since YYYY-MM-DD> <dir> [<dir>...]
 # shellcheck disable=SC2016  # the jq filter and the sh -c script expand their own $ variables
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-    echo "usage: $0 <since YYYY-MM-DD> <path> [<path>...]" >&2
+    echo "usage: $0 <since YYYY-MM-DD> <dir> [<dir>...]" >&2
     exit 2
 fi
 since=$1
 shift
 
+for dir in "$@"; do
+    if [ ! -d "$dir" ] || [ "${dir%/}" = "." ]; then
+        echo "error: '$dir' is not a directory below the repository root" >&2
+        exit 2
+    fi
+done
+
 if [ -z "$(git log -1 --before="$since" --format=%h)" ]; then
-    echo "error: this clone's history does not reach $since. Run 'git fetch --shallow-since=$since' first." >&2
+    echo "error: this clone's history does not reach $since. Run 'git fetch --unshallow' first." >&2
     exit 1
 fi
 
 prefixes=$(printf '%s\n' "${@%/}" | jq -Rnc '[inputs + "/"]')
-filter="${prefixes}"' as $p | .[]
+filter="${prefixes}"' as $p | add as $all | $all[]
   | select(.in_reply_to_id == null)
   | select(.user.type != "Bot" or .user.login == "posthog[bot]")
   | select(any(.path | startswith($p[]); .))
-  | {url: .html_url, path, author: .user.login, up: .reactions["+1"], down: .reactions["-1"], body: .body[0:800]}
+  | . as $c | [$all[] | select(.in_reply_to_id == $c.id)] as $replies
+  | {url: .html_url, path, author: .user.login, up: .reactions["+1"], down: .reactions["-1"], body: .body[0:800],
+     replies: ($replies | length), first_reply: ($replies[0].body // "" | .[0:400])}
   | @json'
 
 out=$(mktemp -d)
@@ -31,6 +40,9 @@ trap 'rm -rf "$out"' EXIT
 git log --since="$since" --format=%s -- "$@" |
     sed -nE 's/.*\(#([0-9]+)\)$/\1/p' |
     sort -un |
-    xargs -P 8 -I{} sh -c 'gh api --paginate "repos/PostHog/posthog/pulls/$1/comments" --jq "$2" > "$3/$1"' _ {} "$filter" "$out"
+    xargs -P 8 -I{} sh -c '
+        gh api --paginate --slurp "repos/PostHog/posthog/pulls/$1/comments" 2> "$3/$1.err" | jq -r "$2" > "$3/$1.jsonl" ||
+            echo "warning: skipped PR $1: $(head -c 200 "$3/$1.err")" >&2
+    ' _ {} "$filter" "$out"
 
-find "$out" -type f -exec cat {} +
+find "$out" -name '*.jsonl' -exec cat {} +
