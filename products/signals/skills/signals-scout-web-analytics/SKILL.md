@@ -116,7 +116,7 @@ Keep the state in one entry, updated in place:
 
 - key `pattern:web-analytics:probe-eligibility` — _"Checked {timestamp}. Web sessions 24h 42, aligned totals 38/44/41/36. Channel bound 39.5 (gate 10): eligible. Bounce bound 42 (gate 100): deferred. Cliff bound 38 (gate 200): deferred. Small and steady since {date}, 6 runs."_
 
-If all three probes are deferred, skip the orientation query in Get oriented too, because it only frames the probes.
+If all three probes are deferred, skip the two orientation queries in Get oriented too, because they only frame the probes.
 Run the 404 watch only if memory names a 404 event whose baseline clears its gate.
 Then close out.
 
@@ -137,7 +137,7 @@ Four cheap reads cold-start a run:
 - `scout-project-profile-get` — products in use, `top_events` (is `$pageview` the top event? is `$web_vitals` captured at all?).
 - `inbox-reports-list` (`search`=a channel/path/campaign term, `ordering=-updated_at`) — the reports already in the inbox. A segment you've reported before is an **edit**, not a fresh report; pull the closest matches with `inbox-reports-retrieve` before authoring. Your own report-channel reports persist their backing signals under `source_product=signals_scout`, so don't filter by another source product — you'd miss every report you authored.
 
-Then orient with the product skill's daily totals query ("Read the whole site first"): 15 days of web sessions, bounce rate, and median duration. Read the weekday rhythm off this series before judging anything.
+Then orient with the product skill's two orientation queries ("Get oriented"): the daily totals for 15 days, then the channel grid with seasonality-aligned windows. Read the weekday rhythm off the daily series before judging anything.
 
 If the _total_ moved ≳ 25% against both aligned windows, the site moved as a whole: that's context (and likely already visible to the team or another scout), not N per-channel findings — at most one whole-site finding, and only if extreme and unexplained. `web-analytics-weekly-digest` (`days=7`) is an optional cheap second opinion on the whole-site picture. Before you put a SQL number next to a digest number, follow the product skill's `references/matching-native-numbers.md`. A step that exists only when you count all sessions is event-only activity, not an acquisition change: write a `noise:` entry instead of a channel finding.
 
@@ -145,7 +145,7 @@ If the _total_ moved ≳ 25% against both aligned windows, the site moved as a w
 
 The product skill has the query and the reading rules for each pattern. Patterns to watch are starting points, not a checklist. Per pattern, a scout adds this:
 
-- **Channel divergence.** Run the channel score, then the drill-down and the tagged-share check for each candidate. A recurring send-day spike that the score already absorbs is a `pattern:` entry, not a finding. A _surge_ gets the product skill's spam check before it is a finding; spam is a `noise:web-analytics:<domain>` entry. If a query still exceeds memory on a very high-volume project, scope it to the site's own hosts (`$entry_hostname IN (...)`, minus whatever is already in `noise:`) and record that in the close-out.
+- **Channel divergence.** Run the channel score, then the drill-down and the tagged-share check for each candidate. A recurring send-day spike that the score already absorbs is a `pattern:` entry, not a finding. A _surge_ gets the product skill's spam check before it is a finding; spam is a `noise:web-analytics:<domain>` entry. If a query still exceeds memory on a very high-volume project, scope it to the site's own hosts (`$entry_hostname IN (...)`, minus whatever is already in `noise:`) and record that in the close-out. On the three-window fallback, treat a borderline `|z|` as a `remember`, not a report.
 - **Attribution breakage.** A falling tagged share with a steady total is its own finding, and a more actionable one than "Paid Search is down". File it as tagging breakage, not as an acquisition loss.
 - **Entry-path step.** Always run both queries: the bounce query cannot see a path that fell to zero, and the cliff query can. Never pool paths across hosts. When a bounce step looks like a slow or blank page, note it as corroboration and leave the per-page performance finding to `signals-scout-web-vitals`.
 - **Broken-path watch (404s).** Discover the project's 404 event once and carry its name in memory. No matching event → skip this pattern silently (optionally note the gap once as a `pattern:` entry — recommending 404 instrumentation is the observability-gaps scout's job, not yours). With an event and a baseline (≥ ~100/day), watch for volume stepping ≥ ~3× above both aligned windows, then name the feeding path and referrer.
