@@ -3453,6 +3453,14 @@ class ThresholdViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnlyModelViewSet):
         ).get(insight_id, [])
         if native_ids and self._readable_insight(insight_id):
             views = native_insight_alert_views(self.team_id, native_ids, owned_copies=True)
+            # A copy whose row survives on an insight the read gates hide stays hidden with its row.
+            rows = set(
+                AlertConfiguration.objects.filter(
+                    team_id=self.team_id,
+                    id__in=[view.legacy_configuration_id for view in views if view.legacy_configuration_id],
+                ).values_list("id", flat=True)
+            )
+            views = tuple(view for view in views if view.legacy_configuration_id not in rows)
             # An alert with no insight row is shown with a placeholder threshold; only a held one is listed.
             # A view that moved to another insight since the lookup was not checked against this one.
             held = [
