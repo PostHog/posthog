@@ -1,9 +1,10 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
-import { actionToUrl, router, urlToAction } from 'kea-router'
+import { actionToUrl, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
 import type { SceneProductEmptyState } from 'lib/components/ProductEmptyState/types'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { availableOnboardingProducts } from 'scenes/onboarding/shared/utils'
 import { urls } from 'scenes/urls'
 
@@ -184,7 +185,7 @@ export const onboardingWelcomeLogic = kea<onboardingWelcomeLogicType>([
             // pinned: analytics event name and properties, dashboards read them
             posthog.capture('onboarding welcome product selected', { product_key: productKey })
         },
-        submitAiPrompt: ({ prompt, fromSuggestion }) => {
+        submitAiPrompt: async ({ prompt, fromSuggestion }) => {
             const trimmed = prompt.trim()
             if (!trimmed) {
                 return
@@ -195,7 +196,7 @@ export const onboardingWelcomeLogic = kea<onboardingWelcomeLogicType>([
                 from_suggestion: fromSuggestion,
                 prompt_length: trimmed.length,
             })
-            router.actions.push(urls.ai(undefined, trimmed))
+            await openAiPrompt(trimmed, { target: 'scene' })
         },
     })),
     actionToUrl(() => ({

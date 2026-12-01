@@ -566,6 +566,9 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         reader_summary=row.reader_summary,
         headline=row.headline,
         next_steps=row.next_steps,
+        verdict=row.verdict,
+        verdict_reason=row.verdict_reason,
+        verdict_next_run_in_days=row.verdict_next_run_in_days,
         iterations=[_iteration_trail_entry(i) for i in row.iterations.all()],
         error=row.error,
         started_at=row.started_at,
@@ -591,6 +594,7 @@ def _iteration_to_contract(row: AutoresearchIteration) -> Iteration:
         headline=row.headline,
         agent_confidence=row.agent_confidence,
         parent_suggestion=row.parent_suggestion_id,
+        baseline_of_model=row.baseline_of_model_id,
         created_at=row.created_at,
     )
 
@@ -1692,6 +1696,10 @@ def record_iteration(
         if "parent_suggestion" in fields:
             parent_suggestion = _parent_suggestion_row(team_id, training_run, fields["parent_suggestion"])
             defaults["parent_suggestion"] = parent_suggestion
+        if "baseline_of_model" in fields:
+            defaults["baseline_of_model"] = _baseline_champion_row(
+                team_id, training_run, fields["baseline_of_model"], iteration_number=iteration_number
+            )
 
         iteration, _ = AutoresearchIteration.objects.update_or_create(
             team_id=team_id,
@@ -1733,6 +1741,35 @@ def _parent_suggestion_row(
     return suggestion
 
 
+def _baseline_champion_row(
+    team_id: int, training_run: AutoresearchTrainingRun, model_id: Any, *, iteration_number: int
+) -> AutoresearchModel | None:
+    """The champion an iteration refits as the run's baseline. Promotion compares candidates with
+    the baseline's score, so only the current champion qualifies, and only once per run."""
+    if not model_id:
+        return None
+    model_uuid = _as_uuid(model_id)
+    champion = None
+    if model_uuid is not None:
+        champion = (
+            AutoresearchModel.objects.for_team(team_id)
+            .filter(id=model_uuid, pipeline=training_run.pipeline, role=AutoresearchModel.Role.CHAMPION)
+            .first()
+        )
+    if champion is None:
+        raise AutoresearchConflict("baseline_of_model must be the current champion of this pipeline.")
+    other_baseline = (
+        AutoresearchIteration.objects.filter(training_run=training_run, baseline_of_model__isnull=False)
+        .exclude(iteration_number=iteration_number)
+        .first()
+    )
+    if other_baseline is not None:
+        raise AutoresearchConflict(
+            f"Iteration {other_baseline.iteration_number} is already this run's baseline. A run has one baseline."
+        )
+    return champion
+
+
 def complete_run(
     team_id: int,
     training_run_id: str | UUID,
@@ -1746,6 +1783,9 @@ def complete_run(
     reader_summary: str | None = None,
     headline: str | None = None,
     next_steps: list[str] | None = None,
+    verdict: str | None = None,
+    verdict_reason: str | None = None,
+    verdict_next_run_in_days: int | None = None,
 ) -> TrainingRun:
     """Finalize a run. Promotion is server-side, so an agent cannot set the champion."""
     # Promotion imports the inference sandbox, and with it pandas and pyarrow; the router imports
@@ -1769,6 +1809,9 @@ def complete_run(
             reader_summary=reader_summary or None,
             headline=headline or None,
             next_steps=next_steps or None,
+            verdict=verdict or None,
+            verdict_reason=verdict_reason or None,
+            verdict_next_run_in_days=verdict_next_run_in_days,
         )
     except PromotionError as exc:
         raise AutoresearchConflict(str(exc)) from exc
@@ -1834,6 +1877,9 @@ def training_run_history(team_id: int, pipeline_id: str | UUID, *, limit: int = 
                 iteration_count=run.iteration_count,
                 completed_at=run.completed_at,
                 summary=run.summary or None,
+                verdict=run.verdict,
+                verdict_reason=run.verdict_reason,
+                verdict_next_run_in_days=run.verdict_next_run_in_days,
                 iterations=[_iteration_trail_entry(i) for i in run.iterations.all()],
             )
             for run in runs
@@ -2259,6 +2305,7 @@ VALIDATION_ERROR_CODE_CHOICES = _AutoresearchValidationErrorCode.choices
 MODEL_ROLE_CHOICES = AutoresearchModel.Role.choices
 TRAINING_RUN_STATUS_CHOICES = AutoresearchTrainingRun.Status.choices
 KICKOFF_REASON_CHOICES = AutoresearchTrainingRun.KickoffReason.choices
+TRAINING_RUN_VERDICT_CHOICES = AutoresearchTrainingRun.Verdict.choices
 RESEARCH_INTERVAL_DAYS_CHOICES = list(_RESEARCH_INTERVAL_DAYS_CHOICES)
 TRAINING_PHASE_CHOICES = [("explore", "Explore"), ("maintain", "Maintain")]
 ITERATION_STATUS_CHOICES = AutoresearchIteration.Status.choices

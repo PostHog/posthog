@@ -32,13 +32,17 @@ def _stub_source_security_gate(source_mock) -> None:
     `AppleSearchAdsSource.serialize_config`). A bare MagicMock's `serialize_config` otherwise
     returns an unconfigured MagicMock, which Django's ORM then tries to treat as a query
     expression and rejects. Delegate it to the parsed config's own `to_dict()`, matching the base
-    class's default implementation."""
+    class's default implementation.
+
+    The update path also asks `validate_sync_config` for an error before it saves. A bare MagicMock
+    returns a truthy MagicMock there, so stub it to the base class's `None`."""
     source_mock.connection_host_fields = []
     source_mock.server_managed_job_input_fields.return_value = []
     source_mock.job_inputs_add_connection_host.return_value = False
     source_mock.has_preserved_row_backed_credentials.return_value = False
     source_mock.serialize_config.side_effect = lambda config: config.to_dict()
     source_mock.uploaded_file_name.return_value = None
+    source_mock.validate_sync_config.return_value = None
 
 
 def _mock_source_without_oauth_fields(mock_get_source: Mock) -> None:

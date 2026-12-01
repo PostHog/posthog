@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 98 enabled ops
+ * PostHog API - MCP 99 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -2425,6 +2425,9 @@ export const signalsScoutCreateBodyConfigOneReportActionsMax = 2
 export const signalsScoutCreateBodyConfigOneMaxReportActionsPerDayMin = 0
 export const signalsScoutCreateBodyConfigOneMaxReportActionsPerDayMax = 20
 
+export const signalsScoutCreateBodyConfigOneMaxMessagesPerDayMin = 0
+export const signalsScoutCreateBodyConfigOneMaxMessagesPerDayMax = 32767
+
 export const signalsScoutCreateBodyConfigOnePrecheckQueryMax = 10000
 
 export const signalsScoutCreateBodyConfigOneRunIntervalMinutesMin = 30
@@ -2549,6 +2552,14 @@ export const SignalsScoutCreateBody = () => zod
                     .optional()
                     .describe(
                         "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+                    ),
+                max_messages_per_day: zod
+                    .number()
+                    .min(signalsScoutCreateBodyConfigOneMaxMessagesPerDayMin)
+                    .max(signalsScoutCreateBodyConfigOneMaxMessagesPerDayMax)
+                    .nullish()
+                    .describe(
+                        'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
                     ),
                 lifecycle_locked: zod
                     .boolean()
@@ -2760,6 +2771,9 @@ export const signalsScoutConfigCreateBodyReportActionsMax = 2
 export const signalsScoutConfigCreateBodyMaxReportActionsPerDayMin = 0
 export const signalsScoutConfigCreateBodyMaxReportActionsPerDayMax = 20
 
+export const signalsScoutConfigCreateBodyMaxMessagesPerDayMin = 0
+export const signalsScoutConfigCreateBodyMaxMessagesPerDayMax = 32767
+
 export const signalsScoutConfigCreateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigCreateBodyRunIntervalMinutesMin = 30
@@ -2859,6 +2873,14 @@ export const SignalsScoutConfigCreateBody = () => zod
             .optional()
             .describe(
                 "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+            ),
+        max_messages_per_day: zod
+            .number()
+            .min(signalsScoutConfigCreateBodyMaxMessagesPerDayMin)
+            .max(signalsScoutConfigCreateBodyMaxMessagesPerDayMax)
+            .nullish()
+            .describe(
+                'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
             ),
         lifecycle_locked: zod
             .boolean()
@@ -3764,6 +3786,75 @@ export const SignalsScoutMembersListQueryParams = () => zod.object({
 })
 
 /**
+ * Return the messages this project's scouts asked to send through their routes, newest first, including dry runs and dropped messages, each with its Slack deliveries. Filter by `skill_name`, `route`, `status`, `run_id`, `report_id`, a half-open `date_from` / `date_to` window on `created_at`, or `text` in the title or body. Pass `date_to` (the `created_at` of the oldest message seen) to walk past the cap. Results capped at 200.
+ * @summary List scout messages
+ */
+export const SignalsScoutMessagesListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const signalsScoutMessagesListQueryLimitMax = 200
+
+export const signalsScoutMessagesListQueryRouteMax = 64
+
+export const signalsScoutMessagesListQuerySkillNameMax = 200
+
+export const signalsScoutMessagesListQueryTextMax = 200
+
+export const SignalsScoutMessagesListQueryParams = () => zod.object({
+    date_from: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe('ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.'),
+    date_to: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe(
+            'ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the prior page to walk back past the result cap.'
+        ),
+    limit: zod
+        .number()
+        .min(1)
+        .max(signalsScoutMessagesListQueryLimitMax)
+        .optional()
+        .describe('Max messages to return (default 50, hard cap 200).'),
+    report_id: zod.string().optional().describe('Return only the messages about this report.'),
+    route: zod
+        .string()
+        .min(1)
+        .max(signalsScoutMessagesListQueryRouteMax)
+        .optional()
+        .describe(
+            "Return only the messages on this route key, from the scout config's `output_destinations.messages`."
+        ),
+    run_id: zod.string().optional().describe('Return only the messages of this scout run.'),
+    skill_name: zod
+        .string()
+        .min(1)
+        .max(signalsScoutMessagesListQuerySkillNameMax)
+        .optional()
+        .describe('Return only the messages of this scout, by its skill name.'),
+    status: zod
+        .enum(['queued', 'sent', 'dry_run', 'dropped'])
+        .optional()
+        .describe(
+            'Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.\n\n\* `queued` - Queued\n\* `sent` - Sent\n\* `dry_run` - Dry run\n\* `dropped` - Dropped'
+        ),
+    text: zod
+        .string()
+        .min(1)
+        .max(signalsScoutMessagesListQueryTextMax)
+        .optional()
+        .describe(
+            'Return only the messages whose title or body contains this text, case-insensitively. Refused with a 403 when the caller cannot read inbox reports.'
+        ),
+})
+
+/**
  * Return the project's scout metadata: whether it is enrolled, the current announcement banner (e.g. an alpha run-limit notice, or null when unset), and the enforced run limits with current usage. Limits reflect what the coordinator actually applies at dispatch, so a user can see the real throttle rather than what they assume they set. All values come from the `signals-scout` flag payload, so the banner and caps can change with no deploy.
  * @summary Get scout metadata
  */
@@ -4083,7 +4174,7 @@ export const SignalsScoutRubricsGenerateBody = () => zod.object({
 })
 
 /**
- * Return the most recent `SignalScoutRun` summaries for this project, newest first. Used by the headless scout to dedupe against work other runs already covered. ILIKE matches on `summary`. `date_from` / `date_to` are a half-open window on `created_at` (`>= date_from`, `< date_to`); pass `date_to` on subsequent calls to walk past the 100-row cap. Pass `emitted=true` to see only runs that surfaced at least one finding. Pass `skill_name` (optionally with `skill_version`) to scope to a single scout, or `exclude_skill_name` to leave one scout's runs out before `limit` applies. Results capped at 100.
+ * Return the most recent `SignalScoutRun` summaries for this project, newest first. Used by the headless scout to dedupe against work other runs already covered. ILIKE matches on `summary`. `date_from` / `date_to` are a half-open window on `created_at` (`>= date_from`, `< date_to`); pass `date_to` and `before_id` (the oldest run's `created_at` and `run_id`) on subsequent calls to walk past the 100-row cap. Pass `emitted=true` to see only runs that surfaced a finding or authored or edited a report, `touched_report=true` for only runs that authored or edited a report, and `status` for one run state. Pass `skill_name` (optionally with `skill_version`) to scope to a single scout, or `exclude_skill_name` to leave one scout's runs out before `limit` applies. Results capped at 100.
  * @summary Search recent agent runs
  */
 export const SignalsScoutRunsListParams = () => zod.object({
@@ -4097,6 +4188,12 @@ export const SignalsScoutRunsListParams = () => zod.object({
 export const signalsScoutRunsListQueryLimitMax = 100
 
 export const SignalsScoutRunsListQueryParams = () => zod.object({
+    before_id: zod
+        .string()
+        .optional()
+        .describe(
+            'The `run_id` of the oldest run from the prior page. Requires `date_to`. With it, runs created at exactly `date_to` are kept when their id sorts below this one, so runs that share a timestamp at a page boundary are not skipped.'
+        ),
     date_from: zod.iso
         .datetime({ offset: true })
         .optional()
@@ -4105,13 +4202,13 @@ export const SignalsScoutRunsListQueryParams = () => zod.object({
         .datetime({ offset: true })
         .optional()
         .describe(
-            'ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page).'
+            'ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page, and `before_id` to its `run_id`).'
         ),
     emitted: zod
         .boolean()
         .nullish()
         .describe(
-            'Filter by emit outcome. `true` returns only runs that emitted at least one finding (`emitted_count > 0`); `false` returns only runs that emitted nothing. Omit for both.'
+            'Filter by output. `true` returns only runs that emitted at least one finding, authored a report, or edited a report; `false` returns only runs that did none of those. Omit for both.'
         ),
     exclude_skill_name: zod
         .string()
@@ -4138,11 +4235,23 @@ export const SignalsScoutRunsListQueryParams = () => zod.object({
         .min(1)
         .optional()
         .describe('Exact-match filter on the skill version. Pair with `skill_name` to pin one version; omit for all.'),
+    status: zod
+        .enum(['completed', 'failed', 'running', 'queued'])
+        .optional()
+        .describe(
+            'Keep runs in one state: `completed`, `failed` (failed or cancelled), `running`, or `queued` (queued or not started). Omit for every state.\n\n\* `completed` - Completed\n\* `failed` - Failed or cancelled\n\* `running` - Running\n\* `queued` - Queued or not started'
+        ),
     text: zod
         .string()
         .min(1)
         .optional()
         .describe("Case-insensitive substring match on the scout's end-of-run `summary`. Omit to skip the filter."),
+    touched_report: zod
+        .boolean()
+        .nullish()
+        .describe(
+            '`true` returns only runs that authored or edited an inbox report; `false` returns only runs that did neither. Omit for both.'
+        ),
 })
 
 /**
@@ -5584,7 +5693,7 @@ export const SignalsScoutReportCheckCreateBody = () => zod
     )
 
 /**
- * Ask to message a person or channel through one of the scout config's routes (`output_destinations.messages`). Name the route `key`, never a recipient. Outside a dry run the message must point at a report this run wrote or edited. Nothing is posted during the run: the message is queued and sent when the run ends, and a second call with the same route and `dedupe_key` replaces it. A scout sends at most 5 messages in any 24 hours, and a route and key sent in the last 30 days is refused as a duplicate.
+ * Ask to message a person or channel through one of the scout config's routes (`output_destinations.messages`). Name the route `key`, never a recipient. Outside a dry run the message must point at a report this run wrote or edited. Nothing is posted during the run: the message is queued and sent when the run ends, and a second call with the same route and `dedupe_key` replaces it. Each scout has its own limit on messages in any 24 hours, set on its config, and a route and key sent in the last 30 days is refused as a duplicate.
  * @summary Send a message through an owner-set route
  */
 export const SignalsScoutSendMessageParams = () => zod.object({

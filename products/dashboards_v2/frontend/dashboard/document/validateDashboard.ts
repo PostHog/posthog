@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { type FilterSpec, findFilterType, hasFilterOn } from '../../filters/filterSpec'
+import { sharedPanelSchema, type SavedPanel } from '../../panels/core/panelSchema'
 import { type PanelTypeSpec, findPanel, sizeOfPanels } from '../../panels/core/panelSpec'
 import {
     dashboardDocumentSchema,
@@ -9,11 +10,10 @@ import {
     linkTabSchema,
     ONE_GRID_TAB,
     sectionPanelSchema,
-    sharedPanelSchema,
     tileSchema,
     panelRefSchema,
 } from './dashboardSchema'
-import { type DashboardDocument, type SavedPanel, type SavedFilter, GRID } from './dashboardTypes'
+import { type DashboardDocument, type SavedFilter, GRID } from './dashboardTypes'
 
 // Deeper than anyone builds by hand, and shallow enough that walking a hostile document cannot overflow the stack.
 export const MAX_SECTION_DEPTH = 10
@@ -57,11 +57,11 @@ const dashboardHeadSchema = dashboardDocumentSchema.extend({
         .refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 
-// Loading walks every section's tiles, so a section without them is not a dashboard's shape.
+// Loading walks the tiles of any panel that has them, so only a section may, and it must.
 function sectionsHaveTiles(tiles: TileHead[], depth: number): boolean {
     return tiles.every((tile) => {
         if (!('type' in tile.panel) || tile.panel.type !== 'section') {
-            return true
+            return !('tiles' in tile.panel)
         }
         const section = sectionHeadSchema.safeParse(tile.panel)
         return depth < MAX_SECTION_DEPTH && section.success && sectionsHaveTiles(section.data.tiles, depth + 1)
@@ -102,6 +102,24 @@ export function validateDashboard(
     const sizeOf = sizeOfPanels(panels)
     const seenIds = new Set<string>()
 
+    // A known kind whose config fits, or null with the problem recorded.
+    const checkFilterKind = (filter: { type: string; config?: unknown }, path: string): FilterSpec | null => {
+        const spec = findFilterType(filters, filter.type)
+        if (!spec) {
+            problems.push({
+                path: `${path}.type`,
+                message: `Unknown filter type "${filter.type}". Known types: ${filters.map((known) => known.type).join(', ')}`,
+            })
+            return null
+        }
+        const config = spec.configSchema.safeParse(filter.config)
+        if (!config.success) {
+            problems.push(...issuesAt(`${path}.config`, config.error))
+            return null
+        }
+        return spec
+    }
+
     // Parsing drops fields it doesn't know, so a field that belongs elsewhere in the document is checked by hand.
     const checkContent = (
         panel: PanelHead,
@@ -129,6 +147,18 @@ export function validateDashboard(
         const configError = spec.configError(panel.config)
         if (configError) {
             problems.push(...issuesAt(`${path}.config`, configError))
+        }
+        if (!configError) {
+            spec.savedFilters(panel.config).forEach((filter) => {
+                const filterPath = `${path}.config.${filter.path}`
+                const kind = checkFilterKind(filter, filterPath)
+                if (kind) {
+                    const value = kind.valueSchema.safeParse(filter.value)
+                    if (!value.success) {
+                        problems.push(...issuesAt(`${filterPath}.value`, value.error))
+                    }
+                }
+            })
         }
         return fields.success && !configError ? fields.data : null
     }
@@ -217,17 +247,7 @@ export function validateDashboard(
             problems.push({ path: `${path}.id`, message: `The id "${filter.id}" is used by another filter` })
         }
         filterIds.add(filter.id)
-        const spec = findFilterType(filters, filter.type)
-        if (!spec) {
-            problems.push({
-                path: `${path}.type`,
-                message: `Unknown filter type "${filter.type}". Known types: ${filters.map((known) => known.type).join(', ')}`,
-            })
-            return
-        }
-        const config = spec.configSchema.safeParse(filter.config)
-        if (!config.success) {
-            problems.push(...issuesAt(`${path}.config`, config.error))
+        if (!checkFilterKind(filter, path)) {
             return
         }
         if (hasFilterOn(validFilters, filter, filters)) {

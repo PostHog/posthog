@@ -3,13 +3,23 @@ import { type ComponentType, Suspense, memo, useContext, useLayoutEffect } from 
 import { IconLineGraph, IconPuzzle, IconWarning, IconWrench } from '@posthog/icons'
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle, IconStack, IconStackItem, Skeleton } from '@posthog/quill'
 
-import type { SavedPanel } from '../../dashboard/document/dashboardTypes'
+import { ErrorBoundary, PANEL_ERROR_TAG } from './ErrorBoundary'
 import type { PanelType } from './panelDefinition'
-import { PanelErrorBoundary } from './PanelErrorBoundary'
 import { PanelHostContext } from './panelHostContext'
+import { type SavedPanel } from './panelSchema'
 
-// A panel that suspends before its query starts would otherwise let the load end without it.
-function HoldsLoad(): null {
+export function PanelCrashed(): JSX.Element {
+    return (
+        <PanelMessage
+            problem="error"
+            title="This panel hit an error"
+            description="Refresh the page, and if it keeps happening contact support."
+        />
+    )
+}
+
+/** Keeps the dashboard load open while code downloads. A fallback that suspends would otherwise let the load end without its panel. */
+export function HoldsLoad(): null {
     const { timing } = useContext(PanelHostContext)
     useLayoutEffect(() => timing?.hold(), [timing])
     return null
@@ -92,7 +102,6 @@ export const PanelView = memo(function PanelView({
     definition: PanelType | undefined
     setConfig?: (config: unknown) => void
 }): JSX.Element {
-    const { sampleData } = useContext(PanelHostContext)
     if (!definition) {
         return (
             <PanelMessage
@@ -112,19 +121,9 @@ export const PanelView = memo(function PanelView({
         )
     }
     const Loading: ComponentType<{ panel: SavedPanel }> = definition.Loading ?? PanelLoading
-    const SampleData = sampleData ? definition.SampleData : undefined
     // One panel that throws or suspends shows its own state, and the rest of the dashboard keeps working.
     return (
-        <PanelErrorBoundary
-            panel={panel}
-            fallback={
-                <PanelMessage
-                    problem="error"
-                    title="This panel hit an error"
-                    description="Refresh the page, and if it keeps happening contact support."
-                />
-            }
-        >
+        <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={<PanelCrashed />}>
             <Suspense
                 fallback={
                     <>
@@ -133,12 +132,8 @@ export const PanelView = memo(function PanelView({
                     </>
                 }
             >
-                {SampleData ? (
-                    <SampleData panel={panel} />
-                ) : (
-                    <definition.Component panel={panel} setConfig={setConfig} />
-                )}
+                <definition.Component panel={panel} setConfig={setConfig} />
             </Suspense>
-        </PanelErrorBoundary>
+        </ErrorBoundary>
     )
 })

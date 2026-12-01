@@ -17,6 +17,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthFindingActionKind,
     ExperimentHealthFindingSeverity,
 )
+from products.experiments.backend.health.checks.exposure_criteria import EXPOSURE_EVENT_NOT_INGESTED
 from products.experiments.backend.health.checks.zero_exposures import (
     CALLS_NOT_COUNTED,
     CUSTOM_EXPOSURE_NOT_MATCHED,
@@ -172,6 +173,13 @@ class TestZeroExposures(TestCase):
                 "ended_custom_event",
                 {**ENDED, "exposure_events": CUSTOM_EVENT, "flag_called_during_run": False},
                 CUSTOM_EXPOSURE_NOT_MATCHED,
+                (Action.EDIT_EXPOSURE_CRITERIA,),
+                WARNING,
+            ),
+            (
+                "ended_custom_event_never_received",
+                {**ENDED, "exposure_events": CUSTOM_EVENT, "events_received": {"checkout_viewed": False}},
+                EXPOSURE_EVENT_NOT_INGESTED,
                 (Action.EDIT_EXPOSURE_CRITERIA,),
                 WARNING,
             ),

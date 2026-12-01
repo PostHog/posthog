@@ -221,5 +221,5 @@ for old, target in {
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/ai-gateway-wallet/",
     title="The AI gateway wallet",
-    url="/admin/console/tools/ai-gateway-wallet/?team={pk}",
+    url="/admin/console/teams/{pk}/tools/ai-gateway-wallet/",
 )

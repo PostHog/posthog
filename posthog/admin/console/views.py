@@ -1,8 +1,9 @@
 import uuid
+import functools
 import dataclasses
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 from urllib.parse import urlencode
 
 from django import forms
@@ -23,7 +24,14 @@ import structlog
 from posthog.admin.console.bridge import QueuedMessages
 from posthog.admin.console.confirm import ConfirmationToken
 from posthog.admin.console.panels import Fact, Gate, Operation, Owner, Panel, Tone
-from posthog.admin.console.records import RECORD_TYPES, SUPPORT_TICKET_PARAM, RecordLink, RecordType
+from posthog.admin.console.records import (
+    RECORD_TYPES,
+    RELATED_SEGMENT,
+    SUPPORT_TICKET_PARAM,
+    TOOLS_SEGMENT,
+    RecordLink,
+    RecordType,
+)
 from posthog.admin.console.registry import console
 from posthog.admin.console.related import RelatedRecords
 from posthog.admin.console.results import OperationResult, OperationResults, ResultState
@@ -292,6 +300,9 @@ def tools_index(request: HttpRequest) -> HttpResponse:
     return render(request, "admin_console/tools.html", ConsoleEnvironment.context())
 
 
+HANDOFF_OPENER_POLICY = "same-origin-allow-popups"
+
+
 def _record_type(record: str) -> RecordType:
     record_type = RECORD_TYPES.get(record)
     if record_type is None:
@@ -326,35 +337,38 @@ def record_detail(request: HttpRequest, record: str, pk: object) -> HttpResponse
     record_type = _record_type(record)
     obj = get_object_or_404(record_type.queryset(), pk=pk)
     RecentRecords.remember(request, record_type, obj)
-    panels = [
-        RenderedPanel(
-            panel=panel,
-            facts=panel.facts(obj),
-            operations=[
-                _rendered_operation(
-                    request,
-                    operation,
-                    panel.owner,
-                    _with_kept_query(
-                        reverse(
-                            record_type.operation_url_name,
-                            kwargs={"pk": obj.pk, "panel_key": panel.key, "operation_key": operation.key},
-                        ),
-                        request,
-                        (SUPPORT_TICKET_PARAM,),
-                    ),
-                )
-                for operation in _offered_operations(panel, obj)
-            ],
-        )
-        for panel in console.panels_for(record_type.key)
-    ]
-    return render(
+    panels: list[RenderedPanel] = []
+    header_links: list[RecordLink] = []
+    header_panel_keys: list[str] = []
+    for panel in console.panels_for(record_type.key):
+        facts = panel.facts(obj)
+        operations = []
+        in_header = False
+        for operation in _offered_operations(panel, obj):
+            url = _with_kept_query(
+                reverse(
+                    record_type.operation_url_name,
+                    kwargs={"pk": obj.pk, "panel_key": panel.key, "operation_key": operation.key},
+                ),
+                request,
+                (SUPPORT_TICKET_PARAM,),
+            )
+            if operation.header:
+                header_links.append(RecordLink(label=operation.label, href=url))
+                in_header = True
+            else:
+                operations.append(_rendered_operation(request, operation, panel.owner, url))
+        if facts or operations or not in_header:
+            panels.append(RenderedPanel(panel=panel, facts=facts, operations=operations))
+        else:
+            header_panel_keys.append(panel.key)
+    response = render(
         request,
         "admin_console/record.html",
         {
             **_record_context(record_type, obj),
-            "record_links": [_with_kept_ticket(link, request) for link in record_type.links(obj)],
+            "header_panel_keys": header_panel_keys,
+            "record_links": [*header_links, *(_with_kept_ticket(link, request) for link in record_type.links(obj))],
             "related": RelatedRecords(record_type, obj).previews(),
             "attention": [
                 AttentionItem(panel=rendered.panel, fact=fact)
@@ -366,6 +380,44 @@ def record_detail(request: HttpRequest, record: str, pk: object) -> HttpResponse
             "danger_panels": [rendered for rendered in panels if rendered.panel.danger],
         },
     )
+    if any(
+        rendered.allowed and isinstance(rendered.operation, Operation) and rendered.operation.handoff is not None
+        for panel in panels
+        for rendered in panel.operations
+    ):
+        # Django's default "same-origin" cuts this page off from a tab it opens on another origin, so the
+        # tool's ready message could never reach it. The looser policy applies only where a handoff is offered.
+        response["Cross-Origin-Opener-Policy"] = HANDOFF_OPENER_POLICY
+    return response
+
+
+@require_safe
+def record_list(request: HttpRequest, record: str) -> HttpResponse:
+    """A record type's plural URL opens the tool that lists its records, or the lookup."""
+    record_type = _record_type(record)
+    if record_type.list_tool is None:
+        return redirect(_with_query(reverse("admin_console_home"), request))
+    return redirect(_with_query(reverse("admin_console_tool", kwargs={"tool_key": record_type.list_tool}), request))
+
+
+@require_safe
+def record_section(request: HttpRequest, record: str, pk: object, section: str) -> HttpResponse:
+    """A record URL cut after its related lists or a panel leads back to the record, at that panel."""
+    record_type = _record_type(record)
+    obj = get_object_or_404(record_type.queryset(), pk=pk)
+    # The query rides along, so a support ticket still fills in the reason on the record page.
+    record_url = _with_query(record_type.url(obj), request)
+    if section in (RELATED_SEGMENT, TOOLS_SEGMENT):
+        return redirect(record_url)
+    if console.get_panel(record_type.key, section) is None:
+        raise Http404("Unknown console panel")
+    return redirect(f"{record_url}#panel-{section}")
+
+
+@require_safe
+def results_index(request: HttpRequest) -> HttpResponse:
+    """Each result shows once at its own URL, so the bare results URL leads to the lookup."""
+    return redirect("admin_console_home")
 
 
 @require_safe
@@ -654,11 +706,36 @@ def run_operation(request: HttpRequest, record: str, pk: object, panel_key: str,
     return response
 
 
-def _get_tool(tool_key: str) -> ConsoleTool:
+def _get_tool(request: HttpRequest, tool_key: str, record: str | None) -> ConsoleTool:
+    """The tool at this URL. Under a record's URL, only a tool about that record type, and only for a record that
+    exists."""
     tool = console.get_tool(tool_key)
     if tool is None:
         raise Http404("Unknown console tool")
+    if record is not None and (tool.subject != record or tool.subject_of(request) is None):
+        raise Http404("Unknown console tool for this record")
     return tool
+
+
+def _moves_under_record(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+    """Redirects a tool URL that names its record in the query, such as ?team=7, to the same URL under that record.
+    Staff keep bookmarks to these URLs, so they keep working. The redirect keeps the method and the body, so a form
+    opened before the move still posts."""
+
+    @functools.wraps(view)
+    def redirect_or_view(request: HttpRequest, **kwargs: Any) -> HttpResponse:
+        tool = console.get_tool(kwargs["tool_key"])
+        if kwargs.get("record") is not None or tool is None or tool.subject is None:
+            return view(request, **kwargs)
+        obj = RECORD_TYPES[tool.subject].find(request.GET.get(tool.subject, ""))
+        if obj is None:
+            return view(request, **kwargs)
+        query = request.GET.copy()
+        del query[tool.subject]
+        part = request.path.removeprefix(reverse("admin_console_tool", kwargs={"tool_key": tool.key}))
+        return redirect(tool.url_for(obj) + part + (f"?{query.urlencode()}" if query else ""), preserve_request=True)
+
+    return redirect_or_view
 
 
 def _query_suffix(request: HttpRequest) -> str:
@@ -671,18 +748,30 @@ def _with_query(url: str, request: HttpRequest) -> str:
     return url + _query_suffix(request)
 
 
-def _subject_crumbs(tool: ConsoleTool, request: HttpRequest) -> tuple[RecordLink, ...]:
-    """The breadcrumb through the record a tool page is about. Empty for a tool that is not about one record."""
-    obj = tool.subject_of(request)
-    if obj is None or tool.subject is None:
-        return ()
-    record_type = RECORD_TYPES[tool.subject]
-    return (*record_type.parents(obj), RecordLink(label=record_type.title(obj), href=record_type.url(obj)))
+def _place_crumbs(
+    tool: ConsoleTool, request: HttpRequest, tool_crumb: RecordLink | None = None
+) -> tuple[RecordLink, ...]:
+    """The breadcrumb through the record a tool page sits under. Empty for a page that sits under no record.
+
+    `tool_crumb` closes a breadcrumb that has no steps. With steps, the last step already names the page.
+    """
+    place = tool.place(request)
+    if place is None:
+        return (tool_crumb,) if tool_crumb is not None else ()
+    record_type = RECORD_TYPES[place.record_type]
+    record = place.record
+    steps = place.steps or ((tool_crumb,) if tool_crumb is not None else ())
+    return (
+        *record_type.parents(record),
+        RecordLink(label=record_type.title(record), href=record_type.url(record)),
+        *steps,
+    )
 
 
 @require_safe
-def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
-    tool = _get_tool(tool_key)
+@_moves_under_record
+def tool_page(request: HttpRequest, tool_key: str, record: str | None = None, pk: object = None) -> HttpResponse:
+    tool = _get_tool(request, tool_key, record)
     RecentTools.remember(request, tool)
     app_response = tool.app_page(request)
     if app_response is not None:
@@ -693,10 +782,7 @@ def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
             request,
             operation,
             tool.owner,
-            _with_query(
-                reverse("admin_console_tool_operation", kwargs={"tool_key": tool.key, "operation_key": operation.key}),
-                request,
-            ),
+            _with_query(f"{tool.path(request)}{operation.key}/", request),
         )
         for operation in offered
         if operation.listed
@@ -707,7 +793,8 @@ def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
         {
             **ConsoleEnvironment.context(),
             "tool": tool,
-            "subject_crumbs": _subject_crumbs(tool, request),
+            "tool_path": tool.path(request),
+            "place_crumbs": _place_crumbs(tool, request),
             "page": tool.page(request).refuse_secrets("tool page").check_operations(offered),
             "operations": operations,
             "query_suffix": _query_suffix(request),
@@ -716,16 +803,22 @@ def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
 
 
 @require_safe
-def tool_live(request: HttpRequest, tool_key: str, live_key: str) -> HttpResponse:
+@_moves_under_record
+def tool_live(
+    request: HttpRequest, tool_key: str, live_key: str, record: str | None = None, pk: object = None
+) -> HttpResponse:
     """One live block of a tool page, for console.js to swap in. It reads only, like the page itself."""
-    tool = _get_tool(tool_key)
+    tool = _get_tool(request, tool_key, record)
     live = tool.live(request, live_key)
     if live is None:
         raise Http404("Unknown live block")
-    live_url = _with_query(
-        reverse("admin_console_tool_live", kwargs={"tool_key": tool.key, "live_key": live.key}), request
+    tool_path = tool.path(request)
+    live_url = _with_query(f"{tool_path}live/{live.key}/", request)
+    response = render(
+        request,
+        "admin_console/_live.html",
+        {"tool": tool, "tool_path": tool_path, "live": live, "live_url": live_url},
     )
-    response = render(request, "admin_console/_live.html", {"tool": tool, "live": live, "live_url": live_url})
     # console.js swaps in only a response that carries this header, never a login page or an error page.
     response["X-Console-Live"] = "1"
     response["Cache-Control"] = "no-store"
@@ -733,9 +826,13 @@ def tool_live(request: HttpRequest, tool_key: str, live_key: str) -> HttpRespons
 
 
 @require_safe
-def tool_download(request: HttpRequest, tool_key: str, download_key: str) -> HttpResponse:
+@_moves_under_record
+def tool_download(
+    request: HttpRequest, tool_key: str, download_key: str, record: str | None = None, pk: object = None
+) -> HttpResponse:
     """A file a tool hands staff. It reads only, like the tool page that links to it."""
-    download = _get_tool(tool_key).download(request, download_key)
+    tool = _get_tool(request, tool_key, record)
+    download = tool.download(request, download_key)
     if download is None:
         raise Http404("Unknown download")
     response = HttpResponse(download.content, content_type=download.content_type)
@@ -744,18 +841,26 @@ def tool_download(request: HttpRequest, tool_key: str, download_key: str) -> Htt
     return response
 
 
-def run_tool_operation(request: HttpRequest, tool_key: str, operation_key: str) -> HttpResponse:
-    tool = _get_tool(tool_key)
+@_moves_under_record
+def run_tool_operation(
+    request: HttpRequest, tool_key: str, operation_key: str, record: str | None = None, pk: object = None
+) -> HttpResponse:
+    tool = _get_tool(request, tool_key, record)
     operation = next((op for op in tool.operations(request) if op.key == operation_key), None)
     if operation is None:
         raise Http404("This operation is not available right now")
-    tool_url = _with_query(reverse("admin_console_tool", kwargs={"tool_key": tool.key}), request)
+    tool_url = _with_query(tool.path(request), request)
 
     if request.method not in ("GET", "POST"):
         return HttpResponseNotAllowed(["GET", "POST"])
+    # Under a record's URL the record comes from the path, so the audit log and the confirm token name it from there,
+    # never from a query value that the tool ignores.
+    subject = tool.subject_of(request)
     audit = logger.bind(
         tool=tool.key,
         operation=operation.key,
+        record=tool.subject if subject is not None else None,
+        record_id=str(subject.pk) if subject is not None else None,
         query=_audit_query(request),
         triggered_by=cast(User, request.user).email,
     )
@@ -769,10 +874,11 @@ def run_tool_operation(request: HttpRequest, tool_key: str, operation_key: str) 
         badge=tool.group,
         subtitle=tool.description,
         back_url=tool_url,
-        breadcrumbs=(*_subject_crumbs(tool, request), RecordLink(label=tool.title, href=tool_url)),
+        breadcrumbs=_place_crumbs(tool, request, RecordLink(label=tool.title, href=tool_url)),
         is_record=False,
     )
-    step = ConfirmStep(request, ConfirmationToken(request, f"tool:{tool.key}", operation.key))
+    target_key = f"tool:{tool.key}:{tool.subject}:{subject.pk}" if subject is not None else f"tool:{tool.key}"
+    step = ConfirmStep(request, ConfirmationToken(request, target_key, operation.key))
     if step.expired:
         return step.render_expired(request)
 

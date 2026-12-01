@@ -37,7 +37,12 @@ from posthog.models.activity_logging.activity_log import (
     field_name_overrides,
     log_activity,
 )
-from posthog.models.activity_logging.model_activity import get_current_trigger, get_current_user, get_was_impersonated
+from posthog.models.activity_logging.model_activity import (
+    get_current_trigger,
+    get_current_user,
+    get_was_impersonated,
+    is_owner_logging_tag_changes,
+)
 from posthog.models.activity_logging.personal_api_key_utils import (
     log_personal_api_key_activity,
     log_personal_api_key_scope_change,
@@ -156,13 +161,13 @@ def _record_current_session_credential(request: HttpRequest, *, impersonated_by_
 
 
 def log_login_activity(
-    user,
+    user: User,
     request: HttpRequest,
     *,
     login_method: str,
     reauth: bool,
     was_impersonated: bool = False,
-    log_user=None,
+    log_user: User | None = None,
     item_id: str | None = None,
 ) -> None:
     """Write the `logged_in` audit entry.
@@ -170,16 +175,16 @@ def log_login_activity(
     Also called directly for an SSO step-up re-auth, which keeps its session and so never fires
     `user_logged_in` (see `posthog.api.authentication.social_reauth`).
     """
+    # `login_as` fires `user_logged_in` before it stores the staff user in the session, so on the
+    # row that starts an impersonation only the detected staff user can name the impersonator.
+    impersonated_by_id = log_user.pk if was_impersonated and log_user is not None and log_user.pk != user.pk else None
+    _record_current_session_credential(request, impersonated_by_id=impersonated_by_id)
+
     organization_id = user.current_organization_id
 
     if organization_id is None:
         logger.info("Skipping login activity log - user has no organization", user_id=user.id)
         return
-
-    # `login_as` fires `user_logged_in` before it stores the staff user in the session, so on the
-    # row that starts an impersonation only the detected staff user can name the impersonator.
-    impersonated_by_id = log_user.pk if was_impersonated and log_user is not None and log_user.pk != user.pk else None
-    _record_current_session_credential(request, impersonated_by_id=impersonated_by_id)
 
     log_activity(
         organization_id=organization_id,
@@ -671,16 +676,16 @@ RELATED_OBJECT_ACTIVITY_LOGGERS: dict[str, RelatedObjectActivityLogger] = {
 
 @mutable_receiver(model_activity_signal, sender=TaggedItem)
 def handle_tagged_item_change(
-    sender,
-    scope,
-    before_update,
-    after_update,
-    activity,
-    user,
-    was_impersonated=False,
+    sender: type[TaggedItem],
+    scope: ActivityScope,
+    before_update: TaggedItem | None,
+    after_update: TaggedItem | None,
+    activity: str,
+    user: User | None,
+    was_impersonated: bool = False,
     log_entries: list[LogActivityEntry] | None = None,
-    **kwargs,
-):
+    **kwargs: object,
+) -> None:
     def record_activity(**entry: Unpack[LogActivityEntry]) -> None:
         if log_entries is not None:
             log_entries.append(entry)
@@ -742,7 +747,7 @@ def handle_tagged_item_change(
     # Mirror the tag change onto the related object's own activity stream
     # (e.g. so a tag added to a Ticket shows up on that ticket's timeline).
     related_logger = RELATED_OBJECT_ACTIVITY_LOGGERS.get(related_object.type or "")
-    if related_logger and related_object.id:
+    if related_logger and related_object.id and not is_owner_logging_tag_changes():
         tag_action: Literal["created", "deleted", "changed"] = (
             "created" if activity == "created" else "changed" if activity == "updated" else "deleted"
         )

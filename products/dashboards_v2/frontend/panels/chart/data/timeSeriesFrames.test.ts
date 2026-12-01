@@ -1,5 +1,5 @@
 import type { DataFrame } from '../../../query/queryTypes'
-import { MAX_REMEMBERED_COLORS, stableSeriesColors, timeSeriesFromFrames } from './timeSeriesFrames'
+import { MAX_REMEMBERED_COLORS, stableSeriesColors, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
 
 const frame = (
     name: string,
@@ -28,6 +28,13 @@ describe('timeSeriesFromFrames', () => {
             [NaN, 2, 3],
             [10, 20, NaN],
         ])
+    })
+
+    it('labels epoch-millisecond times as ISO strings, which the chart reads as dates', () => {
+        const { labels, series } = timeSeriesFromFrames([frame('a', ['1793491200000'], [5])])
+
+        expect(labels).toEqual(['2026-11-01T00:00:00.000Z'])
+        expect(series[0].data).toEqual([5])
     })
 
     it('joins a date-only time and a full timestamp that name the same instant', () => {
@@ -138,5 +145,19 @@ describe('stableSeriesColors', () => {
         expect(assigned.size).toBe(MAX_REMEMBERED_COLORS)
         expect(assigned.has('2:0')).toBe(true)
         expect(assigned.has('0:0')).toBe(false)
+    })
+})
+
+describe('yAxisFor', () => {
+    it("formats each axis using only its own series' values", () => {
+        const { axes, series } = timeSeriesFromFrames([
+            frame('memory', ['2026-11-01'], [2048], { refId: 'A', unit: 'By' }),
+            frame('cache hits', ['2026-11-01'], [0.5], { refId: 'B', unit: '1' }),
+        ])
+        const config = yAxisFor(axes, series)
+        const [bytes, ratio] = Array.isArray(config) ? config : [config]
+
+        expect(bytes.tickFormatter?.(2048)).toBe('2 KiB')
+        expect(ratio.tickFormatter?.(0.5)).toBe('50%')
     })
 })
