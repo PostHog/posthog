@@ -359,6 +359,103 @@ describe('measurements', () => {
         ])
     })
 
+    const throttledAt = (seq: number, unitId: string, atMs: number): TruthRecord => ({
+        ...record(seq, unitId, atMs, 429),
+        detail: { errorType: 'TooManyRequestsException' },
+    })
+    const THROTTLED_REQUESTS = [{ name: 'ses_throttled_requests', params: {} }]
+
+    it.each<[string, JournalEntry[], TruthRecord[], Partial<MeasureEvidence>, Omit<Measurement, 'name'>[]]>([
+        [
+            'counts each throttle of an accepted delivery, and none of a refused one or of an earlier run',
+            [
+                offered('run-a-1', 0),
+                offered('run-a-2', 0),
+                offered('run-a-3', 0),
+                { ...offered('run-a-refused', 0), answer: { accepted: false as const, status: 503 } },
+            ],
+            [
+                throttledAt(1, 'run-a-1', 0),
+                throttledAt(2, 'run-a-2', 500),
+                record(3, 'run-a-1', 600, 503),
+                throttledAt(4, 'run-a-1', 1000),
+                record(5, 'run-a-2', 1500),
+                record(6, 'run-a-3', 100),
+                record(7, 'run-a-1', 3000),
+                throttledAt(8, 'run-a-refused', 0),
+                throttledAt(9, 'run-earlier-1', 0),
+            ],
+            {},
+            [
+                { key: 'total', value: 3, unit: 'requests' },
+                { key: 'deliveries', value: 2, unit: 'requests' },
+                { key: 'max_per_delivery', value: 2, unit: 'requests' },
+            ],
+        ],
+        [
+            'counts a throttle after SES accepted the delivery',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 0), throttledAt(2, 'run-a-1', 500)],
+            {},
+            [
+                { key: 'total', value: 1, unit: 'requests' },
+                { key: 'deliveries', value: 1, unit: 'requests' },
+                { key: 'max_per_delivery', value: 1, unit: 'requests' },
+            ],
+        ],
+        [
+            'counts a delivery SES throttled and never accepted, and marks every row incomplete when the run did not converge',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0)],
+            { converged: false },
+            [
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
+            ],
+        ],
+        [
+            'marks every row incomplete when the run converged but the truth never settled',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
+            { unsettled: 'a send arrived during the last truth read' },
+            [
+                { key: 'total', value: 1, unit: 'requests', incomplete: true },
+                { key: 'deliveries', value: 1, unit: 'requests', incomplete: true },
+                { key: 'max_per_delivery', value: 1, unit: 'requests', incomplete: true },
+            ],
+        ],
+        [
+            'reports no throttled requests when SES throttled nothing',
+            [offered('run-a-1', 0)],
+            [record(1, 'run-a-1', 100)],
+            {},
+            [
+                { key: 'total', value: 0, unit: 'requests' },
+                { key: 'deliveries', value: 0, unit: 'requests' },
+                { key: 'max_per_delivery', value: 0, unit: 'requests' },
+            ],
+        ],
+        [
+            'leaves it unmeasured when the truth could not be read',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0)],
+            { unread: 'the edge did not answer' },
+            [
+                {
+                    value: null,
+                    unit: 'requests',
+                    censored: true,
+                    unmeasured: 'the truth could not be read (the edge did not answer)',
+                },
+            ],
+        ],
+    ])('ses_throttled_requests %s', (_, journal, truth, partial, expected) => {
+        expect(
+            measure(THROTTLED_REQUESTS, evidence({ journal, truth, ...partial })).map(({ name, ...rest }) => rest)
+        ).toEqual(expected)
+    })
+
     it('samples the process metrics a role serves at start and at stop', async () => {
         const registry = new Registry()
         collectDefaultMetrics({ register: registry })

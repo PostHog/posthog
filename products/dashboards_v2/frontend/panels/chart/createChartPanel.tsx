@@ -47,6 +47,7 @@ import { ScatterLoading } from './viz/scatter/ScatterLoading'
 import { scatterSpec } from './viz/scatter/scatterSpec'
 import { SlopeLoading } from './viz/slope/SlopeLoading'
 import { slopeSpec } from './viz/slope/slopeSpec'
+import { tableSpec } from './viz/table/tableSpec'
 import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
 
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
@@ -58,6 +59,7 @@ const BarViz = lazyWithRetry(() => import('./viz/bar/BarViz').then((module) => (
 const AreaViz = lazyWithRetry(() => import('./viz/area/AreaViz').then((module) => ({ default: module.AreaViz })))
 const ComboViz = lazyWithRetry(() => import('./viz/combo/ComboViz').then((module) => ({ default: module.ComboViz })))
 const PieViz = lazyWithRetry(() => import('./viz/pie/PieViz').then((module) => ({ default: module.PieViz })))
+const TableViz = lazyWithRetry(() => import('./viz/table/TableViz').then((module) => ({ default: module.TableViz })))
 const BarListViz = lazyWithRetry(() =>
     import('./viz/barList/BarListViz').then((module) => ({ default: module.BarListViz }))
 )
@@ -94,6 +96,7 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...comboSpec, Component: ComboViz, Loading: BarLoading, isEmpty: hasNoTimes }),
     defineViz({ ...pieSpec, Component: PieViz, Loading: PieLoading }),
     defineViz({ ...barListSpec, Component: BarListViz, Loading: BarListLoading }),
+    defineViz({ ...tableSpec, Component: TableViz, Loading: BarListLoading }),
     defineViz({ ...proportionSpec, Component: ProportionViz, Loading: ProportionLoading }),
     defineViz({ ...funnelSpec, Component: FunnelViz, Loading: FunnelLoading }),
     defineViz({ ...gaugeSpec, Component: GaugeViz, Loading: GaugeLoading }),

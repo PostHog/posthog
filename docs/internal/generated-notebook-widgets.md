@@ -18,6 +18,8 @@ Drag the bottom-right corner of an app card to resize it. In **Component setting
 
 To filter on several values, add a **List of text** notebook variable, then bind an app input to it. Choose **Multi-select dropdown** and enter one option per line. The variable holds the selected strings, including an empty list when cleared. For a variable named `regions`, use `WHERE region IN {regions}` in a native SQL cell. To show all regions when the selection is empty, use `WHERE empty({regions}) OR region IN {regions}`. A Python cell receives `regions` as a list.
 
+Choose **Dropdown from query** to fill an input from a native SQL cell. Select the cell and the column that contains the choices. The cell can stay off the app canvas. Reference another input in its SQL to create cascading choices. The dropdown shows up to 100 distinct values from the available rows. A viewer can replace or clear a selection that falls outside the refreshed choices.
+
 **Preview** opens the draft with a separate set of inputs. Authors can filter results and switch tabs as a viewer would. Returning to the builder discards those preview inputs and preserves the notebook defaults. Expand **Data dependencies** in the publication checks to inspect output dataframes and open their source cells. Widget previews read the same declared source dataframes as published apps.
 
 Choose **Review and publish** to check the sources and default inputs against the draft layout. The preview lists missing sources, failed or stale calculations, and outputs still waiting to save. For a widget it follows the selected version’s mapped dataframe inputs, including cells outside the layout. **Run all** refreshes the notebook’s calculations from the draft preview. The preview checks them again after the notebook saves. Undoing or redoing a layout change opens a fresh preview of that layout.
@@ -28,6 +30,14 @@ Python cells can look up any notebook variable at runtime. Changing any default 
 
 The app builder requires `notebook-app-builder`. When the notebook API cannot resolve the flag locally, it checks the flag service and reuses the result for that user and project for 30 seconds. An app can display the notebook's generated Widget cells alongside standard charts, calculated metrics, text, and variable inputs.
 
+Choose **Create app** beside the notebook title to build a layout from text, inputs, and notebook cells. Choose **App builder** to edit an existing app.
+
+To review a rollout, choose **Start from a template** in an empty app, or **Add from template…** under **More app actions** in a populated app. Choose **Feature launch review**, a project flag and value, and either two events or a funnel from the notebook. **Save to draft** adds the flag, an adoption funnel, and a recordings playlist. In a populated app they appear on a new tab.
+
+The built-in template produces ordinary app components linked to notebook cells. Select a component in the builder to change its title, width, or tab. Choose **Open source cell** to edit the underlying notebook content. Editors can also refine the draft with **Ask AI**. Choose **Review and publish** when it is ready for viewers.
+
+The first funnel step requires the selected flag value on the event. When you reuse a funnel, that value replaces any existing event filter for the same flag on its first step. Funnels that count people, groups, or unique sessions offer **View drop-off recordings** for actors who dropped off at the last step. The separate playlist shows recordings with the flag value over the funnel's date range, including for funnels with custom aggregations. A funnel built from two events uses the last 30 days. An existing funnel without a start date uses the last seven days.
+
 Generated code reads approved dataframe snapshots through `ph.readFrame`. It has no direct notebook-variable API. To expose control values, create a one-row SQL dataframe, for example `SELECT {region} AS region, {weeks} AS weeks, {target} AS target`, and ask the widget to read that frame alongside the analytical results. The analytical cells must use the same variables for filtering and calculations. Run these cells before generation so their schemas are available.
 
 SQL inputs read the completed query's cached rows, rather than only its saved preview. Follow `nextOffset` to read subsequent pages and check `truncated` before presenting totals. Reaching the SQL result-cache ceiling marks the frame as truncated; aggregate large datasets in the notebook before passing them to a widget. Expired SQL results require rerunning the source cell.
@@ -36,11 +46,15 @@ Each visitor to a published app starts with its published defaults. Changing an 
 
 For an editable table, declare one **List of text** variable per column. Add an input to the app, choose its first variable, set **Control** to **Editable table**, and select any additional columns. Viewers can edit values, add rows and remove rows. **Apply changes** updates every column together. SQL cells can pair column arrays with `arrayZip({segment}, {target})`, and Python cells can use `zip(segment, target)` when the notebook runs. Shorter column defaults display empty cells so rows stay aligned.
 
+Select a SQL cell in the app builder and choose **Set an input on selection**. Choose the result column, the published input to set, and an optional destination tab. Readers can select a table cell or a point on a line or bar chart. Charts expose the selected x-axis value. A Hog condition can use `value`, `row`, and `inputs`, for example `row.signups > 0 and inputs.include_trials`. The app evaluates the condition in the reader’s browser when they select a result.
+
 Choose **Copy view link** in a published app to share its active tab and applied inputs. The link opens in the original project and uses the recipient’s permissions. Referenced inputs or tabs that have since been removed fall back to the current release.
 
 Choose **Saved views** to name the current tab and applied filters. Your views appear here and in your project’s **Starred** items. Open a saved view in a new tab or remove it when you no longer need it.
 
 When you publish a SQL result, the app keeps up to 300 cached rows. Published results share an 8 MiB limit per release. If the original query cache expired before publication or a result exceeds the remaining space, the viewer shows the saved first page and labels it as partial. Reading these rows requires access to the notebook, queries, and any connected data source.
+
+Choose **Date range** on an input bound to a date variable and choose a second date variable for the end. In a query, reference the two variables as the lower and upper bounds. Each viewer can change or clear either date.
 
 In the notebook editor, inputs change the shared notebook variables. A widget becomes stale when one of its SQL or Python inputs, including upstream dependencies, becomes stale. A successful notebook run refreshes the widget's preview with the latest dataframe snapshots. If Run all fails or is interrupted after one of the widget's source cells succeeds, the preview still refreshes when all its inputs are current. Individual source-cell runs refresh the widget once its dependencies are current. This does not change the selected widget version or grant preview approval for generated code.
 

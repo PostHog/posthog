@@ -36,6 +36,16 @@ ON_DEMAND_RESERVED_TEAM_SLOTS = 50
 MAX_IN_FLIGHT_APPLIES_PER_BACKFILL = 50
 
 
+def team_in_flight_cap(*, scheduled: bool) -> int:
+    """The team's in-flight cap; scheduled dispatch stops short of it by the on-demand reserve."""
+    return MAX_IN_FLIGHT_APPLIES_PER_TEAM - (ON_DEMAND_RESERVED_TEAM_SLOTS if scheduled else 0)
+
+
+def scanner_in_flight_cap(*, scheduled: bool) -> int:
+    """One scanner's in-flight cap; scheduled dispatch stops short of it by the on-demand reserve."""
+    return MAX_IN_FLIGHT_APPLIES_PER_SCANNER - (ON_DEMAND_RESERVED_SCANNER_SLOTS if scheduled else 0)
+
+
 def build_apply_scanner_workflow_id(scanner_id: UUID, session_id: str) -> str:
     """Deterministic Temporal workflow id for one (scanner, session) application."""
     return f"{APPLY_SCANNER_WORKFLOW_NAME}-{scanner_id}-{session_id}"
