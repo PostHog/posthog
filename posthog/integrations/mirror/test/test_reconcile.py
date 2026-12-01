@@ -320,9 +320,9 @@ class TestReconcile(BaseTest):
             self._mirror(row)
             self.service.unreadable.add(row.id)
         elif case == "lossy_number":
-            self._mirror(row)
+            stored = self._mirror(row)
             Integration.objects.filter(id=row.id).update(config={"account_id": 2**53 + 1})
-            self._mirror(row, config={"account_id": 1}, source_version=Integration.objects.get(id=row.id).row_version)
+            stored["source_version"] = Integration.objects.get(id=row.id).row_version
         elif case == "not_enrolled":
             self.enrolled.pop(self.team.id)
         elif case == "all_kinds_enrolled":
