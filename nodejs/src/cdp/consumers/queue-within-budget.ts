@@ -30,18 +30,15 @@ type ChunkOutcome =
     | { status: 'refused'; error?: unknown }
     | { status: 'unknown'; error: unknown }
 
-type Attempt = (invocations: CyclotronJobInvocation[]) => Promise<void>
-
 export async function queueWithinBudget(
     invocations: CyclotronJobInvocation[],
     { queue, chunkSize, parallel, budgetMs, fence }: BudgetedEnqueue
 ): Promise<BudgetedEnqueueResult> {
     const deadline = Date.now() + budgetMs
-    const attempt: Attempt = (invocationChunk) => queue(invocationChunk, deadline)
     const chunks = chunk(invocations, chunkSize)
     const outcomes = parallel
-        ? await Promise.all(chunks.map((invocationChunk) => queueChunk(invocationChunk, attempt, deadline, fence)))
-        : await queueInOrder(chunks, attempt, deadline, fence)
+        ? await Promise.all(chunks.map((invocationChunk) => queueChunk(invocationChunk, queue, deadline, fence)))
+        : await queueInOrder(chunks, queue, deadline, fence)
 
     const failed = outcomes.find((outcome) => outcome.status !== 'queued')
     return {
@@ -54,7 +51,7 @@ export async function queueWithinBudget(
 
 async function queueInOrder(
     chunks: CyclotronJobInvocation[][],
-    attempt: Attempt,
+    queue: BudgetedEnqueue['queue'],
     deadline: number,
     fence: AbortSignal
 ): Promise<ChunkOutcome[]> {
@@ -64,7 +61,7 @@ async function queueInOrder(
         outcomes.push(
             previous && previous.status !== 'queued'
                 ? { status: 'refused' }
-                : await queueChunk(invocationChunk, attempt, deadline, fence)
+                : await queueChunk(invocationChunk, queue, deadline, fence)
         )
     }
     return outcomes
@@ -72,14 +69,14 @@ async function queueInOrder(
 
 async function queueChunk(
     invocations: CyclotronJobInvocation[],
-    attempt: Attempt,
+    queue: BudgetedEnqueue['queue'],
     deadline: number,
     fence: AbortSignal
 ): Promise<ChunkOutcome> {
     let mayHaveCommitted = false
     for (let retryDelayMs = FIRST_RETRY_DELAY_MS; ; retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_DELAY_MS)) {
         try {
-            await attempt(invocations)
+            await queue(invocations, deadline)
             return { status: 'queued' }
         } catch (error) {
             if (mayHaveCommitted && isJobIdTaken(error)) {
