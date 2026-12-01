@@ -22,6 +22,8 @@ from products.engineering_analytics.backend.logic.merge_queue import looks_like_
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     DEFAULT_BRANCH_NAMES,
+    NO_OP_RUN_FLAG,
+    SUCCESSFUL_RUN_CONDITION,
     UNPAGED_SCAN_LIMIT,
     default_branch_predicate,
     job_created_floor_constant,
@@ -93,6 +95,27 @@ _HOURLY_SELECT = f"""
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
+# The newest successful default-branch run of each workflow. A matrix job whose name lists the contents
+# of its shard rarely runs twice under one name, so only a newer green run of its workflow can show that
+# its failure is no longer current. Recency keys on created_at, because a re-run of an older run moves
+# run_started_at but still tests the older commit.
+_MASTER_GREEN_RUNS_SELECT = f"""
+    SELECT
+        ci_engine,
+        workflow_name,
+        max(coalesce(created_at, run_started_at)) AS green_created_at,
+        argMax(updated_at, coalesce(created_at, run_started_at)) AS green_completed_at
+    FROM __RUNS_SOURCE__ AS r
+    WHERE {default_branch_predicate()}
+        AND run_started_at >= {{date_from}}
+        AND {SUCCESSFUL_RUN_CONDITION}
+        AND NOT {NO_OP_RUN_FLAG}
+    GROUP BY ci_engine, workflow_name
+"""
+
+_RED_MASTER_SQL = ", ".join(f"'{conclusion}'" for conclusion in sorted(_RED_MASTER_SET))
+_SUPERSEDED_BY_GREEN_RUN = f"m.latest_conclusion IN ({_RED_MASTER_SQL}) AND g.green_created_at > m.latest_completed_at"
+
 # Keyed by engine and workflow as well as job name, because unrelated workflows reuse job names and
 # one workflow's green job would mask another's red one. Recency keys on completed_at, because a
 # job that started before a failure but finished green after it is a real recovery.
@@ -100,17 +123,26 @@ _HOURLY_SELECT = f"""
 # counts by its own branch.
 _MASTER_JOBS_SELECT = f"""
     SELECT
-        j.workflow_name AS workflow_name,
-        j.name AS job_name,
-        argMaxIf(j.conclusion, j.completed_at, j.status = 'completed') AS latest_conclusion,
-        dateDiff('second', maxIf(j.completed_at, j.status = 'completed'), now()) AS latest_completed_age,
-        j.ci_engine AS ci_engine
-    FROM __JOBS_SOURCE__ AS j
-    LEFT JOIN (SELECT ci_engine, id, event FROM __RUNS_SOURCE__ WHERE head_branch IN {{default_branches}}) AS r
-        ON r.id = j.run_id AND r.ci_engine = j.ci_engine
-    WHERE {default_branch_predicate(branch_column="j.head_branch")}
-        AND j.created_at >= {{date_from}}
-    GROUP BY j.ci_engine, j.workflow_name, j.name
+        m.workflow_name,
+        m.job_name,
+        if({_SUPERSEDED_BY_GREEN_RUN}, 'success', m.latest_conclusion),
+        dateDiff('second', if({_SUPERSEDED_BY_GREEN_RUN}, g.green_completed_at, m.latest_completed_at), now()),
+        m.ci_engine
+    FROM (
+        SELECT
+            j.workflow_name AS workflow_name,
+            j.name AS job_name,
+            argMaxIf(j.conclusion, j.completed_at, j.status = 'completed') AS latest_conclusion,
+            maxIf(j.completed_at, j.status = 'completed') AS latest_completed_at,
+            j.ci_engine AS ci_engine
+        FROM __JOBS_SOURCE__ AS j
+        LEFT JOIN (SELECT ci_engine, id, event FROM __RUNS_SOURCE__ WHERE head_branch IN {{default_branches}}) AS r
+            ON r.id = j.run_id AND r.ci_engine = j.ci_engine
+        WHERE {default_branch_predicate(branch_column="j.head_branch")}
+            AND j.created_at >= {{date_from}}
+        GROUP BY j.ci_engine, j.workflow_name, j.name
+    ) AS m
+    LEFT JOIN ({_MASTER_GREEN_RUNS_SELECT}) AS g ON g.ci_engine = m.ci_engine AND g.workflow_name = m.workflow_name
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
