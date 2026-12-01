@@ -42,6 +42,7 @@ ServiceOp = Literal[
     "write_by_external_id",
     "delete_by_external_id",
     "mirror",
+    "mirror_purge",
 ]
 
 # Keyed by the step of an SDK operation that one token covers. A token with no owner may hold only
@@ -67,6 +68,8 @@ _OPS: dict[str, tuple[ServiceOp, ...]] = {
     "delete_by_external_id": ("delete_by_external_id",),
     # The Celery task that copies Django rows to the service writes them by legacy id.
     "mirror": ("mirror",),
+    # The rollback of the mirror deletes the copies of one kind in every team, with one cross-team token.
+    "mirror_purge": ("mirror_purge",),
 }
 
 
