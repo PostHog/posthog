@@ -1614,13 +1614,16 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         if not isinstance(query_data, dict):
             raise ParseError("query must be an object")
 
+    def _date_range_or_last_hour(self, query_data: dict) -> DateRange:
+        date_range_data = query_data.get("dateRange")
+        # The body serializers document dateRange as optional, so an absent range must
+        # default rather than 400 (get_model rejects None).
+        return self.get_model(date_range_data, DateRange) if date_range_data else DateRange(date_from="-1h")
+
     def _filtered_logs_query(self, query_data: dict) -> LogsQuery:
         """The shared date-range + filters subset of LogsQuery used by aggregation actions."""
-        date_range_data = query_data.get("dateRange")
         return LogsQuery(
-            # The body serializers document dateRange as optional, so an absent range must
-            # default rather than 400 (get_model rejects None).
-            dateRange=self.get_model(date_range_data, DateRange) if date_range_data else DateRange(date_from="-1h"),
+            dateRange=self._date_range_or_last_hour(query_data),
             # A null list in the body must default like an absent one instead of failing validation.
             severityLevels=query_data.get("severityLevels") or [],
             serviceNames=query_data.get("serviceNames") or [],
@@ -1666,7 +1669,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
 
         live_logs_checkpoint = query_data.get("liveLogsCheckpoint", None)
         after_cursor = query_data.get("after", None)
-        date_range = self.get_model(query_data.get("dateRange"), DateRange)
+        date_range = self._date_range_or_last_hour(query_data)
 
         custom_columns = query_data.get("customColumns") or []
         if len(custom_columns) > MAX_CUSTOM_COLUMNS:
@@ -1815,8 +1818,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         query_data = request.data.get("query", {})
         self._require_dict_query(query_data)
 
-        date_range_data = query_data.get("dateRange")
-        date_range = self.get_model(date_range_data, DateRange) if date_range_data else DateRange(date_from="-1h")
+        date_range = self._date_range_or_last_hour(query_data)
 
         query = LogsQuery(
             dateRange=date_range,
@@ -1869,8 +1871,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         if facet_field and facet_field not in FACET_FIELDS:
             raise ParseError(f"facetField must be one of {sorted(FACET_FIELDS)}")
 
-        date_range_data = query_data.get("dateRange")
-        date_range = self.get_model(date_range_data, DateRange) if date_range_data else DateRange(date_from="-1h")
+        date_range = self._date_range_or_last_hour(query_data)
 
         query = LogsQuery(
             dateRange=date_range,
@@ -1960,8 +1961,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         query_data = request.data.get("query", {})
         self._require_dict_query(query_data)
 
-        date_range_data = query_data.get("dateRange")
-        date_range = self.get_model(date_range_data, DateRange) if date_range_data else DateRange(date_from="-1h")
+        date_range = self._date_range_or_last_hour(query_data)
 
         target_buckets = query_data.get("targetBuckets", DEFAULT_TARGET_BUCKETS)
 
@@ -2001,7 +2001,7 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         self._require_dict_query(query_data)
 
         query = LogsQuery(
-            dateRange=self.get_model(query_data.get("dateRange"), DateRange),
+            dateRange=self._date_range_or_last_hour(query_data),
             severityLevels=query_data.get("severityLevels", []),
             serviceNames=query_data.get("serviceNames", []),
             searchTerm=query_data.get("searchTerm", None),
