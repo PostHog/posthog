@@ -1933,7 +1933,18 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'first_matching_event_for_user',
                                 ]),
                                 zod.enum(['total', 'first_time_for_user', 'first_time_for_user_with_filters']),
-                                zod.enum(['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99']),
+                                zod.enum([
+                                    'avg',
+                                    'sum',
+                                    'min',
+                                    'max',
+                                    'median',
+                                    'p75',
+                                    'p90',
+                                    'p95',
+                                    'p99',
+                                    'custom_percentile',
+                                ]),
                                 zod.enum([
                                     'avg_count_per_actor',
                                     'min_count_per_actor',
@@ -1943,6 +1954,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p90_count_per_actor',
                                     'p95_count_per_actor',
                                     'p99_count_per_actor',
+                                    'custom_percentile_count_per_actor',
                                 ]),
                                 zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                                 zod.enum([
@@ -1975,6 +1987,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                             .optional(),
                         math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                         math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                        math_percentile: zod.union([zod.number(), zod.null()]).optional(),
                         math_property: zod.union([zod.string(), zod.null()]).optional(),
                         math_property_revenue_currency: zod
                             .union([
@@ -5506,7 +5519,18 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'first_matching_event_for_user',
                                 ]),
                                 zod.enum(['total', 'first_time_for_user', 'first_time_for_user_with_filters']),
-                                zod.enum(['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99']),
+                                zod.enum([
+                                    'avg',
+                                    'sum',
+                                    'min',
+                                    'max',
+                                    'median',
+                                    'p75',
+                                    'p90',
+                                    'p95',
+                                    'p99',
+                                    'custom_percentile',
+                                ]),
                                 zod.enum([
                                     'avg_count_per_actor',
                                     'min_count_per_actor',
@@ -5516,6 +5540,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p90_count_per_actor',
                                     'p95_count_per_actor',
                                     'p99_count_per_actor',
+                                    'custom_percentile_count_per_actor',
                                 ]),
                                 zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                                 zod.enum([
@@ -5548,6 +5573,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                             .optional(),
                         math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                         math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                        math_percentile: zod.union([zod.number(), zod.null()]).optional(),
                         math_property: zod.union([zod.string(), zod.null()]).optional(),
                         math_property_revenue_currency: zod
                             .union([
@@ -9081,7 +9107,18 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'first_matching_event_for_user',
                                 ]),
                                 zod.enum(['total', 'first_time_for_user', 'first_time_for_user_with_filters']),
-                                zod.enum(['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99']),
+                                zod.enum([
+                                    'avg',
+                                    'sum',
+                                    'min',
+                                    'max',
+                                    'median',
+                                    'p75',
+                                    'p90',
+                                    'p95',
+                                    'p99',
+                                    'custom_percentile',
+                                ]),
                                 zod.enum([
                                     'avg_count_per_actor',
                                     'min_count_per_actor',
@@ -9091,6 +9128,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p90_count_per_actor',
                                     'p95_count_per_actor',
                                     'p99_count_per_actor',
+                                    'custom_percentile_count_per_actor',
                                 ]),
                                 zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                                 zod.enum([
@@ -9123,6 +9161,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                             .optional(),
                         math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                         math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                        math_percentile: zod.union([zod.number(), zod.null()]).optional(),
                         math_property: zod.union([zod.string(), zod.null()]).optional(),
                         math_property_revenue_currency: zod
                             .union([
@@ -12879,7 +12918,18 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'first_matching_event_for_user',
                         ]),
                         zod.enum(['total', 'first_time_for_user', 'first_time_for_user_with_filters']),
-                        zod.enum(['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99']),
+                        zod.enum([
+                            'avg',
+                            'sum',
+                            'min',
+                            'max',
+                            'median',
+                            'p75',
+                            'p90',
+                            'p95',
+                            'p99',
+                            'custom_percentile',
+                        ]),
                         zod.enum([
                             'avg_count_per_actor',
                             'min_count_per_actor',
@@ -12889,6 +12939,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p90_count_per_actor',
                             'p95_count_per_actor',
                             'p99_count_per_actor',
+                            'custom_percentile_count_per_actor',
                         ]),
                         zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                         zod.enum([
@@ -12915,6 +12966,12 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                     .optional(),
                 math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                 math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                math_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                    ),
                 math_property: zod.union([zod.string(), zod.null()]).optional(),
                 math_property_revenue_currency: zod
                     .union([
@@ -16449,7 +16506,18 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'first_matching_event_for_user',
                         ]),
                         zod.enum(['total', 'first_time_for_user', 'first_time_for_user_with_filters']),
-                        zod.enum(['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99']),
+                        zod.enum([
+                            'avg',
+                            'sum',
+                            'min',
+                            'max',
+                            'median',
+                            'p75',
+                            'p90',
+                            'p95',
+                            'p99',
+                            'custom_percentile',
+                        ]),
                         zod.enum([
                             'avg_count_per_actor',
                             'min_count_per_actor',
@@ -16459,6 +16527,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p90_count_per_actor',
                             'p95_count_per_actor',
                             'p99_count_per_actor',
+                            'custom_percentile_count_per_actor',
                         ]),
                         zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                         zod.enum([
@@ -16485,6 +16554,12 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                     .optional(),
                 math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                 math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                math_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                    ),
                 math_property: zod.union([zod.string(), zod.null()]).optional(),
                 math_property_revenue_currency: zod
                     .union([
@@ -20018,7 +20093,18 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'first_matching_event_for_user',
                         ]),
                         zod.enum(['total', 'first_time_for_user', 'first_time_for_user_with_filters']),
-                        zod.enum(['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99']),
+                        zod.enum([
+                            'avg',
+                            'sum',
+                            'min',
+                            'max',
+                            'median',
+                            'p75',
+                            'p90',
+                            'p95',
+                            'p99',
+                            'custom_percentile',
+                        ]),
                         zod.enum([
                             'avg_count_per_actor',
                             'min_count_per_actor',
@@ -20028,6 +20114,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p90_count_per_actor',
                             'p95_count_per_actor',
                             'p99_count_per_actor',
+                            'custom_percentile_count_per_actor',
                         ]),
                         zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                         zod.enum([
@@ -20054,6 +20141,12 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                     .optional(),
                 math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                 math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                math_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                    ),
                 math_property: zod.union([zod.string(), zod.null()]).optional(),
                 math_property_revenue_currency: zod
                     .union([
