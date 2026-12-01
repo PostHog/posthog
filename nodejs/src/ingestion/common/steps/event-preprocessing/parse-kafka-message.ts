@@ -17,6 +17,14 @@ export const v1OptionsAppliedTotal = new Counter({
     labelNames: ['key', 'outcome', 'splice'],
 })
 
+export const v1GatewayProvenanceTotal = new Counter({
+    name: 'ingestion_v1_gateway_provenance_total',
+    help: 'AI gateway provenance that capture v1 published in options, by what ingestion did to the $ai_gateway* properties',
+    labelNames: ['outcome'],
+})
+
+const GATEWAY_PROPERTY_PREFIX = '$ai_gateway'
+
 /** Capture v1 sets this Kafka header only while it also splices the option values into the properties. */
 const LEGACY_PROPERTY_SPLICE_HEADER = 'legacy_property_splice'
 
@@ -132,6 +140,8 @@ function applyCaptureOptions(options: unknown, properties: Properties, headers: 
     }
     const values = options as Record<string, unknown>
 
+    applyGatewayProvenance(values, properties)
+
     for (const [key, property, type] of CAPTURE_OPTION_OVERRIDES) {
         if (!Object.hasOwn(values, key)) {
             continue
@@ -171,6 +181,37 @@ function applyCaptureOptions(options: unknown, properties: Properties, headers: 
     } else {
         count('req_lib', properties.$lib_version === libVersion ? 'same' : 'kept')
     }
+}
+
+/**
+ * Capture v1 verifies the AI gateway's signature from the request headers and publishes the result on every
+ * `$ai_*` event instead of editing the properties. The client controls the properties, so anything short of a
+ * verified result removes the whole `$ai_gateway*` namespace: a forged `$ai_gateway_verified` would otherwise
+ * exempt the event from AI billing. Without the key, capture made no decision here and the properties are kept.
+ */
+function applyGatewayProvenance(values: Record<string, unknown>, properties: Properties): void {
+    if (!Object.hasOwn(values, 'ai_gateway_verified')) {
+        return
+    }
+    const verified = values.ai_gateway_verified
+    const requestId = values.ai_gateway_request_id
+    if (verified === true && isNonEmptyString(requestId)) {
+        properties.$ai_gateway_verified = true
+        properties.$ai_gateway_request_id = requestId
+        v1GatewayProvenanceTotal.labels({ outcome: 'stamped' }).inc()
+        return
+    }
+
+    const forged = Object.hasOwn(properties, '$ai_gateway_verified')
+    let stripped = false
+    for (const key of Object.keys(properties)) {
+        if (key.startsWith(GATEWAY_PROPERTY_PREFIX)) {
+            delete properties[key]
+            stripped = true
+        }
+    }
+    const outcome = verified !== false ? 'invalid' : forged ? 'stripped_forged' : stripped ? 'stripped' : 'unverified'
+    v1GatewayProvenanceTotal.labels({ outcome }).inc()
 }
 
 function isNonEmptyString(value: unknown): value is string {
