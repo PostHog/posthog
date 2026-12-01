@@ -277,6 +277,8 @@ class CodeEmail:
     attachments: tuple[EmailAttachment, ...] = ()
     reply_headers: ReplyHeaders | None = None
     category: EmailCategory | None = None
+    headers: tuple[tuple[str, str], ...] = ()
+    tags: tuple[tuple[str, str], ...] = ()
 
 
 class DeliveryUnavailable(Exception):
@@ -669,6 +671,19 @@ class TransactionalEmailActivity:
     has_more_before: bool
     has_more_after: bool
     sessions: list[TransactionalEmailActivitySession]
+
+
+@frozen
+class TransactionalEmailClick:
+    at: datetime
+    link_url: str | None
+
+
+@frozen
+class TransactionalEmailSendActivity:
+    recipient: TransactionalEmailActivity
+    clicks: list[TransactionalEmailClick]
+    has_more_clicks: bool
 
 
 @frozen

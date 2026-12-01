@@ -73,7 +73,7 @@ export function useStableController(props: DashboardController): StableControlle
         [hasRefresh, intervalsKey, initialInterval, refreshing]
     )
 
-    const { dashboard, panels, tileActions, tilePlacementActions, dashboardActions, filters, timeRange } = props
+    const { dashboard, panels, tileActions, tilePlacementActions, dashboardActions, filters } = props
     return useMemo(
         () => ({
             dashboard,
@@ -87,7 +87,6 @@ export function useStableController(props: DashboardController): StableControlle
             dashboardActions,
             refresh,
             filters,
-            timeRange,
             history,
         }),
         [
@@ -102,7 +101,6 @@ export function useStableController(props: DashboardController): StableControlle
             dashboardActions,
             refresh,
             filters,
-            timeRange,
             history,
         ]
     )

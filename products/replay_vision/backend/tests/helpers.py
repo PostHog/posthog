@@ -80,6 +80,10 @@ def make_observation(scanner: ReplayScanner, **overrides: Any) -> ReplayObservat
     return ReplayObservation.objects.create(**{**defaults, **overrides})
 
 
+def _make_observation(scanner: ReplayScanner, **overrides) -> ReplayObservation:
+    return make_observation(scanner, **{"triggered_by": ObservationTrigger.ON_DEMAND, **overrides})
+
+
 def seed_scanner_spend(scanner: ReplayScanner, credits: int, *, observations: int = 1) -> None:
     """Settle spend for a scanner: `observations` succeeded rows, each with a `credits` receipt.
     The budget reads the receipt ledger, so receipt-less observations count nothing."""

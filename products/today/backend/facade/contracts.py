@@ -281,3 +281,12 @@ class SeasonalChecklist:
     snow: bool
     lights: bool
     items: list[SeasonalChecklistItem]
+    completed_keys: list[str] = field(default_factory=list)
+    dismissed: bool = False
+
+
+@dataclass(frozen=True)
+class SeasonalProgress:
+    campaign: str
+    completed_keys: list[str]
+    dismissed: bool

@@ -41,7 +41,7 @@ from ..temporal.inputs import (
     ResolvePinsInputs,
     highlights_workflow_id,
 )
-from . import pulse_pins
+from . import pulse_pins, seasonal_progress
 from .highlight_registry import load_sources, source_product
 from .highlight_types import CACHE_SECONDS, Context, property_restrictions
 from .pinned import PINNED_METRICS
@@ -453,6 +453,7 @@ def finalize(inputs: FinalizeHighlightsInputs) -> None:
 def delete_for_teams(team_ids: list[int]) -> None:
     TodayHighlights.objects.unscoped().filter(team_id__in=team_ids).delete()
     pulse_pins.delete_for_teams(team_ids)
+    seasonal_progress.delete_for_teams(team_ids)
 
 
 def build_highlights(

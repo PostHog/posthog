@@ -28,7 +28,6 @@ from products.engineering_analytics.backend.logic.delivery_scope import CI_LOOKB
 from products.engineering_analytics.backend.logic.merge_queue import GATE_RUN_LOOKBACK, GateAttempt, gate_attempts_sql
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource, push_rows_select
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
-    DECISIVE_FAILURE_CONCLUSIONS_SQL,
     UNPAGED_SCAN_LIMIT,
     date_to_filter_clause,
     run_started_floor_constant,
@@ -393,21 +392,17 @@ def _query_pushes(curated: CuratedGitHubSource, pr_numbers: list[int], run_from:
 def _query_gate_attempts(
     curated: CuratedGitHubSource, pr_numbers: list[int], date_from: datetime
 ) -> dict[int, list[GateAttempt]]:
-    gate_from = date_from - GATE_RUN_LOOKBACK
+    placeholders: dict[str, ast.Expr] = {"pr_numbers": ast.Constant(value=pr_numbers)}
+    gate_attempts = gate_attempts_sql(
+        curated,
+        gate_from=date_from - GATE_RUN_LOOKBACK,
+        pull_request_filter="pr.number IN {pr_numbers} AND pr.merged_at IS NOT NULL",
+        placeholders=placeholders,
+    )
     response = curated.run(
-        gate_attempts_sql(
-            runs_source=curated.run_source(started_floor=True, since=gate_from),
-            pull_requests_source=curated.pr_source(),
-            pull_request_filter="pr.number IN {pr_numbers} AND pr.merged_at IS NOT NULL",
-            decisive_failure_conclusions_sql=DECISIVE_FAILURE_CONCLUSIONS_SQL,
-        )
-        + f"\nLIMIT {UNPAGED_SCAN_LIMIT}",
+        f"{gate_attempts}\nLIMIT {UNPAGED_SCAN_LIMIT}",
         query_type="engineering_analytics.delivery_summary_gate_attempts",
-        placeholders={
-            "pr_numbers": ast.Constant(value=pr_numbers),
-            "gate_from": ast.Constant(value=gate_from),
-            "run_started_floor": run_started_floor_constant(gate_from),
-        },
+        placeholders=placeholders,
     )
     gates: dict[int, list[GateAttempt]] = defaultdict(list)
     for number, attempt, started_at, completed_at, unfinished, failed, _merged_at in response.results or []:

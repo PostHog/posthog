@@ -63,6 +63,7 @@ export interface dashboardSceneLogicValues {
     activeTabId: string | null
     boardCreationStatus: 'creating' | 'failed' | 'idle'
     disabledReasonFor: (action: DashboardAction) => string | null
+    filterValues: Record<string, unknown>
     isCreatingBoard: boolean
     isUnsavedBoard: boolean
     saveAsBoardDisabledReason: string | null
@@ -110,6 +111,16 @@ export interface dashboardSceneLogicActions {
     }
     setBoardCreationStatus: (status: 'creating' | 'failed' | 'idle') => {
         status: 'creating' | 'failed' | 'idle'
+    }
+    setFilterValue: (
+        id: string,
+        value: unknown
+    ) => {
+        id: string
+        value: unknown
+    }
+    setFilterValues: (values: Record<string, unknown>) => {
+        values: Record<string, unknown>
     }
     undo: () => {
         value: true
@@ -183,9 +194,21 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
         redo: true,
         /** Shows an imported dashboard in place of this one, on its first tab. */
         openDashboard: (dashboard: Dashboard) => ({ dashboard }),
+        setFilterValue: (id: string, value: unknown) => ({ id, value }),
+        setFilterValues: (values: Record<string, unknown>) => ({ values }),
     }),
     reducers({
         activeTabId: [null as string | null, { setActiveTab: (_, { tabId }) => tabId }],
+        filterValues: [
+            {} as Record<string, unknown>,
+            {
+                setFilterValue: (state, { id, value }) => {
+                    const { [id]: _, ...rest } = state
+                    return value === undefined ? rest : { ...rest, [id]: value }
+                },
+                setFilterValues: (_, { values }) => values,
+            },
+        ],
         boardCreationStatus: [
             'idle' as 'idle' | 'creating' | 'failed',
             { setBoardCreationStatus: (_, { status }) => status },
@@ -322,6 +345,17 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
         },
     })),
     actionToUrl(({ values }) => ({
+        // Filters, time range included, live in the URL so a shared or reloaded link shows the same view.
+        setFilterValue: () => {
+            const { filters: _, ...rest } = router.values.searchParams
+            const filters = values.filterValues
+            return [
+                router.values.location.pathname,
+                Object.keys(filters).length > 0 ? { ...rest, filters } : rest,
+                router.values.hashParams,
+                { replace: true },
+            ]
+        },
         setActiveTab: ({ tabId }) => {
             if (tabId === null) {
                 return
@@ -340,6 +374,14 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
     }),
     urlToAction(({ actions, values }) => ({
         '*': (_, searchParams) => {
+            const filters = searchParams.filters
+            const nextFilters =
+                filters && typeof filters === 'object' && !Array.isArray(filters)
+                    ? (filters as Record<string, unknown>)
+                    : {}
+            if (JSON.stringify(nextFilters) !== JSON.stringify(values.filterValues)) {
+                actions.setFilterValues(nextFilters)
+            }
             // A link to the board with no tab shows its first tab, not the one that was open.
             const tabId = searchParams.tab ?? null
             if (tabId !== values.activeTabId) {
