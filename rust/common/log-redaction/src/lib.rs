@@ -112,8 +112,10 @@ static AUTHORITY_ENDED: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the authority ended pattern is valid")
 });
 
+// As in a URL in text, a user name holds no apostrophe and a password does not start with digits
+// and then an apostrophe, so a quoted URL followed by an email address keeps the address.
 static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#@']*@)+")
+    Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#@':]*(?::[0-9]*(?:[^/\\?#@0-9'][^/\\?#@]*)?)?@)+")
         .expect("the nested user info pattern is valid")
 });
 
@@ -520,6 +522,7 @@ mod tests {
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("apostrophe_in_path", "GET https://example.com/O'Brien?token=fake&page=2 failed", "GET https://example.com/O'Brien?token=[REDACTED]&page=2 failed"),
             ("quoted_url_then_fields_kept", "Event: 'https://example.com/p?event=signup',status=500 done", "Event: 'https://example.com/p?event=signup',status=500 done"),
+            ("apostrophe_in_nested_password", "GET https://a.example.com/?next=https://u:pa'ss@example.com/path failed", "GET https://a.example.com/?next=https://example.com/path failed"),
             ("apostrophe_path_in_json", r#"{"url":"https://example.com/O'Brien?token=fake","status":500}"#, r#"{"url":"https://example.com/O'Brien?token=[REDACTED]","status":500}"#),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
