@@ -1558,6 +1558,8 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    # Conversation identity can outlive an episode; incident delivery paths remain episode-specific.
+    thread_per_group: bool = False
 
     @property
     def creatable(self) -> bool:

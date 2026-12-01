@@ -524,6 +524,7 @@ def add_late_image(request: AlertDeliveryRequest, late_detail: dict[str, Any]) -
                 target=subscribed_destination.data,
                 transitions=transitions,
                 image=image,
+                source=request.source,
             )
         # One channel that refuses the edit must not cost the others theirs. A refusal that only the
         # destination's owner can fix gets no retry. Any other, such as a rate limit, waits for one.

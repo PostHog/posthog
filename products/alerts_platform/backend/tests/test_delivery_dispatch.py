@@ -1,8 +1,10 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import UUID
 
 import pytest
+import time_machine
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -31,8 +33,10 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     AnnouncedTransition,
     EvaluationAnnouncement,
+    PlatformAlertSnapshot,
     SourceKind,
 )
+from products.alerts_platform.backend.facade.enums import PlatformAlertState
 from products.alerts_platform.backend.tests.recorded_metrics import recorded_metrics
 
 TARGET = cast(AlertDestinationData, {"type": "slack", "slack_workspace_id": 1, "slack_channel_id": "C-ENG"})
@@ -59,14 +63,18 @@ def _transition(
 
 
 def _announcement(
-    kind: AlertEventKind = AlertEventKind.FIRING, episode_started_at: datetime | None = FIRST_FIRING
+    kind: AlertEventKind = AlertEventKind.FIRING,
+    episode_started_at: datetime | None = FIRST_FIRING,
+    *,
+    source: SourceKind = SourceKind.LOGS,
+    grouping_key: str = "",
 ) -> EvaluationAnnouncement:
     return EvaluationAnnouncement(
-        source=SourceKind.LOGS,
+        source=source,
         configuration_id="cfg-1",
         alert_name="API errors",
         consecutive_failures=0,
-        transitions=(_transition(kind, episode_started_at),),
+        transitions=(_transition(kind, episode_started_at, grouping_key),),
     )
 
 
@@ -135,7 +143,11 @@ class RecordingThreadStore(NullThreadStore):
         self.released: list[str] = []
         self._claimed: dict[str, ThreadKey] = {}
 
-    def claim(self, key: ThreadKey, evaluation_key: str) -> ThreadClaim | None:
+    def claim(
+        self, key: ThreadKey, evaluation_key: str, *, root_evaluation_key: str | None = None
+    ) -> ThreadClaim | None:
+        if root_evaluation_key is not None and self.delivered_keys.get(key, [None])[0] != root_evaluation_key:
+            return None
         if evaluation_key in self.delivered_keys.get(key, []):
             return None
         thread_id = str(len(self._claimed))
@@ -147,7 +159,7 @@ class RecordingThreadStore(NullThreadStore):
             claimed_at=timezone.now(),
         )
 
-    def delivered(self, claim: ThreadClaim, handle: MessageHandle | None) -> None:
+    def delivered(self, claim: ThreadClaim, handle: MessageHandle | None, *, confirmed: bool = True) -> None:
         key = self._claimed[claim.thread_id]
         self.delivered_keys.setdefault(key, []).append(claim.evaluation_key)
         if handle is not None and key not in self.threads:
@@ -205,19 +217,83 @@ class TestDeliveryDispatch(SimpleTestCase):
         assert recorded.call_args.kwargs["succeeded"] is False
         assert recorded.call_args.kwargs["error"] == "nope"
 
-    def test_a_resolve_replies_under_its_own_firing_rather_than_an_earlier_one(self) -> None:
+    @parameterized.expand(
+        [
+            ("episode", SourceKind.LOGS, "checkout", False),
+            ("per_issue", SourceKind.ERROR_TRACKING, "issue-a", True),
+            ("ungrouped_opt_in", SourceKind.ERROR_TRACKING, "", True),
+        ]
+    )
+    def test_thread_reuse_follows_the_sources_conversation_policy(
+        self, _name: str, source: SourceKind, grouping_key: str, reuses: bool
+    ) -> None:
         store = RecordingThreadStore()
         first = FakeTransport(handle=MessageHandle(external_ref={"ts": "morning"}))
-        self._deliver(first, store, _announcement(AlertEventKind.FIRING, FIRST_FIRING), "eval-1")
+        self._deliver(first, store, _announcement(source=source, grouping_key=grouping_key), "eval-1")
 
         resolve = FakeTransport(handle=MessageHandle(external_ref={"ts": "resolve"}))
-        self._deliver(resolve, store, _announcement(AlertEventKind.RESOLVED, FIRST_FIRING), "eval-2")
+        self._deliver(
+            resolve,
+            store,
+            _announcement(AlertEventKind.RESOLVED, FIRST_FIRING, source=source, grouping_key=grouping_key),
+            "eval-2",
+        )
 
         second = FakeTransport(handle=MessageHandle(external_ref={"ts": "evening"}))
-        self._deliver(second, store, _announcement(AlertEventKind.FIRING, SECOND_FIRING), "eval-3")
+        self._deliver(
+            second,
+            store,
+            _announcement(AlertEventKind.FIRING, SECOND_FIRING, source=source, grouping_key=grouping_key),
+            "eval-3",
+        )
 
         assert [handle for _, handle in resolve.sends] == [MessageHandle(external_ref={"ts": "morning"})]
-        assert [handle for _, handle in second.sends] == [None]
+        assert [handle for _, handle in second.sends] == [
+            MessageHandle(external_ref={"ts": "morning"}) if reuses else None
+        ]
+
+    @time_machine.travel(SECOND_FIRING, tick=False)
+    def test_a_shared_root_keeps_the_latest_group_state_when_an_old_episode_arrives(self) -> None:
+        store = RecordingThreadStore()
+        transport = EditingTransport(handle=OPENING)
+        current = PlatformAlertSnapshot(
+            id=UUID(int=1),
+            grouping_key="issue-a",
+            state=PlatformAlertState.FIRING,
+            firing_started_at=SECOND_FIRING,
+            last_notified_at=SECOND_FIRING,
+            snooze_until=None,
+        )
+        with patch("products.alerts_platform.backend.delivery.dispatch.alert_snapshot", return_value=current):
+            for evaluation_key, kind, episode in [
+                ("eval-1", AlertEventKind.FIRING, FIRST_FIRING),
+                ("eval-2", AlertEventKind.FIRING, SECOND_FIRING),
+                ("eval-3", AlertEventKind.RESOLVED, FIRST_FIRING),
+            ]:
+                self._deliver(
+                    transport,
+                    store,
+                    _announcement(kind, episode, source=SourceKind.ERROR_TRACKING, grouping_key="issue-a"),
+                    evaluation_key,
+                )
+
+        assert [handle for _, handle in transport.sends] == [None, OPENING, OPENING]
+        assert transport.edits == [(OPENING, "🔴 Still firing as of 17:00 UTC")] * 2
+
+    @parameterized.expand([("pagerduty",), ("incident_io",)])
+    def test_incident_destinations_keep_episode_identity_for_an_opted_in_source(self, provider: str) -> None:
+        store = RecordingThreadStore()
+        transport = FakeTransport()
+        transport.provider = provider
+        for evaluation_key, episode in [("eval-1", FIRST_FIRING), ("eval-2", SECOND_FIRING)]:
+            self._deliver(
+                transport,
+                store,
+                _announcement(episode_started_at=episode, source=SourceKind.ERROR_TRACKING, grouping_key="issue-a"),
+                evaluation_key,
+            )
+
+        assert [handle for _, handle in transport.sends] == [None, None]
 
     @parameterized.expand([("sent", None), ("answer_lost", DeliveryAmbiguous("Read timed out"))])
     def test_a_reply_brings_the_opening_message_up_to_the_current_state(
@@ -254,11 +330,12 @@ class TestDeliveryDispatch(SimpleTestCase):
         assert len(transport.edits) == 1
         assert list(store.delivered_keys.values()) == [["eval-1", "eval-2"]]
 
-    def test_two_groups_firing_together_do_not_share_a_thread(self) -> None:
+    @parameterized.expand([(SourceKind.LOGS,), (SourceKind.ERROR_TRACKING,)])
+    def test_two_groups_firing_together_do_not_share_a_thread(self, source: SourceKind) -> None:
         store = RecordingThreadStore()
         transport = FakeTransport()
         announcement = EvaluationAnnouncement(
-            source=SourceKind.LOGS,
+            source=source,
             configuration_id="cfg-1",
             alert_name="API errors",
             consecutive_failures=0,
@@ -293,21 +370,26 @@ class TestDeliveryDispatch(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("failed_check", AlertEventKind.ERRORED),
-            ("resolve_of_a_firing_taken_over_from_the_source", AlertEventKind.RESOLVED),
+            ("failed_check", AlertEventKind.ERRORED, SourceKind.LOGS),
+            ("resolve_of_a_firing_taken_over_from_the_source", AlertEventKind.RESOLVED, SourceKind.LOGS),
+            ("opted_in_failed_check", AlertEventKind.ERRORED, SourceKind.ERROR_TRACKING),
+            ("opted_in_unknown_resolve", AlertEventKind.RESOLVED, SourceKind.ERROR_TRACKING),
         ]
     )
     def test_a_message_about_no_known_firing_joins_no_conversation_and_is_sent_once(
-        self, _name: str, kind: AlertEventKind
+        self, _name: str, kind: AlertEventKind, source: SourceKind
     ) -> None:
         store = RecordingThreadStore()
         first, retry, later = FakeTransport(), FakeTransport(), FakeTransport()
 
-        self._deliver(first, store, _announcement(kind, None), evaluation_key="eval-1")
-        self._deliver(retry, store, _announcement(kind, None), evaluation_key="eval-1")
+        self._deliver(first, store, _announcement(kind, None, source=source), evaluation_key="eval-1")
+        self._deliver(retry, store, _announcement(kind, None, source=source), evaluation_key="eval-1")
         later_transition = replace(_transition(kind, None), occurred_at=FIRST_FIRING + timedelta(minutes=5))
         self._deliver(
-            later, store, replace(_announcement(kind, None), transitions=(later_transition,)), evaluation_key="eval-2"
+            later,
+            store,
+            replace(_announcement(kind, None, source=source), transitions=(later_transition,)),
+            evaluation_key="eval-2",
         )
 
         assert [handle for _, handle in first.sends] == [None]

@@ -1150,9 +1150,9 @@ def _delivered_firing(
 ) -> bool:
     """Whether any of these instances is inside a firing the platform delivered, or may still deliver.
 
-    Every native send claims a thread keyed on the firing's start, so a firing with no claimed
-    thread was never sent, once its delivery had time to start. A firing with an unknown start has
-    no key to find, so it counts as sent.
+    Episode threads identify their firing directly. Group threads can span firings, so any retained
+    conversation conservatively counts as delivered. A firing with an unknown start has no key to
+    find, so it counts as sent.
     """
     started: list[PlatformAlert] = []
     for instance in alerts:
@@ -1167,7 +1167,9 @@ def _delivered_firing(
         return False
     delivered = Q()
     for instance in started:
-        delivered |= Q(grouping_key=instance.grouping_key, episode_started_at=instance.firing_started_at)
+        delivered |= Q(grouping_key=instance.grouping_key) & (
+            Q(episode_started_at=instance.firing_started_at) | Q(expires_at__isnull=False)
+        )
     return PlatformAlertThread.objects.for_team(team_id).filter(delivered, configuration=configuration).exists()
 
 

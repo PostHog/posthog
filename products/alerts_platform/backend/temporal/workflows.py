@@ -48,7 +48,11 @@ with workflow.unsafe.imports_passed_through():
     from products.alerts_platform.backend.delivery.evaluation import deliver_evaluation
     from products.alerts_platform.backend.delivery.handoff import deliver_handoff
     from products.alerts_platform.backend.delivery.routing import deliver_routes
-    from products.alerts_platform.backend.delivery.thread_store import PENDING_CLAIM_TTL, ThreadBusy
+    from products.alerts_platform.backend.delivery.thread_store import (
+        PENDING_CLAIM_TTL,
+        ThreadBusy,
+        prune_expired_threads,
+    )
     from products.alerts_platform.backend.delivery.transport import RefusedEverywhere
     from products.alerts_platform.backend.facade.contracts import (
         AlertBatchKey,
@@ -441,6 +445,7 @@ async def start_deliveries(
 
 # Holds one sweep releases. A sweep that finds more leaves the rest to the next minute's run.
 MAX_HOLDS_PER_SWEEP = 200
+MAX_THREADS_PER_SWEEP = 200
 
 
 @activity.defn
@@ -454,6 +459,13 @@ async def alerts_platform_find_expired_holds_activity() -> delivery_holds.HoldSw
     else:
         if pruned:
             await LOGGER.ainfo("alerts_platform_holds_pruned", count=pruned)
+    try:
+        pruned_threads = await database_sync_to_async_pool(prune_expired_threads)(now, limit=MAX_THREADS_PER_SWEEP)
+    except Exception as error:
+        await LOGGER.awarning("alerts_platform_threads_prune_failed", error=type(error).__name__)
+    else:
+        if pruned_threads:
+            await LOGGER.ainfo("alerts_platform_threads_pruned", count=pruned_threads)
     return await database_sync_to_async_pool(delivery_holds.holds_to_send)(now, limit=MAX_HOLDS_PER_SWEEP)
 
 

@@ -31,7 +31,7 @@ from temporalio.exceptions import (
     TimeoutType,
 )
 from temporalio.runtime import MetricBuffer, Runtime, TelemetryConfig
-from temporalio.testing import WorkflowEnvironment
+from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from posthog.models.scoping import team_scope
@@ -43,6 +43,7 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
     AlertDemand,
     DemandDiscoveryInputs,
+    HeldDeliveryAddress,
     OrchestrateInputs,
     OrchestrateResult,
     SourceKind,
@@ -57,7 +58,7 @@ from products.alerts_platform.backend.facade.temporal import (
     SHARED_ORCHESTRATION_WORKFLOWS,
     AlertsPlatformTelemetryInterceptor,
 )
-from products.alerts_platform.backend.logic import demand
+from products.alerts_platform.backend.logic import delivery_holds, demand
 from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration
 from products.alerts_platform.backend.temporal import (
     postgres,
@@ -699,6 +700,21 @@ class TestDemandDiscovery(APIBaseTest):
     def test_discovery_rejects_a_limit_below_one(self) -> None:
         with pytest.raises(ValueError):
             demand.discover_demand(self.tick.isoformat(), limits_by_source={SourceKind.LOGS: 0})
+
+
+async def test_thread_cleanup_failure_does_not_block_due_hold_delivery() -> None:
+    due = delivery_holds.HoldSweep(
+        expired=(HeldDeliveryAddress(team_id=2, configuration_id=str(uuid.UUID(int=1)), evaluation_key="eval-1"),),
+        unstarted=(),
+    )
+    with (
+        patch.object(delivery_holds, "prune_holds", return_value=0),
+        patch.object(alert_workflows, "prune_expired_threads", side_effect=OperationalError("cleanup unavailable")),
+        patch.object(delivery_holds, "holds_to_send", return_value=due),
+    ):
+        result = await ActivityEnvironment().run(alert_workflows.alerts_platform_find_expired_holds_activity)
+
+    assert result == due
 
 
 async def test_a_failed_inventory_count_does_not_raise() -> None:

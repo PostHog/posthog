@@ -55,8 +55,10 @@ An enabled configuration without its evaluation binding stays due and contribute
 
 Error tracking alerts do not send resolution notifications.
 Internal notification instances may reset silently so later changes can notify and resting instances can release their slots.
-The intended conversation lifetime is one thread per issue, per alert and destination, independent of those resets.
-Persistent threads across resets still require delivery support; per-issue grouping alone does not provide it.
+Error tracking opts into `SourceConfigSpec.thread_per_group`, so issue changes share one conversation per issue, alert, provider, and channel target across those resets.
+A thread expires after 30 days without a successful notification; the next notification starts a new root.
+Failed attempts, ambiguous delivery outcomes, and root-image edits do not extend that lifetime.
+Repointing a destination starts a separate conversation.
 
 ### Project-wide routing permissions
 
@@ -685,6 +687,12 @@ It also starts any released send whose delivery nobody recorded as started 5 min
 It stops adding requests once they would outgrow one activity payload, and leaves the rest for the next run.
 It suppresses, rather than sends, the hold of a disabled configuration, so turning the alert back on never sends an old firing. It still sends a hold whose alert went back to its source, because the request records the owner at check time.
 The find step also deletes holds older than 90 days, which is how long the history rows they annotate live.
+It independently prunes up to 200 expired group-thread rows per run after a one-day retry grace, without deleting conversations held by a live send.
+The grace retains deduplication history but does not extend the 30-day conversation lifetime.
+Thread cleanup failures are logged and do not stop due holds from being sent.
+Sources default to episode-specific conversations; opting into `thread_per_group` does not change episode-specific delivery paths or incident-manager identities.
+A retained group conversation conservatively blocks ownership takeover while its group has an active firing.
+Appearance alerts can adopt this same option rather than using a source-specific conversation key.
 A rise in `alerts_platform_holds_expired_total` means a source holds deliveries and does not release them.
 
 ## Postgres connectivity probe
