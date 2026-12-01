@@ -88,12 +88,14 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the secret shape patterns are valid")
 });
 
-// A percent escape other than an encoded space, tab or line break, which end a bearer token.
+// A percent escape other than an encoded space, tab or line break, which end a key or a token as
+// the raw character would.
 const NOT_ENCODED_SPACE: &str = "%(?:0[0-8BCEFbcef]|2[1-9A-Fa-f]|[13-9A-Fa-f][0-9A-Fa-f])";
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+|\\[nrt])+(?P<token>(?:[A-Za-z0-9._~+/=-]|{NOT_ENCODED_SPACE})+)"
+        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+|\\[nrt])+(?P<token>{}+)",
+        body("A-Za-z0-9._~+/=-")
     ))
     .expect("the bearer pattern is valid")
 });
@@ -124,6 +126,16 @@ static SCHEME_AHEAD: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the scheme ahead pattern is valid")
 });
 
+// A host with no user info mark before a comma and a field name, as in
+// `url=https://a.example.com,owner=x@y`, ends the URL at the comma, so the `@` of a later field is
+// not read as the end of user info.
+static HOST_THEN_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?P<host>[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^/\\?#@:,\s]*),[A-Za-z_][A-Za-z0-9_.-]*=",
+    )
+    .expect("the host then field pattern is valid")
+});
+
 static COMMA_BEFORE_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r",[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}")
         .expect("the comma before url pattern is valid")
@@ -135,11 +147,11 @@ static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn body(chars: &str) -> String {
-    format!("(?:[{chars}]|%[0-9A-Fa-f]{{2}})")
+    format!("(?:[{chars}]|{NOT_ENCODED_SPACE})")
 }
 
 pub fn scrub_url_for_logs(input: &str) -> String {
-    scrub_url(input, false)
+    scrub_url(input, Place::Alone)
 }
 
 // A URL inside a log line keeps its fragment, because the URL match runs to the next space and the
@@ -180,11 +192,24 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
             .name("colour")
             .map_or(found.start(), |colour| colour.end());
         let mut end = extend_over_escaped_backslashes(text, found.end());
+        if let Some(host) = HOST_THEN_FIELD
+            .captures(&text[start..])
+            .and_then(|captures| captures.name("host"))
+            .filter(|host| start + host.end() < end)
+        {
+            end = start + host.end();
+        }
         if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
             end = end_of_quoted_url(text, start);
         }
         scrubbed.push_str(&text[kept_until..start]);
-        scrubbed.push_str(&scrub_url(&text[start..end], true));
+        let closer = match text[..start].chars().next_back() {
+            Some('(') => Some(')'),
+            Some('[') => Some(']'),
+            Some('{') => Some('}'),
+            _ => None,
+        };
+        scrubbed.push_str(&scrub_url(&text[start..end], Place::InText { closer }));
         kept_until = end;
     }
     if kept_until == 0 {
@@ -223,8 +248,8 @@ fn closes_url(c: char) -> bool {
 
 // Once the authority has ended, a quoted URL runs on to the next space, double quote, angle
 // bracket, backtick, backslash or control character, so a JSON line stays valid, and a path can hold
-// a quote. In the query or the fragment, a quote that is followed by a field separator, a closing
-// bracket or the end of the text ends the URL instead, so the fields after it are not read as
+// a quote. In the query or the fragment, or in a URL that opens after a quote, a quote that is
+// followed by a field separator, a closing bracket or the end of the text ends the URL instead, so the fields after it are not read as
 // parameters, and a credential value, which has no end marker, does not take them. The scan reads
 // each character once.
 fn end_of_quoted_url(text: &str, start: usize) -> usize {
@@ -232,6 +257,7 @@ fn end_of_quoted_url(text: &str, start: usize) -> usize {
     let mut saw_equals = false;
     let mut in_credential = false;
     let mut in_query = false;
+    let quoted = text[..start].ends_with('\'');
     let mut chars = text[start..]
         .char_indices()
         .map(|(at, c)| (start + at, c))
@@ -254,9 +280,10 @@ fn end_of_quoted_url(text: &str, start: usize) -> usize {
             saw_equals = true;
             in_credential = is_credential_name(&text[name_start..at]);
         } else if c == '\''
-            && (in_credential || in_query)
-            && next
-                .is_none_or(|next| closes_url(next) || matches!(next, ',' | ';' | ')' | ']' | '}'))
+            && (in_credential || in_query || quoted)
+            && next.is_none_or(|next| {
+                closes_url(next) || matches!(next, ',' | ';' | ':' | ')' | ']' | '}')
+            })
         {
             return at;
         }
@@ -270,33 +297,53 @@ fn looks_like_token(token: &str) -> bool {
 }
 
 // The digits of a percent escape, such as the `2` in `%2F`, say nothing about whether a token is
-// random.
+// random, but an escape that decodes to a digit, such as `%31`, is a digit.
 fn has_digit(token: &str) -> bool {
+    let decodes_to_digit = |hex: &str| hex.starts_with('3') && hex.as_bytes()[1].is_ascii_digit();
+    any_outside_escapes(token, |byte| byte.is_ascii_digit(), decodes_to_digit)
+}
+
+fn any_outside_escapes(
+    token: &str,
+    wanted: impl Fn(u8) -> bool,
+    escape: impl Fn(&str) -> bool,
+) -> bool {
     let bytes = token.as_bytes();
     let mut at = 0;
     while at < bytes.len() {
-        if bytes[at] == b'%'
-            && token
-                .get(at + 1..at + 3)
-                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            at += 3;
-        } else if bytes[at].is_ascii_digit() {
-            return true;
-        } else {
-            at += 1;
+        match token.get(at + 1..at + 3) {
+            Some(hex) if bytes[at] == b'%' && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                if escape(hex) {
+                    return true;
+                }
+                at += 3;
+            }
+            _ if wanted(bytes[at]) => return true,
+            _ => at += 1,
         }
     }
     false
 }
 
-// Inside a URL a bearer value is more likely a token, so a long word or one with a digit is enough,
-// while a search term such as `q=bearer+bond` stays.
+// In a URL a `+` encodes a space, so a run of short words such as `bond+market+prices` is a search
+// term. A digit, or token punctuation such as the dots of a JWT, marks a credential however short it
+// is, and so does one long word.
 fn looks_like_token_in_url(token: &str) -> bool {
-    token.len() >= 16 || has_digit(token)
+    has_digit(token)
+        || any_outside_escapes(token, |byte| b"._~/=-".contains(&byte), |_| false)
+        || token.split('+').any(|word| word.len() >= 16)
 }
 
-fn scrub_url(input: &str, keep_fragment: bool) -> String {
+// A URL in log text keeps its fragment and can sit inside brackets, whose closing bracket ends a
+// credential value. A URL logged alone drops its fragment.
+#[derive(Clone, Copy)]
+enum Place {
+    Alone,
+    InText { closer: Option<char> },
+}
+
+fn scrub_url(input: &str, place: Place) -> String {
+    let keep_fragment = matches!(place, Place::InText { .. });
     let text = clear_parsed_user_info(strip_user_info(input));
     let (before_fragment, fragment) = match text.split_once('#') {
         Some((before, fragment)) => (before, Some(fragment)),
@@ -306,13 +353,13 @@ fn scrub_url(input: &str, keep_fragment: bool) -> String {
         Some((head, query)) => format!(
             "{}?{}",
             strip_nested_user_info(head),
-            redact_credential_params(query, keep_fragment)
+            redact_credential_params(query, place)
         ),
         None => strip_nested_user_info(before_fragment).into_owned(),
     };
     if let (true, Some(fragment)) = (keep_fragment, fragment) {
         scrubbed.push('#');
-        scrubbed.push_str(&redact_credential_params(fragment, true));
+        scrubbed.push_str(&redact_credential_params(fragment, place));
     }
     let without_bearer = BEARER.replace_all(&scrubbed, |found: &Captures| {
         if looks_like_token_in_url(&found["token"]) {
@@ -446,16 +493,16 @@ fn strip_nested_user_info(text: &str) -> Cow<'_, str> {
 // A parameter value can hold another URL, such as a redirect target, and a hash router puts a
 // query inside the fragment. So a `?name=` or `#name=` inside a value starts another parameter. Nested user
 // info is removed per parameter, so an `@` in a later value cannot end it.
-fn redact_credential_params(params: &str, in_text: bool) -> String {
+fn redact_credential_params(params: &str, place: Place) -> String {
     params
         .split('&')
-        .map(|param| redact_param(&strip_nested_user_info(param), in_text))
+        .map(|param| redact_param(&strip_nested_user_info(param), place))
         .collect::<Vec<_>>()
         .join("&")
 }
 
 // A credential value runs to the end of the parameter, so a `?` inside it keeps no tail.
-fn redact_param(param: &str, in_text: bool) -> String {
+fn redact_param(param: &str, place: Place) -> String {
     let mut kept = String::with_capacity(param.len());
     let mut rest = param;
     let mut nested = false;
@@ -469,7 +516,11 @@ fn redact_param(param: &str, in_text: bool) -> String {
         kept.push('=');
         if name.is_some_and(is_credential_name) {
             kept.push_str(REDACTED);
-            match credential_value_end(value).filter(|_| in_text) {
+            let end = match place {
+                Place::InText { closer } => credential_value_end(value, closer),
+                Place::Alone => None,
+            };
+            match end {
                 Some(end) => rest = &value[end..],
                 None => return kept,
             }
@@ -483,36 +534,36 @@ fn redact_param(param: &str, in_text: bool) -> String {
     kept
 }
 
-// In log text a credential value also ends at a comma before another URL, and at a closing bracket
-// that the value did not open, so `(url#token=x)` keeps its `)` while `password=[REDACTED]` stays
-// whole. A closing bracket ends the value only before whitespace, `,`, `;` or the end of the text.
-fn credential_value_end(value: &str) -> Option<usize> {
-    let mut opened = [false; 3];
+// In log text a credential value also ends at a comma before another URL, and at the bracket that
+// closes the one right before the URL, so `(url#token=x),status=401` keeps its `)` and the field
+// after it. That bracket ends the value only before whitespace, `,`, `;` or the end of the text, and
+// only when the value did not open one of the same kind itself, so `[url?password=[REDACTED]]`
+// stays whole, and a password with `);` in it outside brackets stays redacted.
+fn credential_value_end(value: &str, closer: Option<char>) -> Option<usize> {
+    let opener = closer.map(|closer| match closer {
+        ')' => '(',
+        ']' => '[',
+        _ => '{',
+    });
+    let mut depth = 0_usize;
     let mut chars = value.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
-        let next = chars.peek().map(|&(_, next)| next);
-        match c {
-            ',' if SCHEME_AHEAD.is_match(&value[at + 1..]) => return Some(at),
-            '(' | '[' | '{' => opened[bracket_kind(c)] = true,
-            ')' | ']' | '}'
-                if !opened[bracket_kind(c)]
-                    && next
-                        .is_none_or(|next| next.is_whitespace() || matches!(next, ',' | ';')) =>
+        if c == ',' && SCHEME_AHEAD.is_match(&value[at + 1..]) {
+            return Some(at);
+        }
+        if Some(c) == opener {
+            depth += 1;
+        } else if Some(c) == closer {
+            let next = chars.peek().map(|&(_, next)| next);
+            if depth == 0
+                && next.is_none_or(|next| next.is_whitespace() || matches!(next, ',' | ';'))
             {
                 return Some(at);
             }
-            _ => {}
+            depth = depth.saturating_sub(1);
         }
     }
     None
-}
-
-fn bracket_kind(bracket: char) -> usize {
-    match bracket {
-        '(' | ')' => 0,
-        '[' | ']' => 1,
-        _ => 2,
-    }
 }
 
 fn is_credential_name(raw_name: &str) -> bool {
@@ -708,6 +759,15 @@ mod tests {
             ("closing_paren_inside_a_credential_kept_redacted", "GET https://example.com/?password=hunter2)tail done", "GET https://example.com/?password=[REDACTED] done"),
             ("bearer_search_term_with_encoded_spaces_kept", "GET https://example.com/search?q=bearer%20bond%20prices done", "GET https://example.com/search?q=bearer%20bond%20prices done"),
             ("bearer_long_search_term_with_encoded_spaces_kept", "GET https://example.com/search?q=bearer%20bond%20prices%20this%20year done", "GET https://example.com/search?q=bearer%20bond%20prices%20this%20year done"),
+            ("bracket_opened_inside_a_credential_kept_redacted", "Sent [https://example.com/?password=a[b],c] done", "Sent [https://example.com/?password=[REDACTED]] done"),
+            ("closing_paren_not_opened_before_the_url", "GET https://example.com/?password=one);two&page=2 failed", "GET https://example.com/?password=[REDACTED]&page=2 failed"),
+            ("quoted_url_without_query_then_fields_kept", "from='https://example.com/help',reason='upstream?code=503'", "from='https://example.com/help',reason='upstream?code=503'"),
+            ("quoted_credential_url_then_colon_field", "GET 'https://example.com/?token=fake':status=500", "GET 'https://example.com/?token=[REDACTED]':status=500"),
+            ("bearer_search_term_of_short_words_kept", "GET https://example.com/search?q=bearer+bond+market+prices done", "GET https://example.com/search?q=bearer+bond+market+prices done"),
+            ("short_jwt_like_bearer_in_url", "GET https://example.com/?h=Bearer%20fake.jwt-token done", "GET https://example.com/?h=[REDACTED] done"),
+            ("key_then_encoded_space_keeps_next_word", "GET https://example.com/?q=phx_example%20public done", "GET https://example.com/?q=[REDACTED]%20public done"),
+            ("host_only_url_then_email_field_kept", "url=https://docs.example.org,owner=someone@example.com done", "url=https://docs.example.org,owner=someone@example.com done"),
+            ("bearer_with_an_encoded_digit", "auth failed: Bearer%20abcdefghijklmnop%31 sent", "auth failed: [REDACTED] sent"),
             ("bearer_search_term_with_encoded_slash_kept", "GET https://example.com/search?q=bearer+bond%2Fyield done", "GET https://example.com/search?q=bearer+bond%2Fyield done"),
             ("quoted_safe_query_then_fields_kept", "url='https://example.com/?event=signup',result=ok&code=200 done", "url='https://example.com/?event=signup',result=ok&code=200 done"),
             ("json_newline_after_scheme_kept", r#"{"message":"see https:\ncontact@example.com"}"#, r#"{"message":"see https:\ncontact@example.com"}"#),
