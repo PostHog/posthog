@@ -473,10 +473,20 @@ class TestRecordLastSlackMessageAt(BaseTest):
     def _row_count(self) -> int:
         return CustomPropertyValue.objects.for_team(self.team.id).count()
 
-    def test_first_message_creates_the_canonical_definition(self):
+    @parameterized.expand(
+        [
+            ("no_existing_properties", None, "last_slack_message_at"),
+            ("lookalike_name_holds_the_key", "last slack message at", "last_slack_message_at_2"),
+        ]
+    )
+    def test_first_message_creates_the_canonical_definition(self, _name, existing_name, expected_key):
+        if existing_name:
+            create_custom_property_definition(team_id=self.team.id, name=existing_name, key="last_slack_message_at")
+
         assert self._record(self.at) is True
 
         definition = CustomPropertyDefinition.objects.for_team(self.team.id).get(name=CANONICAL_LAST_SLACK_MESSAGE_AT)
+        assert definition.key == expected_key
         assert definition.display_type == DisplayType.DATETIME
         assert definition.created_by_id is None
         assert self._active_values() == [self.at]

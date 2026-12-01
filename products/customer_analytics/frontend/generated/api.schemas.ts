@@ -3572,6 +3572,11 @@ export interface CustomPropertyDefinitionApi {
      */
     name: string
     /**
+     * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+     * @nullable
+     */
+    readonly key: string | null
+    /**
      * Optional description of what the property represents.
      * @nullable
      */
@@ -3645,6 +3650,11 @@ export interface PatchedCustomPropertyDefinitionApi {
      * @maxLength 400
      */
     name?: string
+    /**
+     * Snake-cased name, set once on create and kept on rename. SQL queries reference the property by it. Null only for properties created before keys existed and not yet backfilled.
+     * @nullable
+     */
+    readonly key?: string | null
     /**
      * Optional description of what the property represents.
      * @nullable

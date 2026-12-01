@@ -24,6 +24,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.user import User
 
 from products.customer_analytics.backend.events import emit_account_custom_property_changed
+from products.customer_analytics.backend.logic.custom_property_definitions import get_available_custom_property_key
 from products.customer_analytics.backend.models import (
     CANONICAL_LAST_SLACK_MESSAGE_AT,
     Account,
@@ -205,7 +206,10 @@ def record_last_slack_message_at(*, team_id: int, account_id: str | UUID, timest
     definition, _ = CustomPropertyDefinition.objects.for_team(team_id).get_or_create(
         team_id=team_id,
         name=CANONICAL_LAST_SLACK_MESSAGE_AT,
-        defaults={"display_type": DisplayType.DATETIME},
+        defaults={
+            "display_type": DisplayType.DATETIME,
+            "key": lambda: get_available_custom_property_key(team_id, CANONICAL_LAST_SLACK_MESSAGE_AT),
+        },
     )
     for _attempt in range(_LAST_SLACK_MESSAGE_WRITE_ATTEMPTS):
         try:
