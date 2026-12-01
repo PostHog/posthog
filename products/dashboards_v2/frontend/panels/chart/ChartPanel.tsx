@@ -1,7 +1,8 @@
 import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
-import { FilterControlsContext, FiltersContext, TIME_FILTER_TYPE } from '../../filters/filtersContext'
+import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
+import { TIME_FILTER_TYPE } from '../../filters/time/timeFilterSpec'
 import type { DataFrame, RunQuery } from '../../query/queryTypes'
 import { useQueryFrames } from '../../query/useQueryFrames'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
@@ -134,7 +135,7 @@ function ChartData({
     defaultClick?: string
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
-    const filterKinds = useContext(FilterControlsContext).filters?.types
+    const filterKinds = useContext(FilterControlsContext).filters?.kinds
     const ignoredTypes = useMemo(
         () => [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])],
         [panel.config.ignoredFilterTypes, viz.ignoredFilterTypes]
@@ -191,8 +192,8 @@ function ChartData({
     // A chart with its own range, or one that ignores time, ignores the surrounding one, so a drag across it must not change that range.
     const vizControls = useMemo(
         () =>
-            (chartTimeOverride(panel.config) || ignoresTime) && controls.filters
-                ? { ...controls, filters: { ...controls.filters, time: undefined } }
+            chartTimeOverride(panel.config) || ignoresTime
+                ? { ...controls, saved: controls.saved?.filter((filter) => filter.type !== TIME_FILTER_TYPE) }
                 : controls,
         [controls, panel.config, ignoresTime]
     )
