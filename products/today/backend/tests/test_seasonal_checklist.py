@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -153,19 +153,23 @@ class TestSeasonalChecklistAPI(APIBaseTest):
 
         assert items == ["first", "second"]
 
-    def test_the_rollout_item_follows_flag_access_on_every_request(self) -> None:
+    @parameterized.expand([("flags", "flags_rollout"), ("metric", "metric_alert")])
+    def test_an_item_built_from_objects_follows_access_on_every_request(self, key: str, rule: str) -> None:
         campaign = make_campaign()
-        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="flags_rollout")
+        add_item(campaign, key, 0, {"prompt": "Do it"}, rule=rule)
         add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
         add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         visible = [True]
         facts = {"feature_flags.has_partial_rollout": lambda team, user: visible[0]}
 
-        before = self._get_items(self.team, facts)
-        visible[0] = False
-        after = self._get_items(self.team, facts)
+        with patch.object(
+            Facts, "recent_trends_insight_ids", new_callable=PropertyMock, side_effect=lambda: [1] if visible[0] else []
+        ):
+            before = self._get_items(self.team, facts)
+            visible[0] = False
+            after = self._get_items(self.team, facts)
 
-        assert (before, after) == (["flags", "first", "second"], ["first", "second"])
+        assert (before, after) == ([key, "first", "second"], ["first", "second"])
 
     @parameterized.expand(
         [

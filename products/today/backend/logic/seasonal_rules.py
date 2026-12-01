@@ -114,6 +114,7 @@ class Rule(ABC):
     scopes: tuple[str, ...] = ()
     reads_project_owner: bool = False
     filters_objects: bool = False
+    uncached: bool = False
 
     @abstractmethod
     def evaluate(self, facts: Facts) -> RuleResult: ...
@@ -135,6 +136,7 @@ class _ErrorAlerts(Rule):
 
 class _MetricAlert(Rule):
     scopes = ("insight:read", "alert:read")
+    uncached = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.viewed_trends_insight:
@@ -157,6 +159,7 @@ class _Scout(Rule):
 class _FlagsRollout(Rule):
     scopes = ("feature_flag:read",)
     filters_objects = True
+    uncached = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.has_partial_rollout:

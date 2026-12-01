@@ -147,7 +147,7 @@ def _rule_results(
         if rule in SeasonalItemRule.values
         and _allowed(team, user, scopes, project_owner_access, RULES[SeasonalItemRule(rule)])
     }
-    fresh = {rule for rule in allowed if RULES[SeasonalItemRule(rule)].filters_objects}
+    fresh = {rule for rule in allowed if RULES[SeasonalItemRule(rule)].uncached}
     cacheable = allowed - fresh
     facts = Facts(team, user)
     key = f"today:seasonal_rules:{team.id}:{user.id}:{','.join(sorted(cacheable))}"
