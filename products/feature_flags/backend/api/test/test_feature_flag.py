@@ -77,6 +77,7 @@ from products.feature_flags.backend.api.feature_flag import (
     FeatureFlagSerializer,
     FeatureFlagStatusResponseSerializer,
     _flag_write_source,
+    flag_edit_conflict_message,
     parse_created_by_ids,
 )
 from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import TURN_ON_MODES, turn_flag_on
@@ -2079,7 +2080,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             self.assertEqual(response.json().get("type"), "server_error")
             self.assertEqual(
                 response.json().get("detail"),
-                "The feature flag was updated by different_user@posthog.com since you started editing it. Please refresh and try again.",
+                "different_user@posthog.com changed this feature flag since you started editing it. Load the latest version and save again.",
             )
 
             # Grab the feature flag and assert created_by is original user and last_modified_by is different user
@@ -12903,6 +12904,23 @@ class TestFeatureFlagStatusResponseSerializer(SimpleTestCase):
             }
         ).data
         assert serialized["rollout"]["max_rollout_percentage"] == 0.5
+
+
+class TestFlagEditConflictMessage(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("another_user", User(pk=2, email="other@example.com"), "other@example.com changed this feature flag"),
+            ("same_account", User(pk=1, email="editor@example.com"), "Your account changed this feature flag"),
+            ("unknown_writer", None, "This feature flag changed"),
+        ]
+    )
+    def test_names_where_the_newer_change_came_from(self, _name, last_modified_by, expected_start):
+        message = flag_edit_conflict_message(last_modified_by, User(pk=1, email="editor@example.com"))
+
+        assert message.startswith(expected_start)
+        assert "since you started editing it" in message
+        if last_modified_by is not None and last_modified_by.pk == 1:
+            assert "editor@example.com" not in message
 
 
 class TestFeatureFlagStatus(APIBaseTest, ClickhouseTestMixin):

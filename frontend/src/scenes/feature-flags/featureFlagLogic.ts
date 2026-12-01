@@ -1253,6 +1253,26 @@ function dismissAgentNotices(id: FeatureFlagLogicProps['id'], cache: Record<stri
     }
 }
 
+// Each raise gets its own id, for the same react-toastify reason as the agent refresh failure notice.
+function saveConflictToastId(id: FeatureFlagLogicProps['id'], attempt: number): string {
+    return `feature-flag-save-conflict-${id}-${attempt}`
+}
+
+function dismissSaveConflictNotice(cache: Record<string, any>): void {
+    if (cache.saveConflictToastId) {
+        lemonToast.dismiss(cache.saveConflictToastId)
+    }
+}
+
+// The fields of the working copy that differ from the baseline it was loaded with. `version` is
+// never one of them: it belongs to the row the edits are applied to, not to the edits.
+function locallyEditedFields(featureFlag: FeatureFlagType, baseline: FeatureFlagType): (keyof FeatureFlagType)[] {
+    const local = toFeatureFlagBaseline(featureFlag)
+    const fields = new Set([...Object.keys(local ?? {}), ...Object.keys(baseline)]) as Set<keyof FeatureFlagType>
+    fields.delete('version')
+    return [...fields].filter((field) => !objectsEqual(local?.[field], baseline[field]))
+}
+
 // Shape a freshly-loaded server flag into the `originalFeatureFlag` baseline the dirty check
 // compares against. Callers must pass server-authoritative state — never the in-progress
 // working copy — or an unsaved edit would be folded into the baseline and read as clean.
@@ -1852,8 +1872,9 @@ export interface featureFlagLogicActions {
         flagId: number
         teamId: number
     }
-    refreshFeatureFlag: (payload?: { afterAgentChange?: boolean }) => {
+    refreshFeatureFlag: (payload?: { afterAgentChange?: boolean; afterConflict?: boolean }) => {
         afterAgentChange?: boolean
+        afterConflict?: boolean
     }
     refreshFeatureFlagAfterAgentChange: () => {
         value: true
@@ -1869,11 +1890,13 @@ export interface featureFlagLogicActions {
         featureFlagRefresh: FeatureFlagType | null,
         payload?: {
             afterAgentChange?: boolean
+            afterConflict?: boolean
         }
     ) => {
         featureFlagRefresh: FeatureFlagType | null
         payload?: {
             afterAgentChange?: boolean
+            afterConflict?: boolean
         }
     }
     removeVariant: (index: number) => {
@@ -3931,7 +3954,10 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 // `refreshFeatureFlagSuccess` also reads `afterAgentChange` off the payload. The
                 // `= {}` default keeps the generated action's payload optional, so the mount-path
                 // `refreshFeatureFlag()` call still typechecks once kea-typegen regenerates.
-                refreshFeatureFlag: async (payload: { afterAgentChange?: boolean } = {}, breakpoint) => {
+                refreshFeatureFlag: async (
+                    payload: { afterAgentChange?: boolean; afterConflict?: boolean } = {},
+                    breakpoint
+                ) => {
                     if (!props.id || props.id === 'new' || props.id === 'link') {
                         return null
                     }
@@ -3941,6 +3967,19 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     try {
                         retrievedFlag = await api.featureFlags.get(props.id)
                     } catch (error) {
+                        if (payload.afterConflict) {
+                            breakpoint()
+                            lemonToast.error(
+                                "We couldn't load the latest version of this flag. Your edits are still here.",
+                                {
+                                    button: {
+                                        label: 'Try again',
+                                        action: () => actions.refreshFeatureFlag({ afterConflict: true }),
+                                    },
+                                }
+                            )
+                            return null
+                        }
                         // A mount-path failure stays silent, because that path is a background
                         // reconciliation. An agent-path failure cannot: PostHog AI has already told
                         // the reader the flag changed.
@@ -4583,6 +4622,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 )
             )
             dismissAgentNotices(props.id, cache)
+            dismissSaveConflictNotice(cache)
             actions.setFeatureFlag(featureFlag)
             // Whole flag just persisted — the baseline is now the saved state, so the form reads clean.
             actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlag))
@@ -4673,11 +4713,29 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             }
 
             if (errorObject?.status === 409) {
-                // A version conflict. Keep the editor open, so the edit survives until the user reloads.
-                lemonToast.error(
+                // A version conflict. Keep the editor open, so the edit survives the reload below.
+                const message =
                     errorObject.detail ||
-                        'This flag changed after you started editing it. Refresh the page and try again.'
-                )
+                    'This flag changed since you started editing it. Load the latest version and save again.'
+                if (!values.isEditingFlag) {
+                    // A save from outside the editor holds no form edits, so the reload has nothing to keep.
+                    lemonToast.error(message)
+                    actions.refreshFeatureFlag()
+                    return
+                }
+                dismissSaveConflictNotice(cache)
+                cache.saveConflictAttempt = (cache.saveConflictAttempt ?? 0) + 1
+                cache.saveConflictToastId = saveConflictToastId(props.id, cache.saveConflictAttempt)
+                lemonToast.error(message, {
+                    // Every save fails until the page loads the newer version, so the way out has to stay.
+                    autoClose: false,
+                    toastId: cache.saveConflictToastId,
+                    button: {
+                        label: 'Reload and keep my edits',
+                        action: () => actions.refreshFeatureFlag({ afterConflict: true }),
+                        dataAttr: 'feature-flag-save-conflict-reload',
+                    },
+                })
                 return
             }
 
@@ -4813,16 +4871,24 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 lemonToast.dismiss(cache.agentRefreshFailedToastId)
             }
             const baseline = values.originalFeatureFlag
-            // Replacing the whole flag would discard an edit made during the request and re-baseline
-            // over it, leaving the guard clean. An agent change on a clean form is the one refresh
-            // safe to take whole, and it has to be: it can have rewritten any field.
+            let keptFields: (keyof FeatureFlagType)[] = []
+            // A clean form has no edits to keep, so it takes the whole refresh. Folding only some
+            // fields would pair the current `version` with older values for the rest, which a later
+            // full save sends back without tripping the server's stale-write check.
             // A row in another config version never has form edits to keep, so it always takes the whole refresh.
-            if (
-                !baseline ||
-                !isV1FeatureFlagConfig(values.featureFlag.filters) ||
-                (afterAgentChange && !values.isFormDirty)
-            ) {
+            if (!baseline || !isV1FeatureFlagConfig(values.featureFlag.filters) || !values.isFormDirty) {
                 actions.setFeatureFlag(featureFlagRefresh)
+                actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
+            } else if (!afterAgentChange) {
+                // Keep each field the reader edited and take the server's value for the rest. The
+                // baseline and `version` move to the server's row, so the next save writes these
+                // edits over the newer change instead of failing on it again.
+                keptFields = locallyEditedFields(values.featureFlag, baseline)
+                const rebased = {
+                    ...featureFlagRefresh,
+                    ...Object.fromEntries(keptFields.map((field) => [field, values.featureFlag[field]])),
+                }
+                actions.setFeatureFlag(withCohortAnnotationsFrom(rebased, featureFlagRefresh))
                 actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
             } else {
                 // Keep the loaded `version` after an agent change. The server runs its stale-write
@@ -4861,6 +4927,12 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         }
                     )
                 }
+            }
+            if (payload?.afterConflict) {
+                posthog.capture('feature flag save conflict reloaded', { kept_fields: keptFields })
+                lemonToast.info(
+                    'Loaded the latest version and kept your edits on top of it. Check the flag, then save again.'
+                )
             }
             // Keep the list cache in sync with the server state either way, so the two views agree.
             actions.updateFlag(featureFlagRefresh)
@@ -6227,6 +6299,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
     beforeUnmount(({ props, cache }) => {
         // A notice that survives navigation has a button that reloads an unmounted logic.
         dismissAgentNotices(props.id, cache)
+        dismissSaveConflictNotice(cache)
         dismissBroadcastProgress(cache)
     }),
 ])
