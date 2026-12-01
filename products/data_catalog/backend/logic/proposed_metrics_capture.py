@@ -64,6 +64,9 @@ def capture_team_suggested(team_id: int, run: SuggestionRun, *, duration_seconds
             "drafted": run.drafted,
             "proposals": run.proposals,
             "draft_failures": run.draft_failures,
+            "definition_failures": run.definition_failures,
+            "definitions_slow": run.definitions_slow,
+            "definitions_unchecked": run.definitions_unchecked,
             "duration_seconds": duration_seconds,
         },
     )
