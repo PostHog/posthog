@@ -307,7 +307,7 @@
             "items": {
                 "type": "string"
             },
-            "maxItems": 16,
+            "maxItems": 17,
             "type": "array"
         }
     },
