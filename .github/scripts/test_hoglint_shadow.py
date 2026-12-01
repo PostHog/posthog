@@ -304,6 +304,22 @@ class TestShadowReport:
         assert "contracts-no-django" not in reports
         assert "Advisory rows, which never block: 6041." in others
 
+    def test_the_summary_lists_what_a_person_reviews_apart_from_what_blocks(self) -> None:
+        # The fixture predates limit sites and has no unwatched file. These two rows follow
+        # Hoglint 0.2.6's format strings: `LimitSite.row` and `stopped_watching` in watched.py.
+        limit = "  limit-12 products/visual_review/backend/logic/shadow_probe.py:4 in run: call: an outer wrapper is not read"
+        unwatched = "  visual_review: products/visual_review/backend/admin.py (was: reached from posthog.admin)"
+        limits_title = "new or changed limit sites: the reading does not follow them (a person's review; never blocks)"
+        unwatched_title = "files that stop being watched (advisory: a change to one no longer runs the full suite)"
+        output = fixture("compare.out").replace(f"{unwatched_title} (0)", f"{unwatched_title} (1)\n{unwatched}")
+        output = with_lines(output, unwatched_title, [f"{limits_title} (1)", limit])
+        summary = report(output, fixture("compare.diff")).summary()
+        before, rest = summary.split("**From this PR: for a person's review**")
+        review, _others = rest.split("**Not on lines this PR changes")
+        rows = ["  visual_review event_definitions import prod", limit, unwatched]
+        assert all(row in review.splitlines() for row in rows)
+        assert not any(row in before for row in rows)
+
     @parameterized.expand(
         [
             (

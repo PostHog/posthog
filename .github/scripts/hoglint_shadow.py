@@ -15,8 +15,9 @@ CI mode reads `hoglint compare --all` or `hoglint check --all`. It prints a warn
 for each row on a line the pull request changes, and a notice annotation for each advisory row on
 such a line. The step summary splits what the pull request adds into the rows that block and the
 rows that only report. It shows compare's own new findings, ledger lines and code growth in the
-group of their rule, the annotated rows, the other rows and the count of advisory rows. It always
-exits 0: Hoglint's own exit decides the step.
+group of their rule, the annotated rows, compare's rows for a person's review (new group edges,
+new limit sites, files that stop being watched), the other rows and the count of advisory rows.
+It always exits 0: Hoglint's own exit decides the step.
 
 Hook mode (`--hook`) reads `hoglint check --index --all` and the staged diff, and prints what the
 developer reads instead of Hoglint's output. It exits 1 to block the commit, and 0 otherwise.
@@ -93,6 +94,10 @@ LATER_TITLES = (
 )
 ACCEPTED_TITLE = re.compile(r"^\d+ findings? accepted by the ledger$")
 COMPARE_SECTIONS = ("findings new (", "ledger lines added (", "code growth (fails) (")
+# compare's sections that never block and ask for a person's eyes (hoglint/compare.py): new group
+# edges, which replace tach's `depends_on` declarations as the visible record of a new coupling,
+# new limit sites, and files that stop being watched.
+REVIEW_SECTIONS = ("new group edges (", "new or changed limit sites", "files that stop being watched (")
 
 LEDGER_FILE = "hoglint.ledger"
 # A change to one of these makes Hoglint skip its own ledger growth check.
@@ -611,6 +616,13 @@ class ShadowReport:
                 out += [COUNT.sub(f"({len(rows)})", block.title), *first_rows(rows)]
         return out
 
+    def review_sections(self) -> list[str]:
+        out: list[str] = []
+        for block in self.view.blocks:
+            if block.title.startswith(REVIEW_SECTIONS) and block.lines:
+                out += [block.title, *first_rows(list(block.lines))]
+        return out
+
     def did_not_run(self) -> str:
         """The first line Hoglint wrote, and the next one when the first only opens a list, such
         as `config error:`."""
@@ -666,6 +678,9 @@ class ShadowReport:
             parts += ["Rows on the lines this PR changes:", "", *fenced(rendered), ""]
         if not compare_advisory and not own_advisory:
             parts += ["- None.", ""]
+        review = self.review_sections()
+        parts += ["**From this PR: for a person's review**", "", "These rows never block.", ""]
+        parts += [*fenced(review), ""] if review else ["- None.", ""]
         parts += ["**Not on lines this PR changes (master's debt, or reached through other files)**", ""]
         others = [f"{row.rule} at {row.place()}: {row.message}" for row in self.other_rows()]
         parts += fenced(first_rows(others)) if others else ["- None."]
