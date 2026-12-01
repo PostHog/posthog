@@ -11,7 +11,7 @@ from hypothesis import (
 )
 from parameterized import parameterized
 
-from posthog.helpers.url_scrubbing import scrub_log_event, scrub_log_text, scrub_url_for_logs
+from posthog.helpers.url_scrubbing import scrub_log_event, scrub_log_text, scrub_rendered_log, scrub_url_for_logs
 
 SAFE_WORDS = [
     "Function",
@@ -67,7 +67,7 @@ CREDENTIAL_URLS = [
     "https://user:hunter2@example.com/a",
     "https://example.com/cb?code=fake&state=s",
     "https://example.com/?personal_api_key=phx_fakeSecret123&event=signup",
-    "redis://:fake@example.com:6379/0",
+    "rediss://:fake@example.com:6379/0",
 ]
 CHAOS_ALPHABET = "abcdefxyzABCDEXYZ0123456789 :/?&=#@%._-+'\"[]{}()<>\n\t"
 UNSAFE_NOISE = re.compile(r"(?i):[/\\]{2}|ph[sxarhe]_|gh[pousr]_|github_pat_|sk-|xox[bpa]-|bearer[\s+%]")
@@ -87,8 +87,8 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("backslash_user_info", "https:\\\\user:pw@example.com\\a", "https:\\\\example.com\\a"),
             ("backslash_at_in_path_kept", "https://example.com\\@me", "https://example.com\\@me"),
             ("slash_in_password", "postgres://u:ab/cd@example.com/db", "postgres://example.com/db"),
-            ("question_mark_in_password", "redis://:pa?ss@example.com", "redis://example.com"),
-            ("hash_in_password", "redis://:pa#ss@example.com/0", "redis://example.com/0"),
+            ("question_mark_in_password", "rediss://:pa?ss@example.com", "rediss://example.com"),
+            ("hash_in_password", "rediss://:pa#ss@example.com/0", "rediss://example.com/0"),
             (
                 "nested_user_info_in_query",
                 "https://proxy.example.com/?url=https://user:pw@db.example.com/x",
@@ -104,7 +104,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com:8\t0/p?email=person@example.org&token=demo",
                 "https://example.com:8\t0/p?email=person@example.org&token=[REDACTED]",
             ),
-            ("empty_port_before_delimiter", "redis://:?fake@example.com/0", "redis://example.com/0"),
+            ("empty_port_before_delimiter", "rediss://:?fake@example.com/0", "rediss://example.com/0"),
             ("file_path_at_kept", "file:///build@cache/report.log", "file:///build@cache/report.log"),
             (
                 "at_in_fragment_after_bad_port",
@@ -210,6 +210,21 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             ("bearer_with_slash", "Bearer fake/token+x= sent", "[REDACTED] sent"),
             (
+                "question_mark_in_credential_value",
+                "https://example.com/?token=fa?ke&x=1",
+                "https://example.com/?token=[REDACTED]&x=1",
+            ),
+            (
+                "encoded_nested_user_info",
+                "https://proxy.example.com/?url=https%3A%2F%2Fuser%3Apw%40db.example.com%2Fx&y=1",
+                "https://proxy.example.com/?url=https%3A%2F%2Fdb.example.com%2Fx&y=1",
+            ),
+            (
+                "encoded_nested_credential",
+                "https://example.com/?next=https%3A%2F%2Fexample.org%2Fcb%3Fcode%3Dfake123",
+                "https://example.com/?next=https%3A%2F%2Fexample.org%2Fcb%3Fcode%3D[REDACTED]",
+            ),
+            (
                 "secret_after_encoded_delimiter",
                 "https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123",
                 "https://example.com/?next=%2Fkeys%2F[REDACTED]",
@@ -298,6 +313,29 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/?h=[REDACTED] done",
             ),
             ("backslash_user_info", "GET https:\\\\user:pw@example.com/a failed", "GET https:\\\\example.com/a failed"),
+            *[
+                (
+                    f"password_with_{name}",
+                    f"connecting to postgres://app:p{char}ss@db.example.com/x now",
+                    "connecting to postgres://db.example.com/x now",
+                )
+                for name, char in [("quote", "'"), ("double_quote", '"'), ("backtick", "`"), ("lt", "<"), ("gt", ">")]
+            ],
+            (
+                "apostrophe_in_password",
+                "GET https://user:pa'ss@example.com/a failed",
+                "GET https://example.com/a failed",
+            ),
+            (
+                "question_mark_in_fragment_credential",
+                "open https://example.com/cb#access_token=fa?ke&state=s now",
+                "open https://example.com/cb#access_token=[REDACTED]&state=s now",
+            ),
+            (
+                "password_starting_with_quote",
+                "connecting to postgres://app:'ss@db.example.com/x now",
+                "connecting to postgres://db.example.com/x now",
+            ),
             (
                 "tab_in_scheme_user_info",
                 "GET ht\ttps://user:pw@example.com/a failed",
@@ -334,12 +372,16 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("secret_like_substrings", "task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo"),
             (
                 "urls_without_credentials",
-                "postgres://localhost:5432/posthog and redis://example.com:6379/0 and http://[::1]:8000/x",
+                "postgres://localhost:5432/posthog and rediss://example.com:6379/0 and http://[::1]:8000/x",
             ),
             ("url_then_punctuation", "Read the docs (see https://posthog.com/docs/cdp)."),
             ("fragment_then_fields", "Read (https://example.com/help#setup),status=failed"),
             ("fragment_path_at", "https://example.com/#next=https://docs.example.com/users//alice@example.com"),
             ("fragment_login_hint", "https://example.com/cb#next=https://app.example.com&login_hint=user@example.org"),
+            ("port_then_apostrophe_and_email", "https://host.example.com:8080'someone@example.com"),
+            ("quoted_host_then_email", "https://host.example.com'by'someone@example.com"),
+            ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
+            ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
             ("file_url_in_fragment", "See https://example.com/ci#file:///build@cache/report.log for details"),
             ("non_url_schemes", "mailto:someone@example.com and file:///build@cache/report.log"),
             ("unicode_and_emoji", "🦔 café 日本語 https://example.com/日本?q=café"),
@@ -356,14 +398,37 @@ class TestScrubUrlForLogs(SimpleTestCase):
     def test_log_event_scrubs_keys_and_values_of_nested_mappings(self) -> None:
         url = "https://user:pw@example.com/a?api_key=abc"
         scrubbed = "https://example.com/a?api_key=[REDACTED]"
-        event = {"event": url, "request": OrderedDict({url: [url]}), "target": urlsplit(url), "count": 3}
+        safe_target = urlsplit("https://example.com/a")
+        event = {
+            "event": url,
+            "request": OrderedDict({url: [url]}),
+            "target": urlsplit(url),
+            "safe_target": safe_target,
+            "count": 3,
+        }
 
         assert scrub_log_event(None, "info", event) == {
             "event": scrubbed,
             "request": {scrubbed: [scrubbed]},
             "target": scrubbed,
+            "safe_target": safe_target,
             "count": 3,
         }
+
+    def test_log_event_keeps_entries_whose_keys_match_after_scrubbing(self) -> None:
+        first = "https://example.com/a?api_key=one"
+        second = "https://example.com/a?api_key=two"
+        scrubbed = "https://example.com/a?api_key=[REDACTED]"
+
+        assert scrub_log_event(None, "info", {first: 1, "nested": {first: 1, second: 2}}) == {
+            scrubbed: 1,
+            "nested": {scrubbed: 1, f"{scrubbed} (2)": 2},
+        }
+
+    def test_rendered_log_closes_a_color_on_a_changed_line(self) -> None:
+        rendered = "\x1b[1mfirst\nhttps://user:pw@example.com/a\x1b[0m\nlast"
+
+        assert scrub_rendered_log(None, "info", rendered) == "\x1b[1mfirst\nhttps://example.com/a\x1b[0m\nlast"
 
     @hypothesis_settings(max_examples=300, derandomize=True, deadline=None)
     @given(text=SAFE_TEXT)

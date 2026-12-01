@@ -1,7 +1,7 @@
 import re
 from collections.abc import Callable, MutableMapping
 from typing import Any
-from urllib.parse import ParseResult, SplitResult, unquote_plus
+from urllib.parse import ParseResult, SplitResult, quote, unquote, unquote_plus
 
 REDACTED = "[REDACTED]"
 
@@ -71,7 +71,9 @@ _SECRET_SHAPES = re.compile(
 _BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-')}+)")
 _DIGIT = re.compile(r"[0-9]")
 _NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@&\s]*@")
-_PARAM_SEPARATOR = re.compile(r"([&?])")
+_ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
+_WHITESPACE = re.compile(r"\s")
+_ANSI_RESET = "\x1b[0m"
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 _JSON_SCALARS = (bool, int, float, type(None))
 _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
@@ -85,16 +87,23 @@ def scrub_log_text(text: str) -> str:
     if not isinstance(text, str):
         return text  # type: ignore[unreachable]
     if ":/" in text or ":\\" in text:
-        text = _URL_IN_TEXT.sub(lambda url: _scrub_url(url[0], in_text=True), text)
+        text = _scrub_urls_in_text(text)
     return _redact_secret_shapes(text, _looks_like_token)
 
 
 def scrub_log_event(
     _logger: object, _method_name: str, event_dict: MutableMapping[str, Any]
 ) -> MutableMapping[str, Any]:
-    for key, value in event_dict.items():
-        if key != "exc_info":
-            event_dict[key] = _scrub_log_value(value, depth=2)
+    for key in list(event_dict):
+        if key == "exc_info":
+            continue
+        value = _scrub_log_value(event_dict[key], depth=2)
+        scrubbed_key = scrub_log_text(key)
+        if scrubbed_key == key:
+            event_dict[key] = value
+        else:
+            del event_dict[key]
+            event_dict[_unique_key(scrubbed_key, event_dict)] = value
     return event_dict
 
 
@@ -108,7 +117,11 @@ def _scrub_colored_line(line: str) -> str:
     # Highlighters color a URL's parts separately, so scrub the line without its escape codes.
     plain = _ANSI_ESCAPE.sub("", line)
     scrubbed = scrub_log_text(plain)
-    return line if scrubbed == plain else scrubbed
+    if scrubbed == plain or plain == line:
+        return line if scrubbed == plain else scrubbed
+    # The dropped codes may have closed a color that opened on an earlier line.
+    text = scrubbed.rstrip("\r\n")
+    return text + _ANSI_RESET + scrubbed[len(text) :]
 
 
 def _scrub_log_value(value: object, depth: int) -> object:
@@ -117,9 +130,14 @@ def _scrub_log_value(value: object, depth: int) -> object:
     if isinstance(value, _JSON_SCALARS):
         return value
     if isinstance(value, ParseResult | SplitResult):
-        return scrub_log_text(value.geturl())
+        url = value.geturl()
+        scrubbed_url = scrub_log_text(url)
+        return value if scrubbed_url == url else scrubbed_url
     if depth > 0 and isinstance(value, dict):
-        return {_scrub_log_value(key, 0): _scrub_log_value(item, depth - 1) for key, item in value.items()}
+        scrubbed_dict: dict[object, object] = {}
+        for key, item in value.items():
+            scrubbed_dict[_unique_key(_scrub_log_value(key, 0), scrubbed_dict)] = _scrub_log_value(item, depth - 1)
+        return scrubbed_dict
     if depth > 0 and isinstance(value, list):
         return [_scrub_log_value(item, depth - 1) for item in value]
     if depth > 0 and isinstance(value, tuple):
@@ -130,6 +148,50 @@ def _scrub_log_value(value: object, depth: int) -> object:
         return value
     scrubbed = scrub_log_text(text)
     return value if scrubbed == text else scrubbed
+
+
+def _unique_key(key: Any, existing: MutableMapping[Any, Any]) -> Any:
+    # Two keys can scrub to the same text, such as one URL signed twice; keep both entries.
+    if key not in existing:
+        return key
+    suffix = 2
+    while f"{key} ({suffix})" in existing:
+        suffix += 1
+    return f"{key} ({suffix})"
+
+
+def _scrub_urls_in_text(text: str) -> str:
+    parts = []
+    position = 0
+    # Both only move forward, so a long line is scanned once.
+    next_space = next_at = -1
+    while (match := _URL_IN_TEXT.search(text, position)) is not None:
+        end = match.end()
+        if _authority_cut_short(match[0]):
+            if next_space < end:
+                space = _WHITESPACE.search(text, end)
+                next_space = space.start() if space is not None else len(text)
+            if next_at < end:
+                at = text.find("@", end)
+                next_at = at if at >= 0 else len(text) + 1
+            if next_at < next_space:
+                end = next_space
+        parts += [text[position : match.start()], _scrub_url(text[match.start() : end], in_text=True)]
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
+
+
+def _authority_cut_short(url: str) -> bool:
+    # A quote or angle bracket is legal in a password but ends the URL match. An authority
+    # that stops after a colon then reads on to an `@` before the next whitespace.
+    authority = _authority_start(url)
+    if authority is None:
+        return False
+    start, special = authority
+    if _delimiter_after(url, start, special) < len(url) or "@" in url[start:]:
+        return False
+    return _has_invalid_port(url[start:]) or url.endswith(":")
 
 
 def _scrub_url(text: str, in_text: bool) -> str:
@@ -214,14 +276,47 @@ def _redact_credential_params(params: str) -> str:
     if not params:
         return params
     params = _NESTED_USER_INFO.sub(r"\1", params)
-    return "".join(_redact_param(part) for part in _PARAM_SEPARATOR.split(params))
+    return "&".join(_redact_field(field) for field in params.split("&"))
 
 
-def _redact_param(param: str) -> str:
-    name, equals, _ = param.partition("=")
-    if not equals:
-        return param
+def _redact_field(field: str) -> str:
+    # A `?` before the next `=` starts a nested query, as in a routed fragment or a URL-valued
+    # param. A credential's value runs to the end of the field, `?` included.
+    parts = []
+    position = 0
+    equals = field.find("=")
+    question = field.find("?")
+    while True:
+        if 0 <= equals < position:
+            equals = field.find("=", position)
+        if 0 <= question < position:
+            question = field.find("?", position)
+        if question >= 0 and (equals < 0 or question < equals):
+            parts.append(field[position : question + 1])
+            position = question + 1
+            continue
+        if equals < 0:
+            parts.append(field[position:])
+            break
+        name = field[position:equals]
+        if _is_credential_name(name):
+            parts.append(f"{name}={REDACTED}")
+            break
+        value_start = equals + 1
+        if _ENCODED_URL.match(field, value_start):
+            parts += [field[position:value_start], _scrub_encoded_url(field[value_start:])]
+            break
+        parts.append(field[position:value_start])
+        position = value_start
+    return "".join(parts)
+
+
+def _is_credential_name(name: str) -> bool:
     decoded = unquote_plus(name.translate(_DROPPED_BY_PARSERS)).lower()
-    if decoded in CREDENTIAL_QUERY_PARAMS or CREDENTIAL_NAME_SUFFIX.search(decoded):
-        return f"{name}={REDACTED}"
-    return param
+    return decoded in CREDENTIAL_QUERY_PARAMS or CREDENTIAL_NAME_SUFFIX.search(decoded) is not None
+
+
+def _scrub_encoded_url(value: str) -> str:
+    decoded = unquote(value)
+    scrubbed = _scrub_url(decoded, in_text=True)
+    return value if scrubbed == decoded else quote(scrubbed, safe="[]")
