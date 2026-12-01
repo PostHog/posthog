@@ -114,7 +114,8 @@ class TestAgentEgressRegistry(TestCase):
             self.registry.lookup(team_id=self.team.id, run_id=self.task_run.id, execution_id=self.execution_id)
         )
 
-    def test_git_grant_rotation_and_withdrawal_fence_delayed_publication(self) -> None:
+    @parameterized.expand([(1,), (2,)])
+    def test_git_grant_rotation_and_withdrawal_fence_delayed_publication(self, repositories: int) -> None:
         self.register()
         grants = AgentEgressGitGrants(region="test-us")
         scope: EgressScope = {"team_id": self.team.id, "run_id": self.task_run.id, "execution_id": self.execution_id}
@@ -122,8 +123,15 @@ class TestAgentEgressRegistry(TestCase):
         credential = GitReadCredential(
             repository="example/repo", token="synthetic-git-token", expires_at=timezone.now() + timedelta(minutes=10)
         )
-        grants.publish(**scope, credential=credential, version=first, previous_version=None)
-        grants.publish(**scope, credential=credential, version=first, previous_version=None)
+        credentials: tuple[GitReadCredential, ...] = (credential,)
+        if repositories == 2:
+            credentials += (
+                GitReadCredential(
+                    repository="example/second", token="synthetic-second-token", expires_at=credential.expires_at
+                ),
+            )
+        grants.publish_repositories(**scope, credentials=credentials, version=first, previous_version=None)
+        grants.publish_repositories(**scope, credentials=credentials[::-1], version=first, previous_version=None)
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT git_read_grant FROM posthog_agent_egress_registration WHERE team_id = %s AND execution_id = %s",
@@ -132,19 +140,35 @@ class TestAgentEgressRegistry(TestCase):
             encrypted = cursor.fetchone()[0]
         self.assertNotIn("synthetic-git-token", encrypted)
         self.assertNotIn("example/repo", encrypted)
+        self.assertNotIn("synthetic-second-token", encrypted)
+        self.assertNotIn("example/second", encrypted)
         self.assertNotIn("synthetic-git-token", repr(credential))
         self.task_run.refresh_from_db()
         self.assertNotIn("synthetic-git-token", str(self.task_run.state))
         self.assertIsNone(grants.lookup(**scope, repository="example/other"))
+        for entry in credentials:
+            published = grants.lookup(**scope, repository=entry.repository)
+            assert published is not None
+            self.assertEqual(published[1], entry)
+            if repositories == 1:
+                self.assertEqual(
+                    published[0].git_read_grant,
+                    {
+                        "repository": credential.repository,
+                        "token": credential.token.get_secret_value(),
+                        "expires_at": credential.expires_at.isoformat(),
+                    },
+                )
 
         rotated = GitReadCredential(
             repository="example/repo", token="synthetic-rotated-token", expires_at=credential.expires_at
         )
         grants.publish(**scope, credential=rotated, version=second, previous_version=first)
         with self.assertRaises(GitGrantConflict):
-            grants.publish(**scope, credential=credential, version=delayed, previous_version=first)
+            grants.publish_repositories(**scope, credentials=credentials, version=delayed, previous_version=first)
         with self.assertRaises(GitGrantConflict):
-            grants.publish(**scope, credential=credential, version=second, previous_version=first)
+            grants.publish_repositories(**scope, credentials=credentials, version=second, previous_version=first)
+        self.assertIsNone(grants.lookup(**scope, repository="example/second"))
         current = grants.lookup(**scope, repository="example/repo")
         assert current is not None
         self.assertEqual(current[0].git_read_grant_version, second)
@@ -155,7 +179,7 @@ class TestAgentEgressRegistry(TestCase):
         with self.assertRaises(GitGrantConflict):
             grants.publish(**scope, credential=rotated, version=second, previous_version=first)
         with self.assertRaises(GitGrantConflict):
-            grants.publish(**scope, credential=rotated, version=delayed, previous_version=second)
+            grants.publish_repositories(**scope, credentials=credentials, version=delayed, previous_version=second)
 
     @parameterized.expand(
         [("revoked",), ("replacement",), ("sandbox",), ("terminal",), ("actor",), ("expired",), ("region",), ("team",)]
@@ -168,7 +192,10 @@ class TestAgentEgressRegistry(TestCase):
         credential = GitReadCredential(
             repository="example/repo", token="synthetic-git-token", expires_at=timezone.now() + timedelta(minutes=10)
         )
-        grants.publish(**scope, credential=credential, version=version, previous_version=None)
+        other = GitReadCredential(
+            repository="example/second", token="synthetic-second-token", expires_at=credential.expires_at
+        )
+        grants.publish_repositories(**scope, credentials=(credential, other), version=version, previous_version=None)
         if change == "revoked":
             self.registry.revoke(**scope)
         elif change == "replacement":
@@ -186,8 +213,11 @@ class TestAgentEgressRegistry(TestCase):
         else:
             scope["team_id"] = self.other_team.id
         self.assertIsNone(grants.lookup(**scope, repository="example/repo"))
+        self.assertIsNone(grants.lookup(**scope, repository="example/second"))
         with self.assertRaises((ValueError, TaskRun.DoesNotExist)):
-            grants.publish(**scope, credential=credential, version=uuid4(), previous_version=version)
+            grants.publish_repositories(
+                **scope, credentials=(credential, other), version=uuid4(), previous_version=version
+            )
         if change in ("revoked", "replacement", "sandbox"):
             registration.refresh_from_db()
             self.assertIsNone(registration.git_read_grant)
@@ -200,14 +230,62 @@ class TestAgentEgressRegistry(TestCase):
             repository="example/repo", token="synthetic-git-token", expires_at=timezone.now() + timedelta(seconds=20)
         )
         version = uuid4()
-        grants.publish(**scope, credential=credential, version=version, previous_version=None)
+        other = GitReadCredential(
+            repository="example/second",
+            token="synthetic-second-token",
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        grants.publish_repositories(**scope, credentials=(credential, other), version=version, previous_version=None)
         self.clock.shift(timedelta(seconds=15))
         self.registry.renew(**scope)
         self.clock.shift(timedelta(seconds=5))
         self.assertIsNotNone(self.registry.lookup(**scope))
         self.assertIsNone(grants.lookup(**scope, repository="example/repo"))
+        current = grants.lookup(**scope, repository="example/second")
+        assert current is not None
+        self.assertEqual(current[1], other)
         with self.assertRaises(GitGrantInvalidCredential):
-            grants.publish(**scope, credential=credential, version=uuid4(), previous_version=version)
+            grants.publish_repositories(
+                **scope, credentials=(credential, other), version=uuid4(), previous_version=version
+            )
+
+    @parameterized.expand([("empty",), ("duplicate",), ("oversized",), ("expired",), ("long_lived",)])
+    def test_invalid_git_repository_set_preserves_the_published_grant(self, invalid: str) -> None:
+        self.register()
+        grants = AgentEgressGitGrants(region="test-us")
+        scope: EgressScope = {"team_id": self.team.id, "run_id": self.task_run.id, "execution_id": self.execution_id}
+        version = uuid4()
+        credential = GitReadCredential(
+            repository="example/repo", token="synthetic-git-token", expires_at=timezone.now() + timedelta(minutes=10)
+        )
+        grants.publish(**scope, credential=credential, version=version, previous_version=None)
+        if invalid == "empty":
+            credentials: tuple[GitReadCredential, ...] = ()
+        elif invalid == "duplicate":
+            credentials = (credential, credential)
+        elif invalid == "oversized":
+            credentials = tuple(
+                GitReadCredential(
+                    repository=f"example/repo-{index}", token="synthetic-extra-token", expires_at=credential.expires_at
+                )
+                for index in range(11)
+            )
+        else:
+            credentials = (
+                credential,
+                GitReadCredential(
+                    repository="example/second",
+                    token="synthetic-second-token",
+                    expires_at=timezone.now() + (timedelta(0) if invalid == "expired" else timedelta(hours=2)),
+                ),
+            )
+        with self.assertRaises(GitGrantInvalidCredential) as raised:
+            grants.publish_repositories(**scope, credentials=credentials, version=uuid4(), previous_version=version)
+        self.assertNotIn("synthetic-", str(raised.exception))
+        current = grants.lookup(**scope, repository=credential.repository)
+        assert current is not None
+        self.assertEqual(current[0].git_read_grant_version, version)
+        self.assertEqual(current[1], credential)
 
     def test_lookup_does_not_load_team_event_metadata(self) -> None:
         self.register()
