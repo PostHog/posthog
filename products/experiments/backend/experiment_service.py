@@ -2,7 +2,6 @@
 
 import json
 import time
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from datetime import date, datetime, timedelta
@@ -64,8 +63,10 @@ from posthog.models.property.parse import parse_property_group_data
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.resource_references.contracts import EventMatch
 from posthog.utils import str_to_bool
 
+from products.actions.backend.facade.api import actions_using_event
 from products.approvals.backend.actions.experiments import LaunchExperimentAction
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import PolicyEngine
@@ -90,6 +91,7 @@ from products.experiments.backend.hogql_queries.exposure_query_logic import (
     resolve_default_exposure_event,
     rule_exposure_criteria_error,
 )
+from products.experiments.backend.logic.event_references import metrics_use_event
 from products.experiments.backend.logic.result_stats import MetricTimeseries
 from products.experiments.backend.logic.timeseries_text import ExperimentTimeseriesFormatter
 from products.experiments.backend.metric_calculation.config import (
@@ -102,7 +104,6 @@ from products.experiments.backend.metric_calculation.config import (
 )
 from products.experiments.backend.metric_calculation.results import DailyTimeseries, MetricResultStore
 from products.experiments.backend.metric_resolution import MetricRole, find_metric_dict
-from products.experiments.backend.metric_utils import filter_metric_group_ids_by_event
 from products.experiments.backend.metric_validation import (
     defined_event_names,
     extract_entity_nodes,
@@ -4716,31 +4717,11 @@ class ExperimentService:
     # Experiment list/querying
     # ------------------------------------------------------------------
 
-    def _experiments_matching_event(self, queryset: QuerySet[Experiment], event: str) -> list[int]:
-        """Return PKs of experiments whose metrics reference the given event.
-
-        Reads only the metric columns — no model hydration or prefetches, so the
-        caller's prefetch-heavy queryset isn't materialized twice — and resolves
-        every referenced action in a single batched query to avoid an N+1.
-        """
-        inline_metrics = list(queryset.values_list("pk", "metrics", "metrics_secondary"))
-        pks = [pk for pk, _, _ in inline_metrics]
-
-        saved_queries_by_experiment: dict[int, list[dict[str, Any]]] = defaultdict(list)
-        for experiment_id, query in ExperimentToSavedMetric.objects.filter(experiment_id__in=pks).values_list(
-            "experiment_id", "saved_metric__query"
-        ):
-            if query:
-                saved_queries_by_experiment[experiment_id].append(query)
-
-        metric_groups: list[tuple[int, list[dict[str, Any]]]] = [
-            (
-                pk,
-                [*(metrics or []), *(metrics_secondary or []), *saved_queries_by_experiment.get(pk, [])],
-            )
-            for pk, metrics, metrics_secondary in inline_metrics
-        ]
-        return filter_metric_group_ids_by_event(metric_groups, event, self.team)
+    def _experiments_matching_event(self, queryset: QuerySet[Experiment], event: str) -> QuerySet[Experiment]:
+        """Narrow the queryset to experiments whose metrics use the event, directly or through an action."""
+        actions = actions_using_event(project_id=self.team.project_id, event=event)
+        match = EventMatch(event=event, action_ids=tuple(int(action.id) for action in actions))
+        return queryset.filter(metrics_use_event(match))
 
     def filter_experiments_queryset(
         self,
@@ -4848,9 +4829,7 @@ class ExperimentService:
 
             event = query_params.get("event")
             if event:
-                # Event references live deep in the metrics JSON, so filter in Python and
-                # narrow the queryset by primary key to preserve ordering and pagination.
-                queryset = queryset.filter(pk__in=self._experiments_matching_event(queryset, event))
+                queryset = self._experiments_matching_event(queryset, event)
 
             tags = _parse_tag_names(query_params.get("tags"))
             if tags:

@@ -32,7 +32,7 @@ from posthog.api.documentation import (
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
-from posthog.api.shared import UserBasicSerializer
+from posthog.api.shared import ResourceReferenceSerializer, UserBasicSerializer
 from posthog.api.tagged_item import (
     BULK_UPDATE_TAGS_SKIPPED_REASON,
     BulkUpdateTagsRequestSerializer,
@@ -402,15 +402,6 @@ class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer)
         return contracts.ActionWrite(fields_set=frozenset(fields_set), **values)
 
 
-class ActionReferenceSerializer(serializers.Serializer):
-    type = serializers.CharField(help_text="Resource type: insight, experiment, cohort, or hog_function")
-    id = serializers.CharField(help_text="Resource ID (integer or UUID depending on type)")
-    name = serializers.CharField(help_text="Resource name")
-    url = serializers.CharField(help_text="Relative URL to the resource")
-    created_at = serializers.DateTimeField(help_text="When the resource was created", allow_null=True)
-    created_by = UserBasicSerializer(help_text="User who created the resource", allow_null=True)
-
-
 class ActionListPagingQuerySerializer(serializers.Serializer):
     limit = serializers.IntegerField(
         required=False, min_value=0, help_text="Maximum number of actions to return. Omit to return all."
@@ -498,14 +489,14 @@ class ActionViewSet(
             ordering=self._ordering_from_request(request),
         )
 
-    @extend_schema(responses={200: ActionReferenceSerializer(many=True)})
+    @extend_schema(responses={200: ResourceReferenceSerializer(many=True)})
     @drf_action(methods=["GET"], detail=True, required_scopes=["action:read"], pagination_class=None)
     def references(self, request: request.Request, **kwargs: Any) -> Response:
         action_obj = self.get_object()
         refs = api.find_action_references(
             team_id=action_obj.team_id, project_id=self.team.project_id, action_id=action_obj.id
         )
-        return Response(ActionReferenceSerializer(refs, many=True).data)
+        return Response(ResourceReferenceSerializer(refs, many=True).data)
 
     @extend_schema(
         parameters=[

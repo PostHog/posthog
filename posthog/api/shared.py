@@ -20,6 +20,7 @@ from posthog.models import Organization, Team, User
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_notification_lock import LOCKABLE_NOTIFICATION_SETTINGS
 from posthog.models.project import Project
+from posthog.resource_references.contracts import ResourceReferenceType
 
 tracer = trace.get_tracer(__name__)
 
@@ -106,6 +107,22 @@ class UserBasicSerializer(serializers.ModelSerializer):
                     "skin": user.hedgehog_config.get("skin"),
                 }
         return None
+
+
+class ResourceReferenceSerializer(serializers.Serializer):
+    """A resource of a product that uses an action or an event. Serializes a `ResourceReference`."""
+
+    type = serializers.ChoiceField(
+        choices=ResourceReferenceType.choices,
+        help_text="The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow, survey or product_tour.",
+    )
+    id = serializers.CharField(
+        help_text="The resource's ID: an integer, a UUID, or an insight's short ID, depending on the type."
+    )
+    name = serializers.CharField(help_text="The resource's name.")
+    url = serializers.CharField(help_text="The relative URL of the resource in the app.")
+    created_at = serializers.DateTimeField(help_text="When the resource was created.", allow_null=True)
+    created_by = UserBasicSerializer(help_text="The user who created the resource.", allow_null=True)
 
 
 class ProjectBasicSerializer(serializers.ModelSerializer):

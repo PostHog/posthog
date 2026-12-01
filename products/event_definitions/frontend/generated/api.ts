@@ -26,6 +26,7 @@ import type {
     PaginatedEnterpriseEventDefinitionListApi,
     PatchedEnterpriseEventDefinitionApi,
     PrimaryPropertiesResponseApi,
+    ResourceReferenceApi,
 } from './api.schemas'
 
 // https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
@@ -164,6 +165,24 @@ export const eventDefinitionsMetricsRetrieve = async (
     options?: RequestInit
 ): Promise<void> => {
     return apiMutator<void>(getEventDefinitionsMetricsRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getEventDefinitionsReferencesListUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/event_definitions/${id}/references/`
+}
+
+/**
+ * The resources that use this event, directly or through an action that matches it: insights, experiments, shared metrics, actions, cohorts, hog functions, workflows, surveys and product tours. Lists 50 at most, and leaves out deleted and archived resources and the ones you can't view.
+ */
+export const eventDefinitionsReferencesList = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ResourceReferenceApi[]> => {
+    return apiMutator<ResourceReferenceApi[]>(getEventDefinitionsReferencesListUrl(projectId, id), {
         ...options,
         method: 'GET',
     })

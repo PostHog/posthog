@@ -15,8 +15,10 @@ from typing import Any, Literal
 from django.db import connection, router
 
 from posthog.dataclasses import frozen
+from posthog.models.jsonb_path import jsonb_path_exists
 from posthog.models.person.util import get_persons_by_distinct_ids
 from posthog.models.team import Team
+from posthog.resource_references.contracts import EventMatch, ReferencingResource
 from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_static_cohort_count_refresh
 
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
@@ -195,6 +197,40 @@ def count_cohorts_referencing_actions(*, project_id: int, action_ids: Sequence[i
             [list(action_ids), project_id],
         )
         return dict(cursor.fetchall())
+
+
+# A behavioral condition names the event in `key`, a sequence condition in `seq_event`. Either can name an action
+# instead, by id, as a number or a string.
+_EVENT_CONDITION_JSONPATH = (
+    '$.** ? ((@.event_type == "events" && @.key == $event)'
+    ' || (@.event_type == "actions" && (@.key == $action_ids[*] || @.key == $action_id_strs[*]))'
+    ' || (@.seq_event_type == "events" && @.seq_event == $event)'
+    ' || (@.seq_event_type == "actions" && (@.seq_event == $action_ids[*] || @.seq_event == $action_id_strs[*])))'
+)
+
+
+def cohorts_referencing_event(*, project_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` live cohorts of the project with a behavioral or a sequence condition on the event, newest first.
+
+    A condition on an action of `match` counts too.
+    """
+    rows = (
+        Cohort.objects.filter(team__project_id=project_id, deleted=False)
+        .filter(jsonb_path_exists("filters", _EVENT_CONDITION_JSONPATH, match.jsonpath_vars()))
+        .order_by("-created_at", "id")
+        .values("id", "team_id", "name", "created_at", "created_by_id")
+    )
+    return [
+        ReferencingResource(
+            id=str(row["id"]),
+            url_id=str(row["id"]),
+            team_id=row["team_id"],
+            name=row["name"],
+            created_at=row["created_at"],
+            created_by_id=row["created_by_id"],
+        )
+        for row in rows[:limit]
+    ]
 
 
 StaticCohortResyncSkipReason = Literal["not_found", "not_static", "no_source_query"]

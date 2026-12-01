@@ -22,6 +22,7 @@ import structlog
 
 from posthog.exceptions_capture import capture_exception
 from posthog.paging import Page
+from posthog.resource_references.contracts import ReferencingResource, ResourceReference
 
 from products.actions.backend.facade import contracts
 from products.actions.backend.logic import (
@@ -44,6 +45,7 @@ __all__ = [
     "acount_actions_to_summarize",
     "action_filter_conditions",
     "action_read_db_alias",
+    "actions_using_event",
     "add_action",
     "aget_action",
     "alist_actions",
@@ -407,7 +409,15 @@ def edit_action(*, team_id: int, action_id: int, write: contracts.ActionWrite) -
     return _to_write_result(details.update(action=action, write=write))
 
 
-def find_action_references(*, team_id: int, project_id: int, action_id: int) -> list[contracts.ActionReference]:
+def actions_using_event(*, project_id: int, event: str) -> list[ReferencingResource]:
+    """Every live action of the project with a step that matches the event, newest first.
+
+    A step without an event matches any event, but does not count as using this one.
+    """
+    return logic.using_event(project_id=project_id, event=event)
+
+
+def find_action_references(*, team_id: int, project_id: int, action_id: int) -> list[ResourceReference]:
     """The insights, experiments, cohorts and hog functions that use the action, 50 at most.
 
     Deleted resources are left out. Cohorts are read across the project, the other resources in the team.

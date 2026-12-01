@@ -5,7 +5,7 @@ import { deleteWithUndo } from 'lib/utils/deleteWithUndo'
 import { ActionType } from '~/types'
 
 import { actionsReferencesList } from '../generated/api'
-import type { ActionReferenceApi } from '../generated/api.schemas'
+import type { ResourceReferenceApi } from '../generated/api.schemas'
 
 /**
  * Delete an action, warning first if it has references.
@@ -16,7 +16,7 @@ export async function deleteActionWithWarning(
     action: ActionType,
     callback: (undo: boolean) => void
 ): Promise<void> {
-    let references: ActionReferenceApi[] = []
+    let references: ResourceReferenceApi[] = []
     try {
         references = await actionsReferencesList(String(projectId), action.id)
     } catch {

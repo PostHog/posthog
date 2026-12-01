@@ -205,22 +205,6 @@ class ActionWriteResult:
     analytics: ActionAnalytics
 
 
-ActionReferenceType = Literal["insight", "experiment", "cohort", "hog_function"]
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class ActionReference:
-    """A resource of another product that uses an action."""
-
-    type: ActionReferenceType
-    # An integer, a UUID or an insight short id, depending on the type.
-    id: str
-    name: str
-    url: str
-    created_at: Optional[datetime]
-    created_by: Optional[ActionCreator]
-
-
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class ActionTagChange:
     """The tags an action has after a bulk tag change."""

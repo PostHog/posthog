@@ -21,6 +21,7 @@ from django.db.models import Q, QuerySet
 
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
+from posthog.resource_references.contracts import ReferencingResource
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.product_analytics.backend import logic
@@ -365,6 +366,14 @@ def viewer_counts_by_insight(*, team_id: int, insight_ids: Collection[int], sinc
 def insights_referencing_action(*, team_id: int, action_id: int, limit: int) -> list[InsightActionReference]:
     """Up to `limit` live saved insights of the team whose query or filters reference the action."""
     return logic.insights_referencing_action(team_id=team_id, action_id=action_id, limit=limit)
+
+
+def insights_referencing_event(*, project_id: int, event: str, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` live saved insights of the project whose query uses the event, most recently changed first.
+
+    An insight that uses an action matches through the action's events as of the insight's last save.
+    """
+    return logic.insights_referencing_event(project_id=project_id, event=event, limit=limit)
 
 
 def count_insights_referencing_actions(*, team_id: int, action_ids: Sequence[int]) -> dict[int, int]:

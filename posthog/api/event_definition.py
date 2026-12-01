@@ -34,7 +34,7 @@ from posthog.api.event_definition_generators.typescript import (
 from posthog.api.object_media_preview import visible_previews, with_preview_media
 from posthog.api.pagination import CappedCountLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.api.shared import UserBasicSerializer
+from posthog.api.shared import ResourceReferenceSerializer, UserBasicSerializer
 from posthog.api.statement_timeout import statement_timeout
 from posthog.api.tagged_item import (
     BULK_UPDATE_TAGS_MAX_IDS,
@@ -72,6 +72,7 @@ from posthog.taxonomy.definition_search import (
     bounded_count_sql,
     project_definition_scale,
 )
+from posthog.taxonomy.event_references import REFERENCE_CAP, find_event_references
 from posthog.taxonomy.scout_writes import check_scout_event_definition_write
 from posthog.taxonomy.taxonomy import CORE_EVENTS, STALE_EVENT_DAYS
 from posthog.utils import get_safe_cache, relative_date_parse
@@ -1299,6 +1300,26 @@ class EventDefinitionViewSet(
                 "query_usage_30_day": query_usage_30_day,
             }
         )
+
+    @extend_schema(
+        description=(
+            "The resources that use this event, directly or through an action that matches it: insights, experiments,"
+            " shared metrics, actions, cohorts, hog functions, workflows, surveys and product tours."
+            f" Lists {REFERENCE_CAP} at most, and leaves out deleted and archived resources and the ones you can't view."
+        ),
+        responses={200: ResourceReferenceSerializer(many=True)},
+    )
+    @action(
+        detail=True,
+        methods=["GET"],
+        url_path="references",
+        required_scopes=["event_definition:read"],
+        pagination_class=None,
+    )
+    def references(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        instance: EventDefinition = self.get_object()
+        refs = find_event_references(team=self.team, event=instance.name, access_control=self.user_access_control)
+        return response.Response(ResourceReferenceSerializer(refs, many=True).data)
 
     @extend_schema(
         parameters=[
