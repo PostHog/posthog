@@ -101,7 +101,11 @@ export function LiquidSupportedText({
                                       horizontal: 'hidden',
                                       alwaysConsumeMouseWheel: false,
                                   },
-                                  unicodeHighlight: { invisibleCharacters: false },
+                                  unicodeHighlight: {
+                                      invisibleCharacters: false,
+                                      ambiguousCharacters: false,
+                                      nonBasicASCII: false,
+                                  },
                                   occurrencesHighlight: 'off',
                                   selectionHighlight: false,
                                   matchBrackets: 'never',
