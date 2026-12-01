@@ -22,7 +22,7 @@ export class InternalCaptureService {
         this.v1Client = new InternalCaptureV1Client(config.CAPTURE_INTERNAL_URL, config.CAPTURE_AI_INTERNAL_URL)
     }
 
-    /** Never rejects: every outcome is counted and logged by the v1 client. */
+    // Never rejects, so a flush in a Kafka batch cannot fail the batch.
     async capture(event: InternalCaptureEvent): Promise<void> {
         await this.v1Client.capture(event)
     }

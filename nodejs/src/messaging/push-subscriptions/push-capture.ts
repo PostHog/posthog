@@ -6,10 +6,7 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 import { FetchResponse, internalFetch } from '~/common/utils/request'
 
-/** Submits the person update through the same capture path Django uses: a v1 batch envelope carrying
- * `capture_internal: true`, sent to `/i/v1/analytics/events` with the project token as a bearer. The
- * internal flag is how capture marks an event submitted on a customer's behalf.
- */
+// Sends the person update through the same internal capture v1 path Django uses.
 
 const SDK_INFO = 'posthog-capture-v1-internal/1.0'
 const CAPTURE_V1_INTERNAL_ENDPOINT = '/i/v1/analytics/events'
