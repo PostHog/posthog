@@ -19,9 +19,9 @@ from posthog.errors import CHQueryErrorQueryWasCancelled, QueryErrorCategory, cl
 from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.apply_dashboard_filters import dashboard_filter_from_dict
+from posthog.hogql_queries.utils.breakdowns import has_breakdown_filter
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.tasks.alerts.trends import _has_breakdown
 
 from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
@@ -112,7 +112,7 @@ def _shadow_covers_result_shape(query: TrendsQuery) -> bool:
     trends = query.trendsFilter
     return (
         len(query.series) == 1
-        and not _has_breakdown(query)
+        and not has_breakdown_filter(query.breakdownFilter)
         and not (query.compareFilter and query.compareFilter.compare)
         and not (trends and (trends.formulaNodes or trends.formulas or trends.formula))
         and (
