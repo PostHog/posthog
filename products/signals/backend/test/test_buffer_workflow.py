@@ -73,9 +73,20 @@ class _Recorder:
         self.flushed_sources: list[str] = []
         self.flush_scheduled_times: list[datetime] = []
         self.grouping_starts = 0
+        self.github_blocked = False
+        self.recovery_checks = 0
 
 
 async def _drive(recorder: _Recorder, pending_signals: list[EmitSignalInputs] | None = None) -> int:
+    @activity.defn(name="check_signal_backlog_activity")
+    async def github_access(_team_id: int) -> bool:
+        recorder.recovery_checks += 1
+        return not recorder.github_blocked or recorder.recovery_checks >= 3
+
+    @activity.defn(name="enabled_backlog_signals_activity")
+    async def enabled_sources(input: FlushBufferInput) -> list[int]:
+        return [i for i, signal in enumerate(input.signals) if signal.source_id != "disabled"]
+
     @activity.defn(name="check_signals_quota_limited_activity")
     async def fake_quota(_input: CheckSignalsQuotaInput) -> bool:
         recorder.quota_checks += 1
@@ -108,7 +119,15 @@ async def _drive(recorder: _Recorder, pending_signals: list[EmitSignalInputs] | 
 
     return await _run_buffer_workflow(
         recorder,
-        [fake_quota, fake_safety, fake_flush, fake_grouping, complete_signal_grouping_activity],
+        [
+            github_access,
+            enabled_sources,
+            fake_quota,
+            fake_safety,
+            fake_flush,
+            fake_grouping,
+            complete_signal_grouping_activity,
+        ],
         pending_signals,
     )
 
@@ -161,11 +180,44 @@ async def _run_buffer_workflow(
                             continued.input.payloads, [BufferSignalsInput]
                         )
                         if not next_input.pending_signals:
+                            for event in history.events:
+                                if event.HasField("child_workflow_execution_started_event_attributes"):
+                                    child = event.child_workflow_execution_started_event_attributes.workflow_execution
+                                    await env.client.test_service.unlock_time_skipping(UnlockTimeSkippingRequest())
+                                    try:
+                                        await env.client.get_workflow_handle(
+                                            child.workflow_id, run_id=child.run_id
+                                        ).result()
+                                    finally:
+                                        await env.client.test_service.lock_time_skipping(LockTimeSkippingRequest())
                             return len(next_input.pending_signals)
                         run_id = continued.new_execution_run_id
             finally:
                 with suppress(RPCError):
                     await env.client.get_workflow_handle(handle.id).terminate()
+
+
+@pytest.mark.asyncio
+async def test_disconnected_batch_releases_only_enabled_observations_still_under_48_hours() -> None:
+    now = datetime.now(UTC)
+    batch = []
+    for source, age in [
+        ("already_expired", 48 * 60),
+        ("expires_while_paused", 48 * 60 - 5),
+        ("fresh", 60),
+        ("disabled", 60),
+    ]:
+        signal = _signal(1)
+        signal.source_id = source
+        signal.observed_at = (now - timedelta(minutes=age)).isoformat()
+        batch.append(signal)
+    recorder = _Recorder(over_quota=False)
+    recorder.github_blocked = True
+    await _drive(recorder, batch)
+    assert recorder.recovery_checks >= 2
+    assert recorder.safety_sources == ["fresh"]
+    assert recorder.flushed_sources == ["fresh"]
+    assert recorder.grouping_starts == 1
 
 
 @pytest.mark.asyncio

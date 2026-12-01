@@ -162,7 +162,10 @@ class TestQueryNewRecords:
         assert "(created_at = {last_synced_at} AND toString(id) > {resume_after_id})" in query_arg
         assert "ORDER BY created_at ASC, toString(id) ASC" in query_arg
         assert mock_parse.call_args.kwargs["placeholders"]["resume_after_id"] == ast.Constant(value="0")
-        assert records == [{"id": 1, "description": "a"}, {"id": 2, "description": "b"}]
+        assert records == [
+            {"id": 1, "description": "a", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)},
+            {"id": 2, "description": "b", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)},
+        ]
         assert (context["window_end"], context["window_end_id"], context["window_capped"]) == (
             datetime(2026, 1, 1, tzinfo=UTC),
             "2",
@@ -172,8 +175,8 @@ class TestQueryNewRecords:
     def test_continuous_sync_uses_partition_field_and_placeholders(self):
         config = _make_config(partition_field="updated_at")
         mock_result = MagicMock()
-        mock_result.columns = ["id", "name"]
-        mock_result.results = [(1, "alice")]
+        mock_result.columns = ["id", "name", "__signal_window_position"]
+        mock_result.results = [(1, "alice", 1767225600000)]
 
         with patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query", return_value=mock_result):
             with patch(f"{FETCHER_MODULE_PATH}.parse_select", return_value="parsed") as mock_parse:
@@ -189,13 +192,13 @@ class TestQueryNewRecords:
         assert mock_parse.call_args.kwargs["placeholders"]["last_synced_at"] == ast.Constant(
             value=datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
         )
-        assert records == [{"id": 1, "name": "alice"}]
+        assert records == [{"id": 1, "name": "alice", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)}]
 
     def test_continuous_sync_wraps_string_partition_field(self):
         config = _make_config(partition_field="updated_at", partition_field_is_datetime_string=True)
         mock_result = MagicMock()
-        mock_result.columns = ["id", "name"]
-        mock_result.results = [(1, "alice")]
+        mock_result.columns = ["id", "name", "__signal_window_position"]
+        mock_result.results = [(1, "alice", 1767225600000)]
 
         with patch(f"{FETCHER_MODULE_PATH}.execute_hogql_query", return_value=mock_result):
             with patch(f"{FETCHER_MODULE_PATH}.parse_select", return_value="parsed") as mock_parse:
@@ -288,7 +291,7 @@ class TestQueryNewRecords:
                 )
 
         query_arg = mock_parse.call_args[0][0]
-        assert "time > now() - interval 14 day" in query_arg
+        assert "time > now() - interval 2 day" in query_arg
         assert "parseDateTimeBestEffort" not in query_arg
         assert "placeholders" not in mock_parse.call_args.kwargs
 
@@ -309,7 +312,7 @@ class TestQueryNewRecords:
                 )
 
         query_arg = mock_parse.call_args[0][0]
-        assert "parseDateTimeBestEffort(toString(time)) > now() - interval 14 day" in query_arg
+        assert "parseDateTimeBestEffort(toString(time)) > now() - interval 2 day" in query_arg
 
     @pytest.mark.parametrize(
         "table_name,expected_chain",
@@ -403,8 +406,8 @@ def test_saved_filter_applies_before_the_limit_and_drops_malformed_rows() -> Non
         fields={"id": StringDatabaseField(name="id"), "labels": StringDatabaseField(name="labels")}
     )
     mock_result = MagicMock()
-    mock_result.columns = ["id", "description", "__signal_filter_malformed"]
-    mock_result.results = [(1, "kept", 0), (2, "malformed labels", 1)]
+    mock_result.columns = ["id", "description", "__signal_filter_malformed", "__signal_window_position"]
+    mock_result.results = [(1, "kept", 0, 1767225600000), (2, "malformed labels", 1, 1767225600000)]
     saved = {"expression": "NOT has(label_names, 'internal')", "catalog_version": 1}
 
     with (
@@ -421,7 +424,7 @@ def test_saved_filter_applies_before_the_limit_and_drops_malformed_rows() -> Non
             },
         )
 
-    assert records == [{"id": 1, "description": "kept"}]
+    assert records == [{"id": 1, "description": "kept", "_signal_observed_at": datetime(2026, 1, 1, tzinfo=UTC)}]
     query = mock_execute.call_args.kwargs["query"]
     assert isinstance(query.limit, ast.Constant) and query.limit.value == 10
     assert isinstance(query.where.exprs[-1], ast.Or)
@@ -1244,6 +1247,7 @@ class TestEmitSignals:
             sync_with_source=False,
             source_match_signal_id=None,
             source_match_report_id=None,
+            observed_at=None,
         )
 
     @pytest.mark.asyncio

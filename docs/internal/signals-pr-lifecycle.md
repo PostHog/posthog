@@ -820,7 +820,9 @@ When research splits a change into multiple PRs, it can select an eligible repos
 
 ### Access recovery
 
-Newly suspended research can resume within seven days of its first blocker, with consent, quotas, and enabled sources checked again. Repeated checks never extend that deadline. Manual reruns and ordinary future attempts use the current policy.
+Self-driving keeps up to 48 hours of incoming signal backlog while required GitHub access is unavailable or a project is waiting for a disconnect decision. The buffer holds signals before safety filtering and report grouping. It checks access at least every 15 minutes while waiting, expires each signal independently, and checks consent and enabled sources before releasing the batch. Freshness follows the source observation time when available and otherwise the first intake time. Retries preserve that time. A deliberate disconnect pauses scheduled and manual scout runs until the project can resume.
+
+Automatic source catch-up looks back at most 48 hours at first sync or after a long gap. Sources with shorter lookbacks keep them. Current-state snapshots describe what the source reports now. An older error or support ticket can qualify when an occurrence or message is recent. Eligible report research already waiting for GitHub can resume within 48 hours of its first blocker, with only evidence still inside the window. Repeated checks never extend that deadline. Manual reruns and ordinary future attempts use the current policy.
 
 GitHub reconnection and verified installation-access webhooks queue recovery after the connection changes commit. Celery restarts eligible research in the environments that granted the installation. Recovery checks organization AI consent again before processing stored signals. Transient access and queue failures use bounded retries with exponential backoff. Reconnection never enables automatic implementation or changes the selected target.
 
