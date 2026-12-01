@@ -149,6 +149,11 @@ def _validate_funnel_host(_context: click.Context, _param: click.Parameter, valu
 )
 @click.option("--refresh-token", is_flag=True, help="Mint a new gateway dev token even if the current one is live.")
 @click.option(
+    "--token-stdin",
+    is_flag=True,
+    help="Read a live gateway dev token from stdin instead of checking or minting one.",
+)
+@click.option(
     "--funnel-host",
     callback=_validate_funnel_host,
     help="Tailscale Funnel host, for when the Funnel runs on another machine such as your laptop.",
@@ -169,14 +174,26 @@ def tasks_setup(
     force: bool,
     non_interactive: bool,
     refresh_token: bool,
+    token_stdin: bool,
     funnel_host: str | None,
     verbose: bool,
     as_json: bool,
 ) -> None:
+    if token_stdin and refresh_token:
+        raise click.UsageError("--token-stdin and --refresh-token cannot be used together.")
+    supplied_token = _read_supplied_token() if token_stdin else None
     root = Path(REPO_ROOT)
-    texts = {name: env_file.read(root / name) for name in (ENV, ENV_LOCAL)}
+    texts = _read_env(root)
     unattended = non_interactive or as_json
-    plan = build_plan(texts, env_file.read(root / ENV_EXAMPLE), os.environ, funnel_host, refresh_token, unattended)
+    plan = build_plan(
+        texts,
+        env_file.read(root / ENV_EXAMPLE),
+        os.environ,
+        funnel_host,
+        refresh_token,
+        unattended,
+        supplied_token=supplied_token,
+    )
     if not as_json:
         _print_plan(plan, verbose=verbose)
 
@@ -195,7 +212,7 @@ def tasks_setup(
                 assign[mint_row.file][TOKEN_KEY] = token
         writes = _apply(root, texts, assign, disable, on_write=_ignore_write if as_json else _print_write)
 
-    final = {name: env_file.values(env_file.read(root / name)) for name in (ENV, ENV_LOCAL)}
+    final = _parsed(_read_env(root))
     checks = _checks(final, plan.funnel_dns, plan.verified_token)
     for check in checks:
         if check.step is not None:
@@ -209,6 +226,50 @@ def _terminal() -> bool:
     return sys.stdin.isatty()
 
 
+def _read_supplied_token() -> str:
+    if _terminal():
+        raise click.UsageError("--token-stdin reads a piped token. Pipe it in, so it is not typed into the terminal.")
+    token = sys.stdin.readline().strip()
+    if not _writable_token(token):
+        raise click.UsageError("--token-stdin expects a phe_ gateway dev token on stdin.")
+    return token
+
+
+def _writable_token(token: str) -> bool:
+    return token.startswith("phe_") and env_file.is_safe_value(token)
+
+
+def _read_env(root: Path) -> dict[str, str]:
+    return {name: env_file.read(root / name) for name in (ENV, ENV_LOCAL)}
+
+
+def _parsed(texts: Mapping[str, str]) -> dict[str, dict[str, list[str]]]:
+    return {name: env_file.values(text) for name, text in texts.items()}
+
+
+def env_value(root: Path, key: str) -> str | None:
+    return _effective(_parsed(_read_env(root)), key)
+
+
+def ensure_local_token(root: Path, non_interactive: bool) -> tuple[str | None, dict[str, str]]:
+    texts = _read_env(root)
+    parsed = _parsed(texts)
+    token = _effective(parsed, TOKEN_KEY) or os.environ.get(TOKEN_KEY)
+    problem = _token_refresh_reason(token, False)
+    if problem is None:
+        return token, {}
+    if non_interactive:
+        return None, {"token": _token_step(problem)}
+    remaining: dict[str, str] = {}
+    minted = _mint_token(remaining)
+    if minted is None:
+        return None, remaining
+    assign: dict[str, dict[str, str]] = {ENV: {}, ENV_LOCAL: {}}
+    assign[ENV if TOKEN_KEY in parsed[ENV] else ENV_LOCAL][TOKEN_KEY] = minted
+    _apply(root, texts, assign, {ENV: set(), ENV_LOCAL: set()}, on_write=_print_write)
+    return minted, remaining
+
+
 def build_plan(
     texts: Mapping[str, str],
     example: str,
@@ -216,8 +277,9 @@ def build_plan(
     funnel_host: str | None,
     refresh_token: bool,
     non_interactive: bool,
+    supplied_token: str | None = None,
 ) -> Plan:
-    parsed = {name: env_file.values(text) for name, text in texts.items()}
+    parsed = _parsed(texts)
     current = {key: _effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
 
@@ -225,7 +287,7 @@ def build_plan(
     desired.update(_modal_desired(current, remaining))
     desired["SANDBOX_AI_GATEWAY_URL"] = Desired(GATEWAY_URL, "production AI gateway")
     desired["SANDBOX_AI_GATEWAY_PRODUCTS"] = _products_desired(current["SANDBOX_AI_GATEWAY_PRODUCTS"])
-    token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining)
+    token = _token_desired(current[TOKEN_KEY], refresh_token, non_interactive, remaining, supplied_token)
     if token is not None:
         desired[TOKEN_KEY] = token
 
@@ -362,15 +424,21 @@ def _products_desired(current: str | None) -> Desired:
 
 
 def _token_desired(
-    current: str | None, refresh_token: bool, non_interactive: bool, remaining: dict[str, str]
+    current: str | None,
+    refresh_token: bool,
+    non_interactive: bool,
+    remaining: dict[str, str],
+    supplied: str | None,
 ) -> Desired | None:
+    replaceable = not current or current.startswith("phe_")
+    if supplied is not None:
+        return Desired(supplied, "dev token supplied on stdin", overwrite_ok=replaceable)
     problem = _token_refresh_reason(current, refresh_token)
     if problem is None:
         return Desired(current, "dev token is live for more than a day")
     if non_interactive:
         remaining["token"] = _token_step(problem)
         return Desired(current, f"needs a new dev token: {problem}") if current is not None else None
-    replaceable = not current or current.startswith("phe_")
     return Desired(None, f"new 7-day dev token after browser approval: {problem}", overwrite_ok=replaceable)
 
 
@@ -402,30 +470,30 @@ def _token_problem(token: str) -> str | None:
     return None
 
 
-def _echo(text: str = "", *, err: bool = False) -> None:
+def echo(text: str = "", *, err: bool = False) -> None:
     click.echo(text, err=err, color=False if os.environ.get("NO_COLOR") else None)
 
 
 def _print_plan(plan: Plan, *, verbose: bool) -> None:
-    _echo(click.style("Plan for local Tasks runs on Modal", bold=True))
+    echo(click.style("Plan for local Tasks runs on Modal", bold=True))
     manual = [row for row in plan.rows if row.action == "manual"]
     kept = [row for row in plan.rows if row.action == "keep"]
     for row in [*plan.changes, *manual, *(kept if verbose else [])]:
         _print_row(row)
     if kept and not verbose:
-        _echo(click.style(f"  {len(kept)} unchanged (--verbose to show)", dim=True))
-    _echo()
-    _echo(_summary(plan.rows))
+        echo(click.style(f"  {len(kept)} unchanged (--verbose to show)", dim=True))
+    echo()
+    echo(_summary(plan.rows))
     if not plan.changes:
-        _echo(click.style("Nothing to change.", fg="green"))
+        echo(click.style("Nothing to change.", fg="green"))
 
 
 def _print_row(row: Row) -> None:
     action = click.style(f"{row.action:<8}", **ACTION_STYLES[row.action])
     key = click.style(f"{row.key:<29}", bold=True)
-    _echo(f"  {action} {key}{_values(row)}")
+    echo(f"  {action} {key}{_values(row)}")
     force = " · " + click.style("needs --force", fg="yellow") if row.needs_force else ""
-    _echo(click.style(f"{REASON_INDENT}{row.file} · {row.reason}", dim=True) + force)
+    echo(click.style(f"{REASON_INDENT}{row.file} · {row.reason}", dim=True) + force)
 
 
 def _values(row: Row) -> str:
@@ -509,14 +577,14 @@ def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[st
 
 
 def _mint_token(remaining: dict[str, str]) -> str | None:
-    _echo(click.style("Approve the gateway dev token in your browser.", fg="cyan"), err=True)
+    echo(click.style("Approve the gateway dev token in your browser.", fg="cyan"), err=True)
     try:
         minted = gateway.mint_token(posthog_auth.DEFAULT_HOST, cap_usd=None, ttl_seconds=TOKEN_TTL_SECONDS)
     except (posthog_auth.AuthError, click.ClickException) as error:
         remaining["token"] = _token_step(error.message)
         return None
     token = str(minted["token"])
-    if not token.startswith("phe_") or not env_file.is_safe_value(token):
+    if not _writable_token(token):
         raise click.ClickException("The gateway returned a token hogli cannot write safely.")
     return token
 
@@ -585,15 +653,15 @@ def _checks(
 
 def _render(plan: Plan, outcome: Outcome, *, as_json: bool) -> None:
     if as_json:
-        _echo(json.dumps(_json_report(plan, outcome), indent=2))
+        echo(json.dumps(_json_report(plan, outcome), indent=2))
         return
     _print_outcome(outcome)
 
 
 def _print_write(write: Write) -> None:
     if write.backup is not None:
-        _print_done(f"Backed up {write.file} to {write.backup}")
-    _print_done(f"Updated {write.file}")
+        print_done(f"Backed up {write.file} to {write.backup}")
+    print_done(f"Updated {write.file}")
 
 
 def _ignore_write(_write: Write) -> None:
@@ -602,27 +670,36 @@ def _ignore_write(_write: Write) -> None:
 
 def _print_outcome(outcome: Outcome) -> None:
     if outcome.checks:
-        _echo()
-        _echo(click.style("Checks", bold=True))
+        echo()
+        echo(click.style("Checks", bold=True))
     for check in outcome.checks:
-        mark = click.style("✓", fg="green") if check.ok else click.style("✗", fg="red")
-        _echo(f"  {mark} {check.label}")
-    if outcome.remaining:
-        _echo()
-        _echo(click.style("Needs you:", fg="yellow", bold=True))
-    for step in outcome.remaining.values():
-        _echo(click.wrap_text(step, width=OUTPUT_WIDTH, initial_indent="  • ", subsequent_indent="    "))
+        print_check(check.ok, check.label)
+    print_remaining(outcome.remaining)
     if outcome.writes:
-        _echo()
-        _echo(RESTART_TEXT)
-        _echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
+        echo()
+        echo(RESTART_TEXT)
+        echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
     if outcome.dry_run:
-        _echo()
-        _echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
+        echo()
+        echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
 
 
-def _print_done(text: str) -> None:
-    _echo(f"  {click.style('✓', fg='green')} {click.style(text, dim=True)}")
+def print_check(ok: bool, label: str) -> None:
+    mark = click.style("✓", fg="green") if ok else click.style("✗", fg="red")
+    echo(f"  {mark} {label}")
+
+
+def print_remaining(remaining: Mapping[str, str]) -> None:
+    if not remaining:
+        return
+    echo()
+    echo(click.style("Needs you:", fg="yellow", bold=True))
+    for step in remaining.values():
+        echo(click.wrap_text(step, width=OUTPUT_WIDTH, initial_indent="  • ", subsequent_indent="    "))
+
+
+def print_done(text: str) -> None:
+    echo(f"  {click.style('✓', fg='green')} {click.style(text, dim=True)}")
 
 
 def _json_report(plan: Plan, outcome: Outcome) -> dict[str, Any]:
