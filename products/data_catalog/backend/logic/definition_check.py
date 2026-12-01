@@ -38,9 +38,14 @@ from ..metrics import DatabaseBuildTrigger
 # One team never holds more than a few ClickHouse queries at a time.
 _CHECK_CONCURRENCY = 4
 _CHECK_ROWS = 10
+# One row can hold a large aggregate, such as `groupArray(properties)`, so the row limit does not bound the result that
+# the worker buffers. An overflow throws, and the check reads it as slow, because the definition is valid.
+_CHECK_RESULT_BYTES = 1024 * 1024
 # The check keeps the time limit that a person's metric run in the catalog gets, so it sets no limit of its own.
 # "throw" makes a timeout an error. The cluster default can return a partial result instead, which reads as a pass.
-_CHECK_SETTINGS = HogQLGlobalSettings(timeout_overflow_mode="throw")
+_CHECK_SETTINGS = HogQLGlobalSettings(
+    timeout_overflow_mode="throw", max_result_bytes=_CHECK_RESULT_BYTES, result_overflow_mode="throw"
+)
 
 
 class CheckOutcome(StrEnum):

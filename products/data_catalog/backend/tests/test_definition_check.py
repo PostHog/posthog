@@ -54,6 +54,11 @@ class TestCheckOutcome(SimpleTestCase):
             ),
             ("query_memory_limit", ClickHouseQueryMemoryLimitExceeded(), CheckOutcome.SLOW),
             (
+                "result_past_the_byte_limit",
+                wrap_clickhouse_query_error(ServerException("DB::Exception: invented", code=396)),
+                CheckOutcome.SLOW,
+            ),
+            (
                 "clickhouse_at_capacity",
                 wrap_clickhouse_query_error(ServerException("DB::Exception: invented", code=202)),
                 CheckOutcome.INCONCLUSIVE,
@@ -119,8 +124,10 @@ class TestCheckDefinitions(BaseTest):
         assert "__masked_secret_1__" in sent["query"].to_hogql()
         assert (sent["query"].limit.value, sent["workload"], sent["team"]) == (10, Workload.OFFLINE, self.team)
         # The check runs with the time limit of a person's metric run, not a shorter one of its own.
-        assert (sent["settings"].max_execution_time, sent["settings"].timeout_overflow_mode) == (
-            HogQLGlobalSettings().max_execution_time,
-            "throw",
-        )
+        assert (
+            sent["settings"].max_execution_time,
+            sent["settings"].timeout_overflow_mode,
+            sent["settings"].max_result_bytes,
+            sent["settings"].result_overflow_mode,
+        ) == (HogQLGlobalSettings().max_execution_time, "throw", definition_check._CHECK_RESULT_BYTES, "throw")
         assert len(heartbeats) == 6
