@@ -13894,7 +13894,7 @@ Re-audited 2026-11-19 against <https://api.smartwaiver.com/docs/v4>: no new gaps
 
 ## Snowplow — gaps
 
-Today (11): `data_catalog`, `data_models`, `data_products`, `data_structures`, `event_specs`, `failed_event_metrics`, `job_run_steps`, `job_runs`, `pipelines`, `source_apps`, `users`
+Today (14): `data_catalog`, `data_models`, `data_products`, `data_structure_deployments`, `data_structures`, `event_specs`, `failed_event_details`, `failed_event_metrics`, `job_run_steps`, `job_runs`, `pipeline_enrichments`, `pipelines`, `source_apps`, `users`
 
 Diffed against: <https://console.snowplowanalytics.com/api/msc/v1/docs/docs.yaml>
 
@@ -13902,10 +13902,10 @@ Diffed against: <https://console.snowplowanalytics.com/api/msc/v1/docs/docs.yaml
 - [x] `GET /event-specs/v1 (plus /metrics, /{eventSpecId}/versions, /{eventSpecId}/history)` — event specifications with observed-volume metrics and version history - the tracking-quality core (high)
 - [x] `GET /source-apps/v1` — lookup table resolving the source app ids referenced by data products and event specs (high)
 - [x] `GET /data-catalog/v1 (and /data-catalog/v1/search)` — the catalog of events and entities actually observed in the pipeline, the join key between data structures and real traffic (high)
-- [ ] `GET /data-structures/v1/{schemaHash}/deployments` — which schema version is deployed to dev vs prod - deployment state history for structures we already sync (medium)
-- [ ] `GET /metrics/v1/pipelines/{pipelineId}/failed-events/{errorId}` — per-error breakdown behind the failed-event totals already synced (medium)
-- [ ] `GET /tracking-scenarios/v2 (plus /metrics and /{scenarioId}/history)` — tracking scenarios and their conformance metrics for orgs not yet migrated to event specs (medium)
-- [ ] `GET /pipelines/v1/{pipelineId}/enrichments` — which enrichments are live per pipeline - explains enrichment-driven data quality shifts (low)
+- [x] `GET /data-structures/v1/{schemaHash}/deployments` — which schema version is deployed to dev vs prod - deployment state history for structures we already sync (medium)
+- [x] `GET /metrics/v1/pipelines/{pipelineId}/failed-events/{errorId}` — per-error breakdown behind the failed-event totals already synced (medium)
+- [ ] `GET /tracking-scenarios/v2 (plus /metrics and /{scenarioId}/history)` — tracking scenarios and their conformance metrics for orgs not yet migrated to event specs (medium). Skipped: all three operations are marked deprecated in the vendor spec; event specs replace them and are already synced.
+- [x] `GET /pipelines/v1/{pipelineId}/enrichments` — which enrichments are live per pipeline - explains enrichment-driven data quality shifts (low)
 - [ ] `GET /data-products/v1/{dataProductId}/subscriptions` — who subscribes to each data product (low)
 - [ ] `GET /minis/v1 (and /minis/v1/{miniId}/enrichments)` — Snowplow Mini test environments alongside the production pipelines (low)
 - [ ] `GET /data-structure-drafts/v1` — in-flight schema drafts not yet promoted (low)
