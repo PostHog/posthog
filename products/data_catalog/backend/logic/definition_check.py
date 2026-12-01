@@ -1,0 +1,132 @@
+"""Check a drafted metric definition against the team's data before the proposed metrics flow stores it.
+
+A definition that names a table or a column the team does not have, or that errors or times out when it runs, is
+not a metric that a person can save and run.
+"""
+
+import asyncio
+from collections.abc import Callable, Mapping
+from enum import StrEnum
+
+from posthog.hogql import ast
+from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
+from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
+from posthog.hogql.errors import BaseHogQLError, QueryError, TransientQueryError
+from posthog.hogql.parser import parse_select
+from posthog.hogql.printer import prepare_ast_for_printing
+from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.resolver_utils import extract_select_queries
+from posthog.hogql.visitor import clone_expr
+
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.workload import Workload
+from posthog.dataclasses import frozen
+from posthog.errors import QueryErrorCategory, classify_query_error
+from posthog.models import Team
+from posthog.sync import database_sync_to_async
+
+from ..metrics import DatabaseBuildTrigger
+
+# A run checks at most MAX_DRAFTS definitions. With these limits, the checks of a full run take minutes, far inside
+# the team step's limit, and one team never holds more than a few ClickHouse queries at a time.
+_CHECK_SECONDS = 20
+_CHECK_CONCURRENCY = 4
+_CHECK_ROWS = 10
+# "throw" makes a timeout an error. The cluster default can return a partial result instead, which reads as a pass.
+_CHECK_SETTINGS = HogQLGlobalSettings(max_execution_time=_CHECK_SECONDS, timeout_overflow_mode="throw")
+
+
+class CheckOutcome(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    INCONCLUSIVE = "inconclusive"
+
+
+@frozen
+class DefinitionCheck:
+    outcome: CheckOutcome
+    # The class name only, because an error message can quote the definition, which holds the team's SQL.
+    error_type: str = ""
+
+
+_FAILED_CATEGORIES = frozenset({QueryErrorCategory.USER_ERROR, QueryErrorCategory.QUERY_PERFORMANCE_ERROR})
+
+
+def check_outcome(error: Exception) -> CheckOutcome:
+    """The outcome of a check that raised ``error``."""
+    # A transient HogQL error is a QueryError, so this comes before the HogQL branch.
+    if isinstance(error, TransientQueryError):
+        return CheckOutcome.INCONCLUSIVE
+    # The query service classifies an internal HogQL error, such as a ResolutionError, as a system fault. Here only
+    # the definition reached the resolver, so the definition is at fault.
+    if isinstance(error, BaseHogQLError):
+        return CheckOutcome.FAILED
+    if classify_query_error(error) in _FAILED_CATEGORIES:
+        return CheckOutcome.FAILED
+    return CheckOutcome.INCONCLUSIVE
+
+
+def _with_row_limit(query: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQuery | ast.SelectSetQuery:
+    limited = clone_expr(query)
+    for select in extract_select_queries(limited):
+        limit = select.limit
+        if not (isinstance(limit, ast.Constant) and isinstance(limit.value, int) and limit.value <= _CHECK_ROWS):
+            select.limit = ast.Constant(value=_CHECK_ROWS)
+    return limited
+
+
+def check_definition(team: Team, database: Database, definition: str) -> DefinitionCheck:
+    """Resolve the definition in the team's schema, then run it with a short time limit and a small row limit.
+
+    ``database`` is the team's HogQL database, built once for every check of a run.
+    """
+    try:
+        query = parse_select(definition)
+        # The resolution that a person's query gets before it prints for ClickHouse. The HogQL dialect sends no query
+        # to ClickHouse, so a definition that does not resolve never reaches ClickHouse.
+        resolution = HogQLContext(team_id=team.id, enable_select_queries=True, database=database)
+        prepare_ast_for_printing(node=clone_expr(query), context=resolution, dialect="hogql")
+        # The HogQL dialect records an unknown column as an error and goes on, where the ClickHouse dialect raises.
+        if resolution.errors:
+            raise QueryError(resolution.errors[0].message)
+        with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
+            execute_hogql_query(
+                query=_with_row_limit(query),
+                team=team,
+                query_type="DataCatalogDefinitionCheck",
+                # The weekly run is background work, and no person waits for the result.
+                workload=Workload.OFFLINE,
+                settings=_CHECK_SETTINGS,
+                limit_context=LimitContext.DATA_CATALOG,
+                context=HogQLContext(team_id=team.id, database=database),
+            )
+    except Exception as error:
+        return DefinitionCheck(outcome=check_outcome(error), error_type=type(error).__name__)
+    return DefinitionCheck(outcome=CheckOutcome.PASSED)
+
+
+def _team_database(team: Team) -> Database:
+    return Database.create_for(team=team, trigger=DatabaseBuildTrigger.DEFINITION_CHECK)
+
+
+async def check_definitions(
+    *, team: Team, definitions: Mapping[str, str], heartbeat: Callable[[], None]
+) -> dict[str, DefinitionCheck]:
+    """The check of each definition, by its key in ``definitions``. ``heartbeat`` runs after each check."""
+    if not definitions:
+        return {}
+    database = await database_sync_to_async(_team_database, thread_sensitive=False)(team)
+    heartbeat()
+    semaphore = asyncio.Semaphore(_CHECK_CONCURRENCY)
+    checks: dict[str, DefinitionCheck] = {}
+
+    async def check(key: str, definition: str) -> None:
+        async with semaphore:
+            checks[key] = await database_sync_to_async(check_definition, thread_sensitive=False)(
+                team, database, definition
+            )
+        heartbeat()
+
+    await asyncio.gather(*(check(key, definition) for key, definition in definitions.items()))
+    return checks
