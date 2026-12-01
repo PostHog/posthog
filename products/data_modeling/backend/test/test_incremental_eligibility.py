@@ -322,6 +322,23 @@ class TestKeyFilterReachesSource(SimpleTestCase):
                 "(SELECT person_id, min(timestamp) AS first_seen FROM events GROUP BY person_id))",
                 False,
             ),
+            (
+                "computed_from_an_aggregate",
+                "SELECT toStartOfDay(first_seen) AS day, person_id FROM "
+                "(SELECT person_id, min(timestamp) AS first_seen FROM events GROUP BY person_id)",
+                False,
+            ),
+            (
+                "renamed_through_a_cte_of_an_enclosing_query",
+                "WITH firsts AS (SELECT person_id, min(timestamp) AS first_seen FROM events GROUP BY person_id), "
+                "renamed AS (SELECT first_seen AS day, person_id FROM firsts) SELECT day, person_id FROM renamed",
+                False,
+            ),
+            (
+                "computed_from_a_row_level_subquery",
+                "SELECT toStartOfDay(timestamp) AS day FROM (SELECT timestamp FROM events)",
+                True,
+            ),
             ("unresolvable", "SELECT day FROM no_such_table", False),
         ]
     )

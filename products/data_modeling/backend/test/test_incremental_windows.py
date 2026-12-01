@@ -10,8 +10,10 @@ from products.data_modeling.backend.facade.contracts import IncrementalKeyValue
 from products.data_modeling.backend.logic.incremental_windows import (
     WindowSpan,
     initial_span,
+    restored_span,
     search_lower_bound,
     skip_empty_ranges,
+    span_value,
 )
 
 AUG_1 = datetime(2026, 8, 1, tzinfo=UTC)
@@ -112,3 +114,48 @@ class TestKeyRangeSearch(SimpleTestCase):
             asyncio.run(skip_empty_ranges(has_rows_between, AUG_1, timedelta(days=1), AUG_1 + timedelta(days=90)))
             == AUG_1
         )
+
+
+class TestRestoredSpan(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "temporal_halved_once",
+                WindowSpan(size=timedelta(days=1), minimum=timedelta(minutes=1), maximum=timedelta(days=32)),
+                43200,
+                WindowSpan(size=timedelta(hours=12), minimum=timedelta(minutes=1), maximum=timedelta(hours=12)),
+            ),
+            (
+                "temporal_never_below_the_minimum",
+                WindowSpan(size=timedelta(days=1), minimum=timedelta(days=1), maximum=timedelta(days=32)),
+                60,
+                WindowSpan(size=timedelta(days=1), minimum=timedelta(days=1), maximum=timedelta(days=1)),
+            ),
+            (
+                "integer",
+                WindowSpan(size=100, minimum=1, maximum=3200),
+                25,
+                WindowSpan(size=25, minimum=1, maximum=25),
+            ),
+            (
+                "never_above_the_initial_size",
+                WindowSpan(size=100, minimum=1, maximum=3200),
+                400,
+                WindowSpan(size=100, minimum=1, maximum=100),
+            ),
+            (
+                "nothing_saved",
+                WindowSpan(size=100, minimum=1, maximum=3200),
+                None,
+                WindowSpan(size=100, minimum=1, maximum=3200),
+            ),
+        ]
+    )
+    def test_a_saved_size_becomes_the_size_and_the_maximum(
+        self, _name: str, span: WindowSpan, saved: Optional[int], expected: WindowSpan
+    ) -> None:
+        assert restored_span(span, saved) == expected
+
+    def test_a_span_is_saved_in_seconds_or_key_values(self) -> None:
+        assert span_value(timedelta(hours=6)) == 21600
+        assert span_value(25) == 25

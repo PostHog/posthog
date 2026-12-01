@@ -54,6 +54,19 @@ class WindowSpan(Generic[Size]):
         return dataclasses.replace(self, size=min(self.size * 2, self.maximum))
 
 
+def restored_span(span: WindowSpan, saved: Optional[int]) -> WindowSpan:
+    """``span`` at the size an earlier attempt halved it to, which is also its new maximum."""
+    if saved is None:
+        return span
+    size = timedelta(seconds=saved) if isinstance(span.size, timedelta) else saved
+    size = max(min(size, span.size), span.minimum)
+    return dataclasses.replace(span, size=size, maximum=size)
+
+
+def span_value(size: SpanSize) -> int:
+    return int(size.total_seconds()) if isinstance(size, timedelta) else size
+
+
 def advance(key: IncrementalKeyValue, step: SpanSize) -> IncrementalKeyValue:
     if isinstance(key, date) and isinstance(step, timedelta):
         return key + step

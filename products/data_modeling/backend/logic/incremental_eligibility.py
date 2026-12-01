@@ -794,7 +794,9 @@ def _has_window_function(select: ast.SelectQuery) -> bool:
     return finder.found
 
 
-def _key_behind_aggregate_subquery(select: ast.SelectQuery, incremental_key: str) -> bool:
+def _key_behind_aggregate_subquery(
+    select: ast.SelectQuery, incremental_key: str, outer_ctes: Optional[Mapping[str, ast.CTE]] = None
+) -> bool:
     """True when the outer query just forwards the key from an aggregating subquery or CTE.
 
     The injected predicate lands in the outer WHERE, and ClickHouse cannot push a predicate through
@@ -804,20 +806,59 @@ def _key_behind_aggregate_subquery(select: ast.SelectQuery, incremental_key: str
     key_expr = find_key_expression(select, incremental_key)
     while isinstance(key_expr, ast.Alias):
         key_expr = key_expr.expr
-    if not isinstance(key_expr, ast.Field):
+    if key_expr is None:
         return False
 
-    # The key can be renamed on the way out (`first_seen AS day`), so the source is searched for the
-    # name the outer select reads, and through every level that only forwards it.
-    forwarded_name = str(key_expr.chain[-1])
-    for source in _source_selects(select):
-        if forwarded_name not in _output_names(source):
-            continue
-        if source.group_by or any(has_aggregation(item) for item in source.select):
-            return True
-        if _key_behind_aggregate_subquery(source, forwarded_name):
-            return True
-    return False
+    # The key can be renamed or computed on the way out (`toStartOfDay(first_seen) AS day`), so each
+    # column it reads is searched for in the sources, through every level that only forwards it.
+    ctes = {**(outer_ctes or {}), **(select.ctes or {})}
+    sources = _source_selects(select) + _enclosing_cte_selects(select, ctes)
+    return any(
+        _column_behind_aggregate(source, name, ctes) for name in _read_column_names(key_expr) for source in sources
+    )
+
+
+def _column_behind_aggregate(source: ast.SelectQuery, name: str, ctes: Mapping[str, ast.CTE]) -> bool:
+    if name not in _output_names(source):
+        return False
+    if source.group_by or any(has_aggregation(item) for item in source.select):
+        return True
+    return _key_behind_aggregate_subquery(source, name, ctes)
+
+
+def _enclosing_cte_selects(select: ast.SelectQuery, ctes: Mapping[str, ast.CTE]) -> list[ast.SelectQuery]:
+    """The row sources ``select`` reads by naming a CTE that an enclosing query declared."""
+    selects: list[ast.SelectQuery] = []
+    join: Optional[ast.JoinExpr] = select.select_from
+    while join is not None:
+        name = _table_name(join)
+        cte = ctes.get(name) if name else None
+        if (
+            name
+            and name not in (select.ctes or {})
+            and cte is not None
+            and cte.cte_type == "subquery"
+            and isinstance(cte.expr, (ast.SelectQuery, ast.SelectSetQuery))
+        ):
+            selects.extend(_leaf_selects(cte.expr))
+        join = join.next_join
+    return selects
+
+
+class _ColumnNameFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.names: set[str] = set()
+
+    def visit_field(self, node: ast.Field) -> None:
+        if node.chain:
+            self.names.add(str(node.chain[-1]))
+
+
+def _read_column_names(expression: ast.Expr) -> set[str]:
+    finder = _ColumnNameFinder()
+    finder.visit(expression)
+    return finder.names
 
 
 def _source_nodes(select: ast.SelectQuery) -> list[ast.SelectQuery | ast.SelectSetQuery]:

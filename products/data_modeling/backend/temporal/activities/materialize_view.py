@@ -87,7 +87,12 @@ from products.data_modeling.backend.facade.contracts import IncrementalConfig, I
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
-from products.data_modeling.backend.logic.incremental import finish_first_build, start_first_build
+from products.data_modeling.backend.logic.incremental import (
+    finish_first_build,
+    finish_windows,
+    save_window_span,
+    start_first_build,
+)
 from products.data_modeling.backend.logic.incremental_eligibility import key_filter_reaches_source
 from products.data_modeling.backend.logic.incremental_filter import ungrouped_key_rows
 from products.data_modeling.backend.logic.incremental_windows import (
@@ -98,8 +103,10 @@ from products.data_modeling.backend.logic.incremental_windows import (
     initial_span,
     integer_span,
     precedes,
+    restored_span,
     search_lower_bound,
     skip_empty_ranges,
+    span_value,
     temporal_span_for,
     windowed_materialization_enabled,
 )
@@ -1410,6 +1417,7 @@ HAS_ROWS_ALIAS = "__ph_has_rows"
 # without an error still ends and the window is retried at half its span.
 WINDOW_DEADLINE_MARGIN = dt.timedelta(minutes=5)
 FIRST_BUILD_RESUMED_REASON = "first build resumed"
+FIRST_BUILD_UNFINISHED_REASON = "first build unfinished and windowed materialization is off"
 # HogQL prints a date bound as toDate(), which ClickHouse clamps to 1970-01-01, so a window cannot
 # bound a Date32 or DateTime64 key earlier than that. Such data builds in one query.
 UNIX_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
@@ -1435,6 +1443,7 @@ class _WindowPlan:
     resumed_first_build: bool
     backfill_until: int | None = None
     backfill_span: int | None = None
+    window_span: int | None = None
 
     @property
     def rebuilds(self) -> bool:
@@ -1616,12 +1625,23 @@ async def _plan_windows(
     state = get_incremental_state(objects.saved_query)
     if plan.incremental:
         return _catch_up_windows(plan.since, state)
-    return await _first_build_windows(objects, hogql_query, config, logger, progress)
+    try:
+        return await _first_build_windows(objects, hogql_query, config, state.window_span, logger, progress)
+    except Exception as error:
+        # A probe that cannot run, for a query shape this planning does not support, must not stop a
+        # build that one query serves. That query reports the query's own error if there is one.
+        await logger.awarning(f"Building in one query: the windows could not be planned: {error}")
+        return None
 
 
 def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _WindowPlan | None:
     span: WindowSpan | None
     end: IncrementalKeyValue
+    if state.first_build_in_progress:
+        # The saved watermark is where the unfinished build stopped. The lookback is for an update to a
+        # finished table, and subtracting it here would repeat windows each attempt.
+        saved = deserialize_watermark(state.watermark, state.watermark_type)
+        since = since if saved is None else saved
     if state.first_build_in_progress and state.backfill_until is not None and state.backfill_span is not None:
         span, end = integer_span(state.backfill_span), state.backfill_until
     else:
@@ -1630,6 +1650,7 @@ def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _W
             return None
         assert isinstance(since, dt.date)
         end = _shaped_like(since, timezone.now())
+    span = restored_span(span, state.window_span)
     try:
         fits = fits_in_one_window(since, end, span)
     except TypeError:
@@ -1637,7 +1658,12 @@ def _catch_up_windows(since: IncrementalKeyValue, state: IncrementalState) -> _W
     if fits and not state.first_build_in_progress:
         return None
     return _WindowPlan(
-        start=since, end=end, span=span, first_build=False, resumed_first_build=state.first_build_in_progress
+        start=since,
+        end=end,
+        span=span,
+        first_build=False,
+        resumed_first_build=state.first_build_in_progress,
+        window_span=state.window_span,
     )
 
 
@@ -1645,6 +1671,7 @@ async def _first_build_windows(
     objects: MatviewInputObjects,
     hogql_query: str,
     config: IncrementalConfig,
+    saved_span: int | None,
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> _WindowPlan | None:
@@ -1655,10 +1682,12 @@ async def _first_build_windows(
     span = temporal_span_for(sample)
     if span is not None:
         assert isinstance(sample, dt.date)
-        return await _first_temporal_build_windows(objects, hogql_query, key, sample, span, logger, progress)
+        return await _first_temporal_build_windows(
+            objects, hogql_query, key, sample, restored_span(span, saved_span), saved_span, logger, progress
+        )
     if isinstance(sample, bool) or not isinstance(sample, int):
         return None
-    return await _first_integer_build_windows(objects, hogql_query, key, logger, progress)
+    return await _first_integer_build_windows(objects, hogql_query, key, saved_span, logger, progress)
 
 
 async def _first_temporal_build_windows(
@@ -1667,6 +1696,7 @@ async def _first_temporal_build_windows(
     key: str,
     sample: dt.date,
     span: WindowSpan,
+    saved_span: int | None,
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> _WindowPlan | None:
@@ -1679,13 +1709,16 @@ async def _first_temporal_build_windows(
         start = (await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)).minimum
     if start is None or precedes(start, _shaped_like(start, UNIX_EPOCH)) or fits_in_one_window(start, end, span):
         return None
-    return _WindowPlan(start=start, end=end, span=span, first_build=True, resumed_first_build=False)
+    return _WindowPlan(
+        start=start, end=end, span=span, first_build=True, resumed_first_build=False, window_span=saved_span
+    )
 
 
 async def _first_integer_build_windows(
     objects: MatviewInputObjects,
     hogql_query: str,
     key: str,
+    saved_span: int | None,
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> _WindowPlan | None:
@@ -1695,8 +1728,11 @@ async def _first_integer_build_windows(
         return None
     # The observed maximum is inclusive and window ends are exclusive.
     end = key_max + 1
-    span = initial_span(key_min, end)
-    if span is None or not isinstance(span.size, int) or fits_in_one_window(key_min, end, span):
+    initial = initial_span(key_min, end)
+    if initial is None or not isinstance(initial.size, int):
+        return None
+    span = restored_span(initial, saved_span)
+    if fits_in_one_window(key_min, end, span):
         return None
     return _WindowPlan(
         start=key_min,
@@ -1705,7 +1741,8 @@ async def _first_integer_build_windows(
         first_build=True,
         resumed_first_build=False,
         backfill_until=end,
-        backfill_span=span.size,
+        backfill_span=initial.size,
+        window_span=saved_span,
     )
 
 
@@ -1861,7 +1898,10 @@ async def _materialize_in_windows(
         # Cleared before the delete for the reason _materialize_fully gives.
         await database_sync_to_async_pool(clear_incremental_state)(objects.saved_query)
         await database_sync_to_async_pool(start_first_build)(
-            objects.saved_query, backfill_until=windows.backfill_until, backfill_span=windows.backfill_span
+            objects.saved_query,
+            backfill_until=windows.backfill_until,
+            backfill_span=windows.backfill_span,
+            window_span=windows.window_span,
         )
         s3 = get_s3_client()
         try:
@@ -1871,11 +1911,17 @@ async def _materialize_in_windows(
     target_schema = None if seeding else await _target_schema(table_uri, storage_options)
     # A window that only re-reads the rows at the saved key saves the same key again, which is not
     # progress, so a job counts as moving the build only when the saved key changes.
+    # The saved key only ever moves forward. An update starts below it for the lookback, and a window
+    # that ends there must not save a key below it.
     saved_state = get_incremental_state(objects.saved_query)
-    saved_watermark = deserialize_watermark(saved_state.watermark, saved_state.watermark_type)
+    written.watermark = deserialize_watermark(saved_state.watermark, saved_state.watermark_type)
 
     async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
-        return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
+        try:
+            return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
+        except (ClickHouseQueryTimeoutError, TimeoutError) as error:
+            await logger.awarning(f"Could not confirm the range from {since} to {until} is empty: {error}")
+            return True
 
     async def keys_written_below(below: IncrementalKeyValue) -> UniqueKeyTracker:
         tracker = UniqueKeyTracker(config.unique_key)
@@ -1945,6 +1991,7 @@ async def _materialize_in_windows(
                     ) from error
                 await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
                 span = smaller
+                await database_sync_to_async_pool(save_window_span)(objects.saved_query, span_value(smaller.size))
                 # Rows a failed window streamed are read again by its retry, so they must not move the
                 # saved watermark past rows the retry has not written yet, nor sit in the key check.
                 written = before
@@ -1961,9 +2008,8 @@ async def _materialize_in_windows(
                     fingerprint=plan.fingerprint,
                     mode=mode,
                     table_uri=table_uri,
-                    progress_job_id=str(objects.job.id) if written.watermark != saved_watermark else None,
+                    progress_job_id=str(objects.job.id),
                 )
-                saved_watermark = written.watermark
             await logger.ainfo(progress.finish_window())
             if seeding:
                 target_schema = await _target_schema(table_uri, storage_options)
@@ -1988,6 +2034,9 @@ async def _materialize_in_windows(
         if build_tracker is not None:
             build_tracker.close()
 
+    progress.enter("finishing the windows")
+    await database_sync_to_async_pool(finish_windows)(objects.saved_query)
+
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
     if windows.rebuilds or len(delta_table.file_uris()) > COMPACT_FILE_THRESHOLD:
@@ -2001,9 +2050,17 @@ async def _materialize_in_windows(
         empty_parquet_uri = await _write_empty_parquet_for_zero_rows(table_uri, written.schema, logger)
         files = LiveFiles(uris=[empty_parquet_uri], sizes_by_relative_path={})
 
+    row_count = written.row_count
+    if windows.resumed_first_build:
+        # The windows this attempt wrote are only the end of the table, and the table is published
+        # with the count this returns.
+        progress.enter("counting the rows")
+        row_count = await asyncio.to_thread(lambda: delta_table.to_pyarrow_dataset().count_rows())
+        objects.job.rows_materialized = row_count
+        await database_sync_to_async_pool(objects.job.save)()
     if windows.rebuilds:
         await database_sync_to_async_pool(finish_first_build)(objects.saved_query)
-    return written.row_count, files
+    return row_count, files
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -2139,6 +2196,15 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                         person_property_sink=person_property_sink,
                         progress=progress,
                     )
+                    if windows is None and plan.incremental:
+                        unfinished = get_incremental_state(objects.saved_query).first_build_in_progress
+                        if unfinished:
+                            plan = dataclasses.replace(
+                                plan, incremental=False, reason=FIRST_BUILD_UNFINISHED_REASON, since=None
+                            )
+                            objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
+                            objects.job.full_refresh_reason = FIRST_BUILD_UNFINISHED_REASON
+                            await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None and windows.resumed_first_build:
                         objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
                         objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
