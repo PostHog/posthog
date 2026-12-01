@@ -944,7 +944,11 @@ def materialized_view_read_scopes(
         view_query = catalog.view_queries.get(name)
         if isinstance(view_query, dict) and isinstance(view_query.get("query"), str):
             definitions.append(view_query["query"])
-    if _reads_tables_the_walk_cannot_name(definitions, catalog.read_names, frozenset(gated_tables), team.pk):
+    # The root product tables carry no access scope, so name them too: a join can reach them as well.
+    product_tables = frozenset(name for names in PRODUCT_RESOURCE_TABLES.values() for name in names)
+    if _reads_tables_the_walk_cannot_name(
+        definitions, catalog.read_names, frozenset(gated_tables) | product_tables, team.pk
+    ):
         return gated
     if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
         return gated

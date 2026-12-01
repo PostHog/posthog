@@ -682,7 +682,15 @@ class TestDeniedTableError(BaseTest):
                 "trace_read_through_a_warehouse_join",
                 "none",
                 "SELECT event AS name FROM events",
-                join_events_to_spans=True,
+                join_events_to="posthog.trace_spans",
+                denied=True,
+            ),
+            param(
+                "root_logs_read_through_a_warehouse_join",
+                "none",
+                "SELECT event AS name FROM events",
+                resource="logs",
+                join_events_to="logs",
                 denied=True,
             ),
             param(
@@ -730,7 +738,7 @@ class TestDeniedTableError(BaseTest):
         resource: str = "tracing",
         recorded: set[str] | None = None,
         edited_after_build: bool = False,
-        join_events_to_spans: bool = False,
+        join_events_to: str | None = None,
         rebuilt_on_managed_warehouse: bool = False,
         read_name: str = "slow_spans",
         upstream: Literal["none", "plain", "soft_deleted"] = "none",
@@ -748,14 +756,14 @@ class TestDeniedTableError(BaseTest):
         from products.data_tools.backend.facade.models import DataWarehouseJoin
 
         self._restrict_resource(resource, access_level)
-        if join_events_to_spans:
+        if join_events_to is not None:
             DataWarehouseJoin.objects.create(
                 team=self.team,
                 source_table_name="events",
                 source_table_key="event",
-                joining_table_name="posthog.trace_spans",
+                joining_table_name=join_events_to,
                 joining_table_key="name",
-                field_name="spans",
+                field_name="joined",
             )
         built_at = datetime.now(UTC)
         if upstream != "none":
