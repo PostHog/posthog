@@ -22,6 +22,7 @@ from posthog.schema import (
 from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource
 from posthog.exceptions_capture import capture_exception
+from posthog.models.activity_logging.model_activity import ActingUserContext
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -570,7 +571,9 @@ class UpsertAlertTool(MaxTool):
                 update_fields.append("next_check_at")
             if moved:
                 try:
-                    on_updated(alert, snooze_changed=False, rescheduled=schedule_reset_required)
+                    # The copy's own save signal reads its actor from the request, and a tool run has none.
+                    with ActingUserContext(self._user, was_impersonated=self._is_impersonated()):
+                        on_updated(alert, snooze_changed=False, rescheduled=schedule_reset_required)
                 except (PlatformCannotOwn, InvalidPlatformAlertEdit) as error:
                     transaction.set_rollback(True)
                     return _SaveRefusal(message=str(error), error_code="validation_failed")

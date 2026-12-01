@@ -989,6 +989,13 @@ class TestUpsertAlertTool(BaseTest):
             None: (self.user.id, impersonated, ["name"]),
             "threshold_change": (self.user.id, impersonated, ["configuration"]),
         }
+        platform_logged = {
+            (user_id, was_impersonated)
+            async for user_id, was_impersonated in ActivityLog.objects.filter(
+                team_id=self.team.id, scope="PlatformAlertConfiguration", activity="updated"
+            ).values_list("user_id", "was_impersonated")
+        }
+        assert platform_logged == {(self.user.id, impersonated)}
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
