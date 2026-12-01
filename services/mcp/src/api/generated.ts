@@ -110195,7 +110195,7 @@ export namespace Schemas {
          */
       queue_seconds: number | null;
       /**
-         * Merge queue attempts where at least one workflow run failed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
+         * Merge queue attempts where a workflow run failed, or where a job failed in a run that did not succeed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
          * @nullable
          */
       kickout_count: number | null;
@@ -115517,7 +115517,7 @@ export namespace Schemas {
          */
       merge_queue_multi_attempt_merge_share_prev: number | null;
       /**
-         * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no queue-landed merges.
+         * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no queue-landed merges.
          * @nullable
          */
       merge_queue_failed_gate_merge_share: number | null;

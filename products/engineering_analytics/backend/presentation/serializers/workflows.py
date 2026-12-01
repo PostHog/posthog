@@ -926,7 +926,7 @@ class RepoOverviewSerializer(DataclassSerializer):
             },
             "merge_queue_failed_gate_merge_share": {
                 "help_text": "Fraction (0-1) of queue-landed merges with at least one failed gate run before "
-                "merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no "
+                "merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no "
                 "queue-landed merges.",
                 "allow_null": True,
             },
