@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,14 +20,7 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.signals.backend.facade.inbox_status import InboxSetupState
 from products.today.backend.admin import SeasonalCampaignItemForm
 from products.today.backend.logic.seasonal_checklist import InvalidActionSettings, parse_action_settings
-from products.today.backend.logic.seasonal_rules import (
-    Facts,
-    RuleResult,
-    SeasonalFactsError,
-    declared_facts,
-    evaluate,
-    select,
-)
+from products.today.backend.logic.seasonal_rules import Facts, RuleResult, evaluate, select
 from products.today.backend.models import SeasonalCampaign, SeasonalCampaignItem
 
 BOTH_FLAGS = frozenset({"today-rail-nav", "today-seasonal-checklist"})
@@ -128,10 +122,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
                 "products.today.backend.feature_flags.feature_enabled_or_false",
                 side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
             ),
-            patch(
-                "products.today.backend.logic.seasonal_rules.declared_facts",
-                return_value={"has_active_flags": lambda team, user: True},
-            ),
+            patch.object(Facts, "has_active_flags", new_callable=PropertyMock, return_value=True),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/", **headers)
 
@@ -140,13 +131,15 @@ class TestSeasonalChecklistAPI(APIBaseTest):
     def _environment(self) -> Team:
         return Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
 
-    def _get_items(self, team: Team, facts: Mapping[str, object], **headers: Any) -> list[str]:
+    def _get_items(self, team: Team, facts: Mapping[str, bool], **headers: Any) -> list[str]:
         with (
             patch(
                 "products.today.backend.feature_flags.feature_enabled_or_false",
                 side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
             ),
-            patch("products.today.backend.logic.seasonal_rules.declared_facts", return_value=facts),
+            patch.multiple(Facts, **{name: PropertyMock(return_value=value) for name, value in facts.items()})
+            if facts
+            else nullcontext(),
             patch(
                 "products.today.backend.logic.seasonal_rules.get_inbox_status",
                 return_value=SimpleNamespace(setup_state=InboxSetupState.NOT_STARTED, can_configure=True),
@@ -169,7 +162,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         member = User.objects.create_and_join(self.organization, "today-member@example.com", "password")
         self.client.force_login(member)
 
-        items = self._get_items(environment, {"uses_error_tracking": lambda team, user: True})
+        items = self._get_items(environment, {"uses_error_tracking": True})
 
         assert items == ["first", "second"]
 
@@ -223,14 +216,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             scoped_teams=[environment.id, self.team.id] if include_project else [environment.id],
         )
         self.client.logout()
-        facts = {
-            name: (lambda team, user: True)
-            for name in (
-                "has_active_flags",
-                "uses_error_tracking",
-                "has_running_experiment",
-            )
-        }
+        facts = dict.fromkeys(("has_active_flags", "uses_error_tracking", "has_running_experiment"), True)
 
         items = self._get_items(environment, facts, HTTP_AUTHORIZATION=f"Bearer {raw_key}")
 
@@ -368,37 +354,6 @@ class TestSeasonalRules(SimpleTestCase):
     def test_rule(self, rule: str, values: dict[str, object], expected: RuleResult) -> None:
         assert evaluate(rule, facts(**values)) == expected
 
-    @parameterized.expand(
-        [
-            ("a fact that is not a function", [SimpleNamespace(__name__="one", SEASONAL_FACTS={"fact": True})]),
-            (
-                "the same fact in two products",
-                [
-                    SimpleNamespace(__name__="one", SEASONAL_FACTS={"fact": lambda team, user: True}),
-                    SimpleNamespace(__name__="two", SEASONAL_FACTS={"fact": lambda team, user: True}),
-                ],
-            ),
-        ]
-    )
-    def test_a_broken_fact_declaration_raises(self, _name: str, modules: list[SimpleNamespace]) -> None:
-        declared_facts.cache_clear()
-        try:
-            with (
-                patch("products.today.backend.logic.seasonal_rules.load_product_modules", return_value=modules),
-                self.assertRaises(SeasonalFactsError),
-            ):
-                declared_facts()
-        finally:
-            declared_facts.cache_clear()
-
-    def test_every_fact_the_rules_read_is_declared(self) -> None:
-        assert set(declared_facts()) == {
-            "has_active_flags",
-            "has_new_issue_alert",
-            "has_running_experiment",
-            "uses_error_tracking",
-        }
-
 
 class TestSelect(SimpleTestCase):
     @parameterized.expand(
@@ -419,3 +374,45 @@ class TestSelect(SimpleTestCase):
     def test_select(self, _name: str, candidates: list[tuple[str, bool | None]], expected: list[str] | None) -> None:
         picked = select(candidates)
         assert (None if picked is None else [key for key, _ in picked]) == expected
+
+
+TEAM = cast(Team, SimpleNamespace(id=1, pk=1, parent_team_id=None))
+USER = cast(User, SimpleNamespace(id=2, pk=2))
+RULES_MODULE = "products.today.backend.logic.seasonal_rules"
+
+
+class TestFacts(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("enabled alert on new issues", True, ["issue_created"], True, True),
+            ("native alerts switched off", True, ["issue_created"], False, False),
+            ("disabled alert", False, ["issue_created"], True, False),
+            ("alert on reopened issues only", True, ["issue_reopened"], True, False),
+        ]
+    )
+    def test_has_new_issue_alert(
+        self, _name: str, enabled: bool, triggers: list[str], native_on: bool, expected: bool
+    ) -> None:
+        with (
+            patch(f"{RULES_MODULE}.list_alerts", return_value=[SimpleNamespace(enabled=enabled, triggers=triggers)]),
+            patch(f"{RULES_MODULE}.native_alerts_enabled", return_value=native_on),
+        ):
+            assert Facts(TEAM, USER).has_new_issue_alert is expected
+
+    @parameterized.expand(
+        [
+            ("sees every flag", True, True, [], True),
+            ("denied some flags", True, True, ["7"], False),
+            ("allowed only listed flags", True, False, ["7"], False),
+            ("access not resolved", False, True, [], False),
+        ]
+    )
+    def test_has_active_flags_needs_access_to_every_flag(
+        self, _name: str, complete: bool, excluded: bool, ids: list[str], expected: bool
+    ) -> None:
+        allowed = SimpleNamespace(complete=complete, excluded=excluded, ids=ids)
+        with (
+            patch(f"{RULES_MODULE}.authorization.list_objects", return_value=allowed),
+            patch(f"{RULES_MODULE}.has_active_flags", return_value=True),
+        ):
+            assert Facts(TEAM, USER).has_active_flags is expected

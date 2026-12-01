@@ -1,48 +1,33 @@
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from functools import cache, cached_property
+from functools import cached_property
 from typing import TypeVar
 
 from django.utils import timezone
 
 from posthog.models import Team, User
 from posthog.models.oauth import has_live_claude_chat_connector_oauth_access
-from posthog.products import load_product_modules
 
 from products.alerts.backend.facade.api import insight_ids_with_enabled_alerts
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.error_tracking.backend.facade.alerts import list_alerts, native_alerts_enabled
+from products.error_tracking.backend.facade.api import issue_exists
+from products.experiments.backend.facade.api import list_own_running_experiments
+from products.feature_flags.backend.facade.flags import has_active_flags
 from products.product_analytics.backend.facade.api import recently_viewed_insights, viewable_insights_are_trends
 from products.signals.backend.facade.inbox_status import InboxSetupState, get_inbox_status
 
 from ..facade.enums import SeasonalItemRule
-from .highlight_registry import SOURCES_MODULE
 
 MAX_ITEMS = 4
 MIN_ITEMS = 2
 INSIGHT_VIEW_DAYS = 30
 RECENT_INSIGHTS_SCANNED = 20
-FACTS_ATTRIBUTE = "SEASONAL_FACTS"
-
-
-class SeasonalFactsError(Exception):
-    pass
-
-
-@cache
-def declared_facts() -> dict[str, Callable[[Team, User], bool]]:
-    readers: dict[str, Callable[[Team, User], bool]] = {}
-    for module in load_product_modules(SOURCES_MODULE):
-        declared = getattr(module, FACTS_ATTRIBUTE, {})
-        if not isinstance(declared, dict):
-            raise SeasonalFactsError(f"{module.__name__}.{FACTS_ATTRIBUTE} must be a dict of fact readers")
-        for name, read in declared.items():
-            if not isinstance(name, str) or not callable(read):
-                raise SeasonalFactsError(f"{module.__name__} declares {name!r}, which is not a usable fact reader")
-            if name in readers:
-                raise SeasonalFactsError(f"{module.__name__} declares the fact {name!r} that another product declares")
-            readers[name] = read
-    return readers
+ISSUE_CREATED = "issue_created"
 
 
 @dataclass(frozen=True)
@@ -55,21 +40,17 @@ class Facts:
     def __init__(self, team: Team, user: User) -> None:
         self.team = team
         self.user = user
-        self._declared: dict[str, bool] = {}
 
-    def declared(self, name: str) -> bool:
-        if name not in self._declared:
-            reader = declared_facts().get(name)
-            self._declared[name] = bool(reader and reader(self.team, self.user))
-        return self._declared[name]
-
-    @property
+    @cached_property
     def uses_error_tracking(self) -> bool:
-        return self.declared("uses_error_tracking")
+        return issue_exists(self.team.id)
 
-    @property
+    @cached_property
     def has_new_issue_alert(self) -> bool:
-        return self.declared("has_new_issue_alert")
+        alerts = list_alerts(self.team.id)
+        return any(alert.enabled and ISSUE_CREATED in alert.triggers for alert in alerts) and native_alerts_enabled(
+            self.team.id
+        )
 
     @cached_property
     def recent_trends_insight_ids(self) -> list[int]:
@@ -99,13 +80,19 @@ class Facts:
         status = get_inbox_status(team_id=self.team.id, user_id=self.user.id)
         return InboxState(setup_state=status.setup_state, can_configure=status.can_configure)
 
-    @property
+    @cached_property
     def has_active_flags(self) -> bool:
-        return self.declared("has_active_flags")
+        allowed = authorization.list_objects(
+            resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=self.team.parent_team_id or self.team.pk),
+            action=Action.VIEW,
+            subject=Subject(user_id=self.user.pk),
+        )
+        sees_every_flag = allowed.complete and allowed.excluded and not allowed.ids
+        return sees_every_flag and has_active_flags(self.team)
 
-    @property
+    @cached_property
     def has_running_experiment(self) -> bool:
-        return self.declared("has_running_experiment")
+        return bool(list_own_running_experiments(team_id=self.team.id, user_id=self.user.id, limit=1))
 
     @cached_property
     def has_chat_connector(self) -> bool:
