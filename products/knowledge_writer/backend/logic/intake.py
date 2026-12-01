@@ -152,11 +152,14 @@ def launch_request(
         return IntakeOutcome(status="docs_in_source_repo")
     try:
         base_sha = docs_base_sha(writer)
-        open_pull_requests = open_docs_pull_requests(writer)
     except DOCS_READ_ERRORS as error:
         raise WriterLaunchDeferred("the docs repository could not be read") from error
     if base_sha is None:
         return IntakeOutcome(status="unconfigured")
+    try:
+        open_pull_requests = open_docs_pull_requests(writer)
+    except DOCS_READ_ERRORS as error:
+        raise WriterLaunchDeferred("the docs repository could not be read") from error
     if open_pull_requests is None:
         alert_cap_reached("open_pull_request_lookup", team_id=team_id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")

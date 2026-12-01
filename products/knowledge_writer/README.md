@@ -28,6 +28,7 @@ Publish checks the `writer-change.json` the run uploads before it commits anythi
 A nav or redirect edit it cannot tie to a page the change adds or removes is still plain data a reviewer can judge, so it opens a draft pull request that lists the edit instead of throwing the run away.
 The sandbox cannot push, so the server commits exactly what it checked, on the docs integration's token, to a branch it creates from the base the run started on.
 A run for a page that one open, unapproved writer pull request already changes starts from that pull request's head and joins it: the server fast-forwards its branch and adds the new source to its links, so related sources share one pull request instead of conflicting.
+A joining run with anything to flag turns that pull request into a draft, and a run never joins a pull request that changes a rules file, because its rules would reach the run unreviewed.
 The checks are a second layer under the review, not a replacement for it.
 
 ## Rollout

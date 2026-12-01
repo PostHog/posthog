@@ -14,15 +14,14 @@ from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.errors import NonReportableError
 from posthog.temporal.common.utils import close_db_connections
 
-from ..facade.contracts import DocsRequest
+from ..facade.contracts import PENDING_REQUEST_MAX_WAIT, DocsRequest
 from ..logic.intake import launch_pending_request
 from ..logic.records import request_json
 
 logger = structlog.get_logger(__name__)
 
 POLL_INTERVAL = timedelta(minutes=30)
-MAX_WAIT = timedelta(days=7)
-MAX_POLLS = MAX_WAIT // POLL_INTERVAL
+MAX_POLLS = PENDING_REQUEST_MAX_WAIT // POLL_INTERVAL
 LAUNCH_ATTEMPTS = 5
 ACTIVITY_TIMEOUT = timedelta(minutes=5)
 START_TIMEOUT_SECONDS = 2

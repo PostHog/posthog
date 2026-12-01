@@ -42,6 +42,7 @@ from .docs_pages import (
     extra_pages,
     is_companion_path,
     is_editable_base_mode,
+    is_rules_file,
 )
 from .grounding import MAX_GROUNDED_LINES, GroundingResult, ground_draft
 from .launch import HEAD_BRANCH_PREFIX, replace_entry_with
@@ -100,6 +101,8 @@ PULL_REQUESTS_PER_PAGE = 100
 MAX_PULL_REQUEST_PAGES = 20
 OPEN_PULL_REQUESTS_PER_QUERY = 50
 OPEN_PULL_REQUEST_FILES = 100
+GITHUB_REST_PULL_REQUEST_FILES_LIMIT = 3000
+MAX_PULL_REQUEST_FILE_PAGES = GITHUB_REST_PULL_REQUEST_FILES_LIMIT // OPEN_PULL_REQUEST_FILES
 MAX_OPEN_PULL_REQUEST_QUERIES = 40
 OPEN_PULL_REQUESTS_QUERY = """
 query($owner: String!, $name: String!, $first: Int!, $after: String, $files: Int!, $reviews: Int!) {
@@ -114,12 +117,17 @@ query($owner: String!, $name: String!, $first: Int!, $after: String, $files: Int
         headRefOid
         author { __typename login }
         headRepository { nameWithOwner }
-        files(first: $files) { nodes { path changeType } }
+        files(first: $files) { pageInfo { hasNextPage } nodes { path changeType } }
         reviews(states: APPROVED, first: $reviews) { nodes { authorAssociation } }
       }
     }
   }
 }
+"""
+DRAFT_STATE_MUTATION = """
+mutation($pullRequest: ID!) {{
+  {mutation_name}(input: {{pullRequestId: $pullRequest}}) {{ pullRequest {{ isDraft }} }}
+}}
 """
 DRAFT_EVENT = "knowledge_writer draft"
 OUTCOME_EVENT = "knowledge_writer outcome"
@@ -302,7 +310,7 @@ def writer_pull_request_of(
 ) -> WriterPullRequest | None:
     if app_login is None or author_login.lower() != app_login:
         return None
-    if head_repository.lower() != docs_repository.lower():
+    if head_repository.lower() != docs_repository.lower() or not head_branch.startswith(HEAD_BRANCH_PREFIX):
         return None
     if LINK_BACK_START not in body:
         return None
@@ -323,12 +331,28 @@ class OpenDocsPullRequest:
     head_sha: str
     is_approved: bool
     changed_paths: tuple[str, ...]
+    has_unlisted_paths: bool
+
+
+@frozen
+class PullRequestPaths:
+    changed_paths: tuple[str, ...]
+    has_unlisted_paths: bool
 
 
 @frozen
 class JoinedPullRequest:
     pull_request: WriterPullRequest
     head_sha: str
+
+
+@frozen
+class JoinedEdits:
+    pull_request_number: int
+    pull_request_node_id: str
+    unlinked_body: str
+    is_newly_linked: bool
+    is_newly_draft: bool
 
 
 @frozen
@@ -354,8 +378,8 @@ def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest]
         if listing is None:
             return None
         for node in listing["nodes"]:
-            changed_paths = changed_paths_of(github, writer.docs_repository, node)
-            if changed_paths is None:
+            pull_request_paths = changed_paths_of(github, writer.docs_repository, node)
+            if pull_request_paths is None:
                 return None
             found.append(
                 OpenDocsPullRequest(
@@ -364,7 +388,8 @@ def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest]
                     is_approved=any(
                         review["authorAssociation"] in MAINTAINER_ASSOCIATIONS for review in node["reviews"]["nodes"]
                     ),
-                    changed_paths=changed_paths,
+                    changed_paths=pull_request_paths.changed_paths,
+                    has_unlisted_paths=pull_request_paths.has_unlisted_paths,
                 )
             )
         if not listing["pageInfo"]["hasNextPage"]:
@@ -396,10 +421,7 @@ def open_pull_requests_page(github: GitHubIntegration, owner: str, name: str, af
         logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
         raise OpenPullRequestsUnavailable(type(error).__name__) from error
     listing = (listing_reply.get("repository") or {}).get("pullRequests")
-    if listing is None:
-        logger.warning("knowledge_writer_open_pull_requests_failed", status_code=None)
-        return None
-    if not is_complete_listing(listing):
+    if listing is None or not is_complete_listing(listing):
         logger.warning("knowledge_writer_open_pull_requests_deferred", error_type="partial_listing")
         raise OpenPullRequestsUnavailable("partial_listing")
     return listing
@@ -420,27 +442,42 @@ def is_complete_connection(connection: dict | None) -> bool:
     return connection is not None and connection.get("nodes") is not None and None not in connection["nodes"]
 
 
-def changed_paths_of(github: GitHubIntegration, docs_repository: str, node: dict) -> tuple[str, ...] | None:
+def changed_paths_of(github: GitHubIntegration, docs_repository: str, node: dict) -> PullRequestPaths | None:
     changed_files = node["files"]["nodes"]
-    listed_paths = tuple(changed["path"] for changed in changed_files)
-    if not any(
-        changed["changeType"] == "RENAMED" and changed["path"].endswith(DOCS_SOURCE_EXTENSIONS)
-        for changed in changed_files
-    ):
-        return listed_paths
-    renamed_from = renamed_from_paths(github, docs_repository, node["number"])
-    if renamed_from is None:
-        return None
-    return (*listed_paths, *renamed_from)
+    is_every_file_listed = not node["files"]["pageInfo"]["hasNextPage"]
+    if is_every_file_listed and not any(changed["changeType"] == "RENAMED" for changed in changed_files):
+        return PullRequestPaths(
+            changed_paths=tuple(changed["path"] for changed in changed_files), has_unlisted_paths=False
+        )
+    return pull_request_paths(github, docs_repository, node["number"])
 
 
-def renamed_from_paths(github: GitHubIntegration, docs_repository: str, number: int) -> tuple[str, ...] | None:
+def pull_request_paths(github: GitHubIntegration, docs_repository: str, number: int) -> PullRequestPaths | None:
+    changed_paths: list[str] = []
+    for page in range(1, MAX_PULL_REQUEST_FILE_PAGES + 1):
+        changed_files = pull_request_files_page(github, docs_repository, number, page)
+        if changed_files is None:
+            return None
+        changed_paths.extend(
+            path
+            for changed in changed_files
+            for path in (changed["filename"], changed.get("previous_filename"))
+            if path
+        )
+        if len(changed_files) < OPEN_PULL_REQUEST_FILES:
+            return PullRequestPaths(changed_paths=tuple(changed_paths), has_unlisted_paths=False)
+    return PullRequestPaths(changed_paths=tuple(changed_paths), has_unlisted_paths=True)
+
+
+def pull_request_files_page(
+    github: GitHubIntegration, docs_repository: str, number: int, page: int
+) -> list[dict] | None:
     try:
         response = github.api_request(
             "GET",
             f"/repos/{docs_repository}/pulls/{number}/files",
             endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/files",
-            params={"per_page": OPEN_PULL_REQUEST_FILES},
+            params={"per_page": OPEN_PULL_REQUEST_FILES, "page": page},
         )
     except GITHUB_READ_ERRORS as error:
         logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
@@ -451,7 +488,7 @@ def renamed_from_paths(github: GitHubIntegration, docs_repository: str, number: 
     if response.status_code != 200:
         logger.warning("knowledge_writer_open_pull_requests_failed", status_code=response.status_code)
         return None
-    return tuple(changed["previous_filename"] for changed in response.json() if changed.get("previous_filename"))
+    return response.json()
 
 
 def open_writer_pull_requests(writer: WriterSettings) -> list[WriterPullRequest] | None:
@@ -467,12 +504,19 @@ def open_pull_request_page_claim(
     overlapping = [
         listed
         for listed in open_pull_requests
-        if any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
+        if listed.has_unlisted_paths
+        or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
     if not overlapping:
         return FREE_PAGES
     only_overlapping = overlapping[0]
-    if len(overlapping) > 1 or only_overlapping.writer_pull_request is None or only_overlapping.is_approved:
+    if (
+        len(overlapping) > 1
+        or only_overlapping.writer_pull_request is None
+        or only_overlapping.is_approved
+        or only_overlapping.has_unlisted_paths
+        or any(is_rules_file(path) for path in only_overlapping.changed_paths)
+    ):
         return BUSY_PAGES
     return PageClaim(
         is_busy=False,
@@ -791,10 +835,38 @@ def publish_joined_commit(
         return "joined_pull_request_closed"
     if pull_request_approval_times(github, writer.docs_repository, joined.number):
         return "joined_pull_request_approved"
-    link_joined_source(github, writer.docs_repository, joined.number, str(listed.get("body") or ""), draft, flags)
-    if not publish_ref(github, writer.docs_repository, joined.head_branch, commit, is_existing_branch=True):
-        return "branch_moved"
-    return None
+    unlinked_body = str(listed.get("body") or "")
+    pull_request_node_id = str(listed.get("node_id") or "")
+    is_newly_linked = link_joined_source(github, writer.docs_repository, joined.number, unlinked_body, draft, flags)
+    must_become_draft = not flags.is_ready_for_review and not listed.get("draft")
+    if must_become_draft and not set_pull_request_draft(github, pull_request_node_id, is_draft=True):
+        if is_newly_linked:
+            unlink_joined_source(github, writer.docs_repository, joined.number, unlinked_body)
+        raise WriterPullRequestFailed("knowledge writer could not turn a joined pull request into a draft")
+    edits = JoinedEdits(
+        pull_request_number=joined.number,
+        pull_request_node_id=pull_request_node_id,
+        unlinked_body=unlinked_body,
+        is_newly_linked=is_newly_linked,
+        is_newly_draft=must_become_draft,
+    )
+    try:
+        is_published = publish_ref(github, writer.docs_repository, joined.head_branch, commit, is_existing_branch=True)
+    except (DocsCommitFailed, *GITHUB_READ_ERRORS):
+        if not branch_holds_commit(github, writer.docs_repository, joined.head_branch, commit):
+            undo_joined_edits(github, writer.docs_repository, edits)
+        raise
+    if is_published:
+        return None
+    undo_joined_edits(github, writer.docs_repository, edits)
+    return "branch_moved"
+
+
+def undo_joined_edits(github: GitHubIntegration, docs_repository: str, edits: JoinedEdits) -> None:
+    if edits.is_newly_linked:
+        unlink_joined_source(github, docs_repository, edits.pull_request_number, edits.unlinked_body)
+    if edits.is_newly_draft:
+        set_pull_request_draft(github, edits.pull_request_node_id, is_draft=False)
 
 
 def link_joined_source(
@@ -804,13 +876,42 @@ def link_joined_source(
     body: str,
     draft: DraftAttempt,
     flags: DraftFlags,
-) -> None:
+) -> bool:
     joined_body = joined_pull_request_body(body, draft.request.source_url, flags)
     if joined_body == body:
-        return
+        return False
     updated = github.update_pull_request_body(docs_repository, pull_request_number, joined_body)
     if not updated.get("success"):
         raise WriterPullRequestFailed(f"knowledge writer could not link a joined source: {updated.get('status_code')}")
+    return True
+
+
+def unlink_joined_source(
+    github: GitHubIntegration, docs_repository: str, pull_request_number: int, unlinked_body: str
+) -> None:
+    restored = github.update_pull_request_body(docs_repository, pull_request_number, unlinked_body)
+    if not restored.get("success"):
+        logger.warning(
+            "knowledge_writer_joined_source_link_kept",
+            pull_request_number=pull_request_number,
+            status_code=restored.get("status_code"),
+        )
+
+
+def set_pull_request_draft(github: GitHubIntegration, pull_request_node_id: str, *, is_draft: bool) -> bool:
+    mutation_name = "convertPullRequestToDraft" if is_draft else "markPullRequestReadyForReview"
+    try:
+        reply = github._gh_graphql(
+            DRAFT_STATE_MUTATION.format(mutation_name=mutation_name),
+            {"pullRequest": pull_request_node_id},
+            endpoint=f"/graphql:{mutation_name}",
+            retry_transient=False,
+        )
+    except GITHUB_READ_ERRORS as error:
+        logger.warning("knowledge_writer_draft_state_unchanged", is_draft=is_draft, error_type=type(error).__name__)
+        return False
+    changed = (reply.get(mutation_name) or {}).get("pullRequest") or {}
+    return changed.get("isDraft") is is_draft
 
 
 def joined_pull_request_body(body: str, source_url: str, flags: DraftFlags) -> str:

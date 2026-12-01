@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Annotated, ClassVar, Literal, Protocol
 from uuid import UUID
 
@@ -7,6 +8,7 @@ from pydantic.dataclasses import dataclass
 from .enums import CriterionEffect, DocsChangeKind, DocsRequestSource, MergeCheckFailure
 
 TASK_ORIGIN_KEY_MAX_LENGTH = 128
+PENDING_REQUEST_MAX_WAIT = timedelta(days=7)
 
 DedupeId = Annotated[
     str, Field(pattern=r"^knowledge_writer:[a-z_]+:[A-Za-z0-9._#-]+$", max_length=TASK_ORIGIN_KEY_MAX_LENGTH)
