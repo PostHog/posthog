@@ -251,6 +251,57 @@ Nothing calls it yet.
 
 `outcome` is a service outcome, `oversized`, a refusal (`team_mismatch`, `lossy_number`, `unallocated_id`), `unavailable`, `database`, or `failed` (the task or the service failed in another way).
 
+## Roll out and roll back the mirror
+
+Roll out one kind at a time, in each region (US and EU).
+The `integrations-service-dual-write` flag selects the teams, and its payload selects the kinds (see `rollout.py`).
+
+1. Add the kind to the flag payload for one test team.
+   From then on, each committed write of that team copies the row to the service.
+2. Copy the existing rows of the team with `backfill_integrations_to_service`.
+3. Compare the two stores with `reconcile_integrations_with_service`.
+   The hourly reconcile does the same comparison for every team in the rollout.
+4. Watch the mirror metrics:
+   - `integrations_mirror_rows_total{kind, outcome}`: `conflict`, `owner_mismatch`, `rejected`, `oversized`, `failed` and the refusals must stay near 0.
+   - `integrations_mirror_task_give_ups_total{reason, kind, operation}`: must stay at 0. A lost delete (`operation="delete"`) does not come back with a later write.
+   - `integrations_mirror_task_retries_total{reason}`: a sustained rise means that the service or the database fails.
+   - `integrations_mirror_lag_seconds`: the time from the Django commit to the mirror answer.
+5. Widen the flag to more teams, then to all teams. Do steps 2 to 4 again after each step.
+
+The kind is done when the reconcile finds 0 confirmed mismatches over 24 hours, in each region.
+
+To roll back a kind:
+
+1. Remove the kind from the flag payload. Wait at least 60 seconds, so that each process reads the new flag value.
+2. Run `python manage.py purge_integration_mirror --kind <kind> --dry-run`.
+   It shows the Django rows of the kind by team, and the teams for which the flag still enables the kind. It enqueues nothing.
+3. Run `python manage.py purge_integration_mirror --kind <kind>`.
+   The command enqueues the `purge_integration_mirror` task on the `integrations` Celery queue, because only the worker deployment can sign a purge.
+   The task deletes the copies page by page through `POST /v1/integrations/mirror/purge`.
+4. Watch `integrations_mirror_purge_runs_total{kind, result}` and `integrations_mirror_purge_rows_total{kind}`.
+
+The selected teams:
+
+- Without `--team`, the task purges the copies of the kind in every team, delete tombstones included.
+  The flag check covers every team that has a Django row of the kind.
+- With `--team <id>` (repeat it for more teams), the task purges the copies of those teams only, and the flag check covers those teams only.
+
+The command and the task refuse to purge when the flag still enables the kind for a selected team.
+`--force` skips that check. Use it only when you know that the flag value is wrong.
+A team with only tombstones in the service is not in the flag check without `--team`.
+
+| `result`     | Meaning                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------- |
+| `complete`   | The service answered its last page                                                           |
+| `page_limit` | The task stopped after 2000 pages (1M copies). Run the command again to continue             |
+| `refused`    | The flag enabled the kind again before the task ran. Turn it off, then run the command again |
+| `retry`      | The service was unavailable. The task starts again from the first page later                 |
+| `gave_up`    | The service stayed unavailable after 3 retries. Run the command again later                  |
+| `failed`     | The service refused the request, or answered a page that the task does not understand        |
+
+A purge is idempotent, so you can run it again at any time.
+It does nothing when `CREDENTIALS_SERVICE_URL` is empty.
+
 ## Metrics
 
 `observability.py` records Prometheus metrics for every operation.
