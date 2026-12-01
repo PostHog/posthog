@@ -6,7 +6,7 @@ cli/src/api/client.rs 1
 cli/src/utils/mod.rs 1
 rust/common/assignment-coordination/src/failover.rs 2
 rust/cymbal/src/core/symbolication/symbol_store/sourcemap.rs 1
-rust/feature-flags/src/server.rs 2
+rust/feature-flags/src/server.rs 4
 rust/ingestion-consumer/src/grpc_transport.rs 15
 rust/ingestion-consumer/src/readiness.rs 1
 rust/ingestion-consumer/src/worker_registry.rs 1

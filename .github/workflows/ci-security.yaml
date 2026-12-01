@@ -380,6 +380,26 @@ jobs:
                     --findings semgrep-log-url-not-scrubbed-rust.json \
                     --baseline rust/common/log-redaction/unscrubbed_url_logs_baseline.txt
 
+            # The per-file count lets a pull request swap one finding for a new one in the same file.
+            # This pass diffs against the PR base, so it fails on any finding the PR adds.
+            - name: New unscrubbed URL logs (blocking, PRs only)
+              if: github.event_name == 'pull_request'
+              run: |
+                  if [ ! -f .semgrep/rules/security/log-url-not-scrubbed-rust.yaml ]; then
+                      echo "log-url-not-scrubbed-rust not present on this branch yet, skipping (rebase to pick it up)"
+                      exit 0
+                  fi
+                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                    ${{ env.SEMGREP_IMAGE }} \
+                    semgrep \
+                      --config ".semgrep/rules/security/log-url-not-scrubbed-rust.yaml" \
+                      --baseline-commit "$(git rev-parse HEAD^1)" \
+                      --error \
+                      --metrics=off \
+                      --timeout 300 \
+                      rust/ cli/
+
     semgrep-js:
         needs: changes
         if: needs.changes.outputs.js == 'true'

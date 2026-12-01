@@ -1,5 +1,3 @@
-//! Keeps credentials out of URLs that a service writes to a log line.
-
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
@@ -25,25 +23,26 @@ const CREDENTIAL_PARAMS: &[&str] = &[
     "x-amz-security-token",
 ];
 
-// `phc_` is a public project token, so the PostHog class leaves out `c`. The leading `\b` keeps
-// words such as `graphs_` and `task-` from matching.
+const BEARER_TOKEN: &str = r"(?i:\bbearer(?:\s|%20|\+)+[A-Za-z0-9\-._~+/%]+=*)";
+const POSTHOG_SECRET_KEY_NOT_PHC: &str = r"\bph[sxarhe]_[A-Za-z0-9]+";
+const GITHUB_TOKEN: &str = r"\bgh[pousr]_[A-Za-z0-9]+|\bgithub_pat_[A-Za-z0-9_]+";
+const ANTHROPIC_KEY: &str = r"\bsk-ant-[A-Za-z0-9_-]+";
+const OPENAI_KEY: &str = r"\bsk-[A-Za-z0-9_-]{16,}";
+const SLACK_TOKEN: &str = r"\bxox[bpa]-[A-Za-z0-9-]+";
+
 static SECRET_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i:\bbearer(?:\s|%20|\+)+[A-Za-z0-9\-._~+/]+=*)",
-        r"|\bph[sxarhe]_[A-Za-z0-9]+",
-        r"|\bgh[pousr]_[A-Za-z0-9]+",
-        r"|\bsk-ant-[A-Za-z0-9_-]+",
-        r"|\bsk-[A-Za-z0-9_-]{16,}",
-        r"|\bxox[bpa]-[A-Za-z0-9-]+",
-    ))
-    .expect("SECRET_VALUE is a valid pattern")
+    let alternatives = [
+        BEARER_TOKEN,
+        POSTHOG_SECRET_KEY_NOT_PHC,
+        GITHUB_TOKEN,
+        ANTHROPIC_KEY,
+        OPENAI_KEY,
+        SLACK_TOKEN,
+    ]
+    .join("|");
+    Regex::new(&alternatives).expect("the secret value patterns are valid")
 });
 
-/// Returns `input` without user info, without the fragment, with the value of each credential
-/// query parameter replaced, and with known secret shapes replaced anywhere in the rest.
-///
-/// It works on the raw string and never re-encodes it, so everything it does not redact stays
-/// byte for byte as it came in. It does not panic on any input.
 pub fn scrub_url_for_logs(input: &str) -> String {
     let without_user_info = strip_user_info(input);
     let without_fragment = match without_user_info.find('#') {
@@ -59,24 +58,34 @@ pub fn scrub_url_for_logs(input: &str) -> String {
 fn strip_user_info(input: &str) -> Cow<'_, str> {
     let authority_start = authority_start(input);
     let rest = &input[authority_start..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-
-    let cut = match authority.rfind('@') {
-        Some(at) => Some(at + 1),
-        // An unencoded `?` or `#` in a password ends the authority early, so the host part is
-        // not a valid host. The `@` after it still marks where the user info ends.
-        None if !is_valid_host_port(authority) => {
-            let up_to_path = &rest[..rest.find('/').unwrap_or(rest.len())];
-            up_to_path.rfind('@').map(|at| at + 1)
-        }
-        None => None,
-    };
-
-    match cut {
-        Some(cut) => Cow::Owned(format!("{}{}", &input[..authority_start], &rest[cut..])),
+    match user_info_end(rest) {
+        Some(end) => Cow::Owned(format!("{}{}", &input[..authority_start], &rest[end..])),
         None => Cow::Borrowed(input),
     }
+}
+
+fn user_info_end(rest: &str) -> Option<usize> {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let after = |at: usize| at + 1;
+
+    if let Some(at) = authority.rfind('@') {
+        return Some(after(at));
+    }
+    if !is_valid_host_port(authority) {
+        return rest.rfind('@').map(after);
+    }
+    if has_port(authority) {
+        let first_segment_end = first_segment_end(rest, authority_end);
+        return rest[..first_segment_end].rfind('@').map(after);
+    }
+    None
+}
+
+fn first_segment_end(rest: &str, authority_end: usize) -> usize {
+    rest.get(authority_end + 1..)
+        .and_then(|tail| tail.find('/'))
+        .map_or(rest.len(), |slash| authority_end + 1 + slash)
 }
 
 fn authority_start(input: &str) -> usize {
@@ -93,6 +102,12 @@ fn is_scheme(candidate: &str) -> bool {
     let mut chars = candidate.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+fn has_port(authority: &str) -> bool {
+    authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
 }
 
 fn is_valid_host_port(authority: &str) -> bool {
@@ -139,10 +154,39 @@ fn redact_credential_params(url: &str) -> String {
     out
 }
 
-fn is_credential_param(name: &str) -> bool {
+fn is_credential_param(raw_name: &str) -> bool {
+    let name = percent_decode(raw_name);
     CREDENTIAL_PARAMS
         .iter()
-        .any(|credential| credential.eq_ignore_ascii_case(name))
+        .any(|credential| credential.eq_ignore_ascii_case(&name))
+}
+
+fn percent_decode(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('%') {
+        return Cow::Borrowed(raw);
+    }
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = bytes
+            .get(index + 1..index + 3)
+            .filter(|_| bytes[index] == b'%')
+            .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    Cow::Owned(String::from_utf8_lossy(&decoded).into_owned())
 }
 
 #[cfg(test)]
@@ -178,6 +222,26 @@ mod tests {
                 "https://example.com/x".into(),
             ),
             (
+                "slash in password",
+                "postgres://alice:ab/cd@db.example.com/app".into(),
+                "postgres://db.example.com/app".into(),
+            ),
+            (
+                "digits then question mark in password",
+                "https://alice:1234?x@example.com/".into(),
+                "https://example.com/".into(),
+            ),
+            (
+                "digits then hash in password",
+                "redis://default:1234#x@cache.example.com:6379".into(),
+                "redis://cache.example.com:6379".into(),
+            ),
+            (
+                "at sign in a later path segment keeps the host and port",
+                "https://example.com:8443/users/a@example.org".into(),
+                "https://example.com:8443/users/a@example.org".into(),
+            ),
+            (
                 "user info without a scheme",
                 "alice:pw@db.example.com:5432/app".into(),
                 "db.example.com:5432/app".into(),
@@ -205,6 +269,11 @@ mod tests {
                  &X-Amz-Signature=[REDACTED]&X-Amz-Credential=[REDACTED]\
                  &X-Amz-Security-Token=[REDACTED]"
                     .into(),
+            ),
+            (
+                "percent-encoded param names",
+                "https://example.com/cb?%74oken=a&API%5FKEY=b&%zz=c".into(),
+                "https://example.com/cb?%74oken=[REDACTED]&API%5FKEY=[REDACTED]&%zz=c".into(),
             ),
             (
                 "unrelated params kept in order and spelling",
@@ -242,6 +311,11 @@ mod tests {
                 "https://example.com/proxy?auth=[REDACTED]&next=1".into(),
             ),
             (
+                "percent-encoded bearer token",
+                "https://example.com/proxy?auth=Bearer%20abc%2Fdef%2Bghi%3D&next=1".into(),
+                "https://example.com/proxy?auth=[REDACTED]&next=1".into(),
+            ),
+            (
                 "openai and anthropic keys",
                 "https://example.com/llm/sk-abcdefghij0123456789/sk-ant-api03-Abc_def-123".into(),
                 "https://example.com/llm/[REDACTED]/[REDACTED]".into(),
@@ -253,10 +327,11 @@ mod tests {
             ),
             (
                 "github tokens",
-                "https://example.com/?a=ghp_Abc123&b=gho_Abc123&c=ghu_Abc123&d=ghs_Abc123&e=ghr_Abc123"
+                "https://example.com/?a=ghp_Abc123&b=gho_Abc123&c=ghu_Abc123&d=ghs_Abc123&e=ghr_Abc123\
+                 &f=github_pat_11Abc_def"
                     .into(),
                 "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]\
-                 &e=[REDACTED]"
+                 &e=[REDACTED]&f=[REDACTED]"
                     .into(),
             ),
             (

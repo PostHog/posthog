@@ -31,6 +31,12 @@ fn logs(req: Request, url: &str, webhook_url: String, config: Config) {
     // ruleid: log-url-not-scrubbed-rust
     let span = tracing::debug_span!("request", uri = %req.uri());
 
+    // ruleid: log-url-not-scrubbed-rust
+    tracing::error!("Redis client for URL {} failed: {}", url_owned, err);
+
+    // ruleid: log-url-not-scrubbed-rust
+    warn!(url = %format!("{}/batch", base), "sending");
+
     // ok: log-url-not-scrubbed-rust
     info!(url = %scrub_url_for_logs(url), "fetching");
 
@@ -48,6 +54,12 @@ fn logs(req: Request, url: &str, webhook_url: String, config: Config) {
 
     // ok: log-url-not-scrubbed-rust
     info!(curl_exit = code, "done");
+
+    // ok: log-url-not-scrubbed-rust
+    warn!("request failed, url = {}", scrub_url_for_logs(&url));
+
+    // ok: log-url-not-scrubbed-rust
+    info!("templates use {{url}} literally", 1);
 
     // ok: log-url-not-scrubbed-rust
     let parsed = parse(url);
