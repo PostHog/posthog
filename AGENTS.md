@@ -161,6 +161,7 @@ Examples:
 Most topic rules live in guides under `.agents/`, not in this file.
 Before your first edit, plan, or review finding, open every guide whose area the task touches.
 Reviewing a diff counts: the diff touches the areas it changes.
+A review also applies [REVIEW.md](REVIEW.md) and every `REVIEW.md` in a parent directory of a changed file, which set what to report and at what severity.
 Each guide's row below holds its full trigger. A section may still link one part of a guide for a rule it states.
 
 | Guide                                                                  | Read it before you write or review                                                                                                                                                                                                                                                            |
