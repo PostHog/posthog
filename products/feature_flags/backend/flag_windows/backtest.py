@@ -23,6 +23,7 @@ today.
 """
 
 import math
+import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -59,6 +60,7 @@ from products.feature_flags.backend.flag_windows.history import FlagHistory, Fla
 from products.feature_flags.backend.flag_windows.last_values import LastValueBucket, last_values_by_bucket
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.query import ConditionMatch, QueryLimits, WatchedEdit, query_limits
+from products.feature_flags.backend.flag_windows.score import HourExcess, excess_by_hour
 from products.feature_flags.backend.flag_windows.window import (
     WEB_WINDOW_PARAMETERS,
     CloseReason,
@@ -84,10 +86,13 @@ class BacktestParameters:
     min_label_errors: int
     # New errors stopped when the people with them after the rollback are at most this share of those before it.
     stopped_share: float
-    # The error rate of the team dropped when the one-sided z of the drop reaches this, and the rate fell by at least
-    # this share. On a large team a small dip reaches any z, because the hours count the same people again.
+    # The error rate of the team dropped when its excess over the same hours of earlier weeks drops with a one-sided z
+    # of at least `drop_z`, and by at least `min_relative_drop` of the rate before the rollback. The raw rate follows
+    # the time of day, and on a large team that pattern alone reaches any z.
     drop_z: float
     min_relative_drop: float
+    # An hour with fewer active people than this, or without two earlier weeks that have them, has no excess.
+    min_active: int
     window: WindowParameters = WEB_WINDOW_PARAMETERS
 
     def __post_init__(self) -> None:
@@ -107,6 +112,7 @@ DEFAULT_PARAMETERS = BacktestParameters(
     stopped_share=0.25,
     drop_z=3.0,
     min_relative_drop=0.2,
+    min_active=50,
 )
 
 # The ways that level 1 finds the people in the watched conditions. None compares everyone with the flag.
@@ -557,6 +563,10 @@ class LabelEvidence:
     # The share of the active people of the team with an error, per hour, on each side.
     rate_before: float
     rate_after: float
+    # The mean rate of the hours of each side minus the mean rate of the same hours in earlier weeks. Zero when a side
+    # has no hour with an excess.
+    excess_before: float
+    excess_after: float
     drop_z: float
 
 
@@ -579,10 +589,12 @@ def label_window(
     errors = data.windows[window.edit.id].errors
     new_before = sum(b.in_bucket.with_new_errors for b in errors if before_start <= b.start < rollback_hour)
     new_after = sum(b.in_bucket.with_new_errors for b in errors if after_start <= b.start < after_end)
-    hours = data.actor(window.edit.group_type_index).hours
-    before = [counts for start, counts in hours.items() if before_start <= start < rollback_hour]
-    after = [counts for start, counts in hours.items() if after_start <= start < after_end]
-    evidence = _evidence(int(span / HOUR), new_before, new_after, before, after)
+    actor = data.actor(window.edit.group_type_index)
+    before = {start: counts for start, counts in actor.hours.items() if before_start <= start < rollback_hour}
+    after = {start: counts for start, counts in actor.hours.items() if after_start <= start < after_end}
+    baseline = [hour for start, hour in actor.baseline.items() if before_start <= start < after_end]
+    excess = excess_by_hour(window.edit, {**before, **after}, baseline, parameters.min_active)
+    evidence = _evidence(int(span / HOUR), new_before, new_after, before, after, excess)
     if rollback.reason is not None:
         return _LABEL_BY_REASON[rollback.reason], evidence
     new_errors_stopped = (
@@ -591,41 +603,58 @@ def label_window(
     rate_dropped = (
         evidence.drop_z >= parameters.drop_z
         and evidence.rate_before > 0
-        and 1 - evidence.rate_after / evidence.rate_before >= parameters.min_relative_drop
+        and evidence.excess_before - evidence.excess_after >= parameters.min_relative_drop * evidence.rate_before
     )
     if new_errors_stopped or rate_dropped:
         return Label.BAD, evidence
-    errors_before = sum(counts.with_errors for counts in before)
+    errors_before = sum(counts.with_errors for counts in before.values())
     if errors_before < parameters.min_label_errors and new_before < parameters.min_label_errors:
         return Label.DOUBTFUL, evidence
     return Label.NOT_BAD, evidence
 
 
 def _evidence(
-    hours: int, new_before: int, new_after: int, before: Sequence[HourErrors], after: Sequence[HourErrors]
+    hours: int,
+    new_before: int,
+    new_after: int,
+    before: Mapping[datetime, HourErrors],
+    after: Mapping[datetime, HourErrors],
+    excess: Mapping[datetime, HourExcess],
 ) -> LabelEvidence:
-    """The evidence with the error rates of both sides, and the z of the drop from before to after."""
+    """The evidence with the error rates of both sides, and the z of the drop of their excess."""
     evidence = LabelEvidence(
         hours=hours,
         new_errors_before=new_before,
         new_errors_after=new_after,
-        rate_before=0.0,
-        rate_after=0.0,
+        rate_before=_rate(before.values()),
+        rate_after=_rate(after.values()),
+        excess_before=0.0,
+        excess_after=0.0,
         drop_z=0.0,
     )
-    active_before, errors_before = sum(h.active for h in before), sum(h.with_errors for h in before)
-    active_after, errors_after = sum(h.active for h in after), sum(h.with_errors for h in after)
-    if not active_before or not active_after:
+    excess_before = [excess[start] for start in before if start in excess]
+    excess_after = [excess[start] for start in after if start in excess]
+    if not excess_before or not excess_after:
         return evidence
-    rate_before, rate_after = errors_before / active_before, errors_after / active_after
-    pooled = (errors_before + errors_after) / (active_before + active_after)
-    variance = pooled * (1 - pooled) * (1 / active_before + 1 / active_after)
+    mean_before = statistics.fmean(hour.rate for hour in excess_before)
+    mean_after = statistics.fmean(hour.rate for hour in excess_after)
+    variance = _variance_of_mean(excess_before) + _variance_of_mean(excess_after)
     return replace(
         evidence,
-        rate_before=rate_before,
-        rate_after=rate_after,
-        drop_z=(rate_before - rate_after) / math.sqrt(variance) if variance > 0 else 0.0,
+        excess_before=mean_before,
+        excess_after=mean_after,
+        drop_z=(mean_before - mean_after) / math.sqrt(variance) if variance > 0 else 0.0,
     )
+
+
+def _rate(hours: Iterable[HourErrors]) -> float:
+    counts = list(hours)
+    active = sum(hour.active for hour in counts)
+    return sum(hour.with_errors for hour in counts) / active if active else 0.0
+
+
+def _variance_of_mean(excess: Sequence[HourExcess]) -> float:
+    return sum(hour.spread**2 for hour in excess) / len(excess) ** 2
 
 
 @frozen

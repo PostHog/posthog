@@ -313,6 +313,40 @@ class TestLabelWindow(SimpleTestCase):
 
         assert labeled is not None and labeled[0] == expected
 
+    @parameterized.expand(
+        [
+            param("same_drop_in_earlier_weeks", earlier_weeks_drop=True, expected=Label.NOT_BAD),
+            param("drop_back_to_earlier_weeks", earlier_weeks_drop=False, expected=Label.BAD),
+        ]
+    )
+    def test_a_team_rate_drop_counts_against_the_same_hours_of_earlier_weeks(
+        self, _: str, earlier_weeks_drop: bool, expected: Label
+    ) -> None:
+        rollback_hour = EDITED_AT + int((ROLLBACK_AT - EDITED_AT) / HOUR) * HOUR
+        starts = [EDITED_AT + hour * HOUR for hour in range(14)]
+        errors = {start: 100 if start < rollback_hour else 50 for start in starts}
+        earlier = {start: errors[start] if earlier_weeks_drop else 50 for start in starts}
+        actor = ActorHours(
+            group_type_index=None,
+            hours={start: HourErrors(active=PEOPLE, with_errors=errors[start]) for start in starts},
+            baseline={
+                start: BaselineHour(
+                    start=start,
+                    weeks=(
+                        HourErrors(active=PEOPLE, with_errors=earlier[start]),
+                        HourErrors(active=PEOPLE, with_errors=earlier[start] + 5),
+                    ),
+                )
+                for start in starts
+            },
+            days=frozenset({EDITED_AT.replace(hour=0)}),
+        )
+        data = dataclasses.replace(_data(errors_from_hour=99, new_errors=(30, 30)), actors=(actor,))
+
+        labeled = label_window(_window(), data, DEFAULT_PARAMETERS)
+
+        assert labeled is not None and labeled[0] == expected
+
     def test_a_quick_rollback_compares_as_many_hours_on_both_sides(self) -> None:
         history = _history(
             (None, _flag(10), None),
