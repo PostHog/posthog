@@ -392,7 +392,7 @@ class TestSlackAppSettings(APIBaseTest):
             {
                 "default_integration_id": self.integration.id,
                 "default_repository": "example/web-app",
-                "untagged_question_mode": "ask",
+                "untagged_question_mode": "auto",
             },
             format="json",
         )
@@ -400,9 +400,9 @@ class TestSlackAppSettings(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["updated_by_name"] == "Jamie"
         channels = self.client.get(self._url("channels/")).json()["channels"]
-        assert [(c["default_repository"], c["default_integration_id"]) for c in channels] == [
-            ("example/web-app", self.integration.id)
-        ]
+        assert [
+            (c["default_repository"], c["default_integration_id"], c["untagged_question_mode"]) for c in channels
+        ] == [("example/web-app", self.integration.id, "auto")]
         assert SlackChannelSettings.objects.get(organization=other_organization).default_repository == "other/secret"
 
         cleared = self.client.put(
@@ -479,7 +479,6 @@ class TestSlackAppSettings(APIBaseTest):
             ("project_of_another_organization", "other_organization", None, "C111", None),
             ("repository_not_owner_slash_name", None, "web-app", "C111", None),
             ("not_a_channel_id", None, None, "general", None),
-            ("channel_cannot_answer_automatically", None, None, "C111", "auto"),
         ]
     )
     def test_channel_settings_refuse_bad_values(

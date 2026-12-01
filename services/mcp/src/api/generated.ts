@@ -126472,6 +126472,7 @@ export namespace Schemas {
     }
 
     /**
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions
      */
@@ -126479,6 +126480,7 @@ export namespace Schemas {
 
 
     export const SlackChannelQuestionModeEnum = {
+      Auto: 'auto',
       Ask: 'ask',
       Never: 'never',
     } as const;
@@ -126496,8 +126498,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126530,8 +126533,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
