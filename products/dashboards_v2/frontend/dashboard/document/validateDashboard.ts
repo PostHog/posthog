@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { type FilterSpec, findFilterType, hasFilterOn } from '../../filters/filterSpec'
+import { type FilterSpec, findFilterKind, hasFilterOn } from '../../filters/filterSpec'
 import { sharedPanelSchema, type SavedPanel } from '../../panels/core/panelSchema'
 import { type PanelTypeSpec, findPanel, sizeOfPanels } from '../../panels/core/panelSpec'
 import {
@@ -124,7 +124,7 @@ export function validateDashboard(
 
     // A known kind whose config fits, or null with the problem recorded.
     const checkFilterKind = (filter: { type: string; config?: unknown }, path: string): FilterSpec | null => {
-        const spec = findFilterType(filters, filter.type)
+        const spec = findFilterKind(filters, filter.type)
         if (!spec) {
             problems.push({
                 path: `${path}.type`,
@@ -267,8 +267,15 @@ export function validateDashboard(
             problems.push({ path: `${path}.id`, message: `The id "${filter.id}" is used by another filter` })
         }
         filterIds.add(filter.id)
-        if (!checkFilterKind(filter, path)) {
+        const spec = checkFilterKind(filter, path)
+        if (!spec) {
             return
+        }
+        if (filter.locked) {
+            const value = spec.valueSchema.safeParse(filter.value)
+            if (!value.success) {
+                problems.push(...issuesAt(`${path}.value`, value.error))
+            }
         }
         if (hasFilterOn(validFilters, filter, filters)) {
             problems.push({ path, message: 'Another filter already narrows this field' })
