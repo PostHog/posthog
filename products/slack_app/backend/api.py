@@ -68,7 +68,11 @@ from products.slack_app.backend.feature_flags import (
 )
 from products.slack_app.backend.helpers import local_dev_slack_email
 from products.slack_app.backend.logic import interview_recruitment, reply_suggestions
-from products.slack_app.backend.logic.connect_tool import CONNECT_TOOL_SKIP_ACTION_ID, resume_mention_workflow
+from products.slack_app.backend.logic.connect_tool import (
+    CONNECT_TOOL_SKIP_ACTION_ID,
+    capture_connect_resolved,
+    resume_mention_workflow,
+)
 from products.slack_app.backend.logic.daily_focus import (
     DAILY_FOCUS_OFF_ACTION_ID,
     daily_focus_off_blocks,
@@ -4833,8 +4837,16 @@ def _handle_connect_tool_skip(payload: dict) -> HttpResponse:
     )
     value = read_action_value(action) if action else None
     workflow_id = value.get("workflow_id") if value else None
-    if isinstance(workflow_id, str) and workflow_id:
+    if value and isinstance(workflow_id, str) and workflow_id:
         resume_mention_workflow(workflow_id)
+        capture_connect_resolved(
+            value.get("integration_id"),
+            payload.get("team", {}).get("id", ""),
+            outcome="continued",
+            workflow_id=workflow_id,
+            template_id=value.get("template_id"),
+            slack_user_id=payload.get("user", {}).get("id"),
+        )
     response_url = payload.get("response_url")
     if isinstance(response_url, str) and response_url:
         _delete_ephemeral_via_response_url(response_url)
