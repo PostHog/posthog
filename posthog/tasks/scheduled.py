@@ -10,6 +10,7 @@ from celery.schedules import crontab
 from posthog.caching.warming import schedule_warming_for_teams_task
 from posthog.clickhouse.client.execute_async import QueryStatusManager
 from posthog.cloud_utils import is_hobby
+from posthog.integrations.mirror.reconcile import reconcile_enrolled_integration_kinds
 from posthog.models.async_deletion.celery_fallback import celery_sweeps_enabled
 from posthog.tasks.ai_observability_usage_report import send_ai_observability_usage_reports
 from posthog.tasks.auth_token_cache_verification import verify_and_fix_auth_token_cache_task
@@ -40,7 +41,6 @@ from posthog.tasks.tasks import (
     calculate_decide_usage,
     capture_task_run_state_metrics,
     capture_task_status_shadow_metrics,
-    check_async_migration_health,
     clean_stale_partials,
     clear_clickhouse_deleted_person,
     clear_expired_sessions,
@@ -85,9 +85,9 @@ from posthog.utils import get_crontab, get_instance_region
 
 from products.account_audits.backend.facade.tasks import reconcile_account_audits
 from products.aeo.backend.facade.tasks import (
-    refresh_aeo_stored_results_task,
     run_aeo_citation_checks_task,
     score_aeo_sentiment_backlog_task,
+    start_pending_aeo_passes_task,
 )
 from products.ai_gateway.backend.facade.tasks import sweep_ineligible_dev_token_owners
 from products.ai_observability.backend.facade.tasks import expire_datasets, expire_offline_evaluation_payloads
@@ -124,6 +124,7 @@ from products.feature_flags.backend.tasks import (
     maintain_flag_definitions_v2_cache_entries,
     refresh_expiring_flag_definitions_cache_entries,
     refresh_expiring_flags_cache_entries,
+    repair_missing_flag_definitions_v2_cache_entries,
     report_django_local_evaluation_usage_task,
     sync_cross_region_flags_task,
 )
@@ -184,6 +185,7 @@ from products.web_analytics.backend.tasks.heatmap_screenshot import (
 )
 from products.wizard.backend.facade.tasks import reconcile_wizard_runs
 from products.workflows.backend.facade.tasks import (
+    capture_workflow_first_real_sends,
     check_ses_sender_health,
     poll_ses_account_enforcement,
     poll_ses_reputation_findings,
@@ -384,6 +386,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="workflows email sending tier recomputation",
     )
 
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(hour="7", minute="45"),
+        capture_workflow_first_real_sends.s(),
+        name="workflows first real send capture",
+    )
+
     # Stale QUEUED task run cleanup - hourly
     add_periodic_task_with_expiry(
         sender,
@@ -573,6 +582,16 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         expires_seconds=60 * 60,
     )
 
+    # Flag definitions v2 miss repair - every 5 minutes, off the hourly upkeep's minute 5.
+    # A missing v2 entry is invisible to the self-heal queue below, which only hears about legacy misses.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="2-59/5"),
+        repair_missing_flag_definitions_v2_cache_entries.s(),
+        name="repair missing flag definitions v2 cache entries",
+        expires_seconds=5 * 60,
+    )
+
     # Flag definitions self-heal - every minute. Drains the queue the Rust
     # /flags/definitions endpoint fills on cache miss and rebuilds those caches,
     # so a missing entry heals in ~1 min instead of waiting for the hourly verifier.
@@ -708,8 +727,6 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         report_upcoming_events_deletions.s(),
         name="report upcoming events deletions",
     )
-
-    sender.add_periodic_task(crontab(minute="*/15"), check_async_migration_health.s())
 
     sender.add_periodic_task(
         get_crontab(settings.CALCULATE_COHORTS_DAY_SCHEDULE),
@@ -1500,11 +1517,19 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="AEO sentiment backlog",
         expires_seconds=9 * 60,
     )
-    # More often than a stored result lives, so the views the page opens on are always stored.
+    # Starts a pass whose enqueue failed, such as the one after a brand edit. It computes no stored result.
     add_periodic_task_with_expiry(
         sender,
         crontab(minute="*/10"),
-        refresh_aeo_stored_results_task.s(),
-        name="AEO stored results refresh",
+        start_pending_aeo_passes_task.s(),
+        name="AEO pending passes",
         expires_seconds=9 * 60,
+    )
+    # Counts only. A repair runs from `reconcile_integrations_with_service --repair`.
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="29"),
+        reconcile_enrolled_integration_kinds.s(),
+        name="reconcile integrations with the credentials service",
+        expires_seconds=50 * 60,
     )

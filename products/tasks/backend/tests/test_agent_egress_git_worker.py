@@ -1,6 +1,6 @@
 from datetime import timedelta
 from inspect import unwrap
-from typing import TypedDict
+from typing import TypedDict, cast
 from uuid import UUID, uuid4
 
 import time_machine
@@ -16,6 +16,7 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.models import Integration, Organization, OrganizationMembership, Team, User
 from posthog.models.github_integration_base import GitHubIntegrationBase
+from posthog.models.user_integration import UserIntegration
 from posthog.temporal.common.logger import configure_logger
 from posthog.temporal.tests.utils.logger import restored_structlog_config
 
@@ -30,12 +31,17 @@ from products.tasks.backend.logic.services.agent_egress_git_worker import (
     publish_agent_egress_git_grant,
     refresh_agent_egress_git_grant,
 )
-from products.tasks.backend.logic.services.sandbox import ExecutionResult
+from products.tasks.backend.logic.services.sandbox import ExecutionResult, SandboxBase
 from products.tasks.backend.models import AgentEgressRegistration, Task, TaskRun
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
 from products.tasks.backend.temporal.process_task.activities.refresh_sandbox_credentials import (
     RefreshSandboxCredentialsInput,
     refresh_sandbox_credentials,
+)
+from products.tasks.backend.temporal.process_task.sandbox_credentials import (
+    _apply_token_locked,
+    _live_sandboxes_for_user_integration,
+    _propagate_user_token,
 )
 
 
@@ -43,6 +49,25 @@ class GitGrantScope(TypedDict):
     team_id: int
     run_id: UUID
     execution_id: UUID
+
+
+class CredentialSandbox:
+    id = "sb-git-worker"
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.commands: list[str] = []
+
+    def is_running(self) -> bool:
+        return True
+
+    def write_file(self, path: str, content: bytes, **kwargs: object) -> ExecutionResult:
+        self.files[path] = content
+        return ExecutionResult(stdout="", stderr="", exit_code=0)
+
+    def execute(self, command: str, **kwargs: object) -> ExecutionResult:
+        self.commands.append(command)
+        return ExecutionResult(stdout="", stderr="", exit_code=0)
 
 
 @override_settings(AGENT_EGRESS_REGION="test-us")
@@ -104,20 +129,221 @@ class TestAgentEgressGitWorker(TestCase):
     def lookup(self) -> tuple[AgentEgressRegistration, GitReadCredential] | None:
         return self.grants.lookup(**self.scope, repository="example/repo")
 
-    def test_existing_refresh_activity_rotates_the_live_execution_grant(self) -> None:
+    @parameterized.expand([("checkouts",), ("access_only",), ("mixed",)])
+    def test_repository_set_refresh_and_withdrawal_use_the_explicit_access_grant(self, source: str) -> None:
+        repositories = ["example/repo", "example/second"]
+        TaskRun.update_state_atomic(
+            self.task_run.id,
+            updates={"repositories": repositories}
+            if source == "checkouts"
+            else {
+                "repositories": [] if source == "access_only" else ["example/repo"],
+                "github_access_repositories": repositories,
+            },
+        )
+
+        def mint(*args: object, **kwargs: object) -> MagicMock:
+            body = cast(dict[str, object], kwargs["json_body"])
+            names = cast(list[str], body["repositories"])
+            self.assertEqual(body["permissions"], {"contents": "read", "metadata": "read"})
+            self.assertEqual(len(names), 1)
+            response = MagicMock(status_code=201)
+            response.json.return_value = {
+                "token": f"synthetic-{names[0]}-token",
+                "expires_at": (timezone.now() + timedelta(minutes=45)).isoformat(),
+            }
+            return response
+
+        self.github_client.side_effect = mint
+        self.assertTrue(self.publish())
+        first = self.lookup()
+        second = self.grants.lookup(**self.scope, repository="example/second")
+        assert first is not None and second is not None
+        self.assertEqual(first[0].git_read_grant_version, second[0].git_read_grant_version)
+        self.assertEqual(first[1].token.get_secret_value(), "synthetic-repo-token")
+        self.assertEqual(second[1].token.get_secret_value(), "synthetic-second-token")
+        self.assertIsNone(self.grants.lookup(**self.scope, repository="example/foreign"))
+
+        self.assertTrue(self.publish(initialize=False))
+        refreshed = self.lookup()
+        assert refreshed is not None
+        self.assertNotEqual(refreshed[0].git_read_grant_version, first[0].git_read_grant_version)
+        TaskRun.update_state_atomic(
+            self.task_run.id,
+            updates={"github_access_repositories": ["example/repo"]},
+        )
+        self.assertTrue(self.publish(initialize=False))
+        self.assertIsNotNone(self.lookup())
+        self.assertIsNone(self.grants.lookup(**self.scope, repository="example/second"))
+        TaskRun.update_state_atomic(self.task_run.id, updates={"github_access_repositories": []})
+        self.assertFalse(self.publish(initialize=False))
+        self.assertIsNone(self.lookup())
+
+    @parameterized.expand(
+        [
+            ("unavailable",),
+            ("withdrawn_unavailable",),
+            ("replaced_unavailable",),
+            ("replaced_withdrawn_unavailable",),
+            ("initialized_withdrawn_unavailable",),
+            ("rejected",),
+            ("scope_changed",),
+        ]
+    )
+    def test_second_mint_failure_cannot_publish_a_partial_or_stale_set(self, failure: str) -> None:
+        TaskRun.update_state_atomic(
+            self.task_run.id, updates={"github_access_repositories": ["example/repo", "example/second"]}
+        )
+        initializing = failure == "initialized_withdrawn_unavailable"
+        if not initializing:
+            self.assertTrue(self.publish())
+        previous = self.lookup()
+        self.response.json.return_value = {
+            "token": "synthetic-new-token",
+            "expires_at": (timezone.now() + timedelta(minutes=45)).isoformat(),
+        }
+
+        def mint(*args: object, **kwargs: object) -> MagicMock:
+            body = cast(dict[str, object], kwargs["json_body"])
+            if body["repositories"] == ["second"]:
+                if failure in ("replaced_withdrawn_unavailable", "initialized_withdrawn_unavailable"):
+                    self.grants.publish_repositories(
+                        **self.scope,
+                        credentials=tuple(
+                            GitReadCredential(
+                                repository=repository,
+                                token="synthetic-concurrent-token",
+                                expires_at=timezone.now() + timedelta(minutes=45),
+                            )
+                            for repository in ("example/repo", "example/second")
+                        ),
+                        version=uuid4(),
+                        previous_version=previous[0].git_read_grant_version if previous else None,
+                    )
+                    TaskRun.update_state_atomic(
+                        self.task_run.id, updates={"github_access_repositories": ["example/repo"]}
+                    )
+                    raise RuntimeError("synthetic-provider-secret")
+                if failure in ("withdrawn_unavailable", "replaced_unavailable"):
+                    TaskRun.update_state_atomic(
+                        self.task_run.id, updates={"github_access_repositories": ["example/repo"]}
+                    )
+                    if failure == "replaced_unavailable":
+                        assert previous is not None
+                        self.grants.publish(
+                            **self.scope,
+                            credential=previous[1],
+                            version=uuid4(),
+                            previous_version=previous[0].git_read_grant_version,
+                        )
+                    raise RuntimeError("synthetic-provider-secret")
+                if failure == "unavailable":
+                    raise RuntimeError("synthetic-provider-secret")
+                if failure == "rejected":
+                    return MagicMock(status_code=422, json=lambda: {"message": "Repository is not installed"})
+                TaskRun.update_state_atomic(self.task_run.id, updates={"github_access_repositories": ["example/repo"]})
+            return self.response
+
+        self.github_client.side_effect = mint
+        if failure.endswith("unavailable"):
+            with self.assertRaisesRegex(GitGrantUnavailable, "^Git credential mint unavailable$"):
+                self.publish(initialize=initializing)
+        else:
+            self.assertFalse(self.publish(initialize=False))
+        if failure == "unavailable":
+            self.assertEqual(self.lookup(), previous)
+            second = self.grants.lookup(**self.scope, repository="example/second")
+            assert second is not None
+            self.assertEqual(second[1].token.get_secret_value(), "synthetic-worker-token")
+        elif failure == "replaced_unavailable":
+            current = self.lookup()
+            assert previous is not None and current is not None
+            self.assertNotEqual(current[0].git_read_grant_version, previous[0].git_read_grant_version)
+            self.assertEqual(current[1], previous[1])
+            self.assertIsNone(self.grants.lookup(**self.scope, repository="example/second"))
+        else:
+            self.assertIsNone(self.lookup())
+            self.assertIsNone(self.grants.lookup(**self.scope, repository="example/second"))
+
+    @parameterized.expand([("agent_egress_git_reads",), ("github_read_access",)])
+    def test_sibling_rotation_and_delayed_delivery_keep_scoped_guests_credential_free(self, flag: str) -> None:
+        assert self.task.created_by is not None
+        integration = UserIntegration.objects.create(
+            user=self.task.created_by, kind="github", integration_id="synthetic-user", config={}, sensitive_config={}
+        )
+        self.task.github_user_integration = integration
+        self.task.save(update_fields=["github_user_integration"])
+        TaskRun.update_state_atomic(
+            self.task_run.id, updates={"pr_authorship_mode": "user"}, remove_keys=["github_read_access"]
+        )
+        sibling = Task.objects.create(
+            team=self.team,
+            created_by=self.task.created_by,
+            repository="example/sibling",
+            github_user_integration=integration,
+        )
+        TaskRun.objects.create(
+            task=sibling,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            state={"sandbox_id": "sb-sibling", "pr_authorship_mode": "user"},
+        )
+        delayed = next(
+            row for row in _live_sandboxes_for_user_integration(integration.id) if row.run_id == str(self.task_run.id)
+        )
+        TaskRun.update_state_atomic(self.task_run.id, updates={flag: True})
+        protected, ordinary = CredentialSandbox(), CredentialSandbox()
+        ordinary.id = "sb-sibling"
+        sandboxes = {protected.id: protected, ordinary.id: ordinary}
+        with patch(
+            "products.tasks.backend.logic.services.sandbox.get_sandbox_class_for_sandbox_id",
+            return_value=MagicMock(get_by_id=lambda sandbox_id: sandboxes[sandbox_id]),
+        ):
+            self.assertFalse(
+                _apply_token_locked(
+                    cast(SandboxBase, protected),
+                    ["example/repo"],
+                    "synthetic-sibling-token",
+                    delayed.run_id,
+                    delayed.owner_id,
+                    task_id=delayed.task_id,
+                )
+            )
+            self.assertEqual(
+                {row.sandbox_id for row in _live_sandboxes_for_user_integration(integration.id)}, {ordinary.id}
+            )
+            self.assertEqual(_propagate_user_token(integration.id, "synthetic-sibling-token"), 1)
+        self.assertEqual(protected.files, {})
+        self.assertEqual(protected.commands, [])
+        self.assertIn(b"synthetic-sibling-token", b"".join(ordinary.files.values()))
+
+    @parameterized.expand(
+        [
+            ("legacy", False, ["example/repo"]),
+            ("brokered", True, ["example/repo"]),
+            ("multiple", True, ["example/repo", "example/second"]),
+        ]
+    )
+    def test_existing_refresh_activity_rotates_the_live_execution_grant(
+        self, _name: str, brokered: bool, repositories: list[str]
+    ) -> None:
+        TaskRun.update_state_atomic(self.task_run.id, updates={"github_access_repositories": repositories})
         self.assertTrue(self.publish())
         first = self.lookup()
         assert first is not None
         self.assertEqual(first[1].expires_at, timezone.now() + timedelta(minutes=47))
         self.assertEqual(
             self.github_client.call_args.kwargs["json_body"],
-            {"permissions": {"contents": "read", "metadata": "read"}, "repositories": ["repo"]},
+            {"permissions": {"contents": "read", "metadata": "read"}, "repositories": [repositories[-1].split("/")[1]]},
         )
         self.assertFalse(self.publish())
-        self.github_client.assert_called_once()
+        self.assertEqual(self.github_client.call_count, len(repositories))
         TaskRun.update_state_atomic(
             self.task_run.id,
-            updates={"agent_egress_probe": {"execution_id": str(self.execution_id), "publish_git_read_grant": True}},
+            updates={
+                "agent_egress_probe": {"execution_id": str(self.execution_id), "publish_git_read_grant": True},
+                "agent_egress_git_reads": brokered,
+            },
         )
         self.response.json.return_value = {
             "token": "synthetic-refreshed-token",
@@ -129,20 +355,17 @@ class TestAgentEgressGitWorker(TestCase):
             team_id=self.team.id,
             team_uuid=str(self.team.uuid),
             organization_id=str(self.team.organization_id),
-            github_integration_id=self.integration.id,
+            github_integration_id=None if brokered else self.integration.id,
             repository="example/repo",
             distinct_id="synthetic-worker",
             state=self.task_run.state,
         )
-        sandbox = MagicMock(id="sb-git-worker")
-        sandbox.execute.return_value = sandbox.write_file.return_value = ExecutionResult(
-            stdout="", stderr="", exit_code=0
-        )
+        sandbox = CredentialSandbox()
         with (
             restored_structlog_config(),
             patch(
                 "products.tasks.backend.temporal.process_task.activities.refresh_sandbox_credentials.get_sandbox_class_for_sandbox_id",
-                **{"return_value.get_by_id.return_value": sandbox},
+                return_value=MagicMock(get_by_id=lambda _: sandbox),
             ),
             patch("products.tasks.backend.temporal.process_task.activities.refresh_sandbox_credentials.track_event"),
         ):
@@ -150,9 +373,19 @@ class TestAgentEgressGitWorker(TestCase):
             outcome = ActivityEnvironment().run(
                 unwrap(refresh_sandbox_credentials), RefreshSandboxCredentialsInput(context=ctx, sandbox_id=sandbox.id)
             )
-        self.assertIn("github", outcome.refreshed_kinds)
+        if brokered:
+            self.assertEqual(sandbox.files, {})
+            self.assertEqual(sandbox.commands, [])
+        else:
+            self.assertIn(b"synthetic-refreshed-token", b"".join(sandbox.files.values()))
+        self.assertEqual("github" in outcome.refreshed_kinds, not brokered)
         refreshed = self.lookup()
         assert refreshed is not None
+        for repository in repositories:
+            credential = self.grants.lookup(**self.scope, repository=repository)
+            assert credential is not None
+            self.assertEqual(credential[1].token.get_secret_value(), "synthetic-refreshed-token")
+            self.assertEqual(credential[0].git_read_grant_version, refreshed[0].git_read_grant_version)
         self.assertNotEqual(first[0].git_read_grant_version, refreshed[0].git_read_grant_version)
         self.assertEqual(refreshed[1].token.get_secret_value(), "synthetic-refreshed-token")
         self.assertEqual(refreshed[1].expires_at, timezone.now() + timedelta(minutes=53))
@@ -206,10 +439,23 @@ class TestAgentEgressGitWorker(TestCase):
             else:
                 self.assertIsNone(grant)
 
-    @parameterized.expand([("provider",), ("expired",), ("long_lived",), ("invalid_token",)])
-    def test_mint_failure_keeps_the_old_grant_and_redacts_diagnostics(self, failure: str) -> None:
+    @parameterized.expand(
+        [
+            (failure, withdrawn)
+            for failure in ("provider", "expired", "long_lived", "invalid_token")
+            for withdrawn in (False, True)
+        ]
+    )
+    def test_mint_failure_preserves_only_authorized_grants_and_redacts_diagnostics(
+        self, failure: str, withdrawn: bool
+    ) -> None:
+        TaskRun.update_state_atomic(
+            self.task_run.id, updates={"github_access_repositories": ["example/repo", "example/second"]}
+        )
         self.assertTrue(self.publish())
         before = self.lookup()
+        if withdrawn:
+            TaskRun.update_state_atomic(self.task_run.id, updates={"github_access_repositories": ["example/repo"]})
         if failure == "provider":
             self.github_client.side_effect = RuntimeError("synthetic-secret-in-provider-error")
         else:
@@ -221,6 +467,10 @@ class TestAgentEgressGitWorker(TestCase):
             }
         with self.assertRaisesRegex(GitGrantUnavailable, "^Git credential (mint|publication) unavailable$"):
             self.publish(initialize=False)
+        if withdrawn:
+            self.assertIsNone(self.lookup())
+            self.assertIsNone(self.grants.lookup(**self.scope, repository="example/second"))
+            return
         ctx = TaskProcessingContext(
             task_id=str(self.task.id),
             run_id=str(self.task_run.id),
@@ -242,7 +492,7 @@ class TestAgentEgressGitWorker(TestCase):
     @parameterized.expand(
         [
             ("write_run",),
-            ("multiple_repos",),
+            ("invalid_access_scope",),
             ("missing_integration",),
             ("unpublished",),
             ("wrong_sandbox",),
@@ -252,8 +502,8 @@ class TestAgentEgressGitWorker(TestCase):
     def test_ineligible_refresh_does_not_mint(self, case: str) -> None:
         if case == "write_run":
             TaskRun.update_state_atomic(self.task_run.id, updates={"github_read_access": False})
-        elif case == "multiple_repos":
-            TaskRun.update_state_atomic(self.task_run.id, updates={"repositories": ["example/repo", "example/second"]})
+        elif case == "invalid_access_scope":
+            TaskRun.update_state_atomic(self.task_run.id, updates={"github_access_repositories": ["example/repo", 1]})
         elif case == "missing_integration":
             self.integration.delete()
         elif case == "wrong_sandbox":
