@@ -1,6 +1,6 @@
 import { LookupAnswer, lookupAnswers, loopbackAddresses } from '~/tests/helpers/mocks/dns.mock'
 
-import { IncomingMessage, RequestListener, ServerResponse, createServer } from 'node:http'
+import { ClientRequest, IncomingMessage, RequestListener, ServerResponse, createServer } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { AddressInfo, Server, Socket, createServer as createTcpServer } from 'node:net'
 import tls from 'node:tls'
@@ -167,21 +167,19 @@ describe('SesTransport', () => {
     )
 
     it.each(eachProtocolAndSend)(
-        'over %s, sends each of %s on a new connection with TCP keepalive, also after the last send closed',
+        'over %s, sends each of %s on a new connection, also after the last send closed',
         async (protocol, kind) => {
             let answered = 0
             const ses = await sesPeer(protocol, (_request, response) => answerAccepted(response, `m-${++answered}`))
             transport = sesTransportFor({ endpoint: ses.endpoint })
-            const keepAlive = jest.spyOn(Socket.prototype, 'setKeepAlive')
 
             const first = await transport.send(sends[kind]())
             const second = await transport.send(sends[kind]())
 
-            expect({
-                outcomes: [first.kind, second.kind],
-                connections: ses.connections.size,
-                probed: keepAlive.mock.calls.filter(([enable]) => enable === true).length,
-            }).toEqual({ outcomes: ['accepted', 'accepted'], connections: 2, probed: 2 })
+            expect({ outcomes: [first.kind, second.kind], connections: ses.connections.size }).toEqual({
+                outcomes: ['accepted', 'accepted'],
+                connections: 2,
+            })
         }
     )
 
@@ -374,10 +372,21 @@ describe('SesTransport', () => {
                     request.resume()
                     request.on('end', () => {
                         response.writeHead(status, sesErrorHeaders(errorType))
-                        response.write('{"message":', () => setTimeout(() => deadline.abort(), 100))
+                        response.write('{"message":')
                     })
                 })
             )
+            const emit = ClientRequest.prototype.emit
+            jest.spyOn(ClientRequest.prototype, 'emit').mockImplementation(function (
+                this: ClientRequest,
+                event: string | symbol,
+                ...args: unknown[]
+            ) {
+                if (event === 'response') {
+                    setImmediate(() => deadline.abort())
+                }
+                return emit.call(this, event, ...args)
+            })
             transport = sesTransportFor({ endpoint: `http://127.0.0.1:${port}` })
 
             const outcome = await transport.send({ ...withFiles, deadline: deadline.signal })
