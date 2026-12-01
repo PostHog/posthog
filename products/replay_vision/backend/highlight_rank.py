@@ -37,13 +37,13 @@ from products.replay_vision.backend.models.replay_observation_view import Replay
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES, CATEGORY_NAMES, NewRank, record_ranks
 from products.replay_vision.backend.scanner_access import accessible_observations, readable_experiment_ids
 
-WatchCategory = Literal["failure", "struggle", "revenue", "routine"]
+HighlightCategory = Literal["failure", "struggle", "revenue", "routine"]
 
 # Bump when an anchor changes: scores from different anchor sets do not compare, so the feed
 # ignores ranks written under another version until they age out of the window.
 ANCHOR_VERSION = 1
 
-ANCHORS: dict[WatchCategory, dict[str, str]] = {
+ANCHORS: dict[HighlightCategory, dict[str, str]] = {
     "failure": {
         "error_message": "The user saw an error message and the action they tried failed.",
         "request_failed": "A request failed or the page crashed, showing an error to the user.",
@@ -79,7 +79,7 @@ ANCHORS: dict[WatchCategory, dict[str, str]] = {
         "never_reached": "The user never reached the part of the product this check is about.",
     },
 }
-ISSUE_CATEGORIES: tuple[WatchCategory, ...] = ("failure", "struggle", "revenue")
+ISSUE_CATEGORIES: tuple[HighlightCategory, ...] = ("failure", "struggle", "revenue")
 
 # Struggle picks rated worth watching less often than failure and revenue picks in a blind rating.
 CATEGORY_WEIGHT: dict[str, float] = {"failure": 1.0, "revenue": 1.0, "struggle": 0.85}
@@ -103,8 +103,8 @@ _ANCHOR_CACHE_TTL_S = 7 * 24 * 3600
 
 
 @frozen
-class WatchRank:
-    category: WatchCategory
+class HighlightRank:
+    category: HighlightCategory
     contrast: float
 
 
@@ -116,10 +116,10 @@ def normalize(matrix: np.ndarray) -> np.ndarray:
 
 
 # The anchors never change within a version, so each process keeps them after the first read.
-_anchors_in_process: dict[WatchCategory, np.ndarray] | None = None
+_anchors_in_process: dict[HighlightCategory, np.ndarray] | None = None
 
 
-async def anchor_vectors(team_id: int) -> dict[WatchCategory, np.ndarray]:
+async def anchor_vectors(team_id: int) -> dict[HighlightCategory, np.ndarray]:
     """Unit vectors for every anchor, embedded once and cached across teams.
 
     Embedded under the calling team because the worker gates every call on a team's AI opt-in, and
@@ -131,8 +131,8 @@ async def anchor_vectors(team_id: int) -> dict[WatchCategory, np.ndarray]:
     return _anchors_in_process
 
 
-async def _load_anchor_vectors(team_id: int) -> dict[WatchCategory, np.ndarray]:
-    vectors: dict[WatchCategory, list[list[float]]] | None = await cache.aget(_ANCHOR_CACHE_KEY)
+async def _load_anchor_vectors(team_id: int) -> dict[HighlightCategory, np.ndarray]:
+    vectors: dict[HighlightCategory, list[list[float]]] | None = await cache.aget(_ANCHOR_CACHE_KEY)
     if vectors is None:
         team = await Team.objects.aget(id=team_id)
         embedded = await asyncio.gather(
@@ -149,7 +149,7 @@ async def _load_anchor_vectors(team_id: int) -> dict[WatchCategory, np.ndarray]:
     return anchors
 
 
-def classify(vector: list[float] | np.ndarray, anchors: dict[WatchCategory, np.ndarray]) -> WatchRank:
+def classify(vector: list[float] | np.ndarray, anchors: dict[HighlightCategory, np.ndarray]) -> HighlightRank:
     """The closest issue category and its lead over the closest routine anchor, given unit anchors.
 
     A negative lead means the observation reads more like routine than like any issue, and the
@@ -160,7 +160,7 @@ def classify(vector: list[float] | np.ndarray, anchors: dict[WatchCategory, np.n
     closest = {category: float(np.max(sims)) for category, sims in by_category.items()}
     category = max(ISSUE_CATEGORIES, key=lambda c: closest[c])
     contrast = round(closest[category] - closest["routine"], 4)
-    return WatchRank(category=category if contrast > 0 else "routine", contrast=contrast)
+    return HighlightRank(category=category if contrast > 0 else "routine", contrast=contrast)
 
 
 @frozen
@@ -191,7 +191,7 @@ async def rank_observation(request: RankRequest) -> Literal["ranked", "already_r
     return "ranked" if written else "already_ranked"
 
 
-def _save_rank(team_id: int, observation_id: str, rank: WatchRank) -> bool:
+def _save_rank(team_id: int, observation_id: str, rank: HighlightRank) -> bool:
     new_rank = NewRank(contrast=rank.contrast, category=rank.category)
     with transaction.atomic():
         return record_ranks(team_id, ANCHOR_VERSION, {observation_id: new_rank}) > 0
@@ -422,11 +422,11 @@ def select_embedding_picks(
                 "created_at": entry["created_at"],
                 "person_key": entry["person_key"],
                 "feed_viewed": observation_id in viewed,
-                "watch_category": CATEGORY_NAMES[entry["category"]],
-                "watch_percentile": entry["percentile"],
-                "watch_group_root": str(entry["group_root"]),
-                "watch_group_size": group.sessions,
-                "watch_group_people": group.people,
+                "highlight_category": CATEGORY_NAMES[entry["category"]],
+                "highlight_percentile": entry["percentile"],
+                "highlight_group_root": str(entry["group_root"]),
+                "highlight_group_size": group.sessions,
+                "highlight_group_people": group.people,
             }
         )
     return picks
@@ -474,7 +474,7 @@ def select_embedding_filler(
 
 def rank_highlight_feed_by_embedding(rows: list[dict[str, Any]]) -> list[HighlightFeedEntry]:
     """Rank candidate rows (`id`, `scanner_id`, `created_at`, `feed_viewed`, optionally `feed_impressions`, and for
-    picks `person_key` and the `watch_*` fields `select_embedding_picks` adds).
+    picks `person_key` and the `highlight_*` fields `select_embedding_picks` adds).
 
     A pick is a row with a percentile whose category is an issue. Rows of one feed group collapse to their best-scoring
     row, which carries the size of the group. Picks sort by weighted percentile, decayed for each earlier impression,
@@ -484,15 +484,15 @@ def rank_highlight_feed_by_embedding(rows: list[dict[str, Any]]) -> list[Highlig
     best_in_group: dict[str, tuple[float, dict[str, Any]]] = {}
     group_members: dict[str, list[str]] = {}
     for row in rows:
-        percentile = row.get("watch_percentile")
-        if percentile is None or row.get("watch_category") not in ISSUE_CATEGORIES:
+        percentile = row.get("highlight_percentile")
+        if percentile is None or row.get("highlight_category") not in ISSUE_CATEGORIES:
             continue
-        group = row["watch_group_root"]
+        group = row["highlight_group_root"]
         group_members.setdefault(group, []).append(str(row["id"]))
         score = (
             percentile
-            * CATEGORY_WEIGHT[row["watch_category"]]
-            * people_boost(row.get("watch_group_people") or 1)
+            * CATEGORY_WEIGHT[row["highlight_category"]]
+            * people_boost(row.get("highlight_group_people") or 1)
             * HIGHLIGHT_PICK_IMPRESSION_DECAY ** row.get("feed_impressions", 0)
         )
         if row.get("feed_viewed"):
@@ -505,9 +505,9 @@ def rank_highlight_feed_by_embedding(rows: list[dict[str, Any]]) -> list[Highlig
     for group, (score, row) in best_in_group.items():
         reason = {
             "kind": "embedding_pick",
-            "watch_category": row["watch_category"],
-            "similar_count": max(len(group_members[group]), row.get("watch_group_size") or 0) - 1,
-            "affected_people": row.get("watch_group_people") or 1,
+            "watch_category": row["highlight_category"],
+            "similar_count": max(len(group_members[group]), row.get("highlight_group_size") or 0) - 1,
+            "affected_people": row.get("highlight_group_people") or 1,
         }
         picks.append(
             (

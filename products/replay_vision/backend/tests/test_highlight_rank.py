@@ -11,12 +11,12 @@ from parameterized import parameterized
 
 from posthog.exceptions import ClickHouseAtCapacity
 
-from products.replay_vision.backend import watch_rank_backfill
+from products.replay_vision.backend import highlight_rank_backfill
 from products.replay_vision.backend.highlight_builds import MIN_PERCENTILE, MIN_SCANNER_ROWS
 from products.replay_vision.backend.highlight_feed import PERSON_SPACING
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION, classify, rank_highlight_feed_by_embedding
+from products.replay_vision.backend.highlight_rank_backfill import _rank_scanner, _stored_vectors
 from products.replay_vision.backend.tests.helpers import axis_anchors
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION, classify, rank_highlight_feed_by_embedding
-from products.replay_vision.backend.watch_rank_backfill import _rank_scanner, _stored_vectors
 
 _NOW = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
 
@@ -41,8 +41,8 @@ def _row(
         "created_at": _NOW - timedelta(minutes=minutes_ago),
         "feed_viewed": viewed,
         "contrast": contrast if current else None,
-        "watch_category": category if current else None,
-        "watch_group_root": group or observation_id,
+        "highlight_category": category if current else None,
+        "highlight_group_root": group or observation_id,
     }
 
 
@@ -57,8 +57,10 @@ def _with_percentiles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         scanner_rows.sort(key=lambda row: row["contrast"])
         for position, row in enumerate(scanner_rows):
-            row.setdefault("watch_percentile", (position + 0.5) / len(scanner_rows))
-    return [row for row in rows if row.get("watch_percentile") is None or row["watch_percentile"] >= MIN_PERCENTILE]
+            row.setdefault("highlight_percentile", (position + 0.5) / len(scanner_rows))
+    return [
+        row for row in rows if row.get("highlight_percentile") is None or row["highlight_percentile"] >= MIN_PERCENTILE
+    ]
 
 
 class TestClassify(SimpleTestCase):
@@ -83,8 +85,8 @@ class TestRankHighlightFeedByEmbedding(SimpleTestCase):
         rows += [_row("one-off", 0.9), _row("widespread", 0.5)]
         # Window percentiles and group reach, as a stored build supplies them.
         for row in rows:
-            row["watch_percentile"] = {"one-off": 0.99, "widespread": 0.85}.get(str(row["id"]))
-            row["watch_group_people"] = 6 if row["id"] == "widespread" else 1
+            row["highlight_percentile"] = {"one-off": 0.99, "widespread": 0.85}.get(str(row["id"]))
+            row["highlight_group_people"] = 6 if row["id"] == "widespread" else 1
         ranked = rank_highlight_feed_by_embedding(_with_percentiles(rows))
         assert [entry.observation_id for entry in ranked][:2] == ["widespread", "one-off"]
         assert ranked[0].reason["affected_people"] == 6
@@ -105,8 +107,8 @@ class TestRankHighlightFeedByEmbedding(SimpleTestCase):
         ]
         # Group reach counts every copy, including the ones the build cut, so the pick still names all of them.
         for row in rows:
-            if row["watch_group_root"] == "g1":
-                row["watch_group_size"] = 4
+            if row["highlight_group_root"] == "g1":
+                row["highlight_group_size"] = 4
 
         ranked = rank_highlight_feed_by_embedding(_with_percentiles(rows))
 
@@ -184,13 +186,13 @@ class TestBackfillRankScanner(SimpleTestCase):
             return [("obs-1", [1.0, 0.0, 0.0])]
 
         with (
-            patch.object(watch_rank_backfill, "sync_execute", side_effect=execute),
-            patch.object(watch_rank_backfill.time, "sleep") as sleep,
+            patch.object(highlight_rank_backfill, "sync_execute", side_effect=execute),
+            patch.object(highlight_rank_backfill.time, "sleep") as sleep,
         ):
             if expected is None:
                 with self.assertRaises(ClickHouseAtCapacity):
                     _stored_vectors(2, "scanner-a", ["obs-1"], _NOW)
-                assert calls == watch_rank_backfill._CAPACITY_RETRY_ATTEMPTS
+                assert calls == highlight_rank_backfill._CAPACITY_RETRY_ATTEMPTS
             else:
                 assert set(_stored_vectors(2, "scanner-a", ["obs-1"], _NOW)) == expected
                 assert sleep.call_count == refusals

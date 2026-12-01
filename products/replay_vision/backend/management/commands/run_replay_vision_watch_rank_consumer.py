@@ -8,7 +8,7 @@ from prometheus_client import start_http_server
 from posthog.temporal.common.health_server import HealthCheckServer
 from posthog.temporal.common.liveness_tracker import LivenessTracker
 
-from products.replay_vision.backend.watch_rank_consumer import WatchRankConsumer
+from products.replay_vision.backend.highlight_rank_consumer import HighlightRankConsumer
 
 
 class Command(BaseCommand):
@@ -33,6 +33,6 @@ class Command(BaseCommand):
         health = HealthCheckServer(health_port, liveness, max_idle_seconds=max_idle_seconds)
         await health.start()
         try:
-            await WatchRankConsumer(liveness).run()
+            await HighlightRankConsumer(liveness).run()
         finally:
             await health.stop()

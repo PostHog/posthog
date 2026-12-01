@@ -17,6 +17,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade import testing as experiments_testing
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION, ANCHORS, HighlightCategory
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -28,7 +29,6 @@ from products.replay_vision.backend.models.replay_scanner import ReplayScanner, 
 from products.replay_vision.backend.models.replay_scanner_sweep_state import SWEEP_STATE_FIELDS, ReplayScannerSweepState
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.temporal.activities.create_observation import _build_scanner_snapshot
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION, ANCHORS, WatchCategory
 
 # The free plan's allocation, which tests give an org billing never synced unless they say otherwise.
 TEST_FREE_CREDITS = 2500
@@ -153,7 +153,7 @@ def update_experiment(experiment: SeededExperiment, **fields: Any) -> None:
     experiments_testing.update_experiment(team_id=experiment.team_id, experiment_id=experiment.id, **fields)
 
 
-def axis_anchors() -> dict[WatchCategory, np.ndarray]:
+def axis_anchors() -> dict[HighlightCategory, np.ndarray]:
     """Unit anchors in three dimensions: failure on x, struggle on y, revenue on -y, routine on z, one row per anchor
     sentence like real ones."""
     axes = {

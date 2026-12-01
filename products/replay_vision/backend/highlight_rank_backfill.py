@@ -1,6 +1,6 @@
 """Rank a window of past observations from the embeddings search already stored.
 
-The watch rank consumer ranks each new observation as its embedding lands. This ranks the rest: observations whose
+The highlight rank consumer ranks each new observation as its embedding lands. This ranks the rest: observations whose
 results the consumer missed, and every observation again after the anchors change. It reads stored vectors from
 ClickHouse rather than embedding again. Feed groups and search themes come from the semantics backfill, which runs
 after this one.
@@ -33,31 +33,31 @@ from products.replay_vision.backend.embeddings import (
     observation_scope_params,
     team_embeddings_params,
 )
-from products.replay_vision.backend.models.replay_highlight_feed import HighlightWindow
-from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
-from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
-from products.replay_vision.backend.watch_rank import (
+from products.replay_vision.backend.highlight_rank import (
     ANCHOR_VERSION,
-    WatchCategory,
-    WatchRank,
+    HighlightCategory,
+    HighlightRank,
     anchor_vectors,
     classify,
     current_ranks,
     normalize,
 )
+from products.replay_vision.backend.models.replay_highlight_feed import HighlightWindow
+from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 
 logger = structlog.get_logger(__name__)
 
 _VECTOR_CHUNK = 500
 # The longest highlight feed window, so a run covers everything the feed can show.
-WATCH_RANK_BACKFILL_DAYS = max(HighlightWindow.values)
+HIGHLIGHT_RANK_BACKFILL_DAYS = max(HighlightWindow.values)
 _QUERY_TIMEOUT_S = 60
 _CAPACITY_RETRY_BASE_S = 15
 _CAPACITY_RETRY_ATTEMPTS = 6
 
 
 @frozen
-class WatchRankBackfillResult:
+class HighlightRankBackfillResult:
     observations: int
     ranked: int
     without_embedding: int
@@ -133,10 +133,10 @@ def _read_stored_vectors(team_id: int, prewhere: str, params: dict[str, Any]) ->
 
 
 def _rank_scanner(
-    rows: list[dict[str, Any]], vectors: dict[str, np.ndarray], anchors: dict[WatchCategory, np.ndarray]
-) -> dict[str, WatchRank]:
+    rows: list[dict[str, Any]], vectors: dict[str, np.ndarray], anchors: dict[HighlightCategory, np.ndarray]
+) -> dict[str, HighlightRank]:
     """New ranks for the rows that lack a current one."""
-    written: dict[str, WatchRank] = {}
+    written: dict[str, HighlightRank] = {}
     for row in rows:
         observation_id = str(row["id"])
         vector = vectors.get(observation_id)
@@ -146,7 +146,9 @@ def _rank_scanner(
     return written
 
 
-def backfill_team_watch_ranks(team_id: int, since: datetime, *, dry_run: bool = False) -> WatchRankBackfillResult:
+def backfill_team_highlight_ranks(
+    team_id: int, since: datetime, *, dry_run: bool = False
+) -> HighlightRankBackfillResult:
     """Rank the team's succeeded observations since `since` that lack a rank from the current anchors.
 
     Works one scanner and one batch at a time, and saves each batch before the next, so a large team
@@ -192,4 +194,4 @@ def backfill_team_watch_ranks(team_id: int, since: datetime, *, dry_run: bool = 
         without_embedding=without_embedding,
         dry_run=dry_run,
     )
-    return WatchRankBackfillResult(observations=len(rows), ranked=ranked, without_embedding=without_embedding)
+    return HighlightRankBackfillResult(observations=len(rows), ranked=ranked, without_embedding=without_embedding)

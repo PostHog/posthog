@@ -14,10 +14,10 @@ from asgiref.sync import async_to_sync
 
 from posthog.dataclasses import frozen
 
-from products.replay_vision.backend.watch_rank import current_ranks
-from products.replay_vision.backend.watch_rank_backfill import stored_vectors_between
-from products.replay_vision.backend.watch_semantics import SemanticItem, assign_semantics_batch
-from products.replay_vision.backend.watch_themes import name_theme, naming_candidates
+from products.replay_vision.backend.highlight_rank import current_ranks
+from products.replay_vision.backend.highlight_rank_backfill import stored_vectors_between
+from products.replay_vision.backend.highlight_semantics import SemanticItem, assign_semantics_batch
+from products.replay_vision.backend.highlight_themes import name_theme, naming_candidates
 
 logger = structlog.get_logger(__name__)
 
