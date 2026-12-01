@@ -12,8 +12,8 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from datetime import datetime, timedelta
-from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal, InvalidOperation
 
 from django.conf import settings
 from django.db import transaction
@@ -36,6 +36,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_policy_cache import update_team_llm_gateway_policy_cache
 
@@ -48,6 +49,10 @@ from .facade.contracts import (
     DevTokenUsage,
     DevUserUsage,
     MintedDevToken,
+    OrganizationAccess,
+    OrganizationProductSpend,
+    OrganizationWallet,
+    OrganizationWalletUnavailable,
     TeamAccessChange,
     TeamCreditAdded,
     TeamCreditRefused,
@@ -917,3 +922,54 @@ def team_wallet(team_id: int) -> TeamWallet:
             for entry in wallet.recent
         ],
     )
+
+
+# One flag for every AI gateway control plane view in the admin console, so a staff member gets them together.
+CONTROL_PLANE_FLAG = "ai-gateway-control-plane"
+
+
+def control_plane_enabled(user: User) -> bool:
+    return feature_enabled_or_false(
+        CONTROL_PLANE_FLAG,
+        str(user.distinct_id),
+        person_properties={"email": user.email},
+        send_feature_flag_events=False,
+    )
+
+
+def organization_access(org_id: str) -> OrganizationAccess:
+    teams = Team.objects.filter(organization_id=org_id)
+    return OrganizationAccess(
+        teams=teams.count(),
+        enrolled=teams.filter(llm_gateway_enabled_at__isnull=False, llm_gateway_revoked_at__isnull=True).count(),
+    )
+
+
+def _gateway_usd(value: object, field: str) -> Decimal:
+    try:
+        return Decimal(str(value))
+    except InvalidOperation as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a decimal, got {value!r}") from exc
+
+
+def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWallet:
+    try:
+        spend = gateway_internal_client.get_org_spend(org_id, start, end)
+        return OrganizationWallet(
+            balance_usd=_gateway_usd(spend.balance_usd, "balance_usd"),
+            charged_usd=_gateway_usd(spend.spend_usd, "spend_usd"),
+            free_usd=_gateway_usd(spend.free_usd, "free_usd"),
+            products=[
+                OrganizationProductSpend(
+                    product=product.product,
+                    charged_usd=_gateway_usd(product.spend_usd, "spend_usd"),
+                    free_usd=_gateway_usd(product.free_usd, "free_usd"),
+                )
+                for product in spend.products
+            ],
+            truncated=spend.truncated,
+        )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise OrganizationWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
