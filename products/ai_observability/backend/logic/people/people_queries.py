@@ -143,12 +143,22 @@ def _search_filter(team: Team, selection: TraceSelection, search: str | None) ->
                     ]
                 ),
             ),
+            # Names are matched on the range's own events, so a short range never reads every profile.
             _person_in(
-                "SELECT id FROM persons WHERE {matches}",
-                ast.Or(
+                "SELECT person_id FROM events WHERE {matches}",
+                ast.And(
                     exprs=[
-                        _contains(ast.Call(name="toString", args=[ast.Field(chain=["properties", key])]), term)
-                        for key in person_display_name_properties(team)
+                        _person_events(team, unscoped_selection(selection, selection.window)),
+                        _in_range(selection.window),
+                        ast.Or(
+                            exprs=[
+                                _contains(
+                                    ast.Call(name="toString", args=[ast.Field(chain=["person", "properties", key])]),
+                                    term,
+                                )
+                                for key in person_display_name_properties(team)
+                            ]
+                        ),
                     ]
                 ),
             ),
