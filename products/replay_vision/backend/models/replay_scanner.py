@@ -7,6 +7,8 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models, transaction
 from django.db.models import F
 from django.db.models.fields.json import KeyTransform
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.functional import Promise
 
@@ -785,3 +787,12 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
 
     def __str__(self) -> str:
         return f"{self.name} ({self.scanner_type})"
+
+
+@receiver(pre_delete, sender=ReplayScanner)
+def _lock_scanner_before_its_delete_cascade(
+    sender: type[ReplayScanner], instance: ReplayScanner, using: str, **kwargs: Any
+) -> None:
+    # A delete removes the sweep-state row before the scanner row, the reverse of every copied write, so it takes the scanner lock first.
+    locked = ReplayScanner.all_origins.using(using).select_for_update(no_key=True).filter(pk=instance.pk)
+    list(locked.values_list("pk", flat=True))
