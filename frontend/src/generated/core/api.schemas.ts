@@ -6683,10 +6683,10 @@ export interface LeakedKeyReportApi {
 }
 
 /**
- * * `personal_api_key` - Personal Api Key
- * * `project_secret_api_key` - Project Secret Api Key
- * * `oauth_access_token` - Oauth Access Token
- * * `oauth_refresh_token` - Oauth Refresh Token
+ * * `personal_api_key` - Personal API key
+ * * `project_secret_api_key` - Project secret API key
+ * * `oauth_access_token` - OAuth access token
+ * * `oauth_refresh_token` - OAuth refresh token
  */
 export type LeakedKeyTypeEnumApi = (typeof LeakedKeyTypeEnumApi)[keyof typeof LeakedKeyTypeEnumApi]
 
@@ -6702,10 +6702,10 @@ export interface LeakedKeyReportResponseApi {
     found: boolean
     /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
      *
-     * * `personal_api_key` - Personal Api Key
-     * * `project_secret_api_key` - Project Secret Api Key
-     * * `oauth_access_token` - Oauth Access Token
-     * * `oauth_refresh_token` - Oauth Refresh Token */
+     * * `personal_api_key` - Personal API key
+     * * `project_secret_api_key` - Project secret API key
+     * * `oauth_access_token` - OAuth access token
+     * * `oauth_refresh_token` - OAuth refresh token */
     type: LeakedKeyTypeEnumApi | null
 }
 
