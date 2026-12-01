@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -47,6 +47,9 @@ describe('ClustersView', () => {
         try {
             await expectLogic(logic).toFinishAllListeners()
             render(<ClustersView />)
+            expect(screen.getByRole('button', { name: 'Traces' })).toBeVisible()
+            expect(screen.getByRole('button', { name: 'Generations' })).toBeVisible()
+            expect(screen.queryByRole('button', { name: 'Evaluations' })).not.toBeInTheDocument()
             const toggle = await screen.findByLabelText('Clustering enabled')
             expect(toggle).toBeEnabled()
             fireEvent.click(toggle)
@@ -145,6 +148,10 @@ describe('cluster setup and jobs', () => {
             expect(await screen.findByText('All traces')).toBeVisible()
             fireEvent.click(screen.getByText('Add job'))
             expect(await screen.findByText('Create')).toBeVisible()
+            const editor = within(screen.getByRole('dialog'))
+            expect(editor.getByRole('button', { name: 'Traces' })).toBeVisible()
+            expect(editor.getByRole('button', { name: 'Generations' })).toBeVisible()
+            expect(editor.queryByRole('button', { name: 'Evaluations' })).not.toBeInTheDocument()
         }
     )
 

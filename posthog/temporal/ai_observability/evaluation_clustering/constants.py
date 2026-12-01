@@ -10,7 +10,6 @@ from products.ai_observability.backend.facade.clustering_runtime import MIN_CLUS
 SAMPLER_WINDOW_MINUTES = 60
 SAMPLER_WINDOW_OFFSET_MINUTES = 30  # skew the window into the past so evals have time to land
 SAMPLER_MAX_SAMPLES_PER_JOB = 250
-SAMPLER_SCHEDULE_INTERVAL_HOURS = 1
 SAMPLER_DEFAULT_MAX_CONCURRENT_TEAMS = 20
 
 # Stage A timeouts
@@ -19,7 +18,6 @@ SAMPLER_ACTIVITY_SCHEDULE_TO_CLOSE = timedelta(seconds=600)
 SAMPLER_ACTIVITY_HEARTBEAT = timedelta(seconds=60)
 
 SAMPLER_WORKFLOW_EXECUTION_TIMEOUT = timedelta(minutes=15)
-SAMPLER_COORDINATOR_EXECUTION_TIMEOUT = timedelta(minutes=55)  # finish before next hourly trigger
 
 SAMPLER_ACTIVITY_RETRY_POLICY = RetryPolicy(
     maximum_attempts=2,
@@ -30,20 +28,14 @@ SAMPLER_CHILD_WORKFLOW_RETRY_POLICY = RetryPolicy(maximum_attempts=1)
 # Stage B (clustering): mostly reuses trace_clustering constants (HDBSCAN/UMAP params, timeouts).
 # Additional defaults specific to evaluation clustering:
 CLUSTERING_MAX_SAMPLES = 1500  # read cap per clustering run
-CLUSTERING_SCHEDULE_INTERVAL_HOURS = 24
-# Daily schedule offset in hours — spreads load relative to the trace/generation coordinators,
-# which run at their natural start-of-day cadence.
-CLUSTERING_SCHEDULE_OFFSET_HOURS = 6
 
 # Temporal identifiers
 SAMPLER_WORKFLOW_NAME = "llma-evaluation-sampler"
 SAMPLER_COORDINATOR_WORKFLOW_NAME = "llma-evaluation-sampler-coordinator"
-SAMPLER_COORDINATOR_SCHEDULE_ID = "llma-evaluation-sampler-schedule"
 SAMPLER_CHILD_WORKFLOW_ID_PREFIX = "llma-evaluation-sampler-team"
 
 CLUSTERING_WORKFLOW_NAME = "llma-evaluation-clustering"
 CLUSTERING_COORDINATOR_WORKFLOW_NAME = "llma-evaluation-clustering-coordinator"
-CLUSTERING_COORDINATOR_SCHEDULE_ID = "llma-evaluation-clustering-coordinator-schedule"
 CLUSTERING_CHILD_WORKFLOW_ID_PREFIX = "llma-evaluation-clustering-team"
 
 # Embeddings

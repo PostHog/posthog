@@ -57,12 +57,11 @@ export function ClustersView(): JSX.Element {
             <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
                     <LemonSegmentedButton
-                        value={clusteringLevel}
+                        value={clusteringLevel === 'evaluation' ? undefined : clusteringLevel}
                         onChange={setClusteringLevel}
                         options={[
                             { value: 'trace', label: 'Traces' },
                             { value: 'generation', label: 'Generations' },
-                            { value: 'evaluation', label: 'Evaluations' },
                         ]}
                         size="small"
                         data-attr="clusters-level-toggle"

@@ -5445,7 +5445,6 @@ export interface ClusteringConfigSetEventFiltersApi {
 /**
  * * `trace` - trace
  * * `generation` - generation
- * * `evaluation` - evaluation
  */
 export type ClusteringAnalysisLevelEnumApi =
     (typeof ClusteringAnalysisLevelEnumApi)[keyof typeof ClusteringAnalysisLevelEnumApi]
@@ -5453,7 +5452,6 @@ export type ClusteringAnalysisLevelEnumApi =
 export const ClusteringAnalysisLevelEnumApi = {
     Trace: 'trace',
     Generation: 'generation',
-    Evaluation: 'evaluation',
 } as const
 
 export type ClusteringJobApiEventFiltersItem = { [key: string]: unknown }
