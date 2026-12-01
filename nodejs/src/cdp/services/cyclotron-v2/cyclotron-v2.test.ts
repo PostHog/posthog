@@ -5564,24 +5564,34 @@ describe('Cyclotron V2', () => {
                 return { proxy, job }
             }
 
-            it('lands an ack across a writer failover that refuses several retries but ends inside the heartbeat limit', async () => {
-                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
-                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 })
+            it.each([
+                ['refuses several retries', 3, 'refused' as const],
+                ["hangs a retry's connect", 1, 'hung' as const],
+                ['answers retries as a read-only writer', 2, 'read-only' as const],
+            ])(
+                'lands an ack across a writer failover that %s but ends inside the heartbeat limit',
+                async (_case, failedRetries, as) => {
+                    const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                    const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 })
 
-                proxy.failOver(3)
+                    proxy.failOver(failedRetries, as)
 
-                await expect(job.ack()).resolves.toBeUndefined()
-                expect((await queryJob(id)).status).toBe('completed')
-                expect(await janitorResets(id)).toBe(0)
-            })
+                    await expect(job.ack()).resolves.toBeUndefined()
+                    expect((await queryJob(id)).status).toBe('completed')
+                    expect(await janitorResets(id)).toBe(0)
+                },
+                10_000
+            )
 
             it('leaves the job to the janitor when a writer failover outlasts the heartbeat limit, and the next worker runs it once', async () => {
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
 
                 proxy.failOver(Infinity)
+                const startedAt = Date.now()
 
                 await expect(job.ack()).rejects.toThrow()
+                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_000)
                 expect(proxy.refusedConnections).toBeGreaterThan(1)
                 expect((await queryJob(id)).status).toBe('running')
                 expect(await janitorResets(id)).toBe(1)

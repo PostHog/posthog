@@ -96,6 +96,9 @@ const NODE_PG_CONNECTION_LOST_MESSAGE = /^Connection terminated|is not queryable
 
 const RELEASE_RETRY_FIRST_BACKOFF_MS = 250
 const RELEASE_RETRY_MAX_BACKOFF_MS = 2_000
+const RELEASE_RETRY_CONNECT_TIMEOUT_MS = 2_000
+const READ_ONLY_SQL_TRANSACTION = '25006'
+const NODE_PG_CONNECT_TIMEOUT_MESSAGE = 'timeout expired'
 
 type ReleaseDb = SqlRunner
 type ReleaseAttempt = (db: ReleaseDb) => Promise<{ rowCount: number | null }>
@@ -154,6 +157,17 @@ function isConnectionLost(error: unknown): boolean {
         }
     }
     return NODE_PG_CONNECTION_LOST_MESSAGE.test(error.message)
+}
+
+function isWriterFailover(error: unknown): boolean {
+    if (isConnectionLost(error)) {
+        return true
+    }
+    return (
+        error instanceof Error &&
+        ((error as { code?: unknown }).code === READ_ONLY_SQL_TRANSACTION ||
+            error.message === NODE_PG_CONNECT_TIMEOUT_MESSAGE)
+    )
 }
 
 export function countStaleCommit(queue: string, operation: string): void {
@@ -535,14 +549,14 @@ export class CyclotronV2Worker {
         const fairDequeueQueues = this.fairDequeueQueues
         const assignEmailDequeueSeq = this.assignEmailDequeueSeq
         let reservedEmailDequeueSeq: Promise<string> | null = null
+        const reserveWithinRetryTransaction = (db: ReleaseDb): Promise<string> =>
+            allocateEmailDequeueSeqs(db, [row.team_id]).then(([dequeueSeq]) => dequeueSeq)
         const reserveEmailDequeueSeq = (db: ReleaseDb): Promise<string> => {
             if (reservedEmailDequeueSeq) {
                 return reservedEmailDequeueSeq
             }
             if (db !== pool) {
-                // A retry's slot commits or rolls back with the retry, so only a
-                // slot reserved on the pool, which commits on its own, is kept.
-                return allocateEmailDequeueSeqs(db, [row.team_id]).then(([dequeueSeq]) => dequeueSeq)
+                return reserveWithinRetryTransaction(db)
             }
             reservedEmailDequeueSeq = assignEmailDequeueSeq(row.team_id).catch((error: unknown) => {
                 reservedEmailDequeueSeq = null
@@ -554,6 +568,7 @@ export class CyclotronV2Worker {
         const releaseWriteHeartbeatLimitMs = this.releaseWriteHeartbeatLimitMs
         const releaseWriteRetry = this.releaseWriteRetry
         const retriesUntilLimit = this.retriesReleaseWriteUntilLimit(row.team_id)
+        const isRetriable = retriesUntilLimit ? isWriterFailover : isConnectionLost
         const ownershipReadTimeoutMs = this.ownershipReadTimeoutMs
         let releaseStartedAt: number | null = null
         let releaseWritten = false
@@ -604,7 +619,10 @@ export class CyclotronV2Worker {
                 )
             }
             const msLeft = (): number => Math.max(1, Math.ceil(deadline - Date.now()))
-            const client = new Client({ connectionString: dbUrl, connectionTimeoutMillis: msLeft() })
+            const connectionTimeoutMillis = retriesUntilLimit
+                ? Math.min(msLeft(), RELEASE_RETRY_CONNECT_TIMEOUT_MS)
+                : msLeft()
+            const client = new Client({ connectionString: dbUrl, connectionTimeoutMillis })
             client.on('error', () => undefined)
             const run = <R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> => {
                 const query = { text, values, query_timeout: msLeft() }
@@ -639,7 +657,7 @@ export class CyclotronV2Worker {
             try {
                 return await attempt(pool)
             } catch (error) {
-                if (!releaseWriteRetry || !isConnectionLost(error) || releaseWriteOutlivedHeartbeats()) {
+                if (!releaseWriteRetry || !isRetriable(error) || releaseWriteOutlivedHeartbeats()) {
                     throw error
                 }
                 logger.warn('CyclotronV2Worker retrying a release write after its connection dropped', {
@@ -653,9 +671,6 @@ export class CyclotronV2Worker {
                     releaseWriteRetriesCounter.labels({ ...retried, outcome: 'failed' }).inc()
                     throw retryError
                 }
-                // A writer failover refuses connections for longer than one retry takes
-                // to fail, and a job that gives up goes to the janitor and runs again.
-                // Allowlisted teams keep retrying until the heartbeat limit instead.
                 let backoffMs = RELEASE_RETRY_FIRST_BACKOFF_MS
                 for (;;) {
                     try {
@@ -665,7 +680,7 @@ export class CyclotronV2Worker {
                             .inc()
                         return result
                     } catch (retryError) {
-                        if (!retriesUntilLimit || !isConnectionLost(retryError) || Date.now() >= deadline) {
+                        if (!retriesUntilLimit || !isRetriable(retryError) || Date.now() >= deadline) {
                             giveUp(retryError)
                         }
                         await delay(Math.min(backoffMs * (0.5 + Math.random() / 2), deadline - Date.now()))

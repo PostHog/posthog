@@ -243,9 +243,23 @@ export class EmailQueueOfOneTest extends CyclotronJobQueuePostgresV2 {
 
 export type HeldQuery = { release: () => void; drop: () => void }
 
+export type FailedOverConnection = 'refused' | 'hung' | 'read-only'
+
 const SSL_REQUEST = 80877103
 const GSS_ENCRYPTION_REQUEST = 80877104
 const ENDS_A_REQUEST = new Set(['S', 'Q', 'X', 'p', 'H', 'c', 'f'])
+
+function readOnlyWriteRejection(): Buffer {
+    const fields = Buffer.from(
+        'SERROR\0VERROR\0C25006\0Mcannot execute UPDATE in a read-only transaction\0\0',
+        'latin1'
+    )
+    const error = Buffer.alloc(5)
+    error.write('E', 0, 'latin1')
+    error.writeInt32BE(4 + fields.length, 1)
+    const failedTransactionReady = Buffer.from([0x5a, 0, 0, 0, 5, 0x45])
+    return Buffer.concat([error, fields, failedTransactionReady])
+}
 
 export class PostgresProxy {
     url = ''
@@ -254,6 +268,7 @@ export class PostgresProxy {
     private readonly sockets = new Set<Socket>()
     private readonly server = createTcpServer((client) => this.forward(client))
     private refusalsLeft = 0
+    private failedOverAs: FailedOverConnection = 'refused'
     refusedConnections = 0
 
     static async start(upstream: URL): Promise<PostgresProxy> {
@@ -271,8 +286,9 @@ export class PostgresProxy {
         return new Promise((caught) => this.waiting.push({ matches, caught }))
     }
 
-    failOver(refusals: number): void {
+    failOver(refusals: number, as: FailedOverConnection = 'refused'): void {
         this.refusalsLeft = refusals
+        this.failedOverAs = as
         for (const socket of this.sockets) {
             socket.destroy()
         }
@@ -293,11 +309,20 @@ export class PostgresProxy {
     }
 
     private forward(client: Socket): void {
+        let readOnly = false
         if (this.refusalsLeft > 0) {
             this.refusalsLeft--
             this.refusedConnections++
-            client.destroy()
-            return
+            if (this.failedOverAs === 'refused') {
+                client.destroy()
+                return
+            }
+            if (this.failedOverAs === 'hung') {
+                this.sockets.add(client)
+                client.on('error', () => undefined)
+                return
+            }
+            readOnly = true
         }
         const upstream = connect(Number(this.upstream.port || 5432), this.upstream.hostname)
         for (const socket of [client, upstream]) {
@@ -338,6 +363,10 @@ export class PostgresProxy {
                 }
                 const whole = Buffer.concat(request)
                 request = []
+                if (readOnly && whole.toString('latin1').includes('UPDATE ')) {
+                    client.write(readOnlyWriteRejection())
+                    continue
+                }
                 const index = this.waiting.findIndex(({ matches }) => matches(whole.toString('latin1')))
                 if (index === -1) {
                     upstream.write(whole)
