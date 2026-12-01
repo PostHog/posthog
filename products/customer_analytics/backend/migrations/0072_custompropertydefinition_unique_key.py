@@ -7,7 +7,7 @@ class Migration(migrations.Migration):
     atomic = False
 
     dependencies = [
-        ("customer_analytics", "0070_custompropertydefinition_key"),
+        ("customer_analytics", "0071_backfill_custompropertydefinition_key"),
     ]
 
     operations = [
