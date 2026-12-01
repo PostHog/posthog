@@ -27,6 +27,7 @@ from products.replay_vision.backend.api.scanners.scanner_serializer import Repla
 from products.replay_vision.backend.billing import CREDITS_PER_DOLLAR, observation_credits_for_model
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
 from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
+from products.replay_vision.backend.error_kinds import parse_error_reason
 from products.replay_vision.backend.experiment_variants import experiment_variants_readout
 from products.replay_vision.backend.impact import compute_scanner_impact, create_affected_cohort
 from products.replay_vision.backend.models.replay_observation import (
@@ -694,10 +695,11 @@ def _missing_recordings(team: Team, session_ids: list[str]) -> frozenset[str]:
 def _unanswered_line(observation: ReplayObservation) -> str:
     """One line for an observation that settled without an answer. Fenced by the caller: the message part of
     `error_reason` can carry provider text."""
-    kind, _, message = observation.error_reason.partition(":")
+    error_reason = parse_error_reason(observation.error_reason)
+    message = error_reason.message
     detail = f": {plain_snippet(message, limit=200)}" if message.strip() else ""
     return (
-        f"- (session {observation.session_id}) {observation.status} ({kind or 'unknown'}){detail} "
+        f"- (session {observation.session_id}) {observation.status} ({error_reason.raw_kind or 'unknown'}){detail} "
         f"[observation {observation.id}]"
     )
 
