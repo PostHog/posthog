@@ -51,7 +51,8 @@ function exposedVariables(release: NotebookAppReleaseApi): NotebookVariable[] {
             (block) =>
                 block.kind === 'input' &&
                 (block.variable === variable.name ||
-                    (block.input_kind === 'table' && block.table_columns?.includes(variable.name)))
+                    (block.input_kind === 'table' && block.table_columns?.includes(variable.name)) ||
+                    (block.input_kind === 'date_range' && block.end_variable === variable.name))
         )
     )
 }
