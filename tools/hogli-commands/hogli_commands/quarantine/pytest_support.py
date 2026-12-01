@@ -37,7 +37,7 @@ def apply_quarantine_markers(items: list[pytest.Item], path: Path | None = None)
             entry = core.find_match(entries, item.nodeid)
             if entry is None:
                 continue
-            reason = f"quarantined until {entry.expires.isoformat()}: {entry.reason} ({entry.issue or entry.owner})"
+            reason = f"{core.QUARANTINE_REASON_PREFIX}{entry.expires.isoformat()}: {entry.reason} ({entry.issue or entry.owner})"
             item.add_marker(pytest.mark.quarantine)
             if entry.mode == "skip":
                 item.add_marker(pytest.mark.skip(reason=reason))

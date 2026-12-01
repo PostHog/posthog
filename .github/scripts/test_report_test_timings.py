@@ -25,6 +25,13 @@ report_test_timings = importlib.util.module_from_spec(SPEC)
 sys.modules["report_test_timings"] = report_test_timings
 SPEC.loader.exec_module(report_test_timings)
 
+QUARANTINE_CORE_PATH = REPO_ROOT / "tools/hogli-commands/hogli_commands/quarantine/core.py"
+QUARANTINE_CORE_SPEC = importlib.util.spec_from_file_location("quarantine_core", QUARANTINE_CORE_PATH)
+assert QUARANTINE_CORE_SPEC is not None and QUARANTINE_CORE_SPEC.loader is not None
+quarantine_core = importlib.util.module_from_spec(QUARANTINE_CORE_SPEC)
+sys.modules["quarantine_core"] = quarantine_core
+QUARANTINE_CORE_SPEC.loader.exec_module(quarantine_core)
+
 
 def test_jest_timing_markdown_matches_checked_in_example() -> None:
     fixture = SCRIPT_PATH.parent / "fixtures/jest-timings-example.json"
@@ -473,9 +480,21 @@ def test_normalize_jest_file(junit_file: str, expected: str) -> None:
         # that failed before the final successful retry.
         ('<testcase name="t"><flakyFailure message="x"/></testcase>', ("rerun_passed", 2)),
         ('<testcase name="t"><flakyError message="x"/></testcase>', ("rerun_passed", 2)),
+        # Only the quarantine adapter's xfail is a quarantined failure. pytest writes the
+        # xfail reason verbatim into the message attribute.
+        (
+            f'<testcase name="t"><skipped type="pytest.xfail" '
+            f'message="{quarantine_core.QUARANTINE_REASON_PREFIX}2026-03-15: flaky lock (#123)"/></testcase>',
+            ("xfailed", 1),
+        ),
+        (
+            '<testcase name="t"><skipped type="pytest.xfail" message="Known gap in the widget parser"/></testcase>',
+            ("skipped", 1),
+        ),
+        ('<testcase name="t"><skipped type="pytest.xfail"/></testcase>', ("skipped", 1)),
     ],
 )
-def test_classify_testcase_reads_retry_attempts(testcase_xml: str, expected: tuple[str, int]) -> None:
+def test_classify_testcase(testcase_xml: str, expected: tuple[str, int]) -> None:
     assert report_test_timings.classify_testcase(ElementTree.fromstring(testcase_xml)) == expected
 
 

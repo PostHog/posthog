@@ -89,6 +89,10 @@ INSTRUMENTATION_NAME = "posthog-ci-test-timings"
 INSTRUMENTATION_VERSION = "0.1.0"
 JEST_QUARANTINE_SIGNAL_GLOB = "posthog-jest-quarantine-*.jsonl"
 MAX_QUARANTINE_SIGNAL_BYTES = 10 * 1024 * 1024
+# The xfail reason the pytest quarantine adapter writes. This standalone script cannot import
+# QUARANTINE_REASON_PREFIX from tools/hogli-commands/hogli_commands/quarantine/core.py, so the
+# test of this script fails when the two differ.
+QUARANTINE_XFAIL_REASON_PREFIX = "quarantined until "
 # ~150 KB serialized at this size — well under capture-logs' 2 MiB body limit.
 SPAN_BATCH_SIZE = 1000
 
@@ -228,6 +232,17 @@ def is_retry_attempt(tag: str) -> bool:
     return tag.startswith("rerun") or tag in ("flakyFailure", "flakyError")
 
 
+def is_quarantined_xfail(skipped: Any) -> bool:
+    """A quarantined test that still fails, as opposed to a deliberate expected failure.
+
+    The engineering analytics product reads ``xfailed`` as a quarantined failure. Any other
+    xfail stays ``skipped``: it failed as designed, so it is not evidence of a broken test.
+    """
+    return skipped.get("type") == "pytest.xfail" and skipped.get("message", "").startswith(
+        QUARANTINE_XFAIL_REASON_PREFIX
+    )
+
+
 def classify_testcase(testcase: Any) -> tuple[str, int]:
     """Return (outcome, attempts) from a single `<testcase>` element.
 
@@ -251,9 +266,7 @@ def classify_testcase(testcase: Any) -> tuple[str, int]:
         elif is_retry_attempt(tag):
             rerun_count += 1
         elif tag in ("failure", "error", "skipped") and final_outcome is None:
-            if tag == "skipped" and child.get("type") == "pytest.xfail":
-                # Quarantined-but-still-failing tests (xfail strict=False) must stay
-                # distinguishable from plain skips in the analytics data.
+            if is_quarantined_xfail(child):
                 final_outcome = "xfailed"
             else:
                 final_outcome = "failed" if tag == "failure" else tag

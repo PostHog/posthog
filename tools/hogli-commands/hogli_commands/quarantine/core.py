@@ -103,6 +103,10 @@ PLAYWRIGHT_RUNNER = "playwright"
 # kept but only informational; ``check`` warns, never errors.
 ADAPTED_RUNNERS = (PYTEST_RUNNER, JEST_RUNNER, PLAYWRIGHT_RUNNER)
 MODES = ("run", "skip")
+# .github/scripts/report_test_timings.py reports a pytest xfail as a quarantined failure only
+# when its reason starts with this prefix. That script cannot import this module, so it keeps a
+# copy, and its test fails when the two differ.
+QUARANTINE_REASON_PREFIX = "quarantined until "
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 QUARANTINE_PATH = REPO_ROOT / ".test_quarantine.json"
