@@ -26,6 +26,7 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.capacity import InFlight, in_flight_headroom
 from products.replay_vision.backend.core.constants import (
     MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
     MAX_IN_FLIGHT_APPLIES_PER_TEAM,
@@ -72,7 +73,6 @@ from products.replay_vision.backend.temporal.constants import (
     PRIMING_LOOKBACK,
     PRIMING_SCAN_SESSIONS,
     SWEEP_READ_BUDGET_BYTES_24H,
-    in_flight_headroom,
 )
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_cadence import (
@@ -1851,7 +1851,8 @@ _TEAM_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_S
 def test_in_flight_headroom_takes_the_tighter_cap_minus_the_on_demand_reserve(
     scanner_in_flight: int, team_in_flight: int, expected_headroom: int
 ) -> None:
-    assert max(0, in_flight_headroom(scanner_in_flight, team_in_flight)) == expected_headroom
+    in_flight = InFlight(team=team_in_flight, scanner=scanner_in_flight)
+    assert max(0, in_flight_headroom(in_flight, scheduled=True)) == expected_headroom
 
 
 # SweepScannerWorkflow (mocked-Temporal)

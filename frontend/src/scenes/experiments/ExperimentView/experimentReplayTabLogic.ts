@@ -43,7 +43,6 @@ import type {
 } from 'lib/utils/eventUsageLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { addProductIntentForCrossSell } from 'lib/utils/product-intents'
-import { resolveFilterTestAccounts } from 'scenes/experiments/exposureContract'
 import { HideViewedRecordingsOptions, playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { playerSidebarLogic } from 'scenes/session-recordings/player/sidebar/playerSidebarLogic'
 import {
@@ -67,7 +66,17 @@ import {
     UniversalFiltersGroupValue,
 } from '~/types'
 
+import {
+    type ExperimentMetricUnselectableCode,
+    type ExperimentRecordingsDeepLink,
+    type ExperimentRecordingsEntryPoint,
+    type ExperimentReplayMetricFilterMode,
+    EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS,
+    isFunnelMode,
+    parseExperimentRecordingsDeepLink,
+} from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
 import { getExperimentStatus, hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
 import {
     experimentsInSessionExposureRetrieve,
     experimentsSessionBucketsCreate,
@@ -98,15 +107,6 @@ import {
     isUnlinkableEventFilter,
 } from '../utils'
 import { viewRecordingsLinkabilityLogic } from '../viewRecordingsLinkabilityLogic'
-import {
-    type ExperimentMetricUnselectableCode,
-    type ExperimentRecordingsDeepLink,
-    type ExperimentRecordingsEntryPoint,
-    type ExperimentReplayMetricFilterMode,
-    EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS,
-    isFunnelMode,
-    parseExperimentRecordingsDeepLink,
-} from './experimentRecordingsDeepLink'
 
 function reportExperimentRecordingsTabViewed(
     experimentId: ExperimentIdType,

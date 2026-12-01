@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from django.db import connection
 from django.db.models import Count, Q, QuerySet
@@ -21,6 +22,7 @@ import tldextract
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend import run_stats
 from products.aeo.backend.brand import brand_names
 from products.aeo.backend.facade.contracts import (
     MAX_RANKED_COMPETITORS,
@@ -106,11 +108,23 @@ _CITED_FROM_SQL = f"""
         AND check_row.check_failed = false AND check_row.mode = 'web_search'
         AND {SCOPE_SQL}
 """
+# Each answer has one row flagged as its first citation of a domain or a URL, so counting flagged rows
+# counts answers without sorting the rows. A row written before the flags existed has none until the
+# facts backfill sets them, so those rows are counted by distinct check in a second branch, which is
+# empty once the backfill ran.
 _DOMAIN_ANSWERS_SQL = f"""
-    SELECT citation.domain, count(DISTINCT citation.citation_check_id)
-    {_CITED_FROM_SQL}
-        AND citation.domain <> ''
-    GROUP BY citation.domain
+    SELECT domain, sum(answers)::bigint FROM (
+        SELECT citation.domain, count(*) AS answers
+        {_CITED_FROM_SQL}
+            AND citation.first_of_domain
+        GROUP BY citation.domain
+        UNION ALL
+        SELECT citation.domain, count(DISTINCT citation.citation_check_id)
+        {_CITED_FROM_SQL}
+            AND citation.first_of_domain IS NULL AND citation.domain <> ''
+        GROUP BY citation.domain
+    ) AS cited
+    GROUP BY domain
 """
 _DOMAIN_URLS_SQL = f"""
     SELECT citation.domain, count(DISTINCT {page_url_sql("citation.url")})
@@ -120,11 +134,19 @@ _DOMAIN_URLS_SQL = f"""
 """
 # A URL without a host has no domain to rank under, and a host cited after the stored URLs has no URL.
 _PAGES_SQL = f"""
-    SELECT {page_url_sql("citation.url")} AS page, citation.domain, count(DISTINCT citation.citation_check_id)
-    {_CITED_FROM_SQL}
-        AND citation.domain <> '' AND citation.url <> ''
-    GROUP BY 1, citation.domain
-    ORDER BY count(DISTINCT citation.citation_check_id) DESC, page
+    SELECT page, domain, sum(answers)::bigint AS answers FROM (
+        SELECT {page_url_sql("citation.url")} AS page, citation.domain, count(*) AS answers
+        {_CITED_FROM_SQL}
+            AND citation.first_of_url AND citation.domain <> ''
+        GROUP BY 1, citation.domain
+        UNION ALL
+        SELECT {page_url_sql("citation.url")} AS page, citation.domain, count(DISTINCT citation.citation_check_id)
+        {_CITED_FROM_SQL}
+            AND citation.first_of_url IS NULL AND citation.domain <> '' AND citation.url <> ''
+        GROUP BY 1, citation.domain
+    ) AS cited
+    GROUP BY page, domain
+    ORDER BY answers DESC, page
     LIMIT %s
 """
 
@@ -147,7 +169,16 @@ def get_rankings(
         check_failed=False,
         mode=CheckMode.WEB_SEARCH,
     )
-    answers = answered.count()
+    # The run stats have no prompt, so a read of the current prompts only counts the checks.
+    use_stats = not scope.current_prompts and run_stats.ready(team_id, timezone_name=timezone_name)
+    answers = (
+        sum(
+            row["checks"] - row["failed"]
+            for row in run_stats.check_slices(team_id, scope=scope, since=window_from, until=window_to)
+        )
+        if use_stats
+        else answered.count()
+    )
 
     # A target like docs.example.com stands for the whole example.com brand.
     targets = {registrable_domain(domain.lower()) for domain in target_domains}
@@ -185,7 +216,7 @@ def get_rankings(
     brands = ([(target_domain, own_ids, True)] if target_domain else []) + [
         (domain, (catalog_ids[domain],), False) for domain in competitors if domain in catalog_ids
     ]
-    brand_days = _brand_days(
+    brand_days = (_brand_days_from_run_stats if use_stats else _brand_days)(
         team_id,
         brands=brands,
         timezone_name=timezone_name,
@@ -205,6 +236,7 @@ def get_rankings(
                 domain=domain,
                 name=", ".join(brand_names(target_domains)) if is_target else names[domain],
                 is_target=is_target,
+                brand_id=str(ids[0]) if ids else None,
                 answers_mentioning=brand_days.current[domain][1],
                 visibility=_share(*brand_days.current[domain]),
                 previous_visibility=comparable_previous_share(brand_days.current[domain], brand_days.previous[domain]),
@@ -267,7 +299,7 @@ class _BrandDays:
 
 class _Citations:
     """Cited registrable domains and pages across the answered checks in a window, counted in Postgres
-    once per answer from the stored cited URL rows."""
+    once per answer from the stored cited URL rows and their first-citation flags."""
 
     def __init__(
         self, team_id: int, *, since: dt.datetime, until: dt.datetime, scope_params: list[str | bool | None]
@@ -277,7 +309,7 @@ class _Citations:
     def ranked_domains(self) -> list[tuple[str, int]]:
         """Every cited registrable domain with the answers that cited it, most cited first."""
         with connection.cursor() as cursor:
-            cursor.execute(_DOMAIN_ANSWERS_SQL, self._params)
+            cursor.execute(_DOMAIN_ANSWERS_SQL, [*self._params, *self._params])
             counts = dict(cursor.fetchall())
         return _ranked(counts, len(counts))
 
@@ -290,7 +322,7 @@ class _Citations:
 
     def top_pages(self) -> list[_CitedPage]:
         with connection.cursor() as cursor:
-            cursor.execute(_PAGES_SQL, [*self._params, MAX_RANKED_PAGES])
+            cursor.execute(_PAGES_SQL, [*self._params, *self._params, MAX_RANKED_PAGES])
             return [_CitedPage(url=url, domain=domain, answers=count) for url, domain, count in cursor.fetchall()]
 
 
@@ -367,6 +399,12 @@ def _brand_days(
             },
         )
         rows = cursor.fetchall()
+    return _tally_brand_days(rows, window_from)
+
+
+def _tally_brand_days(rows: list[tuple[str, dt.date, int, int]], window_from: dt.date) -> _BrandDays:
+    current: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
+    previous: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
     daily: list[RankedBrandDay] = []
     for domain, day, answers, mentioning in rows:
         totals = current if day >= window_from else previous
@@ -379,6 +417,41 @@ def _brand_days(
     return _BrandDays(
         current=current, previous=previous, daily=tuple(sorted(daily, key=lambda row: (row.date, row.domain)))
     )
+
+
+def _brand_days_from_run_stats(
+    team_id: int,
+    *,
+    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]],
+    timezone_name: str,
+    since: dt.datetime,
+    until: dt.datetime,
+    window_from: dt.date,
+    scope: CheckScope,
+) -> _BrandDays:
+    """`_brand_days` summed from the run stats. Only a competitor's own rows count for it, and the target
+    counts the stats' `own_mentioned`, which holds every own brand and the citations of the own domains."""
+    if not brands:
+        return _BrandDays(current=defaultdict(lambda: [0, 0]), previous=defaultdict(lambda: [0, 0]), daily=())
+    tz = ZoneInfo(timezone_name)
+    since_day = since.astimezone(tz).date()
+    until_day = (until - dt.timedelta(microseconds=1)).astimezone(tz).date()
+    answers: defaultdict[dt.date, int] = defaultdict(int)
+    target: defaultdict[dt.date, int] = defaultdict(int)
+    for row in run_stats.check_slices(team_id, scope=scope, since=since_day, until=until_day):
+        answers[row["day"]] += row["checks"] - row["failed"]
+        target[row["day"]] += row["own_mentioned"]
+    competitors = {brand_ids[0]: domain for domain, brand_ids, is_target in brands if not is_target}
+    mentioning = run_stats.brand_days(
+        team_id, brand_ids=list(competitors), scope=scope, since=since_day, until=until_day
+    )
+    rows = [
+        (domain, day, day_answers, target[day] if is_target else mentioning.get((brand_ids[0], day), 0))
+        for day, day_answers in answers.items()
+        if day_answers
+        for domain, brand_ids, is_target in brands
+    ]
+    return _tally_brand_days(rows, window_from)
 
 
 def _positive_share(answered: QuerySet[AEOCitationCheck]) -> float | None:

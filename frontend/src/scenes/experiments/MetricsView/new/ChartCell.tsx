@@ -1,7 +1,8 @@
 import { useState } from 'react'
 
 import { ExperimentMetric } from '~/queries/schema/schema-general'
-import { generateViolinPath } from '~/scenes/experiments/MetricsView/violinUtils'
+
+import { generateViolinPath } from 'products/experiments/frontend/components/MetricsView/violinUtils'
 
 import { useChartColors } from '../shared/colors'
 import {
