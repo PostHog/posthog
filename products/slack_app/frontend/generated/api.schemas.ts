@@ -222,7 +222,7 @@ export interface SlackAppSettingsApi {
      * @nullable
      */
     slack_workspace_name: string | null
-    /** Whether this person can change workspace settings: the person who installed Slack, or a project admin. */
+    /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
     can_edit_workspace: boolean
     /** Settings for everyone in the Slack workspace. */
     workspace: SlackAppWorkspaceSettingsApi
