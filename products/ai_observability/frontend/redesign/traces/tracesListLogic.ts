@@ -69,6 +69,7 @@ export interface tracesListLogicValues {
     requestParams: AiObservabilityTracesListParams
     searchEnabled: boolean
     shownPage: TraceListApi | null
+    slowAfterMs: number | null
     state: ListTableState
 }
 
@@ -120,6 +121,7 @@ export interface tracesListLogicMeta {
         shownPage: (pages: TraceListApi[], pageIndex: number) => TraceListApi | null
         items: (shownPage: TraceListApi | null) => TraceListItemApi[]
         counts: (pages: TraceListApi[]) => TraceListCountsApi | null
+        slowAfterMs: (pages: TraceListApi[]) => number | null
         canShowPrevious: (pageIndex: number, pageLoading: boolean) => boolean
         canShowNext: (shownPage: TraceListApi | null) => boolean
         refreshing: (pageLoading: boolean, pages: TraceListApi[]) => boolean
@@ -229,6 +231,7 @@ export const tracesListLogic = kea<tracesListLogicType>([
         ],
         items: [(s) => [s.shownPage], (shownPage: TraceListApi | null): TraceListItemApi[] => itemsOf(shownPage)],
         counts: [(s) => [s.pages], (pages: TraceListApi[]): TraceListCountsApi | null => pages[0]?.counts ?? null],
+        slowAfterMs: [(s) => [s.pages], (pages: TraceListApi[]): number | null => pages[0]?.slowAfterMs ?? null],
         canShowPrevious: [
             (s) => [s.pageIndex, s.pageLoading],
             (pageIndex: number, pageLoading: boolean): boolean => canStepBack(pageIndex, pageLoading),

@@ -35,8 +35,9 @@ const PAGE: TraceListApi = {
         makeTraceListItem({ id: 'trace-a', name: 'answer-billing-question' }),
         makeTraceListItem({ id: 'trace-b', name: 'summarize-ticket' }),
     ],
-    counts: { total: 2, errors: 1, feedback: 3 },
+    counts: { total: 2, errors: 1, feedback: 3, slow: 4, needsReview: 9 },
     nextCursor: null,
+    slowAfterMs: 10000,
 }
 
 type Answer = [number, TraceListApi | { detail: string }]
@@ -107,6 +108,30 @@ describe('TracesListHost', () => {
         expect(attr(view, 'ai-observability-traces-list-quick-filter-feedback').textContent).toBe('User feedback3')
         expect(await view.findAllByText(makeTracePreview('trace-a').input ?? '')).toHaveLength(2)
         expect(requests).toEqual([FIRST_PAGE_PARAMS])
+    })
+
+    it('renders the slow and needs review chips with their counts', async () => {
+        const view = renderHost()
+        await view.findByText('summarize-ticket')
+
+        expect(attr(view, 'ai-observability-traces-list-quick-filter-slow').textContent).toBe('Slow4')
+        expect(attr(view, 'ai-observability-traces-list-quick-filter-needs_review').textContent).toBe('Needs review9')
+    })
+
+    it.each([
+        ['slow', 'Traces that took 10s or longer'],
+        ['needs_review', 'Traces that errored or took 10s or longer and have not been reviewed'],
+    ])('the %s chip says what it holds, with the threshold the server sent', async (chipId, tooltip) => {
+        const host = renderHost()
+        await host.findByText('summarize-ticket')
+
+        const chip = attr(host, `ai-observability-traces-list-quick-filter-${chipId}`)
+        fireEvent.pointerEnter(chip, { pointerType: 'mouse' })
+        fireEvent.mouseEnter(chip)
+        fireEvent.pointerMove(chip, { pointerType: 'mouse' })
+        fireEvent.mouseMove(chip)
+
+        expect(await host.findByText(tooltip)).toBeTruthy()
     })
 
     it('opens a clicked row in the drawer without reloading the list or moving its full page link', async () => {
@@ -204,6 +229,17 @@ describe('TracesListHost', () => {
 
         expect(router.values.searchParams.view).toBe('errors')
         expect(requests[1]).toEqual({ ...FIRST_PAGE_PARAMS, view: 'errors' })
+    })
+
+    it('toggling needs review writes view=needs_review to the URL', async () => {
+        const view = renderHost()
+        await view.findByText('summarize-ticket')
+
+        fireEvent.click(attr(view, 'ai-observability-traces-list-quick-filter-needs_review'))
+        await waitFor(() => expect(requests).toHaveLength(2))
+
+        expect(router.values.searchParams.view).toBe('needs_review')
+        expect(requests[1]).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review' })
     })
 
     it.each([

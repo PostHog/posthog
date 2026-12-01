@@ -17,6 +17,7 @@ import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
 import { ListScopeChipHost } from '../lists/ListScopeChipHost'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
+import { formatLatencyMs } from '../trace/components/formatStats'
 import { TraceDrawerHost } from '../trace/TraceDrawerHost'
 import { TraceDrawerListId } from '../trace/traceDrawerLists'
 import { TraceDrawerRowsSync, useTraceDrawerTable, useTraceFullPageHref } from '../trace/TraceDrawerRowsHost'
@@ -43,7 +44,8 @@ function toRow(item: TraceListItemApi, people: TracesTableCells['people']): Trac
 }
 
 export function TracesListHost(): JSX.Element {
-    const { items, counts, state, refreshing, canShowPrevious, canShowNext, searchEnabled } = useValues(tracesListLogic)
+    const { items, counts, slowAfterMs, state, refreshing, canShowPrevious, canShowNext, searchEnabled } =
+        useValues(tracesListLogic)
     const { showPreviousPage, showNextPage, reload } = useActions(tracesListLogic)
     const { filters, searchDraft } = useValues(listFiltersLogic(TRACES_LIST_FILTERS))
     const { setPropertyFilters, setSearchDraft, toggleQuickFilter, clearScope, clearFilters } = useActions(
@@ -78,6 +80,25 @@ export function TracesListHost(): JSX.Element {
                         id: AiObservabilityTracesListView.Feedback,
                         label: 'User feedback',
                         count: counts?.feedback ?? null,
+                    },
+                    {
+                        id: AiObservabilityTracesListView.Slow,
+                        label: 'Slow',
+                        count: counts?.slow ?? null,
+                        tooltip:
+                            slowAfterMs !== null
+                                ? `Traces that took ${formatLatencyMs(slowAfterMs)} or longer`
+                                : undefined,
+                    },
+                    {
+                        id: AiObservabilityTracesListView.NeedsReview,
+                        label: 'Needs review',
+                        count: counts?.needsReview ?? null,
+                        tone: 'danger',
+                        tooltip:
+                            slowAfterMs !== null
+                                ? `Traces that errored or took ${formatLatencyMs(slowAfterMs)} or longer and have not been reviewed`
+                                : undefined,
                     },
                 ]}
                 active={filters.quickFilter}
