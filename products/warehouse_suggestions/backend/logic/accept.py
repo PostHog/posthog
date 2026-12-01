@@ -421,15 +421,15 @@ def _check_the_suggested_keys(suggestion: WarehouseSuggestion, config: Increment
     sql = get_saved_query_sql(suggestion.team_id, suggestion.subject_id) or ""
     if not _still_proposed(suggestion, sql, config, user):
         raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
-    if repeated_keys_are_event_duplicates(sql, config.unique_key) and not _row_count_still_fits(suggestion, sql):
+    if repeated_keys_are_event_duplicates(sql, config.unique_key) and not _row_count_still_fits(suggestion, sql, user):
         raise SuggestionOutdatedError(TOO_MANY_ROWS_FOR_INCREMENTAL)
 
 
-def _row_count_still_fits(suggestion: WarehouseSuggestion, sql: str) -> bool:
+def _row_count_still_fits(suggestion: WarehouseSuggestion, sql: str, user: "User") -> bool:
     if remembered_row_count_fit(suggestion.team_id, suggestion.subject_id, sql) is False:
         return False
     return count_and_remember_row_count_fit(
-        suggestion.team_id, suggestion.subject_id, sql, RULES.materialize, workload=Workload.ONLINE
+        suggestion.team_id, suggestion.subject_id, sql, RULES.materialize, workload=Workload.ONLINE, user=user
     )
 
 

@@ -21,7 +21,11 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.testing import (
+    PropertyAccess,
+    create_access_control,
+    set_member_property_access,
+)
 from products.cdp.backend.models.hog_functions import HogFunction
 from products.data_catalog.backend.facade.api import certifications_for_team, propose_certification
 from products.data_catalog.backend.facade.enums import CertificationStatus
@@ -1022,6 +1026,29 @@ class TestAcceptRowLevelIncremental(ClickhouseTestMixin, APIBaseTest):
             accepted = self._accept(suggestion.id)
 
         assert accepted["http_status"] == status.HTTP_409_CONFLICT, accepted
+
+    @parameterized.expand(
+        [
+            ("member_who_cannot_read_the_filtered_property", "restricted", status.HTTP_200_OK),
+            ("admin_who_reads_every_property", "admin", status.HTTP_409_CONFLICT),
+        ]
+    )
+    def test_the_accept_count_reads_only_what_the_caller_can_read(
+        self, _name: str, access: PropertyAccess, expected_status: int
+    ) -> None:
+        set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+        DataWarehouseSavedQuery.objects.filter(id=self.view.id).update(
+            query={"kind": "HogQLQuery", "query": f"{EVENT_ROWS} WHERE properties.private_note = 'x'"}
+        )
+        for _ in range(2):
+            _create_event(team=self.team, event="$pageview", distinct_id="d1", properties={"private_note": "x"})
+        flush_persons_and_events()
+        suggestion = self._suggest_event_rows()
+
+        with patch(ROW_BUDGET, 1):
+            accepted = self._accept(suggestion.id)
+
+        assert accepted["http_status"] == expected_status, accepted
 
     def _suggest_event_rows(self) -> WarehouseSuggestion:
         draft = make_draft(fingerprint="materialize:orders", subject_id=self.view.id)
