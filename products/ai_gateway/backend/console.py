@@ -416,7 +416,7 @@ def _pricing_rule(rule: ProductPricingRule | None) -> str:
     if rule is None:
         return "None"
     if rule.kind == "percentage" and rule.rate_bps is not None:
-        # 100 basis points are 1%. normalize() turns 2.50 into 2.5, and "f" keeps 10 from printing as 1E+1.
+        # normalize() writes a whole rate such as 10 as 1E+1, so "f" is needed to print it as 10.
         return f"Cost + {(Decimal(rule.rate_bps) / 100).normalize():f}%"
     return rule.kind
 
