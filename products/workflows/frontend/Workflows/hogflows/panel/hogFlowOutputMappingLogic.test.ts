@@ -649,7 +649,7 @@ describe('hogFlowOutputMappingLogic', () => {
                             { key: 'owner', result_path: 'body.owner' },
                             { key: 'score', result_path: 'body.score' },
                         ]).data,
-                        config: { inputs: { body: { value: 'Summary: {{ variables.quoted }}' } } },
+                        config: { inputs: { body: { value: 'Summary: {{ variables.quoted }}' } } } as any,
                     } as HogFlowAction,
                 ])
                 logic.actions.addMapping()
