@@ -3,7 +3,7 @@ from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import MagicMock, create_autospec, patch
+from unittest.mock import create_autospec, patch
 
 from django.test import override_settings
 
@@ -12,6 +12,8 @@ from parameterized import parameterized
 from rest_framework import status
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
+from slack_sdk.web import SlackResponse
+from structlog.testing import capture_logs
 
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models import Organization, OrganizationMembership, Team, User
@@ -36,9 +38,16 @@ def _slack_member(member_id: str, **overrides: object) -> dict:
 
 
 def _slack_error(code: str, headers: dict[str, str] | None = None, status_code: int = 200) -> SlackApiError:
-    return SlackApiError(
-        code, MagicMock(get=lambda key, default=None: code, headers=headers or {}, status_code=status_code)
+    response = SlackResponse(
+        client=None,
+        http_verb="POST",
+        api_url="https://slack.com/api/chat.postMessage",
+        req_args={},
+        data={"ok": False, "error": code} if code else {"ok": False},
+        headers=headers or {},
+        status_code=status_code,
     )
+    return SlackApiError(code or f"HTTP {status_code}", response)
 
 
 @override_settings(WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS=[SECRET])
@@ -239,18 +248,35 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(response.json()["outcome"], "skipped")
         self.slack_client.chat_postMessage.assert_not_called()
 
-    def test_logs_during_a_send_name_the_workflow_step(self) -> None:
-        log_context: list[dict[str, Any]] = []
+    @parameterized.expand(
+        [
+            ("slack_internal_error", _slack_error("internal_error")),
+            ("bare_http_503", _slack_error("", status_code=503)),
+        ]
+    )
+    def test_temporary_lookup_error_asks_for_a_retry_that_sends_once(self, _name: str, error: SlackApiError) -> None:
+        self.slack_client.users_lookupByEmail.side_effect = [error, {"ok": True, "user": {"id": "U-by-email"}}]
 
-        def post_and_read_log_context(**_: Any) -> dict:
-            log_context.append(structlog.contextvars.get_contextvars())
-            return {"ok": True}
+        with capture_logs(processors=[structlog.contextvars.merge_contextvars]) as logs:
+            failed = self._post()
+        retried = self._post()
 
-        self.slack_client.chat_postMessage.side_effect = post_and_read_log_context
+        self.assertEqual(failed.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        failure = next(log for log in logs if log["event"] == "slack_dm_team_member_lookup_unavailable")
+        self.assertEqual(failure["step_dispatch_key"], "run-1:dm:0")
+        self.assertEqual(retried.status_code, status.HTTP_200_OK)
+        self.assertEqual(self._sent_to(), ["U-by-email"])
 
-        self.assertEqual(self._post(idempotency_key="run-7:assign_dm:2").status_code, status.HTTP_200_OK)
-        self.assertEqual(log_context[0]["step_dispatch_key"], "run-7:assign_dm:2")
-        self.assertIn("hog_flow_id", log_context[0])
+    def test_failure_logs_name_the_workflow_step(self) -> None:
+        self.slack_client.chat_postMessage.side_effect = _slack_error("internal_error")
+
+        with capture_logs(processors=[structlog.contextvars.merge_contextvars]) as logs:
+            response = self._post(idempotency_key="run-7:assign_dm:2")
+
+        self.assertEqual(response.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        failure = next(log for log in logs if log["event"] == "slack_dm_team_member_outcome_unknown")
+        self.assertEqual(failure["step_dispatch_key"], "run-7:assign_dm:2")
+        self.assertIn("hog_flow_id", failure)
 
     def test_retry_of_the_same_step_does_not_send_twice(self) -> None:
         first = self._post()
@@ -286,6 +312,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 2,
             ),
             ("access_denied_so_retry_sends", _slack_error("access_denied"), "access_denied", 200, 2),
+            (
+                "app_access_restricted_so_retry_sends",
+                _slack_error("app_access_restricted"),
+                "app_access_restricted",
+                200,
+                2,
+            ),
             ("outcome_unknown_so_retry_stays_unknown", TimeoutError("read timed out"), "did not confirm", 422, 1),
             ("slack_internal_error_so_retry_stays_unknown", _slack_error("internal_error"), "did not confirm", 422, 1),
         ]

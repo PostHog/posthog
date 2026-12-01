@@ -62,9 +62,11 @@ _REFUSED_SEND_ERRORS = frozenset(
     {
         "access_denied",
         "account_inactive",
+        "app_access_restricted",
         "cannot_dm_bot",
         "channel_not_found",
         "ekm_access_denied",
+        "enterprise_is_restricted",
         "invalid_arguments",
         "invalid_auth",
         "invalid_blocks",
@@ -78,12 +80,14 @@ _REFUSED_SEND_ERRORS = frozenset(
         "not_allowed_token_type",
         "not_authed",
         "not_in_channel",
+        "org_login_required",
         "rate_limited",
         "ratelimited",
         "restricted_action",
         "team_access_not_granted",
         "token_expired",
         "token_revoked",
+        "two_factor_setup_required",
         "user_disabled",
     }
 )
@@ -235,7 +239,12 @@ def _resolve_slack_member(
         return by_email if by_email and slack.get_user_by_id(by_email) else None
     except SlackApiError as exc:
         _raise_if_rate_limited(exc)
-        if _slack_error_code(exc) in _TEMPORARY_LOOKUP_ERRORS:
+        if _is_temporary_lookup_error(exc):
+            logger.warning(
+                "slack_dm_team_member_lookup_unavailable",
+                error=_slack_error_code(exc),
+                status_code=getattr(exc.response, "status_code", None),
+            )
             raise TeamMemberSlackDmLookupUnavailable() from exc
         if _slack_error_code(exc) == "missing_scope":
             raise TeamMemberSlackDmUndeliverable(
@@ -299,6 +308,12 @@ def _decode(value: object) -> str:
 
 def _slack_error_code(exc: SlackApiError) -> str | None:
     return exc.response.get("error") if exc.response else None
+
+
+def _is_temporary_lookup_error(exc: SlackApiError) -> bool:
+    return (
+        _slack_error_code(exc) in _TEMPORARY_LOOKUP_ERRORS or (getattr(exc.response, "status_code", None) or 0) >= 500
+    )
 
 
 def _is_rate_limited(exc: SlackApiError) -> bool:
