@@ -2658,7 +2658,7 @@ Note: Bunny splits its API across several specs, all fetched this run: Core (cor
 
 ## Buttondown — gaps
 
-Today (14): `automation_attempts`, `automations`, `comments`, `emails`, `events`, `forms`, `notes`, `prices`, `referrals`, `stripe_subscriptions`, `subscribers`, `survey_responses`, `surveys`, `tags`
+Today (16): `automation_attempts`, `automations`, `comments`, `coupons`, `emails`, `events`, `forms`, `notes`, `prices`, `referrals`, `segments`, `stripe_subscriptions`, `subscribers`, `survey_responses`, `surveys`, `tags`
 
 Diffed against: <https://docs.buttondown.com/openapi.json>
 
@@ -2666,8 +2666,8 @@ Diffed against: <https://docs.buttondown.com/openapi.json>
 - [x] `Referrals (GET /v1/subscribers/{id_or_email}/referrals)` — attribute subscriber growth to specific referring subscribers (medium)
 - [x] `Subscriber automation attempts (GET /v1/subscribers/{id_or_email}/automations)` — analyze automation completion, skipped attempts, errors, and scheduled execution for each subscriber (medium)
 - [x] `Notes (GET /v1/notes)` — track dated notes attached to subscribers, emails, and other analytical objects (medium)
-- [ ] `Segments (GET /v1/segments)` — analyze saved audiences and compare their targeting rules with email performance (medium)
-- [ ] `Coupons (GET /v1/coupons)` — analyze the complete discount catalog alongside paid subscriptions and subscriber promotions (medium)
+- [x] `Segments (GET /v1/segments)` — analyze saved audiences and compare their targeting rules with email performance (medium)
+- [x] `Coupons (GET /v1/coupons)` — analyze the complete discount catalog alongside paid subscriptions and subscriber promotions (medium)
 
 Note: The official OpenAPI defines all listed collections, including subscriber sub-resources. Events already cover email engagement, and emails embed analytics, so duplicate reporting routes are excluded. Subscription history, referrals, and automation attempts need calls for each subscriber. Newsletter settings, keys, uploads, exports, and webhook operations are excluded.
 
