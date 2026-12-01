@@ -21,7 +21,7 @@ _SECRETS = (_MODAL_ID, _MODAL_SECRET, _OLD_TOKEN, _NEW_TOKEN)
 _EXAMPLE = "SANDBOX_PROVIDER=docker\nSANDBOX_MCP_URL=http://host.docker.internal:8787/mcp\n"
 _CONFIGURED = (
     f"SANDBOX_PROVIDER=MODAL_DOCKER\nMODAL_TOKEN_ID={_MODAL_ID}\nMODAL_TOKEN_SECRET={_MODAL_SECRET}\n"
-    "SANDBOX_AI_GATEWAY_URL=https://gateway.us.posthog.com\nSANDBOX_AI_GATEWAY_PRODUCTS=posthog_code\n"
+    "SANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\nSANDBOX_AI_GATEWAY_PRODUCTS=posthog_code\n"
     f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\nSANDBOX_API_URL=https://{_DNS}\n"
     f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n"
 )
@@ -182,7 +182,7 @@ def test_new_keys_are_appended_to_env_local_under_a_header(sandbox: Sandbox) -> 
 
     assert sandbox.read(".env.local") == (
         f"MINE=1\n\n{tasks_setup.HEADER}\nSANDBOX_PROVIDER=MODAL_DOCKER\nMODAL_TOKEN_ID={_MODAL_ID}\n"
-        f"MODAL_TOKEN_SECRET={_MODAL_SECRET}\nSANDBOX_AI_GATEWAY_URL=https://gateway.us.posthog.com\n"
+        f"MODAL_TOKEN_SECRET={_MODAL_SECRET}\nSANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\n"
         f"SANDBOX_AI_GATEWAY_PRODUCTS=posthog_code\nSANDBOX_API_URL=https://{_DNS}\n"
         f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
     )
