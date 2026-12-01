@@ -10,6 +10,7 @@ from rest_framework import exceptions
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.exceptions import Conflict, QuotaLimitExceeded
+from posthog.models import Organization
 from posthog.models.user import User
 
 from products.posthog_ai.backend.context_wrapper import MAX_ATTACHED_ITEMS, MAX_TEXT_LENGTH
@@ -113,7 +114,7 @@ class TestOpenSandboxMessage(APIBaseTest):
         assert wf_kwargs["posthog_mcp_scopes"] == "full"
 
     def test_first_message_without_data_access_drops_text_context(self):
-        self.organization.ai_data_access = "metadata_only"
+        self.organization.ai_data_access = Organization.AIDataAccess.METADATA_ONLY
         self.organization.save(update_fields=["ai_data_access"])
         task, run = self._stub_task()
         car, workflow, sysprompt = self._patches(task)

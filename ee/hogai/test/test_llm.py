@@ -106,7 +106,7 @@ class TestMaxChatOpenAI(BaseTest):
         self.user.email = "john@example.com"
 
     def test_refuses_to_run_for_an_organization_without_data_access(self):
-        self.organization.ai_data_access = "metadata_only"
+        self.organization.ai_data_access = Organization.AIDataAccess.METADATA_ONLY
         self.organization.save(update_fields=["ai_data_access"])
         self.team.refresh_from_db()
 

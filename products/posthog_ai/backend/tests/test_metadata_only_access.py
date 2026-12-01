@@ -8,7 +8,7 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.data_access_policy import METADATA_ONLY_SCOPE
-from posthog.models import OAuthAccessToken, OAuthApplication, OrganizationMembership, PersonalAPIKey
+from posthog.models import OAuthAccessToken, OAuthApplication, Organization, OrganizationMembership, PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.temporal.oauth import resolve_scopes
 
@@ -63,8 +63,13 @@ class TestMetadataOnlyAccess(ClickhouseTestMixin, APIBaseTest):
             HTTP_AUTHORIZATION=f"Bearer {key}",
         )
 
-    @parameterized.expand([("metadata_only_key", "metadata_only"), ("full_key", "full")])
-    def test_api_keys_cannot_change_ai_data_access(self, key_attr: str, start: str) -> None:
+    @parameterized.expand(
+        [
+            ("metadata_only_key", Organization.AIDataAccess.METADATA_ONLY),
+            ("full_key", Organization.AIDataAccess.FULL),
+        ]
+    )
+    def test_api_keys_cannot_change_ai_data_access(self, key_attr: str, start: Organization.AIDataAccess) -> None:
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save(update_fields=["level"])
         self.organization.ai_data_access = start
@@ -120,11 +125,10 @@ class TestMetadataOnlyAccess(ClickhouseTestMixin, APIBaseTest):
         body = {
             "name": "Uploads by file",
             "query": {
-                "kind": "InsightVizNode",
+                "kind": "DataVisualizationNode",
                 "source": {
-                    "kind": "TrendsQuery",
-                    "series": [{"kind": "EventsNode", "event": "uploaded_file"}],
-                    "breakdownFilter": {"breakdown": "file_name", "breakdown_type": "event"},
+                    "kind": "HogQLQuery",
+                    "query": "select properties.file_name, count() from events where event = 'uploaded_file' group by 1",
                 },
             },
         }

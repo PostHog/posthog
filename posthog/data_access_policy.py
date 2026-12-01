@@ -159,18 +159,30 @@ class Decision:
     reason: str = ""
 
 
-def _resolve_view(request: HttpRequest) -> tuple[str | None, str | None, str | None, str | None]:
+@dataclass(frozen=True)
+class ResolvedView:
+    scope_object: str | None = None
+    action: str | None = None
+    url_name: str | None = None
+    view_name: str | None = None
+
+
+def _resolve_view(request: HttpRequest) -> ResolvedView:
     try:
         match = resolve(request.path_info)
     except Resolver404:
-        return None, None, None, None
+        return ResolvedView()
     view_class = getattr(match.func, "cls", None) or getattr(match.func, "view_class", None)
-    scope_object = getattr(view_class, "scope_object", None) if view_class is not None else None
     actions = getattr(match.func, "actions", None) or {}
     action = actions.get(request.method.lower()) if request.method else None
     if action is None and request.method == "OPTIONS":
         action = "options"
-    return scope_object, action, match.url_name, getattr(view_class, "__name__", None)
+    return ResolvedView(
+        scope_object=getattr(view_class, "scope_object", None) if view_class is not None else None,
+        action=action,
+        url_name=match.url_name,
+        view_name=getattr(view_class, "__name__", None),
+    )
 
 
 def _decide_view(scope_object: str | None, action: str | None, url_name: str | None, view_name: str | None) -> Decision:
@@ -193,8 +205,8 @@ def _decide_view(scope_object: str | None, action: str | None, url_name: str | N
 def decide(request: HttpRequest) -> Decision:
     if not request.path_info.startswith("/api/"):
         return Decision(allowed=False, reason="Only the API is available to metadata-only tokens.")
-    scope_object, action, url_name, view_name = _resolve_view(request)
-    return _decide_view(scope_object, action, url_name or request.path_info, view_name)
+    view = _resolve_view(request)
+    return _decide_view(view.scope_object, view.action, view.url_name or request.path_info, view.view_name)
 
 
 def allowed_view_actions() -> list[str]:
@@ -278,7 +290,8 @@ def metadata_only_mcp_tool_response(
     team: Any, tool_name: str, args: dict[str, Any]
 ) -> tuple[int, dict[str, Any]] | None:
     if tool_name == "read_taxonomy":
-        query = args.get("query") if isinstance(args.get("query"), dict) else {}
+        raw_query = args.get("query")
+        query: dict[str, Any] = raw_query if isinstance(raw_query, dict) else {}
         if query.get("kind") not in TAXONOMY_VALUE_KINDS:
             return None
         return 403, {
