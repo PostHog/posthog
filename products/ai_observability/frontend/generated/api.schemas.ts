@@ -219,6 +219,51 @@ export interface _ErrorResponseApi {
     detail: string
 }
 
+export type LatestClusterRunStatusApi = (typeof LatestClusterRunStatusApi)[keyof typeof LatestClusterRunStatusApi]
+
+export const LatestClusterRunStatusApi = {
+    NotSetUp: 'not_set_up',
+    NoRun: 'no_run',
+    Ok: 'ok',
+} as const
+
+export interface TopClusterApi {
+    /** The cluster's id within its run. */
+    id: number
+    /** The cluster's title, written when the run labelled its clusters. */
+    title: string
+    /** How many items the run placed in the cluster. */
+    size: number
+    /** The cluster's size over the items the run analysed, from 0 to 1. Outliers count among the items analysed, so the shares of a run's clusters can add up to less than 1. Zero when the run analysed no items. */
+    share: number
+}
+
+export interface ClusterRunSummaryApi {
+    /** The run's id, as the clusters page reads it. */
+    id: string
+    /** The name of the clustering job the run belongs to. */
+    jobName: string
+    /** When the run finished and recorded its clusters. */
+    ranAt: string
+    /** The start of the time window the run analysed. */
+    windowStart: string
+    /** The end of the time window the run analysed. */
+    windowEnd: string
+    /** The length of the time window the run analysed, in whole days, at least 1. */
+    windowDays: number
+    /** How many items the run analysed, outliers included. */
+    itemsAnalysed: number
+    /** The run's 4 largest clusters, largest first, without outliers. Fewer when the run found fewer. */
+    clusters: TopClusterApi[]
+}
+
+export interface LatestClusterRunApi {
+    /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+    status: LatestClusterRunStatusApi
+    /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+    run: ClusterRunSummaryApi | null
+}
+
 export type TraceMetricChangeToneApi = (typeof TraceMetricChangeToneApi)[keyof typeof TraceMetricChangeToneApi]
 
 export const TraceMetricChangeToneApi = {
