@@ -54,6 +54,7 @@ from products.signals.backend.anomaly_scores.config import (
     NO_AI_JUDGE,
     AIJudgeConfig,
     AnomalyScoringConfig,
+    IntervalScoring,
     ScoringRun,
     covers_team,
     in_rollout,
@@ -62,7 +63,13 @@ from products.signals.backend.anomaly_scores.config import (
     read_payload,
     resolve_profile,
 )
-from products.signals.backend.anomaly_scores.due_list import record_scored, refresh_due_list, refresh_team
+from products.signals.backend.anomaly_scores.due_list import (
+    TrainBacklog,
+    count_train_backlog,
+    record_scored,
+    refresh_due_list,
+    refresh_team,
+)
 from products.signals.backend.anomaly_scores.emission import SCORER_DISTINCT_ID, score_events
 from products.signals.backend.anomaly_scores.judging import _daily_key, judge_flags, reserve_daily_checks
 from products.signals.backend.anomaly_scores.queue import (
@@ -1693,6 +1700,57 @@ class TestDueList(ClickhouseTestMixin, BaseTest):
             needs_train_oldest_due_seconds=10 * 24 * 3600,
         )
 
+    @time_machine.travel(NOW, tick=False)
+    def test_the_refresh_counts_the_train_backlog_of_the_whole_due_list(self) -> None:
+        self.team.timezone = "UTC"
+        self.team.save()
+        config = dataclasses.replace(self._config(), train_score_split=True)
+        today = NOW.replace(hour=0)
+        current = interval_scoring(DEFAULT_PROFILE, IntervalType.DAY)
+        older = dataclasses.replace(current, detector={**current.detector, "threshold": 0.9})
+        # name: (scoring the model was fit with, stored detector version, days since train, days since scored bucket)
+        models: dict[str, tuple[IntervalScoring, str | None, int, int]] = {
+            "fresh": (current, None, 1, 2),
+            "past_train_every": (current, None, 10, 2),
+            "behind_more_than_one_visit": (current, None, 1, 40),
+            "older_settings": (older, None, 1, 2),
+            "older_fit_version": (current, "older-fit", 1, 2),
+            "past_model_age": (current, None, 60, 2),
+        }
+        for name, (scoring, version, trained_days_ago, scored_days_ago) in models.items():
+            insight = Insight.objects.create(team=self.team, name=name, query=_trends(interval="day"))
+            identity = state_identity(trends_query_for(insight, DEFAULT_PROFILE), scoring, self.team, config.limits)
+            save_state(
+                self.team,
+                insight.id,
+                DEFAULT_PROFILE.name,
+                TrainedState(
+                    identity=identity if version is None else dataclasses.replace(identity, detector_version=version),
+                    trained_at=NOW - timedelta(days=trained_days_ago),
+                    scored_through=today - timedelta(days=scored_days_ago),
+                    series_keys=("a",),
+                    artifact_key=f"anomaly_models/{insight.id}",
+                    scoring=local_scoring(scoring),
+                ),
+            )
+            # A row that is not due yet still waits for its train step, so the count does not read `next_due_at`.
+            self._row(insight, NOW + timedelta(hours=6), {"a": today - timedelta(days=scored_days_ago)})
+        never_scored = Insight.objects.create(team=self.team, name="never_scored", query=_trends(interval="day"))
+        self._row(never_scored, NOW - timedelta(days=3), {})
+        cache.set(f"signals:anomaly_scores:due_list_refreshed:{self.team.id}", NOW.timestamp())
+        self.addCleanup(cache.delete, f"signals:anomaly_scores:due_list_refreshed:{self.team.id}")
+
+        with self.assertNumQueries(2):
+            count_train_backlog([self.team.id], config, NOW)
+        with patch("products.signals.backend.anomaly_scores.queue.list_limited_team_attributes", return_value=[]):
+            refresh = refresh_due_list(config, NOW, deadline=0.0)
+
+        assert refresh.teams_refreshed == 0
+        assert refresh.train_backlog is not None
+        assert dataclasses.replace(refresh.train_backlog, duration_ms=0) == TrainBacklog(
+            rows=7, models=6, older_detector_version=2, hard=3, soft=3, duration_ms=0
+        )
+
     @parameterized.expand([("per_project_cap", 10, [1, 2], [0, 1]), ("fleet_cap", 2, [2], [0])])
     @time_machine.travel(NOW, tick=False)
     def test_one_project_backlog_cannot_fill_the_never_scored_read(
@@ -2421,10 +2479,9 @@ class TestScoredBuckets(ClickhouseTestMixin, BaseTest):
         assert (
             selection.scored_stale_model,
             selection.stale_candidates,
-            selection.train_backlog_soft,
-            selection.train_backlog_hard,
+            selection.unpicked_train_soft,
+            selection.unpicked_train_hard,
         ) == stale_and_backlog
-        assert selection.older_version_models == 1
 
 
 async def _run_tick(
