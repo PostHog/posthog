@@ -3,8 +3,7 @@ import { actionToUrl, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
 import type { SceneProductEmptyState } from 'lib/components/ProductEmptyState/types'
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { openAiPrompt } from 'lib/utils/openAiPrompt'
@@ -26,9 +25,7 @@ export interface WelcomeProduct {
 
 export type WelcomeSelection = 'ai' | ProductKey
 
-export type SetupStepArm = 'control' | 'test'
-
-// pinned: analytics property values, the oauth-connect-setup-step experiment reads them
+// pinned: analytics property values, dashboards read them
 export type WelcomeInstallCopyTarget = 'prompt' | 'hog_command' | 'wizard_command'
 
 const isWelcomeProductKey = (key: unknown): key is keyof AvailableOnboardingProducts =>
@@ -53,7 +50,6 @@ export interface onboardingWelcomeLogicValues {
     selectedProduct: WelcomeProduct | null
     selectedProductKey: ProductKey | null
     selection: WelcomeSelection
-    setupStepArm: SetupStepArm | null
     showsSetupReminder: boolean
 }
 
@@ -112,10 +108,8 @@ export interface onboardingWelcomeLogicMeta {
             emptyStates: Partial<Record<ProductKey, SceneProductEmptyState | null>>,
             selectedProductKey: ProductKey | null
         ) => SceneProductEmptyState | null | undefined
-        setupStepArm: (featureFlags: FeatureFlagsSet) => SetupStepArm | null
         showsSetupReminder: (
             isCloudOrDev: boolean | undefined,
-            setupStepArm: SetupStepArm | null,
             currentTeam: TeamPublicType | TeamType | null
         ) => boolean
         hogSetupPrompt: (preflight: PreflightStatus | null) => string
@@ -203,22 +197,11 @@ export const onboardingWelcomeLogic = kea<onboardingWelcomeLogicType>([
             ): SceneProductEmptyState | null | undefined =>
                 selectedProductKey ? emptyStates[selectedProductKey] : undefined,
         ],
-        // Peeked, so the welcome page records no exposure. The consent page records it when it shows the step.
-        setupStepArm: [
-            (s) => [s.featureFlags],
-            (featureFlags: FeatureFlagsSet): SetupStepArm | null => {
-                const value = peekFeatureFlag(featureFlags, FEATURE_FLAGS.OAUTH_CONNECT_SETUP_STEP)
-                return value === 'control' || value === 'test' ? value : null
-            },
-        ],
         // hog only targets cloud and dev instances, and a project with events has nothing left to set up.
         showsSetupReminder: [
-            (s) => [s.isCloudOrDev, s.setupStepArm, s.currentTeam],
-            (
-                isCloudOrDev: boolean | undefined,
-                setupStepArm: SetupStepArm | null,
-                currentTeam: TeamPublicType | TeamType | null
-            ): boolean => !!isCloudOrDev && setupStepArm === 'test' && !currentTeam?.ingested_event,
+            (s) => [s.isCloudOrDev, s.currentTeam],
+            (isCloudOrDev: boolean | undefined, currentTeam: TeamPublicType | TeamType | null): boolean =>
+                !!isCloudOrDev && !currentTeam?.ingested_event,
         ],
         hogSetupPrompt: [
             (s) => [s.preflight],
@@ -266,15 +249,15 @@ export const onboardingWelcomeLogic = kea<onboardingWelcomeLogicType>([
                 return
             }
             cache.setupReminderShown = true
-            // pinned: analytics event name and properties, the oauth-connect-setup-step experiment reads them
-            posthog.capture('onboarding welcome setup reminder shown', { variant: values.setupStepArm })
+            // pinned: analytics event name, dashboards read it
+            posthog.capture('onboarding welcome setup reminder shown')
         },
         reportInstallCopied: ({ copied }) => {
-            // pinned: analytics event name and properties, the oauth-connect-setup-step experiment reads them
-            posthog.capture('onboarding welcome install copied', { variant: values.setupStepArm, copied })
+            // pinned: analytics event name and properties, dashboards read them
+            posthog.capture('onboarding welcome install copied', { copied })
         },
         copyHogSetupPrompt: () => {
-            // Counted on click, as the command blocks count theirs, so both arms report copies the same way.
+            // Counted on click, as the command blocks count their copies, so every copy target counts the same way.
             actions.reportInstallCopied('prompt')
             void copyToClipboard(values.hogSetupPrompt, 'prompt')
         },

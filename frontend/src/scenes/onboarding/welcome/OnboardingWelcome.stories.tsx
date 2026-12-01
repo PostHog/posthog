@@ -1,11 +1,9 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import { Meta, StoryObj } from '@storybook/react'
-import { within } from '@testing-library/dom'
 import { useActions } from 'kea'
 import { router } from 'kea-router'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { useDelayedOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { App } from 'scenes/App'
 import { teamLogic } from 'scenes/teamLogic'
@@ -70,16 +68,9 @@ function welcomeStory(
 
 export const Default: Story = welcomeStory(undefined, '[data-attr="onboarding-welcome-ai-prompt"]')
 
-export const SetupReminder: Story = {
-    ...welcomeStory(undefined, '[data-attr="onboarding-welcome-hog-setup"]', { ingested_event: false }),
-    parameters: {
-        featureFlags: { [FEATURE_FLAGS.OAUTH_CONNECT_SETUP_STEP]: 'test' },
-        testOptions: { waitForSelector: '[data-attr="onboarding-welcome-hog-setup"]', snapshotBrowsers: [] },
-    },
-    play: async ({ canvasElement }) => {
-        await within(canvasElement).findByText('Copy prompt for your agent', undefined, { timeout: 15000 })
-    },
-}
+export const SetupReminder: Story = welcomeStory(undefined, '[data-attr="onboarding-welcome-hog-setup"]', {
+    ingested_event: false,
+})
 
 /** No saved insights yet, so product analytics shows its own setup screen under the Wizard callout. */
 export const ProductNeedsSetup: Story = welcomeStory(ProductKey.PRODUCT_ANALYTICS, '[data-attr="product-empty-state"]')

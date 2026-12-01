@@ -5,8 +5,6 @@ import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -39,8 +37,6 @@ describe('WelcomeSetupReminder', () => {
         preflightLogic.actions.loadPreflightSuccess({ cloud: true, region: Region.EU } as PreflightStatus)
         await expectLogic(teamLogic).toFinishAllListeners()
         teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, ingested_event: false })
-        featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.OAUTH_CONNECT_SETUP_STEP]: 'test' })
         onboardingWelcomeLogic.mount()
     })
 
@@ -61,12 +57,10 @@ describe('WelcomeSetupReminder', () => {
         fireEvent.click(screen.getByLabelText('Copy hog setup command'))
 
         expect(clipboard).toEqual([onboardingWelcomeLogic.values.hogSetupPrompt, HOG_SETUP_COMMAND])
-        expect(
-            captured.filter(([event]) => event === '$feature_flag_called' || event.startsWith('onboarding'))
-        ).toEqual([
-            ['onboarding welcome setup reminder shown', { variant: 'test' }],
-            ['onboarding welcome install copied', { variant: 'test', copied: 'prompt' }],
-            ['onboarding welcome install copied', { variant: 'test', copied: 'hog_command' }],
+        expect(captured.filter(([event]) => event.startsWith('onboarding welcome'))).toEqual([
+            ['onboarding welcome setup reminder shown', undefined],
+            ['onboarding welcome install copied', { copied: 'prompt' }],
+            ['onboarding welcome install copied', { copied: 'hog_command' }],
         ])
     })
 })

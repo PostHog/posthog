@@ -3,15 +3,13 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
 import { PreflightStatus, Region } from '~/types'
 
-import { SetupStepArm, onboardingWelcomeLogic } from './onboardingWelcomeLogic'
+import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 
 interface MountOptions {
     cloud?: boolean
@@ -23,23 +21,18 @@ describe('onboardingWelcomeLogic', () => {
     let logic: ReturnType<typeof onboardingWelcomeLogic.build>
     let captured: [string, unknown][]
 
-    async function mountWith(
-        flagValue: string | boolean,
-        { cloud = true, region, ingestedEvent = false }: MountOptions = {}
-    ): Promise<void> {
+    async function mountWith({ cloud = true, region, ingestedEvent = false }: MountOptions = {}): Promise<void> {
         await expectLogic(preflightLogic).toFinishAllListeners()
         preflightLogic.actions.loadPreflightSuccess({ cloud, region } as PreflightStatus)
         await expectLogic(teamLogic).toFinishAllListeners()
         teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, ingested_event: ingestedEvent })
-        featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.OAUTH_CONNECT_SETUP_STEP]: flagValue })
 
         logic = onboardingWelcomeLogic()
         logic.mount()
     }
 
-    function experimentEvents(): [string, unknown][] {
-        return captured.filter(([event]) => event === '$feature_flag_called' || event.startsWith('onboarding welcome'))
+    function welcomeEvents(): [string, unknown][] {
+        return captured.filter(([event]) => event.startsWith('onboarding welcome'))
     }
 
     beforeEach(() => {
@@ -56,19 +49,14 @@ describe('onboardingWelcomeLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it.each<[string, string | boolean, MountOptions, boolean, SetupStepArm | null]>([
-        ['shows the reminder to the test arm', 'test', {}, true, 'test'],
-        ["keeps today's page for the control arm", 'control', {}, false, 'control'],
-        ["keeps today's page outside the experiment", false, {}, false, null],
-        ["keeps today's page for a variant outside the experiment", 'holdout', {}, false, null],
-        ['shows nothing on self-hosted', 'test', { cloud: false }, false, 'test'],
-        ['hides the reminder once the project has events', 'test', { ingestedEvent: true }, false, 'test'],
-    ])('%s', async (_, flagValue, options, expectedReminder, expectedArm) => {
-        await mountWith(flagValue, options)
+    it.each<[string, MountOptions, boolean]>([
+        ['shows the reminder while the project has no events', {}, true],
+        ['hides the reminder once the project has events', { ingestedEvent: true }, false],
+        ['shows nothing on self-hosted', { cloud: false }, false],
+    ])('%s', async (_, options, expectedReminder) => {
+        await mountWith(options)
 
         expect(logic.values.showsSetupReminder).toBe(expectedReminder)
-        expect(logic.values.setupStepArm).toBe(expectedArm)
-        expect(experimentEvents()).toEqual([])
     })
 
     it.each<[string, Region, string | null]>([
@@ -76,18 +64,18 @@ describe('onboardingWelcomeLogic', () => {
         ['EU Cloud', Region.EU, 'EU Cloud'],
         ['no cloud for a dev instance', Region.DEV, null],
     ])('the prompt names %s, so hog logs in where the account is', async (_, region, expectedCloud) => {
-        await mountWith('test', { region })
+        await mountWith({ region })
 
         const accountLines = logic.values.hogSetupPrompt.match(/My PostHog account is on [^.]+\./g)
         expect(accountLines).toEqual(expectedCloud ? [`My PostHog account is on ${expectedCloud}.`] : null)
     })
 
-    it('reports the reminder once with the arm, and records no exposure, which the consent page owns', async () => {
-        await mountWith('test')
+    it('reports the reminder once per visit', async () => {
+        await mountWith()
 
         logic.actions.reportSetupReminderShown()
         logic.actions.reportSetupReminderShown()
 
-        expect(experimentEvents()).toEqual([['onboarding welcome setup reminder shown', { variant: 'test' }]])
+        expect(welcomeEvents()).toEqual([['onboarding welcome setup reminder shown', undefined]])
     })
 })
