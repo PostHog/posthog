@@ -126,12 +126,17 @@ describe('propertyDefinitionsTableLogic', () => {
             router.actions.push(urls.propertyDefinitions())
             logic = propertyDefinitionsTableLogic({ key: '1', syncWithUrl: true })
             logic.mount()
-            await jest.advanceTimersByTimeAsync(0)
+            await expectLogic(logic)
+                .toDispatchActions(['loadPropertyDefinitionsSuccess'])
+                .toMatchValues({ queryUsageRequested: false })
 
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.DEFINITION_USAGE_SECTION], {
                 [FEATURE_FLAGS.DEFINITION_USAGE_SECTION]: true,
             })
 
+            await expectLogic(logic)
+                .toDispatchActions(['loadPropertyDefinitionsSuccess'])
+                .toMatchValues({ queryUsageRequested: true })
             expect(listRequests().map(([url]) => String(url).includes('include=query_usage'))).toEqual([false, true])
         })
 

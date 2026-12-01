@@ -66,6 +66,7 @@ export interface propertyDefinitionsTableLogicValues {
     propertyDefinitions: PropertyDefinitionsPaginatedResponse
     propertyDefinitionsLoading: boolean
     propertyTypeOptions: LemonSelectOption<string>[]
+    queryUsageRequested: boolean
     showQueryUsage: boolean
     showVerifiedFilter: boolean
 }
@@ -142,6 +143,7 @@ export interface propertyDefinitionsTableLogicMeta {
             aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun
         ) => LemonSelectOption<string>[]
         showVerifiedFilter: (propertyDefinitions: PropertyDefinitionsPaginatedResponse) => boolean
+        queryUsageRequested: (propertyDefinitions: PropertyDefinitionsPaginatedResponse) => boolean
     }
 }
 
@@ -279,6 +281,15 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
             (s) => [s.propertyDefinitions],
             (propertyDefinitions: PropertyDefinitionsPaginatedResponse): boolean =>
                 propertyDefinitions.results.length > 0 && 'verified' in propertyDefinitions.results[0],
+        ],
+        // A page loaded before the flags resolved holds no counts, and its null usage is not a failed load.
+        queryUsageRequested: [
+            (s) => [s.propertyDefinitions],
+            (propertyDefinitions: PropertyDefinitionsPaginatedResponse): boolean =>
+                !!propertyDefinitions.current &&
+                String(combineUrl(propertyDefinitions.current).searchParams.include ?? '')
+                    .split(',')
+                    .includes('query_usage'),
         ],
     })),
     listeners(({ actions, values, cache }) => ({

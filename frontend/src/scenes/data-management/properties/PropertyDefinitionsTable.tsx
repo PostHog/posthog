@@ -42,6 +42,7 @@ export function PropertyDefinitionsTable(): JSX.Element {
         propertyTypeOptions,
         showVerifiedFilter,
         showQueryUsage,
+        queryUsageRequested,
     } = useValues(propertyDefinitionsTableLogic)
     const { loadPropertyDefinitions, setFilters, setPropertyType } = useActions(propertyDefinitionsTableLogic)
 
@@ -106,7 +107,9 @@ export function PropertyDefinitionsTable(): JSX.Element {
                       tooltip: queryUsageTooltip(propertyDefinitions.results),
                       sorter: true,
                       render: function Render(_, definition: PropertyDefinition) {
-                          return definition.virtual ? null : <DefinitionQueryUsageCell usage={definition.query_usage} />
+                          return definition.virtual ? null : (
+                              <DefinitionQueryUsageCell usage={definition.query_usage} loading={!queryUsageRequested} />
+                          )
                       },
                   } as LemonTableColumn<PropertyDefinition, keyof PropertyDefinition | undefined>,
               ]
