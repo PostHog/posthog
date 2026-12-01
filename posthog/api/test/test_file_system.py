@@ -548,10 +548,11 @@ class TestFileSystemAgentHistory(APIBaseTest):
             patch(
                 "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=variant
             ),
-            patch("posthog.api.file_system.file_system.get_agent_history", return_value=history),
+            patch("posthog.api.file_system.file_system.get_agent_history", return_value=history) as history_source,
         ):
             recents = self.client.get(f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at"})
             frequent = self.client.get(f"/api/projects/{self.team.id}/file_system/frequent/")
+            history_source.side_effect = [history, AgentHistory(), AgentHistory()]
             preview = self.client.get(f"/api/projects/{self.team.id}/file_system/agent_recents_preview/")
         assert recents.status_code == frequent.status_code == preview.status_code == 200
         data = preview.json()

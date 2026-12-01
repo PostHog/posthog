@@ -62,7 +62,7 @@ from posthog.api.utils import action
 from posthog.decorators import disallow_if_impersonated
 from posthog.exceptions import Conflict
 from posthog.helpers.trigram_search import MAX_SEARCH_LENGTH
-from posthog.models.file_system.agent_history import get_agent_history
+from posthog.models.file_system.agent_history import AgentHistory, get_agent_history
 from posthog.models.file_system.constants import RETIRED_FILE_SYSTEM_TYPES, UNFILED_FILE_SYSTEM_TYPES
 from posthog.models.file_system.file_system import DEFAULT_SURFACE, FileSystem, join_path, split_path, surface_q
 from posthog.models.file_system.file_system_home_folder import FileSystemHomeFolder
@@ -1082,6 +1082,10 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             request, include_agent=agent_recents_variant(cast(User, request.user), self.team.id) == "test"
         )
 
+    @cached_property
+    def _agent_history(self) -> AgentHistory:
+        return get_agent_history(self.team, cast(User, self.request.user))
+
     def _list_frequent(self, request: Request, *, include_agent: bool) -> Response:
         queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
         queryset = self._filter_by_access_control(queryset)
@@ -1093,7 +1097,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
             file_system_queryset=queryset,
             frequent_on=timezone.now().astimezone(ZoneInfo(self.team.timezone or "UTC")).date(),
-            agent_accesses=(get_agent_history(self.team, cast(User, request.user)).accesses if include_agent else None),
+            agent_accesses=self._agent_history.accesses if include_agent else None,
         )
         return Response(self.get_serializer(items, many=True).data)
 
@@ -1104,6 +1108,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     @action(methods=["GET"], detail=False, pagination_class=None)
     def agent_recents_preview(self, request: Request, **kwargs: object) -> Response:
         history = get_agent_history(self.team, cast(User, request.user), wait=True)
+        self._agent_history = history
         latest_access = max((access.viewed_at for access in history.accesses), default=None)
         return Response(
             {
@@ -1198,7 +1203,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             file_system_queryset=base_queryset,
             descending=descending,
             agent_accesses=(
-                get_agent_history(self.team, cast(User, request.user)).accesses
+                self._agent_history.accesses
                 if (
                     descending and agent_recents_variant(cast(User, request.user), self.team.id) == "test"
                     if include_agent is None

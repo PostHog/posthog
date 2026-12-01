@@ -117,7 +117,10 @@ class TestAgentHistory(ClickhouseTestMixin, BaseTest):
             _create_event(**payload)
         bulk_create_ai_events(payloads)
         flush_persons_and_events()
-        with override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=analytics_team.id), time_machine.travel(moment, tick=False):
+        with (
+            override_settings(LLM_ANALYTICS_INTERNAL_TEAM_ID=analytics_team.id),
+            time_machine.travel(moment, tick=False),
+        ):
             refresh_agent_history_task.apply(args=(self.team.id, self.user.id), throw=True)
             history = get_agent_history(self.team, self.user)
         self.assertEqual(
