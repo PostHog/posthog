@@ -26,6 +26,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tracing::{info, warn, Level};
 
+use capture::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
 use capture::config::{CaptureMode, Config, EnvelopeCompression, OutputsConfig};
 use capture::producers::ProducerName;
 use capture::server::serve;
@@ -144,7 +145,7 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     s3_fallback_endpoint: None,
     s3_fallback_prefix: String::new(),
     ai_max_sum_of_parts_bytes: 26_214_400, // 25MB default
-    ai_max_event_bytes: 8_388_608,         // 8MiB default
+    ai_max_event_bytes: AI_MAX_EVENT_BYTES_DEFAULT,
     ai_max_event_bytes_overrides_csv: None,
     ai_gateway_signing_secret: None,
     http1_header_read_timeout_ms: Some(5000), // 5 seconds default

@@ -18,19 +18,19 @@ import {
     type ErrorListCountsApi,
     type ErrorListItemApi,
 } from '../../generated/api.schemas'
-import {
-    DIAGNOSTICS_PAGE_SIZE,
-    DiagnosticsPageRequest,
-    ShownDiagnosticsPage,
-    diagnosticsListParams,
-    diagnosticsListState,
-    enumValue,
-} from '../diagnostics/diagnosticsListPage'
 import { diagnosticsTracking } from '../diagnostics/diagnosticsTracking'
 import type { ListTableState } from '../lists/components/ListTable'
 import { readAbortablePage } from '../lists/cursorPaging'
 import { ListFilters, ListFiltersLogicProps, listFiltersLogic } from '../lists/listFiltersLogic'
 import { ERRORS_SEARCH_PARAM, LIST_ORDER_PARAM } from '../lists/listParams'
+import {
+    LIST_PAGE_SIZE,
+    ListPageRequest,
+    ShownListPage,
+    enumValue,
+    listPageState,
+    listSelectionParams,
+} from '../lists/offsetListPage'
 import { pageCount, pageParams } from '../lists/offsetPaging'
 import { rangeTooLongDetail } from '../shared/rangeTooLong'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
@@ -44,9 +44,9 @@ export const ERRORS_LIST_FILTERS: ListFiltersLogicProps = {
 
 export type ErrorsSelectionParams = Omit<AiObservabilityErrorsListParams, 'limit' | 'offset'>
 
-export type ErrorsPageRequest = DiagnosticsPageRequest<AiObservabilityErrorsListParams>
+export type ErrorsPageRequest = ListPageRequest<AiObservabilityErrorsListParams>
 
-export type ShownPage = ShownDiagnosticsPage<ErrorListApi, AiObservabilityErrorsListParams>
+export type ShownPage = ShownListPage<ErrorListApi, AiObservabilityErrorsListParams>
 
 function isErrorsPath(pathname: string): boolean {
     return removeProjectIdIfPresent(pathname) === ERRORS_LIST_FILTERS.path
@@ -212,7 +212,7 @@ export const errorsListLogic = kea<errorsListLogicType>([
                 filterTestAccounts: boolean,
                 order: AiObservabilityErrorsListOrder | null
             ): ErrorsSelectionParams =>
-                diagnosticsListParams(
+                listSelectionParams(
                     filters,
                     { dateFrom, dateTo, filterTestAccounts },
                     AiObservabilityErrorsListView,
@@ -242,7 +242,7 @@ export const errorsListLogic = kea<errorsListLogicType>([
         canShowNext: [
             (s) => [s.pageIndex, s.count, s.pageLoading],
             (pageIndex: number, count: number, pageLoading: boolean): boolean =>
-                pageIndex + 1 < pageCount(count, DIAGNOSTICS_PAGE_SIZE) && !pageLoading,
+                pageIndex + 1 < pageCount(count, LIST_PAGE_SIZE) && !pageLoading,
         ],
         rangeTooLongDetail: [
             (s) => [s.pageError],
@@ -250,14 +250,14 @@ export const errorsListLogic = kea<errorsListLogicType>([
         ],
         state: [
             (s) => [s.shown, s.pageError],
-            (shown: ShownPage | null, pageError: unknown): ListTableState => diagnosticsListState(shown, pageError),
+            (shown: ShownPage | null, pageError: unknown): ListTableState => listPageState(shown, pageError),
         ],
     }),
     listeners(({ actions, values }) => {
         const loadPage = (pageIndex: number): void => {
             actions.loadErrorsPage({
                 pageIndex,
-                params: { ...values.selectionParams, ...pageParams(pageIndex, DIAGNOSTICS_PAGE_SIZE) },
+                params: { ...values.selectionParams, ...pageParams(pageIndex, LIST_PAGE_SIZE) },
             })
         }
         return {

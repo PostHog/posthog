@@ -101,7 +101,7 @@ function ActiveTabBody({ tab }: { tab: InboxTabKey }): JSX.Element | null {
 }
 
 function InboxListView(): JSX.Element {
-    const { activeTab, scoutsInAutomate, todayHomePane } = useValues(inboxSceneLogic)
+    const { activeTab, scoutsInAutomate, homePaneHidesTabs } = useValues(inboxSceneLogic)
     const { onboardingMode } = useValues(inboxOnboardingLogic)
     // Self-driving isn't set up and the inbox is empty: the welcome page replaces the whole list
     // view, tab bar included, so the onboarding is the whole story – just run the one command.
@@ -129,7 +129,7 @@ function InboxListView(): JSX.Element {
         <div className="flex flex-col min-h-0 flex-1 min-w-0">
             {/* pl-5 (20px) aligns the first tab label with the SceneTitleSection description above. */}
             {/* The Home pane links each inbox page itself, and its title row keeps Triage at every width. */}
-            {!onboarding && !pending && !scoutsInAutomate && !todayHomePane && (
+            {!onboarding && !pending && !scoutsInAutomate && !homePaneHidesTabs && (
                 <div className="flex items-center gap-2 border-b border-primary pl-5 pr-6 shrink-0">
                     <InboxTabBar />
                     {/* Pairs with the header Triage button, which hides below the same @2xl/inbox width. */}
@@ -234,7 +234,7 @@ export function InboxScene(): JSX.Element {
         isFindingsOpen,
         isRunsOpen,
         isTriageOpen,
-        todayHomePane,
+        homePaneHidesTabs,
         titleName,
     } = useValues(inboxSceneLogic)
     const { setScratchpadOpen, setFindingsOpen, setRunsOpen } = useActions(inboxSceneLogic)
@@ -294,7 +294,7 @@ export function InboxScene(): JSX.Element {
     const headerActions = !tabUnlocked ? undefined : activeTab === 'scouts' ? (
         <ScoutsRosterActions />
     ) : activeTab === 'reports' ? (
-        todayHomePane ? (
+        homePaneHidesTabs ? (
             <>
                 <InboxTriageButton />
                 <InboxSettingsButton />

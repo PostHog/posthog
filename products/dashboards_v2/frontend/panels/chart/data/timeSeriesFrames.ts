@@ -133,7 +133,17 @@ export function timeSeriesFromFrames(
         return key
     }
     const labelByKey = new Map<string, string>()
-    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map(String))) {
+    // Epoch milliseconds become ISO strings, the form the chart's date formatting reads.
+    const labelOf = new Map<string, string>()
+    const asLabel = (time: string): string => {
+        let label = labelOf.get(time)
+        if (label === undefined) {
+            label = /^\d+$/.test(time) ? new Date(Number(time)).toISOString() : time
+            labelOf.set(time, label)
+        }
+        return label
+    }
+    for (const time of frames.flatMap((frame) => fieldValues(frame, 'time').map((value) => asLabel(String(value))))) {
         const key = keyOf(time)
         const existing = labelByKey.get(key)
         if (existing === undefined || time.length > existing.length) {
