@@ -184,10 +184,8 @@ function applyCaptureOptions(options: unknown, properties: Properties, headers: 
 }
 
 /**
- * Capture v1 verifies the AI gateway's signature from the request headers and publishes the result on every
- * `$ai_*` event instead of editing the properties. The client controls the properties, so anything short of a
- * verified result removes the whole `$ai_gateway*` namespace: a forged `$ai_gateway_verified` would otherwise
- * exempt the event from AI billing. Without the key, capture made no decision here and the properties are kept.
+ * Applies capture v1's AI gateway signature result. Anything but a verified result strips `$ai_gateway*`,
+ * so a forged `$ai_gateway_verified` cannot skip AI billing. Without the key, the properties are kept.
  */
 function applyGatewayProvenance(values: Record<string, unknown>, properties: Properties): void {
     if (!Object.hasOwn(values, 'ai_gateway_verified')) {
