@@ -98,7 +98,7 @@ describe('AccountScoutReports', () => {
         expect(
             await screen.findByText('No Scout reports found yet. Load more to check older reports.')
         ).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+        fireEvent.click(screen.getByText('Load more'))
         expect(await screen.findByText(report.title!)).toBeInTheDocument()
     })
 
