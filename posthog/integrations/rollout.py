@@ -199,16 +199,19 @@ def _evaluate(team: _TeamIdentity, *, disabled_sdk_is_off: bool) -> frozenset[st
             send_feature_flag_events=False,
         )
     except Exception as error:
-        return _evaluation_failed(team, type(error).__name__)
+        _evaluation_failed(team, type(error).__name__)
+        return None
     # The SDK returns None, and does not raise, both when a remote evaluation fails and when the
     # flag does not exist. The loaded local definitions tell the two cases apart.
     if result is None:
         try:
             flag_off_everywhere = _flag_off_everywhere()
         except Exception as error:
-            return _evaluation_failed(team, type(error).__name__)
+            _evaluation_failed(team, type(error).__name__)
+            return None
         if not flag_off_everywhere:
-            return _evaluation_failed(team, "NoResult")
+            _evaluation_failed(team, "NoResult")
+            return None
     # The payload of the flag's `false` result must not enable a team outside the rollout.
     if result is None or not result.enabled:
         return NO_KINDS
@@ -246,7 +249,6 @@ def _evaluation_failed(team: _TeamIdentity, error_type: str) -> None:
         flag=DUAL_WRITE_FLAG,
         error_type=error_type,
     )
-    return None
 
 
 def _parse_kinds(payload: object) -> frozenset[str] | None:
