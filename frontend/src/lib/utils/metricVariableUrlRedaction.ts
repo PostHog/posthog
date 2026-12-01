@@ -9,6 +9,13 @@ const TOKEN_URL = new RegExp(
     String.raw`${URL_START}(${URL_HOST}\/(?:reset|reset_2fa|verify_email))\/[^/?#\s"'<>(]+\/[^?#\s"'<>(]+`,
     'i'
 )
+// The id in an invite link is the credential that joins the organization.
+const INVITE_URL = new RegExp(String.raw`${URL_START}(${URL_HOST}\/signup)\/[^?#\s"'<>(]+`, 'i')
+// The token of a reset link validation request sits in the query, after the user id.
+const RESET_API_URL_WITH_PARAMS = new RegExp(
+    String.raw`${URL_START}${URL_HOST}\/api\/(?:reset|reset_2fa)\/[^/?#\s"'<>(]+\/?[?#]`,
+    'i'
+)
 // The options requests of dashboard variables carry queries and selected values, and return query results.
 const VARIABLE_OPTIONS_PATH = '/metrics/variable_options'
 // The catalog usage responses return the sample SQL and the drafted definitions of the team's queries.
@@ -21,11 +28,14 @@ function holdsFilterData(text: string): boolean {
 
 /** Keeps only paths for URLs containing sensitive analytics values or one-time login tokens; drops matching non-URL text. */
 export function redactMetricVariableUrl(text: string): string {
-    if (!holdsFilterData(text) && !LOGIN_URL_WITH_PARAMS.test(text) && !TOKEN_URL.test(text)) {
+    const holdsToken = [LOGIN_URL_WITH_PARAMS, RESET_API_URL_WITH_PARAMS, TOKEN_URL, INVITE_URL].some((pattern) =>
+        pattern.test(text)
+    )
+    if (!holdsFilterData(text) && !holdsToken) {
         return text
     }
     if (text.startsWith('/') || /^https?:\/\/\S+$/.test(text)) {
-        return text.split(/[?#]/)[0].replace(TOKEN_URL, '$1')
+        return text.split(/[?#]/)[0].replace(TOKEN_URL, '$1').replace(INVITE_URL, '$1')
     }
     return ''
 }
