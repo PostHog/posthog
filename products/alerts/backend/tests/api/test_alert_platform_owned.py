@@ -376,9 +376,14 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
         reasons = {"2026-10-18": "Before the move.", "2026-10-20": "After."}
         assert flags == tuple(EarlierFlag(date=date, rationale=reasons[date]) for date in dates)
 
-    def test_simulating_an_ai_alert_insight_keeps_no_row_for_reads_its_earlier_flags_from_the_platform(self) -> None:
-        with team_scope(self.team.id):
-            platform_testing.forget_source_row(self.copy_id)
+    @parameterized.expand([("created_with_no_row", True), ("copy_whose_row_is_deleted", False)])
+    def test_simulating_an_ai_alert_insight_keeps_no_row_for_reads_its_earlier_flags_from_the_platform(
+        self, _name: str, created_with_no_row: bool
+    ) -> None:
+        if created_with_no_row:
+            with team_scope(self.team.id):
+                platform_testing.forget_source_row(self.copy_id)
+        public_id = self.copy_id if created_with_no_row else self.alert.id
         AlertConfiguration.objects.filter(id=self.alert.id).delete()
         self._record(
             -30,
@@ -389,7 +394,7 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
             },
         )
 
-        flags = _saved_alert_flags(self.team, self.copy_id)
+        flags = _saved_alert_flags(self.team, public_id)
 
         assert flags == (EarlierFlag(date="2026-10-20", rationale="Fell."),)
 
@@ -1549,23 +1554,34 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._copy().enabled is True
 
-    @parameterized.expand([("row", False, False), ("row_drifted", False, True), ("native", True, False)])
-    def test_a_snooze_from_slack_mutes_the_platform_copy(self, _name: str, native: bool, row_drifted: bool) -> None:
-        if native:
+    @parameterized.expand(
+        [
+            ("row", "row"),
+            ("row_drifted", "row_drifted"),
+            ("native", "native"),
+            ("copy_whose_row_is_deleted", "row_deleted"),
+        ]
+    )
+    def test_a_snooze_from_slack_mutes_the_platform_copy(self, _name: str, kept_as: str) -> None:
+        if kept_as == "native":
             self._forget_the_insight_row()
-        if row_drifted:
+        elif kept_as == "row_drifted":
             AlertConfiguration.objects.filter(id=self.alert.id).update(name="Renamed")
+        elif kept_as == "row_deleted":
+            AlertConfiguration.objects.filter(id=self.alert.id).delete()
 
         # The snooze menu of an alert with no insight row carries its platform alert's id.
-        outcome = snooze_alert_from_slack(self.copy_id if native else self.alert.id, user=self.user, duration="1d")
+        public_id = self.copy_id if kept_as == "native" else self.alert.id
+        outcome = snooze_alert_from_slack(public_id, user=self.user, duration="1d")
 
         assert outcome == "snoozed"
         assert self._copy().snooze_until is not None
-        if not native:
+        if kept_as in ("row", "row_drifted"):
             self.alert.refresh_from_db()
             assert (self._copy().name, self.alert.snoozed_until) == ("alert", None)
             # The platform's history records the snooze, so the row keeps no check for it.
             assert not AlertCheck.objects.filter(alert_configuration_id=self.alert.id).exists()
+        if kept_as != "native":
             logged = ActivityLog.objects.filter(
                 team_id=self.team.id, scope="AlertConfiguration", item_id=str(self.alert.id), activity="updated"
             ).get()
@@ -1950,7 +1966,7 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
 
     @parameterized.expand(
         [
-            (f"{name}_{kind}", reader, enabled, expected, kind == "native")
+            (f"{name}_{kind}", reader, enabled, expected, kind)
             for name, reader, enabled, expected in [
                 ("team", "team_of", True, True),
                 # A snooze from Slack resolves the team first, and a switched-off alert answers it with "disabled".
@@ -1965,18 +1981,20 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
                 ("insights_with_alerts", "insights_with_alerts", True, True),
                 ("insights_with_alerts_include_a_switched_off_alert", "insights_with_alerts", False, True),
             ]
-            for kind in ("native", "copy")
+            for kind in ("native", "copy", "copy_whose_row_is_deleted")
         ]
     )
     def test_the_facade_readers_read_an_alert_the_platform_owns_from_the_platform(
-        self, _name: str, reader: str, enabled: bool, expected: bool, native: bool
+        self, _name: str, reader: str, enabled: bool, expected: bool, kind: str
     ) -> None:
-        if native:
+        if kind == "native":
             self._forget_the_insight_row()
-        else:
+        elif kind == "copy":
             # A row that drifted from its copy, which the readers must not follow.
             AlertConfiguration.objects.filter(id=self.alert.id).update(enabled=not enabled, created_by=self.user)
-        public_id = self.copy_id if native else self.alert.id
+        else:
+            AlertConfiguration.objects.filter(id=self.alert.id).delete()
+        public_id = self.copy_id if kind == "native" else self.alert.id
         with team_scope(self.team.id):
             platform_testing.set_enabled(self.copy_id, enabled)
             platform_testing.set_created_by(self.copy_id, self.user.id)
