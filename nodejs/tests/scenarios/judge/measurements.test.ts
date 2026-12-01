@@ -417,6 +417,20 @@ describe('measurements', () => {
             ],
         ],
         [
+            'times no negative wait when the record with the last seq carries an earlier clock than the first throttle',
+            [offered('run-a-1', 0), offered('run-a-2', 0)],
+            [throttledAt(1, 'run-a-1', 2000), record(2, 'run-a-2', 1200)],
+            {},
+            [
+                { key: 'total', value: 1 },
+                { key: 'deliveries', value: 1 },
+                { key: 'max_per_delivery', value: 1 },
+                { key: 'p50', value: 0, censored: true },
+                { key: 'p95', value: 0, censored: true },
+                { key: 'max', value: 0, censored: true },
+            ],
+        ],
+        [
             'counts a throttle after SES accepted the delivery, but times no wait for it',
             [offered('run-a-1', 0)],
             [record(1, 'run-a-1', 0), throttledAt(2, 'run-a-1', 500)],
