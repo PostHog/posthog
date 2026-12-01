@@ -262,6 +262,6 @@ class PushTokenImportRowFailureReason(LabeledStrEnum):
     PERSON_PROCESSING_DISABLED = "person_processing_disabled", "Person processing is off for this person"
 
 
-class TeamMemberSlackDmOutcome(StrEnum):
+class TeamMemberSlackDmOutcome(LabeledStrEnum):
     SENT = "sent"
     SKIPPED = "skipped"

@@ -50,7 +50,7 @@ class WorkflowSlackTeamMemberMessageRequestSerializer(serializers.Serializer):
 
 class WorkflowSlackTeamMemberMessageResponseSerializer(serializers.Serializer):
     outcome = serializers.ChoiceField(
-        choices=[outcome.value for outcome in TeamMemberSlackDmOutcome],
+        choices=TeamMemberSlackDmOutcome.choices,
         required=False,
         help_text="`sent` when the team member got the message, `skipped` when the recipient was blank.",
     )
