@@ -55,22 +55,22 @@ describe('contentAutopilotFiltersLogic', () => {
         ],
         [
             'a range longer than the API serves',
-            '/web/content-autopilot?date_from=-200d',
+            '/web/ai-visibility?date_from=-200d',
             { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
         ],
         [
             'the days of an old link longer than the API serves',
-            '/web/content-autopilot?days=200',
+            '/web/ai-visibility?days=200',
             { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
         ],
         [
             'a range that ends before it starts',
-            '/web/content-autopilot?date_from=2026-10-07&date_to=2026-10-01',
+            '/web/ai-visibility?date_from=2026-10-07&date_to=2026-10-01',
             { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
         ],
         [
             'a range that starts after today',
-            '/web/content-autopilot?date_from=2999-01-01',
+            '/web/ai-visibility?date_from=2999-01-01',
             { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
         ],
         [
@@ -103,7 +103,7 @@ describe('contentAutopilotFiltersLogic', () => {
         try {
             teamLogic.mount()
             teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, timezone })
-            router.actions.push('/web/content-autopilot?date_from=2026-11-29')
+            router.actions.push('/web/ai-visibility?date_from=2026-11-29')
             logic = contentAutopilotFiltersLogic()
             logic.mount()
 
