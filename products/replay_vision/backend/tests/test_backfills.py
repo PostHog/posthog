@@ -697,8 +697,8 @@ class TestBackfillsApi(APIBaseTest):
         mock_query.return_value.count.return_value = 7
         # Well behind the settle horizon, so the watermark assertion below measures the intended thing
         # rather than the microseconds between scanner creation and this request.
-        self.scanner.last_swept_at = timezone.now() - dt.timedelta(days=2)
-        self.scanner.save(update_fields=["last_swept_at"])
+        self.scanner.sweep_state.last_swept_at = timezone.now() - dt.timedelta(days=2)
+        self.scanner.sweep_state.save(update_fields=["last_swept_at"])
         cost = 7 * observation_credits_for_model(self.scanner.model)
         response = self.client.post(
             f"{self.base_url}/", {**self._window_body(), "max_total_credits": cost - 1}, format="json"
@@ -718,7 +718,7 @@ class TestBackfillsApi(APIBaseTest):
         # A window reaching into the future is clamped back to the settle horizon, but is no longer cut
         # at the scanner's sweep watermark: overlap with the live sweep is safe and often the whole point.
         assert backfill.window_end <= timezone.now() - SETTLE_INTERVAL
-        assert backfill.window_end > self.scanner.last_swept_at
+        assert backfill.window_end > self.scanner.sweep_state.last_swept_at
         assert backfill.scanner_snapshot["scanner_config"] == {"prompt": "p"}
         assert backfill.credits_per_observation > 0
         assert mock_upsert.await_count == 1
