@@ -310,6 +310,11 @@ class MprocsGenerator(ConfigGenerator):
                     'export POSTHOG_DESKTOP_SKILLS="${POSTHOG_DESKTOP_SKILLS:-local}"; ' + proc_config["shell"]
                 )
 
+            # bin/wait-for-docker times out, and an image pull inside `docker compose up`
+            # can outlast that timeout. phrocs holds the proc until compose is up instead.
+            if name != "docker-compose" and "bin/wait-for-docker" in proc_config.get("shell", ""):
+                proc_config["depends_on"] = ["docker-compose"]
+
             # Wrap Python/Node service commands in the dev sandbox when opted in
             proc_config = self._add_sandbox_wrapper(proc_config, name)
 

@@ -946,6 +946,15 @@ class TestMprocsGeneratorRegression:
         assert "property-defs-rs" in config.procs
         assert "docker-compose" in config.procs
 
+    def test_docker_gated_procs_start_after_docker_compose(self) -> None:
+        registry = create_mprocs_registry()
+        resolved = IntentResolver(load_intent_map(), registry).resolve(["product_analytics"])
+        procs = MprocsGenerator(registry).generate(resolved).procs
+
+        gated = {name for name, proc in procs.items() if "bin/wait-for-docker" in proc["shell"]}
+        assert {"capture", "migrate-postgres", "personhog-router"} <= gated
+        assert {name for name, proc in procs.items() if proc.get("depends_on") == ["docker-compose"]} == gated
+
 
 class TestMprocsGeneratorPreservesCapability:
     """Generated procs retain `capability:` so phrocs can group by capability.

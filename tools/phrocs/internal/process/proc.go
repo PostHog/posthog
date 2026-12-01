@@ -159,8 +159,9 @@ type Process struct {
 	metricsEnabled atomic.Bool
 	sampleMu       sync.Mutex
 
-	restartCount int // consecutive rapid autorestarts since the last healthy run
-	startGen     int // incremented by every start, so a spawn can tell that a newer start replaced it
+	restartCount int  // consecutive rapid autorestarts since the last healthy run
+	startGen     int  // incremented by every start, so a spawn can tell that a newer start replaced it
+	awaitingDeps bool // pending, but not spawned until its depends_on processes are ready
 }
 
 // SetLogDir enables per-process log file teeing. When non-empty, Start opens
@@ -526,6 +527,28 @@ func (p *Process) Start(send func(tea.Msg)) error {
 	return p.startInternal(send, false)
 }
 
+// awaitDeps shows the process as pending before it spawns, so `phrocs wait`
+// does not count it as ready while its dependencies start.
+func (p *Process) awaitDeps(names []string, send func(tea.Msg)) {
+	p.mu.Lock()
+	p.status = StatusPending
+	p.awaitingDeps = true
+	p.mu.Unlock()
+	send(StatusMsg{Name: p.Name, Status: StatusPending})
+	p.writeNotice(fmt.Sprintf("[phrocs] waiting for %s to be ready\r\n", strings.Join(names, ", ")), send)
+}
+
+// startIfAwaitingDeps starts the process unless a manual start or stop
+// replaced the wait.
+func (p *Process) startIfAwaitingDeps(send func(tea.Msg)) {
+	p.mu.Lock()
+	awaiting := p.awaitingDeps
+	p.mu.Unlock()
+	if awaiting {
+		_ = p.Start(send)
+	}
+}
+
 // startInternal starts the process. isAutoRestart distinguishes a backoff-driven
 // restart (which keeps the running crash count) from a manual start (which
 // resets it — the user has presumably fixed whatever was crashing). Passing it
@@ -534,10 +557,11 @@ func (p *Process) Start(send func(tea.Msg)) error {
 func (p *Process) startInternal(send func(tea.Msg), isAutoRestart bool) error {
 	p.mu.Lock()
 	// A second start while pending would orphan the first child and its ports.
-	if p.status.IsRunning() {
+	if p.status.IsRunning() && !p.awaitingDeps {
 		p.mu.Unlock()
 		return nil
 	}
+	p.awaitingDeps = false
 	if !isAutoRestart {
 		p.restartCount = 0
 	}
@@ -1071,6 +1095,7 @@ func (p *Process) Stop() {
 		p.stdinPipe = nil
 	}
 	p.status = StatusStopped
+	p.awaitingDeps = false
 	cmd := p.cmd
 	waitDone := p.waitDone
 	p.mu.Unlock()

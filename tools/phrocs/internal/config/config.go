@@ -26,6 +26,10 @@ type ProcConfig struct {
 	Env          map[string]string `yaml:"env"`
 	ReadyPattern string            `yaml:"ready_pattern"`
 	Groups       map[string]string `yaml:"groups"` // user-defined grouping dimensions, using map here so new dimensions need no code changes
+	// Processes that must be ready (or done) before this one autostarts. Names
+	// missing from the config, or set to not autostart, are ignored, so a trimmed
+	// config still starts.
+	DependsOn []string `yaml:"depends_on"`
 }
 
 // Reports whether the process should start automatically

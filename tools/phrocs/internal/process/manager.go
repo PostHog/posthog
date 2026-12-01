@@ -101,10 +101,60 @@ func (m *Manager) StartAll() {
 
 	m.samplerOnce.Do(func() { go m.sampleMetricsLoop() })
 	for _, p := range procs {
-		if p.Cfg.ShouldAutostart() {
-			_ = p.Start(send)
+		if !p.Cfg.ShouldAutostart() {
+			continue
+		}
+		if deps := m.dependencies(p); len(deps) > 0 {
+			names := make([]string, len(deps))
+			for i, d := range deps {
+				names[i] = d.Name
+			}
+			p.awaitDeps(names, send)
+			go m.startWhenReady(p, deps, send)
+			continue
+		}
+		_ = p.Start(send)
+	}
+}
+
+// Bounds how long a dependent stays idle after its last dependency is ready.
+const dependencyPollInterval = 250 * time.Millisecond
+
+func (m *Manager) dependencies(p *Process) []*Process {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var deps []*Process
+	for _, name := range p.Cfg.DependsOn {
+		// A dependency that never autostarts would hold the dependent forever.
+		if d, ok := m.byName[name]; ok && d != p && d.Cfg.ShouldAutostart() {
+			deps = append(deps, d)
 		}
 	}
+	return deps
+}
+
+// startWhenReady waits without a deadline: a dependency that crashes shows as
+// crashed itself, with its own output, which says more than a dependent's timeout.
+func (m *Manager) startWhenReady(p *Process, deps []*Process, send func(tea.Msg)) {
+	ticker := time.NewTicker(dependencyPollInterval)
+	defer ticker.Stop()
+	for !allReady(deps) {
+		select {
+		case <-m.quitCh:
+			return
+		case <-ticker.C:
+		}
+	}
+	p.startIfAwaitingDeps(send)
+}
+
+func allReady(procs []*Process) bool {
+	for _, p := range procs {
+		if s := p.Status(); s != StatusRunning && s != StatusDone {
+			return false
+		}
+	}
+	return true
 }
 
 // Stops every running process in parallel and waits for all of them to exit

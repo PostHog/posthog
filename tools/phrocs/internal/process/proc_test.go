@@ -240,6 +240,52 @@ func TestStart_whilePendingKeepsTheFirstChild(t *testing.T) {
 	}
 }
 
+func TestStartAll_dependentSpawnsOnlyAfterDependencyIsReady(t *testing.T) {
+	cfg := &config.Config{Procs: map[string]config.ProcConfig{
+		"infra": {Shell: "read _; echo infra-up; sleep 30", ReadyPattern: "infra-up"},
+		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
+	}}
+	mgr := NewManager(cfg)
+	send, _, _ := collectMsgs()
+	mgr.SetSend(send)
+	mgr.StartAll()
+	t.Cleanup(mgr.StopAll)
+	infra, _ := mgr.Get("infra")
+	app, _ := mgr.Get("app")
+
+	if app.PID() != 0 || app.Status() != StatusPending {
+		t.Fatalf("before infra is ready: app pid %d status %s, want unspawned and pending", app.PID(), app.Status())
+	}
+
+	if err := infra.WriteInput([]byte("\n")); err != nil {
+		t.Skipf("cannot write to subprocess: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for app.PID() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("app never spawned after infra became ready (infra status %s)", infra.Status())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestStartAll_dependencyThatNeverAutostartsDoesNotHoldDependent(t *testing.T) {
+	off := false
+	cfg := &config.Config{Procs: map[string]config.ProcConfig{
+		"infra": {Shell: "sleep 30", Autostart: &off},
+		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
+	}}
+	mgr := NewManager(cfg)
+	send, _, _ := collectMsgs()
+	mgr.SetSend(send)
+	mgr.StartAll()
+	t.Cleanup(mgr.StopAll)
+
+	if app, _ := mgr.Get("app"); app.PID() == 0 {
+		t.Fatalf("app waited on infra, which is not set to autostart (status %s)", app.Status())
+	}
+}
+
 func TestStart_spawnFailureMarksCrashedWithReason(t *testing.T) {
 	p := NewProcess("svc", config.ProcConfig{Shell: "true", Cwd: filepath.Join(t.TempDir(), "missing")}, 100, "")
 	send, _, _ := collectMsgs()
