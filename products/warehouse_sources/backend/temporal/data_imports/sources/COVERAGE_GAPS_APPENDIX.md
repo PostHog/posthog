@@ -1597,7 +1597,7 @@ Note: Compared the official Inspector V2 botocore operation model with the stati
 
 ## AWS Macie — gaps
 
-Today (8): `buckets`, `classification_jobs`, `findings`, `members`, `resource_profile_artifacts`, `resource_profile_detections`, `resource_profiles`, `usage_statistics`
+Today (12): `automated_discovery_accounts`, `buckets`, `classification_jobs`, `classification_scopes`, `custom_data_identifiers`, `findings`, `managed_data_identifiers`, `members`, `resource_profile_artifacts`, `resource_profile_detections`, `resource_profiles`, `usage_statistics`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/macie2/2020-01-01/service-2.json>
 
@@ -1610,12 +1610,12 @@ Note: Compared the official Macie V2 botocore operation model with the static en
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/macie2/2020-01-01/service-2.json>
 
-- [ ] `Custom data identifiers (ListCustomDataIdentifiers, POST /custom-data-identifiers/list; BatchGetCustomDataIdentifiers, POST /custom-data-identifiers/get)` — resolves custom data identifier IDs in findings and resource profile detections to their name and regex (medium)
+- [x] `Custom data identifiers (ListCustomDataIdentifiers, POST /custom-data-identifiers/list; GetCustomDataIdentifier, GET /custom-data-identifiers/{id})` — resolves custom data identifier IDs in findings and resource profile detections to their name and regex (medium). Built with GetCustomDataIdentifier, because BatchGetCustomDataIdentifiers does not return the regex
 - [ ] `Allow lists (ListAllowLists, GET /allow-lists)` — shows which text or patterns are excluded from sensitive data findings (low)
 - [ ] `Findings filters and suppression rules (ListFindingsFilters, GET /findingsfilters)` — lists saved filters and the suppression or archive rules for findings (low)
-- [ ] `Automated discovery accounts (ListAutomatedDiscoveryAccounts, GET /automated-discovery/accounts)` — shows which member accounts have automated sensitive data discovery on (medium)
-- [ ] `Classification scopes (ListClassificationScopes, GET /classification-scopes)` — lists the scope with bucket exclusions for automated discovery (low)
-- [ ] `Managed data identifiers (ListManagedDataIdentifiers, POST /managed-data-identifiers/list)` — lookup for built-in detection type IDs and categories seen in detections (low)
+- [x] `Automated discovery accounts (ListAutomatedDiscoveryAccounts, GET /automated-discovery/accounts)` — shows which member accounts have automated sensitive data discovery on (medium)
+- [x] `Classification scopes (ListClassificationScopes, GET /classification-scopes; GetClassificationScope, GET /classification-scopes/{id})` — lists the scope with bucket exclusions for automated discovery (low)
+- [x] `Managed data identifiers (ListManagedDataIdentifiers, POST /managed-data-identifiers/list)` — lookup for built-in detection type IDs and categories seen in detections (low)
 
 Note (2026-11-19): Parsed all List/Get/Describe operations in the botocore model and removed items already built. Custom identifier IDs are also used in classification job configuration. GetBucketStatistics and GetFindingStatistics are aggregates only, and GetUsageTotals overlaps usage_statistics, so they were excluded. Invitations, organization admin settings, reveal configuration and export settings are setup and were excluded.
 
