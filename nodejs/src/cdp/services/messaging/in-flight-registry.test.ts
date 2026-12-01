@@ -10,7 +10,7 @@ import {
     InFlightLimits,
     InFlightRegistry,
     MachineMemory,
-    abortedLaterBy,
+    deadlineExtender,
     deferralDelayMs,
     estimateSend,
     filesOf,
@@ -294,31 +294,25 @@ describe('deferralDelayMs', () => {
     )
 })
 
-describe('abortedLaterBy', () => {
+describe('deadlineExtender', () => {
     beforeEach(() => jest.useFakeTimers())
     afterEach(() => jest.useRealTimers())
 
     it.each([
-        ['aborts after it', false],
-        ['was already aborted', true],
-    ])('aborts the given time after a deadline that %s', (_name, abortedFirst) => {
+        ['a deadline that aborts after the wait ended', 50, 300, 400],
+        ['a deadline that aborted during the wait', 200, 300, 400],
+        ['a deadline that aborted longer ago than the wait', 500, 300, 500],
+        ['no wait', 50, 0, 100],
+    ])('aborts the waited time after %s', (_name, extendAtMs, waitMs, abortsAtMs) => {
         const deadline = new AbortController()
-        if (abortedFirst) {
-            deadline.abort('send deadline')
-        }
-        const later = abortedLaterBy(deadline.signal, 300)
-        deadline.abort('send deadline')
+        setTimeout(() => deadline.abort('send deadline'), 100)
+        const laterBy = deadlineExtender(deadline.signal)
 
-        jest.advanceTimersByTime(299)
-        expect(later.aborted).toBe(false)
+        jest.advanceTimersByTime(extendAtMs)
+        const later = laterBy(waitMs)
+        jest.advanceTimersByTime(Math.max(0, abortsAtMs - extendAtMs - 1))
+        expect(later.aborted).toBe(abortsAtMs === extendAtMs)
         jest.advanceTimersByTime(1)
-        expect(later.aborted).toBe(true)
-        expect(later.reason).toBe('send deadline')
-    })
-
-    it('hands back the deadline itself when there was no wait', () => {
-        const deadline = new AbortController()
-
-        expect(abortedLaterBy(deadline.signal, 0)).toBe(deadline.signal)
+        expect({ aborted: later.aborted, reason: later.reason }).toEqual({ aborted: true, reason: 'send deadline' })
     })
 })

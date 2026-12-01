@@ -69,8 +69,8 @@ import { WorkflowRunTag } from './helpers/utm'
 import { parseWorkflowEmailPause } from './helpers/workflow-email-pause'
 import {
     AttachmentsNotAdmittedError,
-    abortedLaterBy,
     callsSettledBefore,
+    deadlineExtender,
     declaredFileBytes,
     exceedsLargestSend,
     requireAdmission,
@@ -1837,6 +1837,7 @@ export class EmailService {
 
         const withFiles = files.length > 0 ? 'true' : 'false'
         const sesTransport = this.sesTransport
+        const deadlineLaterBy = deadline ? deadlineExtender(deadline) : undefined
         const outcome = await sendOnce((gateWaitMs) => {
             if (queueWait) {
                 emailQueueToSendMs
@@ -1849,8 +1850,8 @@ export class EmailService {
                     .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
             }
             return sesTransport.send(
-                deadline
-                    ? { email: sendEmailParams, files, deadline: abortedLaterBy(deadline, gateWaitMs) }
+                deadlineLaterBy
+                    ? { email: sendEmailParams, files, deadline: deadlineLaterBy(gateWaitMs) }
                     : { email: sendEmailParams }
             )
         })

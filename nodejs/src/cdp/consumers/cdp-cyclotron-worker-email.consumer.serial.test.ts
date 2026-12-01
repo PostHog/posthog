@@ -421,18 +421,31 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     ])('%s', async (_name, shadow) => {
         const send = transactionalSend(null)
         await enqueue(send)
-        await startWorker(null, undefined, undefined, {
+        const deliveryRows = async (): Promise<Record<string, unknown>[]> =>
+            (
+                await db.query(
+                    'SELECT state, job_id, provider_message_id FROM cyclotron_email_deliveries WHERE message_id = $1',
+                    [send.id]
+                )
+            ).rows
+        const rowsWhenSesReceivedIt: Record<string, unknown>[][] = []
+        const transport = sesTransportFor(ses)
+        const sendThroughSes = transport.send.bind(transport)
+        transport.send = async (email) => {
+            rowsWhenSesReceivedIt.push(await deliveryRows())
+            return sendThroughSes(email)
+        }
+        await startWorker(null, transport, undefined, {
             CDP_EMAIL_DELIVERY_SHADOW_TEAMS: shadow ? String(team.id) : '',
         })
 
         try {
             expect(await ended(send.id)).toBe('completed')
             expect(delivered()).toHaveLength(1)
-            const { rows } = await db.query(
-                'SELECT state, job_id, provider_message_id FROM cyclotron_email_deliveries WHERE message_id = $1',
-                [send.id]
-            )
-            expect(rows).toEqual(
+            expect(rowsWhenSesReceivedIt).toEqual([
+                shadow ? [{ state: 'attempt_started', job_id: send.id, provider_message_id: null }] : [],
+            ])
+            expect(await deliveryRows()).toEqual(
                 shadow ? [{ state: 'sent', job_id: send.id, provider_message_id: expect.any(String) }] : []
             )
         } finally {

@@ -5088,9 +5088,17 @@ describe('Cyclotron V2', () => {
             await holder.query('LOCK TABLE cyclotron_email_deliveries IN ACCESS EXCLUSIVE MODE')
             const janitor = createJanitor()
 
+            let giveUp: NodeJS.Timeout | undefined
             try {
-                await expect(janitor.runOnce()).resolves.toMatchObject({ stalled: 0 })
+                const run = await Promise.race([
+                    janitor.runOnce(),
+                    new Promise<'still waiting'>(
+                        (resolve) => (giveUp = setTimeout(() => resolve('still waiting'), 2_500))
+                    ),
+                ])
+                expect(run).toMatchObject({ stalled: 0 })
             } finally {
+                clearTimeout(giveUp)
                 await holder.query('ROLLBACK')
                 holder.release()
                 await janitor.stop()

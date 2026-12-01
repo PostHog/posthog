@@ -299,18 +299,25 @@ export class InFlightRegistry {
     }
 }
 
-export function abortedLaterBy(signal: AbortSignal, delayMs: number): AbortSignal {
-    if (delayMs <= 0) {
-        return signal
+export function deadlineExtender(deadline: AbortSignal): (delayMs: number) => AbortSignal {
+    let abortedAt = deadline.aborted ? Date.now() : undefined
+    if (abortedAt === undefined) {
+        deadline.addEventListener('abort', () => (abortedAt = Date.now()), { once: true })
     }
-    const later = new AbortController()
-    const abortLater = (): void => {
-        setTimeout(() => later.abort(signal.reason), delayMs).unref()
+    return (delayMs) => {
+        const later = new AbortController()
+        const abortAfter = (ms: number): void => {
+            if (ms <= 0) {
+                later.abort(deadline.reason)
+            } else {
+                setTimeout(() => later.abort(deadline.reason), ms).unref()
+            }
+        }
+        if (abortedAt === undefined) {
+            deadline.addEventListener('abort', () => abortAfter(delayMs), { once: true })
+        } else {
+            abortAfter(abortedAt + delayMs - Date.now())
+        }
+        return later.signal
     }
-    if (signal.aborted) {
-        abortLater()
-    } else {
-        signal.addEventListener('abort', abortLater, { once: true })
-    }
-    return later.signal
 }
