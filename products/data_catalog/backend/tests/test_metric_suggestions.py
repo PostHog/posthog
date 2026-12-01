@@ -10,7 +10,7 @@ from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.core.cache import cache
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
@@ -34,11 +34,13 @@ from products.access_control.backend.facade.testing import create_access_control
 from products.data_catalog.backend.facade.contracts import AgentSource, ChartSource, ProposedMetric
 from products.data_catalog.backend.logic import definition_check, metric_suggestions, usage_uncovered
 from products.data_catalog.backend.logic.agent_query_log import AgentRun
+from products.data_catalog.backend.logic.definition_check import CheckOutcome, DefinitionCheck
 from products.data_catalog.backend.logic.measure_fingerprint import extract_measures
 from products.data_catalog.backend.logic.metric_suggestions import (
     DraftsUnavailable,
     RunHolder,
     SuggestionRun,
+    checked_drafts,
     delete_expired_suggestions,
     store_suggestions,
     suggest_metrics_for_team,
@@ -118,6 +120,18 @@ def _clickhouse(failures: Mapping[str, Exception] | None = None) -> Callable[...
         return HogQLQueryResponse(results=[])
 
     return run
+
+
+class TestCheckedDrafts(SimpleTestCase):
+    def test_a_draft_without_a_definition_is_stored_as_noise(self) -> None:
+        drafts = {
+            "unparsed": ProposalDraft(name="paidRevenue", description="d", definition="", merge_key="revenue"),
+            "valid": ProposalDraft(name="csvExports", description="d", definition="SELECT 1", merge_key="exports"),
+        }
+
+        kept = checked_drafts(drafts, {"valid": DefinitionCheck(outcome=CheckOutcome.PASSED)})
+
+        assert kept == {"unparsed": None, "valid": drafts["valid"]}
 
 
 class TestSuggestMetricsForTeam(BaseTest):
