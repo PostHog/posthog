@@ -137,10 +137,20 @@ class ExecuteRequest(BaseModel):
 
 
 def response_to_json(response: HogQLQueryResponse) -> str:
+    try:
+        return _response_to_json(response, text_may_be_bytes=False)
+    except TypeError:
+        return _response_to_json(response, text_may_be_bytes=True)
+
+
+def _response_to_json(response: HogQLQueryResponse, *, text_may_be_bytes: bool) -> str:
     return orjson.dumps(
         {
             "response": orjson.Fragment(response.model_dump_json(exclude={"results"}, exclude_unset=True)),
-            "column_values": result_columns.to_wire(response.results, response.types or []),
+            "text_may_be_bytes": text_may_be_bytes,
+            "column_values": result_columns.to_wire(
+                response.results, response.types or [], text_may_be_bytes=text_may_be_bytes
+            ),
         },
         default=_to_wire,
     ).decode()
@@ -152,7 +162,10 @@ def response_from_json(data: str) -> HogQLQueryResponse:
     if response.get("types") is not None:
         response["types"] = [tuple(column) for column in response["types"]]
     return HogQLQueryResponse(
-        **response, results=result_columns.from_wire(read["column_values"], response.get("types") or [])
+        **response,
+        results=result_columns.from_wire(
+            read["column_values"], response.get("types") or [], text_may_be_bytes=read["text_may_be_bytes"]
+        ),
     )
 
 

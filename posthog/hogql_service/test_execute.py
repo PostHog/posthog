@@ -29,7 +29,8 @@ class TestExecuteThroughRequest(ClickhouseTestMixin, APIBaseTest):
             return execute_hogql_query(
                 parse_select(
                     "select properties.index, properties.secret, {label}, uuid, toDate(timestamp), "
-                    "toTimeZone(timestamp, 'America/New_York'), (toDecimal(1.5, 2), 0 / 0), map(1, [timestamp]) "
+                    "toTimeZone(timestamp, 'America/New_York'), (toDecimal(1.5, 2), 0 / 0), map(1, [timestamp]), "
+                    """JSONExtract('{"at": "2026-01-02"}', 'Tuple(at Date)') """
                     "from events where event = {event} and {filters} order by properties.index"
                 ),
                 self.team,
@@ -72,6 +73,16 @@ class TestExecuteThroughRequest(ClickhouseTestMixin, APIBaseTest):
         assert (served_team, served_user) == (self.team, self.user) and served_team is not self.team
         assert "./runner/query" in timings.timings and "./query" not in timings.timings
         assert {timing.k for timing in through_request.timings or []} == timings.to_dict().keys()
+
+    @override_settings(HOGQL_EXECUTE_THROUGH_REQUEST=True)
+    def test_carries_raw_bytes_in_a_row_the_caller_does_not_return(self) -> None:
+        response = execute_hogql_query(
+            "select x from (select 'a' as x union all select unhex('FF') as x) order by x",
+            self.team,
+            returned_row_limit=1,
+        )
+
+        assert response.results == [("a",), (b"\xff",)]
 
     @parameterized.expand([("shared_link_viewer", AnonymousUser()), ("service_token", SyntheticUser)])
     @override_settings(HOGQL_EXECUTE_THROUGH_REQUEST=True)

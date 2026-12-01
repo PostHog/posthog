@@ -177,6 +177,17 @@ class TestExecuteResponse(SimpleTestCase):
             ),
             ("map_with_keys_that_are_not_text", "Map(Date, Array(UInt8))", {date(2026, 1, 2): [1]}),
             ("map_with_text_keys", "Map(LowCardinality(String), Decimal(18, 2))", {"price": Decimal("1.10")}),
+            (
+                "simple_aggregate_of_datetimes",
+                "SimpleAggregateFunction(min, DateTime64(6, 'UTC'))",
+                datetime(2026, 1, 2, 3, 4, 5, tzinfo=pytz.UTC),
+            ),
+            ("text_that_is_not_utf8", "String", b"\xff"),
+            (
+                "text_that_is_not_utf8_inside_other_values",
+                "Tuple(Array(Nullable(String)), Map(String, FixedString(1)))",
+                (["a", b"\xff", None], {"k": b"\xfe"}),
+            ),
         ]
     )
     def test_rows_survive_json(self, _name: str, column_type: str, value: Any) -> None:
@@ -200,7 +211,7 @@ class TestExecuteResponse(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("text_that_is_not_utf8", [(b"\xff",)], [("v", "String")]),
+            ("map_key_that_is_not_utf8", [({b"\xff": 1},)], [("v", "Map(String, UInt8)")]),
             ("type_with_no_wire_form", [(IPv4Address("1.2.3.4"),)], [("v", "IPv4")]),
             ("rows_without_column_types", [(1,)], None),
             ("rows_of_different_widths", [(1, 2), (1,)], [("a", "UInt8"), ("b", "UInt8")]),
