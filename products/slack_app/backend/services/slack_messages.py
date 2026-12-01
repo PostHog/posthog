@@ -155,6 +155,14 @@ def unwrap_slack_links(text: str) -> str:
     return _RE_SLACK_LINK.sub(r"\1", text)
 
 
+_RE_LABELED_SLACK_LINK = re.compile(r"<((?:https?|mailto):[^|>\s]+)(?:\|([^>]*))?>")
+
+
+def slack_links_to_labels(text: str) -> str:
+    """Rewrite Slack's `<url|label>` link tokens to the label, and `<url>` to the bare URL, for a title."""
+    return _RE_LABELED_SLACK_LINK.sub(lambda match: match.group(2) or match.group(1), text)
+
+
 def _resolve_and_decode(
     slack: SlackIntegration,
     integration: WorkspaceIntegration,

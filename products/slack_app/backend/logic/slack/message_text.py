@@ -93,9 +93,8 @@ def _render_block(block: Any) -> list[str]:
             )
         case "table":
             return _non_empty("\n".join(_render_table_row(row) for row in _as_list(block.get("rows"))))
-        case "divider" | "file" | "input":
-            return []
         case _:
+            # Dividers, files and inputs carry none of the keys the fallback reads, so they render empty.
             return _fallback_text(block)
 
 
@@ -107,7 +106,6 @@ def _render_element(element: Any) -> list[str]:
         case "mrkdwn" | "plain_text":
             return _non_empty(_clean_text(element))
         case "button":
-            # Block Kit wraps the label in a text object, and a legacy attachment action gives a plain string.
             # A button with no URL only sends an action back to its app, so it carries no content.
             url = _clean(element.get("url"))
             return [_link(url, _clean_text(element.get("text")))] if url else []
@@ -150,38 +148,40 @@ def _render_rich_text_part(part: Any) -> str:
             return ""
 
 
+_INLINE_TOKENS = {
+    "user": ("<@{}>", "user_id"),
+    "usergroup": ("<!subteam^{}>", "usergroup_id"),
+    "channel": ("<#{}>", "channel_id"),
+    "broadcast": ("<!{}>", "range"),
+    "emoji": (":{}:", "name"),
+}
+
+
 def _render_inline(elements: Any) -> str:
-    out: list[str] = []
-    for element in _as_list(elements):
-        if not isinstance(element, dict):
-            continue
-        match element.get("type"):
-            # Rich text holds raw characters, while callers decode the output as escaped Slack
-            # mrkdwn. Unescaped, a literal `<!channel>` in a code span would become a live mention.
-            case "text":
-                raw = element.get("text")
-                value = escape_slack_mrkdwn(raw if isinstance(raw, str) else "")
-                style = element.get("style")
-                out.append(f"`{value}`" if isinstance(style, dict) and style.get("code") and value.strip() else value)
-            case "link":
-                out.append(_link(_clean(element.get("url")), escape_slack_mrkdwn(_clean(element.get("text")))))
-            case "user":
-                out.append(f"<@{element.get('user_id', '')}>")
-            case "usergroup":
-                out.append(f"<!subteam^{element.get('usergroup_id', '')}>")
-            case "channel":
-                out.append(f"<#{element.get('channel_id', '')}>")
-            case "broadcast":
-                out.append(f"<!{element.get('range', 'here')}>")
-            case "emoji":
-                out.append(f":{element.get('name', '')}:")
-            case "date":
-                out.append(_clean(element.get("fallback")) or str(element.get("timestamp", "")))
-            case "color":
-                out.append(_clean(element.get("value")))
-            case _:
-                out.append(_clean(element.get("text")))
-    return "".join(out)
+    return "".join(_render_inline_element(element) for element in _as_list(elements) if isinstance(element, dict))
+
+
+def _render_inline_element(element: dict[str, Any]) -> str:
+    """One rich text element. Its text is raw, and callers decode the output as escaped wire
+    mrkdwn, so it is escaped: unescaped, a literal `<!channel>` in a code span would become live."""
+    element_type = element.get("type")
+    if element_type in _INLINE_TOKENS:
+        token, field = _INLINE_TOKENS[element_type]
+        return token.format(element.get(field, ""))
+    match element_type:
+        case "text":
+            raw = element.get("text")
+            value = escape_slack_mrkdwn(raw if isinstance(raw, str) else "")
+            style = element.get("style")
+            return f"`{value}`" if isinstance(style, dict) and style.get("code") and value.strip() else value
+        case "link":
+            return _link(_clean(element.get("url")), escape_slack_mrkdwn(_clean(element.get("text"))))
+        case "date":
+            return _clean(element.get("fallback")) or str(element.get("timestamp", ""))
+        case "color":
+            return _clean(element.get("value"))
+        case _:
+            return _clean(element.get("text"))
 
 
 def _render_table_row(row: Any) -> str:
@@ -190,7 +190,7 @@ def _render_table_row(row: Any) -> str:
         if isinstance(cell, dict) and cell.get("type") == "rich_text":
             cells.append(_render_rich_text(cell).replace("\n", " "))
         elif isinstance(cell, dict):
-            cells.append(_clean(cell.get("text")))
+            cells.append(escape_slack_mrkdwn(_clean(cell.get("text"))))
     return " | ".join(cells)
 
 
@@ -229,8 +229,14 @@ def _fallback_text(node: Any) -> list[str]:
 
 
 def _clean_text(value: Any) -> str:
-    """The string inside a Block Kit text object, or the value itself when it is already a string."""
+    """The string inside a Block Kit text object, or the value itself when it is already a string.
+
+    A `plain_text` object holds raw characters that Slack shows as typed, so it is escaped like
+    rich text. A `mrkdwn` object is already wire mrkdwn, and its links and mentions are live.
+    """
     if isinstance(value, dict):
+        if value.get("type") == "plain_text":
+            return escape_slack_mrkdwn(_clean(value.get("text")))
         value = value.get("text")
     return _clean(value)
 

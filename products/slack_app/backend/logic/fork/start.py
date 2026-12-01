@@ -439,13 +439,15 @@ def _fork_title(root: dict[str, Any]) -> str:
     """
     from products.slack_app.backend.services.slack_messages import (  # noqa: PLC0415 — products import, deferred like the rest
         labeled_mentions_to_display_names,
+        slack_links_to_labels,
     )
 
     text = slack_message_to_text(root)
     # A thread that opens with "@PostHog do X" is named after the ask, not the tag. The
     # seed message would otherwise repeat the mention as a chip in front of the title.
     lines = (_LEADING_MENTIONS.sub("", line).strip() for line in text.splitlines())
-    first_line = next((labeled_mentions_to_display_names(line) for line in lines if line), "")
+    # A link token is mostly URL, so truncating it would cut the readable label off the title.
+    first_line = next((slack_links_to_labels(labeled_mentions_to_display_names(line)) for line in lines if line), "")
     if not first_line:
         return "Slack thread"
     return first_line if len(first_line) <= _TITLE_LIMIT else first_line[: _TITLE_LIMIT - 1].rstrip() + "…"

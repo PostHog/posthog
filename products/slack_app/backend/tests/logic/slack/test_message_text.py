@@ -123,6 +123,27 @@ class TestSlackMessageToText:
                 "Alert fired\nAlert fired: reached `42` for `a&lt;b &amp; &lt;!channel&gt;`\nAI summary\nSignups dipped",
             ),
             (
+                # Slack shows plain_text as typed, so a literal mention in it must not become a live one.
+                "plain_text_is_escaped_and_mrkdwn_kept_live",
+                {
+                    "blocks": [
+                        {"type": "header", "text": {"type": "plain_text", "text": "Ping <!channel> & <@U1>"}},
+                        _section("cc <@U2>"),
+                        {
+                            "type": "actions",
+                            "elements": [
+                                {
+                                    "type": "button",
+                                    "text": {"type": "plain_text", "text": "Open <@U3>"},
+                                    "url": "https://example.com/o",
+                                }
+                            ],
+                        },
+                    ]
+                },
+                "Ping &lt;!channel&gt; &amp; &lt;@U1&gt;\ncc <@U2>\n<https://example.com/o|Open &lt;@U3&gt;>",
+            ),
+            (
                 "card_buttons_keep_urls_and_labels",
                 {
                     "text": "Bad rating View details button Retry button",
