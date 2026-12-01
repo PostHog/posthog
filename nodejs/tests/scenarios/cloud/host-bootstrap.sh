@@ -7,6 +7,7 @@ RUSTUP_VERSION=1.29.3
 RUSTUP_INIT_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 PNPM_VERSION=12.23.0
 PNPM_SHA256=6501a897dcfe072e8df2957c94c46f27f71901b28f2e02a167f91e0ac7905859
+PNPM_EXE_SHA256=8aeb5ad2b7e71fc3f81f572fb3107449fc0ef8a9be4e4cdf51d9d4992921bb51
 RUST_TOOLCHAIN=1.91.1
 SQLX_CLI_VERSION=0.8.0
 UV_VERSION=0.13.4
@@ -75,6 +76,12 @@ install_node_and_pnpm() {
     echo "${PNPM_SHA256}  /tmp/pnpm.tgz" | sha256sum --check --strict
     mkdir -p /usr/local/lib/pnpm
     tar -xzf /tmp/pnpm.tgz -C /usr/local/lib/pnpm --strip-components 1
+    # The tarball's `pnpm` is a placeholder that downloads an unpinned native binary on first run.
+    # pnpm's install script swaps the binary in, and extracting skips that script, so swap it in here.
+    curl -fsSL "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-${PNPM_VERSION}.tgz" -o /tmp/pnpm-exe.tgz
+    echo "${PNPM_EXE_SHA256}  /tmp/pnpm-exe.tgz" | sha256sum --check --strict
+    tar -xzf /tmp/pnpm-exe.tgz -O package/pnpm >/usr/local/lib/pnpm/pnpm
+    chmod 0755 /usr/local/lib/pnpm/pnpm
     ln -sf /usr/local/lib/pnpm/pnpm /usr/local/bin/pnpm
 }
 
