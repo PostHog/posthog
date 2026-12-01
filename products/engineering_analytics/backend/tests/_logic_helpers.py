@@ -158,6 +158,32 @@ def _header(
     )
 
 
+def _run_detail(run_id: int, workflow_name: str, run_started_at: datetime | None, updated_at: datetime | None) -> tuple:
+    # Mirrors RUN_DETAIL_COLUMNS for a completed, successful run of PR 10.
+    return (
+        run_id,
+        workflow_name,
+        "sha10",
+        "feat",
+        "completed",
+        "success",
+        run_started_at,
+        updated_at,
+        None,
+        1,
+        10,
+        None,
+        "PostHog",
+        "posthog",
+        False,
+        "github_actions",
+        None,
+        None,
+        None,
+        None,
+    )
+
+
 class _WarehouseMixin(ClickhouseTestMixin, BaseTest):
     """Seed warehouse tables behind a GitHub source with a non-default prefix, so table resolution is exercised."""
 
