@@ -16,10 +16,10 @@ from enum import StrEnum
 
 from products.engineering_analytics.backend.facade.contracts import CIEngine
 
-# The price of one billed Depot runner minute at the 2-vCPU tier.
+# Depot list price for one billed minute at the 2-vCPU tier.
 REFERENCE_RATE_USD_PER_MIN = 0.004
 
-# Depot CI bills vCPU-seconds, not runner minutes.
+# Depot CI list price. Depot CI bills vCPU-seconds, not runner minutes.
 DEPOT_CI_RATE_USD_PER_VCPU_SECOND = 0.00005
 
 _MULTIPLIER_BY_VCPU: dict[int, int] = {2: 1, 4: 2, 8: 4, 16: 8, 32: 16, 64: 32}

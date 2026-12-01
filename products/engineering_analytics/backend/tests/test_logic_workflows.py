@@ -1525,7 +1525,6 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             assert jobs and {job.ci_engine for job in jobs} == {engine}
             assert all(job.native_attempt_id and job.native_workflow_run_id for job in jobs)
             assert all(job.steps == [] for job in jobs)
-            # 2 min x $0.004 x 2 (4-core) on GitHub Actions, 120s x 2 vCPU x $0.00005 on the Depot CI sandbox.
             expected_cost = {CIEngine.GITHUB_ACTIONS: 0.016, CIEngine.DEPOT_CI: 0.012}[engine]
             assert all(job.estimated_cost_usd == pytest.approx(expected_cost) for job in jobs)
 

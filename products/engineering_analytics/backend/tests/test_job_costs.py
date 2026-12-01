@@ -34,7 +34,6 @@ from products.warehouse_sources.backend.facade.testing import create_data_wareho
 TEST_BUCKET = "test_storage_bucket-posthog.products.engineering_analytics.job_costs"
 GITHUB_SOURCE_PREFIX = "myprefix"
 
-# Every job row here comes from the GitHub table, because no Depot table is seeded.
 _GHA = CIEngine.GITHUB_ACTIONS
 
 # Each row is (scenario, labels, started_at, completed_at, status) and exercises a distinct
