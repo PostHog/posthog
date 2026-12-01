@@ -75,6 +75,7 @@ import {
     isFunnelMode,
     parseExperimentRecordingsDeepLink,
 } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { getExperimentStatus, hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
 import {
@@ -95,7 +96,6 @@ import { visionScannersList } from 'products/replay_vision/frontend/generated/ap
 import type { ScannerTypeEnumApi } from 'products/replay_vision/frontend/generated/api.schemas'
 
 import type { ExperimentIdType } from '../../../types'
-import { getDefaultMetricTitle } from '../MetricsView/shared/utils'
 import {
     type ExperimentSavedMetric,
     getExperimentVariants,
