@@ -514,7 +514,7 @@ class _Rewriter(CloningVisitor):
         except DatabaseError as err:
             if self.request.build_on_miss:
                 raise
-            capture_exception(err)
+            capture_exception(err, {"feature": "alerts", "phase": "series_values_readiness_lookup", "team_id": team.pk})
             return Blocker.NOT_READY
         finally:
             hogql_select_rewrite.reset(hook)
