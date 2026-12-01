@@ -80,7 +80,7 @@ class DeletionRequestFilterForm(forms.Form):
         label="Type",
         choices=[("", "Any type"), *((value, _sentence_case(label)) for value, label in RequestType.choices)],
     )
-    team_id = forms.IntegerField(required=False, min_value=1, label="Team ID")
+    team_id = forms.IntegerField(required=False, min_value=1, label="Project ID")
     created_by = forms.ChoiceField(
         required=False,
         label="Created by",
@@ -115,9 +115,9 @@ def _status_counts() -> Stats:
 def _team_cell(team_id: int, team_names: dict[int, str]) -> Cell:
     name = team_names.get(team_id)
     if name is None:
-        return Cell(text=f"Team {team_id}", detail="No longer exists", muted=True)
+        return Cell(text=f"Project {team_id}", detail="No longer exists", muted=True)
     return Cell(
-        text=name, detail=f"Team {team_id}", href=reverse(RECORD_TYPES["team"].url_name, kwargs={"pk": team_id})
+        text=name, detail=f"Project {team_id}", href=reverse(RECORD_TYPES["team"].url_name, kwargs={"pk": team_id})
     )
 
 
@@ -231,7 +231,7 @@ class BulkApproveForm(ApprovalReasonForm):
         field.choices = [
             (
                 pk,
-                f"{request_type_label(obj)}, {team_names.get(obj.team_id, 'deleted team')} ({obj.team_id}), "
+                f"{request_type_label(obj)}, {team_names.get(obj.team_id, 'deleted project')} ({obj.team_id}), "
                 f"{_matching_events(obj)}, by {_creator(obj)}",
             )
             for pk, obj in self.pending.items()
@@ -270,7 +270,7 @@ def _criteria_summary(obj: DataDeletionRequest) -> str:
     summary = "; ".join(
         f"{criterion.label}: {criterion.value}"
         for criterion in criteria_values(obj)
-        if criterion.label not in ("Type", "Team")
+        if criterion.label not in ("Type", "Project")
     )
     return summary if len(summary) <= CRITERIA_PREVIEW_CHARS else f"{summary[:CRITERIA_PREVIEW_CHARS].rstrip()}…"
 
@@ -282,7 +282,7 @@ def preview_bulk_approval(request: HttpRequest, form: forms.Form) -> Page:
     blocks: list[Notice | Table] = [
         Notice(text=f"Approves {pluralize(len(selected), 'request')}. {mode.label}: {EXECUTION_MODE_EFFECTS[mode]}"),
         Table(
-            columns=("Request", "Team", "Matching events", "Created by", "Criteria"),
+            columns=("Request", "Project", "Matching events", "Created by", "Criteria"),
             rows=tuple(
                 Row(
                     cells=(
@@ -340,7 +340,7 @@ class DeletionRequestsTool(ConsoleTool):
     owner = CLICKHOUSE
     group = "Data deletion"
     description = (
-        "Every request to delete data of a team, with its status, and the ClickHouse Team members who approve them."
+        "Every request to delete data of a project, with its status, and the ClickHouse Team members who approve them."
     )
 
     def page(self, request: HttpRequest) -> Page:
@@ -372,7 +372,7 @@ class DeletionRequestsTool(ConsoleTool):
                     submit_label="Filter",
                 ),
                 Table(
-                    columns=("Request", "Team", "Status", "Matching events", "Created", "Action"),
+                    columns=("Request", "Project", "Status", "Matching events", "Created", "Action"),
                     rows=rows,
                     empty_text="No deletion requests match.",
                     numeric_columns=(3,),
