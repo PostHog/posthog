@@ -23,6 +23,7 @@ from posthog.auth import SessionAuthentication
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.permissions import TimeSensitiveActionPermission, request_allows_sensitive_action
+from posthog.rate_limit import BurstRateThrottle, ManagedWarehouseEstimateThrottle, SustainedRateThrottle
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
@@ -50,6 +51,9 @@ MIN_SCAN_CAP_BYTES = 1024**3
 MAX_HISTORY_WINDOW = timedelta(days=31)
 # The largest value of the BigIntegerField that stores the cap.
 MAX_SCAN_CAP_BYTES = 2**63 - 1
+
+# The SQL editor sets no query length limit, so this only bounds the request body.
+MAX_ESTIMATE_QUERY_LENGTH = 100_000
 
 # Same shape as hogtower accepts for a login name.
 LOGIN_USERNAME = r"[A-Za-z0-9_][A-Za-z0-9_-]{0,62}"
@@ -341,6 +345,70 @@ class ConsoleSettingsUpdateSerializer(serializers.Serializer):
         decimal_places=2,
         min_value=Decimal("0.01"),
         help_text="Monthly budget in USD, more than 0. Null removes the budget.",
+    )
+
+
+class QueryEstimateWarning(TextChoices):
+    NO_FILTER_ON_LARGE_TABLE = "no_filter_on_large_table", "No filter on a large table"
+    EXCEEDS_CAP = "exceeds_cap", "Exceeds the per-query cap"
+    SIZE_UNKNOWN = "size_unknown", "Size unknown"
+
+
+class QueryEstimateRequestSerializer(serializers.Serializer):
+    query = serializers.CharField(
+        max_length=MAX_ESTIMATE_QUERY_LENGTH, help_text="The SQL editor query to estimate, HogQL or raw Trino SQL."
+    )
+    send_raw_query = serializers.BooleanField(
+        default=False, help_text="True when the query is raw Trino SQL. False when it is HogQL."
+    )
+    variables = serializers.DictField(
+        child=serializers.JSONField(),
+        required=False,
+        allow_null=True,
+        help_text="SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.",
+    )
+    filters = serializers.DictField(
+        child=serializers.JSONField(),
+        required=False,
+        allow_null=True,
+        help_text="HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.",
+    )
+
+
+class QueryEstimateTableSerializer(serializers.Serializer):
+    catalog = serializers.CharField(help_text="Trino catalog the query reads.")
+    schema = serializers.CharField(help_text="Schema the table lives in.")
+    table = serializers.CharField(help_text="Table name.")
+    size_bytes = serializers.IntegerField(
+        allow_null=True, help_text="Bytes of live data files, or null when the table is not in the storage listing."
+    )
+    has_filter = serializers.BooleanField(help_text="Whether the query limits at least one column of this table.")
+
+
+class QueryEstimateResponseSerializer(serializers.Serializer):
+    tables = QueryEstimateTableSerializer(many=True, help_text="Tables the query reads.")
+    upper_bound_bytes = serializers.IntegerField(
+        allow_null=True,
+        help_text="Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.",
+    )
+    estimated_cost_usd = serializers.DecimalField(
+        max_digits=20,
+        decimal_places=6,
+        allow_null=True,
+        help_text="Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.",
+    )
+    cap_bytes = serializers.IntegerField(
+        allow_null=True, help_text="The organization's per-query scan cap, or null for no cap."
+    )
+    exceeds_cap = serializers.BooleanField(
+        help_text="Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure."
+    )
+    complete = serializers.BooleanField(
+        help_text="False when a table has an unknown size, so upper_bound_bytes may be too low."
+    )
+    warnings = serializers.ListField(
+        child=serializers.ChoiceField(choices=QueryEstimateWarning.choices),
+        help_text="Things to check before running the query.",
     )
 
 
@@ -651,6 +719,48 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         except Exception as error:
             return _error_response(error, "storage")
         return Response(StorageResponseSerializer(overview).data)
+
+    @validated_request(
+        request_serializer=QueryEstimateRequestSerializer,
+        responses={
+            status.HTTP_200_OK: OpenApiResponse(
+                response=QueryEstimateResponseSerializer,
+                description="The tables the query reads, their stored size and the compute cost of that size.",
+            ),
+            status.HTTP_400_BAD_REQUEST: OpenApiResponse(
+                response=ConsoleErrorSerializer, description="The query is invalid or not allowed."
+            ),
+            **_ERRORS,
+        },
+        summary="Estimate a managed warehouse query",
+        description="Plan the query without running it and report the tables it reads, their stored size "
+        "and the compute cost of that size, before the monthly free tier. The size counts each table once, so a query "
+        "that reads a table more than once can scan more. Callers without access to every project "
+        "of the organization get the tables with unknown sizes.",
+    )
+    @action(
+        methods=["POST"],
+        detail=False,
+        required_scopes=["warehouse_view:read"],
+        throttle_classes=[BurstRateThrottle, SustainedRateThrottle, ManagedWarehouseEstimateThrottle],
+    )
+    def estimate(self, request: Request, **kwargs) -> Response:
+        if (disabled := self._disabled_response()) is not None:
+            return disabled
+        data = request.validated_data
+        try:
+            result = console_facade.estimate_managed_trino_query(
+                self.team,
+                cast(User, request.user),
+                query=data["query"],
+                send_raw_query=data["send_raw_query"],
+                variables=data.get("variables"),
+                filters=data.get("filters"),
+                include_sizes=self._can_view_warehouse_wide_data(request),
+            )
+        except Exception as error:
+            return _error_response(error, "estimate")
+        return Response(QueryEstimateResponseSerializer(result).data)
 
     @validated_request(
         responses={

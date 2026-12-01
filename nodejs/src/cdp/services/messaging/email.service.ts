@@ -595,6 +595,24 @@ const MAX_FROM_OVERRIDE_EMAIL_LENGTH = 254
 const PRINTABLE_ASCII = /^[\x20-\x7E]*$/
 const RFC_2047_MAX_ENCODED_WORD_LENGTH = 75
 
+// A header the send path sets itself wins, so a caller's List-Unsubscribe can't replace the one marketing mail needs.
+// PostHog's headers go first: SES forwards only the first 10 KB of headers in its event notifications.
+function withCallerHeaders(own: MessageHeader[], headers: Record<string, string> | undefined): MessageHeader[] {
+    if (!headers) {
+        return own
+    }
+    const ownNames = new Set(own.map(({ Name }) => Name?.toLowerCase()))
+    const callerHeaders = Object.entries(headers)
+        .filter(([name]) => !ownNames.has(name.toLowerCase()))
+        .map(([Name, value]) => ({
+            Name,
+            Value: PRINTABLE_ASCII.test(value)
+                ? value
+                : mimeFuncs.encodeWord(value, 'Q', RFC_2047_MAX_ENCODED_WORD_LENGTH),
+        }))
+    return [...own, ...callerHeaders]
+}
+
 function cleanDisplayName(name: string | undefined): string {
     return (name ?? '').replace(/[\x00-\x1F\x7F]/g, '').trim()
 }
@@ -728,13 +746,18 @@ export class EmailService {
     ): Promise<WorkflowRunTag | null> {
         // A send that opts out of click tracking gets no run tag added and no earlier one stripped.
         // `trackingEnabled` reflects opens only, and the click opt-out is applied after the links are tagged.
-        if (!trackingEnabled || !isClickTrackingEnabled(invocation) || isTest || isSensitiveMessage(invocation)) {
+        if (!trackingEnabled || !isClickTrackingEnabled(invocation) || isTest) {
             return null
         }
         if (!this.workflowRunLinkTagTeams(invocation.teamId)) {
             return null
         }
-        const untagged = { runId: null, senderEmail, siteUrl: this.siteUrl }
+        const untagged = {
+            runId: null,
+            senderEmail,
+            siteUrl: this.siteUrl,
+            queryFreeLinksOnly: isSensitiveMessage(invocation),
+        }
         // The stored config skips schema checks, so any value other than true or absent counts as an opt-out.
         const runLinkTag: unknown = invocation.hogFunction.metadata?.run_link_tag_enabled
         if (runLinkTag !== undefined && runLinkTag !== true) {
@@ -1585,7 +1608,9 @@ export class EmailService {
             subject: sanitizeEmailSubject(params.subject),
             ...(text ? { text } : {}),
             headers: Object.fromEntries(
-                [AUTO_SUBMITTED_HEADER, ...threadHeaders(params.thread)].map(({ Name, Value }) => [Name!, Value!])
+                withCallerHeaders([AUTO_SUBMITTED_HEADER, ...threadHeaders(params.thread)], params.headers).map(
+                    ({ Name, Value }) => [Name!, Value!]
+                )
             ),
             ...(params.html
                 ? {
@@ -1758,13 +1783,16 @@ export class EmailService {
                       preferencesTokenSourceForInvocation(result.invocation)
                   )
                 : []
-            sendEmailParams.Content.Simple.Headers = [
-                ...unsubscribeHeaders,
-                trackingHeader,
-                ...messageCreatedHeaders,
-                AUTO_SUBMITTED_HEADER,
-                ...threadHeaders(params.thread),
-            ]
+            sendEmailParams.Content.Simple.Headers = withCallerHeaders(
+                [
+                    ...unsubscribeHeaders,
+                    trackingHeader,
+                    ...messageCreatedHeaders,
+                    AUTO_SUBMITTED_HEADER,
+                    ...threadHeaders(params.thread),
+                ],
+                params.headers
+            )
         }
 
         const replyToAddresses = parseAddressList(params.replyTo)

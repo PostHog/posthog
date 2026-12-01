@@ -4439,6 +4439,13 @@ if (not res.success) { throw Error(res.error) }`,
                 send: (): QueuedSend | undefined => undefined,
                 expected: () => ({ type: 'email', ...storedStep(), template: {} }),
             },
+            {
+                name: 'a step whose own email input sets headers without them, because only an accepted send sets them',
+                step: () => ({ ...storedStep(), headers: { Sender: 'someone@x' } }),
+                stepConfig: {},
+                send: (): QueuedSend | undefined => undefined,
+                expected: () => ({ type: 'email', ...storedStep(), template: {} }),
+            },
         ])('hands the email queue $name', async ({ step, stepConfig, send, expected }) => {
             await insertEmailSetup('ses')
             const invocation = flowInvocation(emailFlow(step(), stepConfig))
