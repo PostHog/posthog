@@ -270,4 +270,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "name": "Name of the saved search.",
         },
     },
+    "saved_search_usage_summaries": {
+        "description": "How a saved search is used: the project notifications, email notifications and performance monitors that use it. One row per saved search.",
+        "docs_url": "https://developer.smartbear.com/bugsnag/docs/data-access",
+        "columns": {
+            "saved_search_id": "Identifier of the saved search (injected by the connector). Joins to the saved_searches table.",
+            "project_id": "Identifier of the project the saved search belongs to (injected by the connector).",
+            "organization_id": "Identifier of the organization that owns the project (injected by the connector).",
+            "project_notifications_count": "Number of project notifications that use this saved search.",
+            "current_user_using_for_email_notification": "Whether the user behind the auth token uses this saved search for email notifications.",
+            "collaborator_email_notifications_count": "Number of other users who use this saved search for email notifications.",
+            "performance_monitor_count": "Number of performance monitors that use this saved search.",
+        },
+    },
 }

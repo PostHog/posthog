@@ -65,6 +65,7 @@ export interface platformAlertsLogicValues {
     facetsLoading: boolean
     filters: PlatformAlertFilters
     listRows: PlatformAlertListRow[]
+    openedAlertId: string | null
     page: number
     railCollapsed: boolean
     railFacets: PlatformAlertFacet[]
@@ -122,6 +123,9 @@ export interface platformAlertsLogicActions {
     }
     setFacetNameSearch: (search: string) => {
         search: string
+    }
+    setOpenedAlertId: (id: string | null) => {
+        id: string | null
     }
     setPage: (page: number) => {
         page: number
@@ -229,6 +233,7 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
         setPage: (page: number) => ({ page }),
         setActiveTab: (activeTab: PlatformAlertsTab) => ({ activeTab }),
         toggleExpanded: (id: string) => ({ id }),
+        setOpenedAlertId: (id: string | null) => ({ id }),
         snoozeAlert: (configuration: PlatformAlertConfigurationApi, hours: number) => ({ configuration, hours }),
         unsnoozeAlert: (configuration: PlatformAlertConfigurationApi) => ({ configuration }),
         setAlertEnabled: (configuration: PlatformAlertConfigurationApi, enabled: boolean) => ({
@@ -287,6 +292,13 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
                 toggleExpanded: (state, { id }) =>
                     state.includes(id) ? state.filter((expandedId) => expandedId !== id) : [...state, id],
                 loadCurrentTeamSuccess: () => [],
+            },
+        ],
+        openedAlertId: [
+            null as string | null,
+            {
+                setOpenedAlertId: (_, { id }) => id,
+                loadCurrentTeamSuccess: () => null,
             },
         ],
     }),
@@ -474,12 +486,22 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
             router.values.hashParams,
             { replace: true },
         ],
+        // pinned: the `alert_id` search param is a shareable link to an alert open in the drawer
+        setOpenedAlertId: ({ id }) => [
+            urls.platformAlerts(),
+            { ...router.values.searchParams, alert_id: id ?? undefined },
+            router.values.hashParams,
+        ],
     })),
     urlToAction(({ actions, values }) => ({
         [urls.platformAlerts()]: (_, searchParams) => {
             const tab: PlatformAlertsTab = searchParams.tab === 'routing' ? 'routing' : 'alerts'
             if (tab !== values.activeTab) {
                 actions.setActiveTab(tab)
+            }
+            const openedAlertId = searchParams.alert_id ? String(searchParams.alert_id) : null
+            if (openedAlertId !== values.openedAlertId) {
+                actions.setOpenedAlertId(openedAlertId)
             }
         },
     })),

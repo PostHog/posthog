@@ -170,7 +170,6 @@ import {
     PluginConfigTypeNew,
     PluginConfigWithPluginInfoNew,
     PluginLogEntry,
-    ProductTour,
     ProjectSecretAPIKeyRequest,
     ProjectType,
     PropertyDefinition,
@@ -308,6 +307,7 @@ export interface ActivityLogPaginatedResponse<T> extends PaginatedResponse<T> {
 }
 
 export interface ApiMethodOptions {
+    parseJSON?: (text: string) => unknown
     signal?: AbortSignal
     headers?: Record<string, any>
     onRequestTiming?: (timing: ApiRequestTiming) => void
@@ -416,7 +416,8 @@ export async function getJSONFromSuccessResponse(
     response: Response,
     method: string,
     url: string,
-    timing?: ApiRequestTimingRecorder
+    timing?: ApiRequestTimingRecorder,
+    parseJSON: (text: string) => unknown = JSON.parse
 ): Promise<any> {
     const requestContext = (): string =>
         `[${method} ${new URL(url, location.origin).pathname}] (status ${response.status})`
@@ -452,7 +453,7 @@ export async function getJSONFromSuccessResponse(
         return null
     }
     try {
-        return timing ? timing.parseJSON(text) : JSON.parse(text)
+        return timing ? timing.parseJSON(text, parseJSON) : parseJSON(text)
     } catch {
         throw new ApiError(`Malformed JSON response ${requestContext()}`)
     }
@@ -1267,15 +1268,6 @@ export class ApiRequest {
             return this.survey(id, teamId).addPathComponent('activity')
         }
         return this.surveys(teamId).addPathComponent('activity')
-    }
-
-    // Product tours
-    public productTours(teamId?: TeamType['id']): ApiRequest {
-        return this.projectsDetail(teamId).addPathComponent('product_tours')
-    }
-
-    public productTour(id: ProductTour['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.productTours(teamId).addPathComponent(id)
     }
 
     // Error tracking
@@ -2634,7 +2626,6 @@ const api = {
                     ActivityScope.TAG,
                     ActivityScope.BATCH_EXPORT,
                     ActivityScope.ENDPOINT,
-                    ActivityScope.PRODUCT_TOUR,
                     ActivityScope.TICKET,
                     ActivityScope.COHORT,
                     ActivityScope.OAUTH_APPLICATION,
@@ -3196,6 +3187,9 @@ const api = {
             teamId?: TeamType['id']
             type?: PropertyDefinitionType
             group_type_index?: number
+            /** Comma-separated, such as `query_usage,example_values`. */
+            include?: string
+            ordering?: string
         }): string {
             return new ApiRequest()
                 .propertyDefinitions(teamId)
@@ -4070,15 +4064,6 @@ const api = {
             assignee: ErrorTrackingIssue['assignee']
         ): Promise<{ content: string }> {
             return await new ApiRequest().errorTrackingAssignIssue(id).update({ data: { assignee } })
-        },
-
-        async bulkMarkStatus(
-            ids: ErrorTrackingIssue['id'][],
-            status: ErrorTrackingIssue['status']
-        ): Promise<{ content: string }> {
-            return await new ApiRequest().errorTrackingIssueBulk().create({
-                data: { action: 'set_status', ids, status: status },
-            })
         },
 
         async bulkAssign(
@@ -5452,39 +5437,6 @@ const api = {
         },
     },
 
-    productTours: {
-        async list({ search }: { search?: string } = {}): Promise<PaginatedResponse<ProductTour>> {
-            return await new ApiRequest()
-                .productTours()
-                .withQueryString(search ? { search } : {})
-                .get()
-        },
-        async get(tourId: ProductTour['id']): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).get()
-        },
-        async create(data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTours().create({ data })
-        },
-        async update(tourId: ProductTour['id'], data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).update({ data })
-        },
-        async delete(tourId: ProductTour['id']): Promise<void> {
-            await new ApiRequest().productTour(tourId).delete()
-        },
-        async saveDraft(tourId: ProductTour['id'], data: Partial<ProductTour>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).withAction('draft').update({ data })
-        },
-        async publishDraft(tourId: ProductTour['id'], data?: Record<string, any>): Promise<ProductTour> {
-            return await new ApiRequest().productTour(tourId).withAction('publish_draft').create({ data })
-        },
-        async discardDraft(tourId: ProductTour['id']): Promise<void> {
-            await new ApiRequest().productTour(tourId).withAction('discard_draft').delete()
-        },
-        async draftStatus(tourId: ProductTour['id']): Promise<{ updated_at: string; has_draft: boolean }> {
-            return await new ApiRequest().productTour(tourId).withAction('draft_status').get()
-        },
-    },
-
     dataWarehouseTables: {
         async list(params?: {
             limit?: number
@@ -6849,7 +6801,7 @@ const api = {
     async get<T = any>(url: string, options?: ApiMethodOptions): Promise<T> {
         return await withRequestTiming(options, async (timing) => {
             const res = await api.getResponse(url, options, timing)
-            return await getJSONFromSuccessResponse(res, 'GET', url, timing)
+            return await getJSONFromSuccessResponse(res, 'GET', url, timing, options?.parseJSON)
         })
     },
 
@@ -6923,7 +6875,7 @@ const api = {
     async create<T = any, P = any>(url: string, data?: P, options?: ApiMethodOptions): Promise<T> {
         return await withRequestTiming(options, async (timing) => {
             const res = await api.createResponse(url, data, options, timing)
-            return await getJSONFromSuccessResponse(res, 'POST', url, timing)
+            return await getJSONFromSuccessResponse(res, 'POST', url, timing, options?.parseJSON)
         })
     },
 

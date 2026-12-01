@@ -57,6 +57,7 @@ from products.slack_app.backend.services.slack_app_home import (
     ACTION_SET_PROJECT_WORKSPACE,
     ACTION_SET_THREAD_JOIN_MODE,
     ACTION_SET_UNTAGGED_FOLLOWUP_MODE,
+    ACTION_SET_UNTAGGED_QUESTION_MODE,
     ACTION_TASKS_FILTER_REPO,
     ACTION_TASKS_PAGE_NEXT,
     ACTION_TASKS_PAGE_PREV,
@@ -612,16 +613,23 @@ class TestThreadFollowupsCard:
 
 
 class TestThreadFollowupsPicker:
-    def _pick(self, value: str) -> dict:
+    def _pick(self, action_id: str, value: str) -> dict:
         return {
             "type": "block_actions",
             "team": {"id": SLACK_WORKSPACE_ID},
             "user": {"id": "U001"},
             "actions": [
-                {"action_id": ACTION_SET_UNTAGGED_FOLLOWUP_MODE, "selected_option": {"value": value}},
+                {"action_id": action_id, "selected_option": {"value": value}},
             ],
         }
 
+    @pytest.mark.parametrize(
+        "action_id,column,setting",
+        [
+            (ACTION_SET_UNTAGGED_FOLLOWUP_MODE, "untagged_followup_mode", "untagged_replies"),
+            (ACTION_SET_UNTAGGED_QUESTION_MODE, "untagged_question_mode", "untagged_questions"),
+        ],
+    )
     @pytest.mark.parametrize(
         "picked,expected",
         [
@@ -634,15 +642,22 @@ class TestThreadFollowupsPicker:
         ],
     )
     def test_pick_is_persisted_against_the_clicking_user(
-        self, slack_integration, mock_slack_client, flag_on, picked, expected
+        self, slack_integration, mock_slack_client, flag_on, action_id, column, setting, picked, expected
     ):
-        payload = self._pick(picked)
-        with patch("products.slack_app.backend.services.slack_app_home.is_slack_workspace_admin", return_value=False):
+        payload = self._pick(action_id, picked)
+        with (
+            patch("products.slack_app.backend.services.slack_app_home.is_slack_workspace_admin", return_value=False),
+            patch("products.slack_app.backend.services.slack_app_home.capture_setting_changed") as captured,
+        ):
             handle_ai_preferences_block_action(payload, payload["actions"][0])
 
         row = SlackSettings.objects.filter(slack_workspace_id=SLACK_WORKSPACE_ID, slack_user_id="U001").first()
-        assert (row.untagged_followup_mode if row else None) == expected
+        assert (getattr(row, column) if row else None) == expected
         assert mock_slack_client.views_publish.called
+        changes = [
+            (call.kwargs["setting"], call.kwargs["value"], call.kwargs["source"]) for call in captured.call_args_list
+        ]
+        assert changes == ([(setting, expected, "home")] if expected else [])
 
 
 class TestAutoModelChoiceToggle:
@@ -920,13 +935,18 @@ class TestChannelWelcomePicker:
         payload = _block_action_payload(
             action_id=ACTION_SET_CHANNEL_WELCOME_MODE, slack_user_id="U001", selected_value=picked
         )
-        with patch(
-            "products.slack_app.backend.services.slack_app_home.is_slack_workspace_admin", return_value=is_admin
+        with (
+            patch("products.slack_app.backend.services.slack_app_home.is_slack_workspace_admin", return_value=is_admin),
+            patch("products.slack_app.backend.services.slack_app_home.capture_setting_changed") as captured,
         ):
             handle_ai_preferences_block_action(payload, payload["actions"][0])
 
         row = SlackSettings.objects.filter(slack_workspace_id=SLACK_WORKSPACE_ID, slack_user_id=None).first()
         assert (row.channel_welcome_mode if row else None) == expected
+        changes = [
+            (call.kwargs["setting"], call.kwargs["value"], call.kwargs["source"]) for call in captured.call_args_list
+        ]
+        assert changes == ([("channel_welcome", expected, "home")] if expected else [])
         assert not SlackSettings.objects.filter(slack_workspace_id=SLACK_WORKSPACE_ID, slack_user_id="U001").exists()
 
 

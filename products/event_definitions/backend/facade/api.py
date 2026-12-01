@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from uuid import UUID
 
-from ..logic import definition_metadata, event_property_purge, placeholder, property_definitions
+from ..logic import definition_metadata, event_definitions, event_property_purge, placeholder, property_definitions
 from . import contracts
 from .enums import PropertyDefinitionType, PropertyType
 
@@ -56,6 +56,64 @@ def get_property_type(
     )
 
 
+def get_property_descriptions(
+    *, project_id: int, type: PropertyDefinitionType, names: Sequence[str], group_type_index: int | None = None
+) -> dict[str, str]:
+    """The descriptions people wrote for the project's properties of this type with these names, keyed by name.
+
+    A property without a description is left out. A `group_type_index` keeps only that group type.
+    """
+    return property_definitions.get_property_descriptions(
+        project_id=project_id, type=type, names=names, group_type_index=group_type_index
+    )
+
+
+def get_event_descriptions(*, project_id: int, names: Sequence[str]) -> dict[str, str]:
+    """The descriptions people wrote for the project's events with these names, keyed by name.
+
+    An event without a description is left out.
+    """
+    return event_definitions.get_event_descriptions(project_id=project_id, names=names)
+
+
+def get_event_metadata_summaries(
+    *, project_id: int, definition_ids: Sequence[UUID], description_length: int, using: str
+) -> list[contracts.EventMetadataSummary]:
+    """The description and hidden flag of each of these event definitions that people edited.
+
+    The description is cut to `description_length` characters. `using` is the database alias to read
+    from, so that a caller can keep the read on the connection its statement timeout covers.
+    """
+    return event_definitions.get_event_metadata_summaries(
+        project_id=project_id, definition_ids=definition_ids, description_length=description_length, using=using
+    )
+
+
+def get_definition_metadata(
+    kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str], *, using: str | None = None
+) -> dict[str, contracts.DefinitionMetadata]:
+    """The metadata of each of these definitions that people edited, by definition id."""
+    return definition_metadata.get_definition_metadata(kind, definition_ids, using=using)
+
+
+def update_definition_metadata(
+    kind: contracts.DefinitionKind,
+    definition_ids: Sequence[UUID | str],
+    change: Callable[[contracts.DefinitionMetadata], contracts.DefinitionMetadataChange | None],
+    *,
+    updated_by_id: int | None,
+    update_definitions: bool = False,
+) -> list[contracts.DefinitionMetadataWrite]:
+    """Write the metadata of these definitions in one transaction, and return each row written, before and after.
+
+    `change` gets each definition's current metadata, with its rows locked, and returns what to write or
+    None. Pass `update_definitions` when a change also sets fields of the definition row.
+    """
+    return definition_metadata.update_definition_metadata(
+        kind, definition_ids, change, updated_by_id=updated_by_id, update_definitions=update_definitions
+    )
+
+
 def copy_definition_metadata(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> int:
     return definition_metadata.copy_definition_metadata(kind, definition_ids)
 
@@ -67,6 +125,13 @@ def copy_definition_metadata_on_commit(kind: contracts.DefinitionKind, definitio
 @contextmanager
 def batch_definition_metadata_copies() -> Iterator[None]:
     with definition_metadata.batch_definition_metadata_copies():
+        yield
+
+
+@contextmanager
+def lock_definition_for_delete(kind: contracts.DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
+    """A transaction to delete one definition in, which locks its rows in the order the metadata copy needs."""
+    with definition_metadata.lock_definition_for_delete(kind, definition_id):
         yield
 
 
