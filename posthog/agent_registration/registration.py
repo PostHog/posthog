@@ -122,7 +122,7 @@ class ClaimAttempt:
 
 @frozen
 class ClaimedTokens:
-    access_token: IssuedToken
+    access_token: IssuedToken = field(repr=False)
     identity_assertion: tokens.IdentityAssertion
 
 

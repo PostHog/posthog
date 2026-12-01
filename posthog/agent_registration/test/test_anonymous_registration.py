@@ -91,8 +91,8 @@ class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
         self.assertEqual(registered["pre_claim_scopes"], list(PRE_CLAIM_SCOPES))
         self.assertNotEqual(registration.claim_token_hash, registered["claim_token"])
         self.assertIsNotNone(registration.operator_terms_accepted_at)
-        self.assertFalse(OrganizationMembership.objects.filter(organization_id=registration.organization_id).exists())
-        usage = Organization.objects.get(pk=registration.organization_id).usage or {}
+        self.assertFalse(OrganizationMembership.objects.filter(organization_id=team.organization_id).exists())
+        usage = Organization.objects.get(pk=team.organization_id).usage or {}
         self.assertEqual(usage["events"]["limit"], UNCLAIMED_DAILY_LIMITS["events"])
         self.assertTrue(team.anonymize_ips)
         self.assertTrue(team.autocapture_exceptions_opt_in)
