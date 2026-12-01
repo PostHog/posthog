@@ -1170,7 +1170,7 @@ jobs:
               run: nohup bin/ci-wait-for-docker launch --background --down db redis7 clickhouse </dev/null >"${RUNNER_TEMP:-/tmp}/compose-launch.log" 2>&1
             - name: Set up Python
               if: steps.schema-cache.outputs.cache-matched-key == ''
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: ./.depot/actions/setup-python-cached
               with:
                   python-version: 3.14.10
                   token: ${{ secrets.POSTHOG_BOT_PAT }}
@@ -1331,7 +1331,7 @@ jobs:
               with:
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: ./.depot/actions/setup-python-cached
               with:
                   python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -1854,7 +1854,7 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: ./.depot/actions/setup-python-cached
               with:
                   python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -2125,7 +2125,7 @@ jobs:
                   owner: ${{ github.repository_owner }}
                   repositories: ${{ github.event.repository.name }}
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: ./.depot/actions/setup-python-cached
               with:
                   python-version: 3.14.10
                   token: ${{ steps.app-token.outputs.token || github.token }}
@@ -3173,7 +3173,7 @@ jobs:
                   echo "needed=$needed" >> "$GITHUB_OUTPUT"
             - name: Set up Python
               if: steps.detect.outputs.needed == 'true'
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: ./.depot/actions/setup-python-cached
               with:
                   python-version: 3.14.10
             - name: Install Rust

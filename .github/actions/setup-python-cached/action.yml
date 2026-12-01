@@ -1,0 +1,23 @@
+name: Set up Python
+description: Install Python using the pinned upstream action without a shared interpreter cache.
+
+inputs:
+    python-version:
+        description: 'Python version to install.'
+        required: true
+    token:
+        description: |
+            GitHub token for setup-python's version-manifest lookup and download.
+            Pass an app token at high-fanout call sites to keep those API calls
+            off the shared per-repo GITHUB_TOKEN core bucket.
+        required: false
+        default: ${{ github.token }}
+
+runs:
+    using: composite
+    steps:
+        - name: Set up Python
+          uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+          with:
+              python-version: ${{ inputs.python-version }}
+              token: ${{ inputs.token }}
