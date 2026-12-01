@@ -45,9 +45,8 @@ class YousignEndpointConfig:
     page_size: int = DEFAULT_PAGE_SIZE
     # Stable creation-time field for datetime partitioning; never an updated-style field.
     partition_key: Optional[str] = None
-    # Pages arrive newest-first on signature_requests (observed, undocumented). Incremental
-    # endpoints whose order is unverified set None. Full refresh ignores the value.
-    sort_mode: Optional[Literal["asc", "desc"]] = "desc"
+    # Only set when the order is proven. Full refresh ignores the value.
+    sort_mode: Optional[Literal["asc", "desc"]] = None
     params: dict[str, Any] = field(default_factory=dict)
     fanout: Optional[DependentEndpointConfig] = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
@@ -66,6 +65,8 @@ YOUSIGN_ENDPOINTS: dict[str, YousignEndpointConfig] = {
         params={"source[in]": SIGNATURE_REQUEST_SOURCES},
         incremental_fields=SIGNATURE_REQUEST_INCREMENTAL_FIELDS,
         default_incremental_field="created_at",
+        # Pages arrive newest-first (observed, undocumented).
+        sort_mode="desc",
         supports_webhooks=True,
         description=(
             "One row per signature request, with embedded signer, approver, and document ids and their statuses."
@@ -212,8 +213,7 @@ YOUSIGN_ENDPOINTS: dict[str, YousignEndpointConfig] = {
         partition_key="created_at",
         description="Custom properties defined by the organization, with their type and list options.",
     ),
-    # Consumption records carry no id of their own. Their row order is unverified, so they
-    # declare no sort mode.
+    # Consumption records carry no id of their own.
     "invited_signer_consumption_records": YousignEndpointConfig(
         name="invited_signer_consumption_records",
         path="/consumptions/records/invited_signers",
@@ -222,7 +222,6 @@ YOUSIGN_ENDPOINTS: dict[str, YousignEndpointConfig] = {
         incremental_fields=CONSUMPTION_RECORD_INCREMENTAL_FIELDS,
         default_incremental_field="created_at",
         partition_key="created_at",
-        sort_mode=None,
         description="Billable invited signer records, one row per signer invited to a signature request.",
     ),
     "identification_consumption_records": YousignEndpointConfig(
@@ -230,10 +229,9 @@ YOUSIGN_ENDPOINTS: dict[str, YousignEndpointConfig] = {
         path="/consumptions/records/identifications",
         data_selector="data",
         primary_key=["signer_id", "created_at"],
-        incremental_fields=CONSUMPTION_RECORD_INCREMENTAL_FIELDS,
-        default_incremental_field="created_at",
+        # Full refresh only: `identification_status` can move to `expired_after_succeeded` long
+        # after `created_at`, and a `created_at` filter would never read that change.
         partition_key="created_at",
-        sort_mode=None,
         description="Billable signer identification records, with the identification outcome.",
     ),
     "electronic_seal_consumption_records": YousignEndpointConfig(
@@ -244,7 +242,6 @@ YOUSIGN_ENDPOINTS: dict[str, YousignEndpointConfig] = {
         incremental_fields=CONSUMPTION_RECORD_INCREMENTAL_FIELDS,
         default_incremental_field="created_at",
         partition_key="created_at",
-        sort_mode=None,
         description="Billable electronic seal records, one row per seal applied to a document.",
     ),
     # The verification lists return status metadata only; the extracted personal data is on the

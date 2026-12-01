@@ -15,12 +15,6 @@ class TestYousignSource:
         # Static endpoint catalog with no I/O — powers the public docs table list.
         assert self.source.lists_tables_without_credentials is True
 
-    def test_incremental_endpoints_are_merge_only(self) -> None:
-        # Yousign gives no ordering guarantee, so append mode would drop rows behind the watermark.
-        (schema,) = self.source.get_schemas(self.config, self.team_id, names=["identification_consumption_records"])
-        assert schema.supports_incremental is True
-        assert schema.supports_append is False
-
     def test_webhook_resource_map_matches_event_name_prefixes(self) -> None:
         # The hog template routes on the event name prefix (`signature_request.done` ->
         # `signature_request`), so the map values must be that prefix.
