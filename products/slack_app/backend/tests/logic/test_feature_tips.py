@@ -274,18 +274,28 @@ class TestFeatureTipClicks:
 
     @parameterized.expand(
         [
-            (SlackFeature.THREAD_FOLLOWUP, "untagged_followup_mode", UntaggedFollowupMode.AUTO),
-            (SlackFeature.AUTO_MODEL_CHOICE, "auto_model_choice", True),
-            (SlackFeature.UNPROMPTED_ANSWERS, "untagged_question_mode", UntaggedFollowupMode.AUTO),
+            (SlackFeature.THREAD_FOLLOWUP, "untagged_followup_mode", UntaggedFollowupMode.AUTO, "untagged_replies"),
+            (SlackFeature.AUTO_MODEL_CHOICE, "auto_model_choice", True, None),
+            (
+                SlackFeature.UNPROMPTED_ANSWERS,
+                "untagged_question_mode",
+                UntaggedFollowupMode.AUTO,
+                "untagged_questions",
+            ),
         ]
     )
-    def test_action_cta_turns_the_setting_on(self, feature, column, expected):
-        self._click(offer.FEATURE_TIP_CTA_ACTION_ID, feature.value)
+    def test_action_cta_turns_the_setting_on(self, feature, column, expected, setting):
+        with patch("products.slack_app.backend.logic.feature_tips.catalog.capture_setting_changed") as captured:
+            self._click(offer.FEATURE_TIP_CTA_ACTION_ID, feature.value)
 
         settings = self._settings()
         assert settings is not None
         assert getattr(settings, column) == expected
         assert feature.value in parse_state(settings.feature_tips).used
+        changes = [
+            (call.kwargs["setting"], call.kwargs["value"], call.kwargs["source"]) for call in captured.call_args_list
+        ]
+        assert changes == ([(setting, "auto", "feature_tip")] if setting else [])
 
     def test_opt_out_stops_all_tips(self):
         self._click(offer.FEATURE_TIP_OPT_OUT_ACTION_ID, SlackFeature.SUBSCRIPTION.value)
