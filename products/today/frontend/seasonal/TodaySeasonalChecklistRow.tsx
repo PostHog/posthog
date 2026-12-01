@@ -4,6 +4,7 @@ import {
     IconBell,
     IconBug,
     IconCheck,
+    IconExternal,
     IconFlag,
     IconGraph,
     IconLaptop,
@@ -73,6 +74,21 @@ function TodaySeasonalActionButton({
                 data-attr="today-seasonal-checklist-action"
             >
                 {item.action.button_text}
+            </Button>
+        )
+    }
+    if (item.action.kind === 'open_url') {
+        if (!item.action.url || !item.action.button_text) {
+            return null
+        }
+        return (
+            <Button
+                variant={variant}
+                render={<LinkPrimitive to={item.action.url} target="_blank" onClickCapture={onClick} />}
+                data-attr="today-seasonal-checklist-action"
+            >
+                {item.action.button_text}
+                <IconExternal />
             </Button>
         )
     }

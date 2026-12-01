@@ -242,6 +242,7 @@ class SeasonalAction:
     prompt: str | None = None
     path: str | None = None
     button_text: str | None = None
+    url: str | None = None
 
 
 @dataclass(frozen=True)

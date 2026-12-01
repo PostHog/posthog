@@ -794,19 +794,22 @@ export const SeasonalItemIconEnumApi = {
 /**
  * * `ask_ai` - Do it with PostHog AI
  * * `open_page` - Open a page in PostHog
+ * * `open_url` - Open a PostHog guide in a new tab
  */
 export type SeasonalActionKindEnumApi = (typeof SeasonalActionKindEnumApi)[keyof typeof SeasonalActionKindEnumApi]
 
 export const SeasonalActionKindEnumApi = {
     AskAi: 'ask_ai',
     OpenPage: 'open_page',
+    OpenUrl: 'open_url',
 } as const
 
 export interface SeasonalActionApi {
-    /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog.
+    /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.
      *
      * * `ask_ai` - Do it with PostHog AI
-     * * `open_page` - Open a page in PostHog */
+     * * `open_page` - Open a page in PostHog
+     * * `open_url` - Open a PostHog guide in a new tab */
     kind: SeasonalActionKindEnumApi
     /**
      * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
@@ -819,10 +822,15 @@ export interface SeasonalActionApi {
      */
     path?: string | null
     /**
-     * For open_page, the button text. Null for other actions.
+     * For open_page and open_url, the button text. Null for other actions.
      * @nullable
      */
     button_text?: string | null
+    /**
+     * For open_url, the posthog.com page to open in a new tab. Null for other actions.
+     * @nullable
+     */
+    url?: string | null
 }
 
 export interface SeasonalChecklistItemApi {

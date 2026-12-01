@@ -571,7 +571,7 @@ class HighlightsSerializer(DataclassSerializer):
 class SeasonalActionSerializer(DataclassSerializer):
     kind = serializers.ChoiceField(
         choices=SeasonalActionKind.choices,
-        help_text="What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog.",
+        help_text="What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.",
     )
     prompt = serializers.CharField(
         allow_null=True,
@@ -586,7 +586,12 @@ class SeasonalActionSerializer(DataclassSerializer):
     button_text = serializers.CharField(
         allow_null=True,
         required=False,
-        help_text="For open_page, the button text. Null for other actions.",
+        help_text="For open_page and open_url, the button text. Null for other actions.",
+    )
+    url = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_url, the posthog.com page to open in a new tab. Null for other actions.",
     )
 
     class Meta:

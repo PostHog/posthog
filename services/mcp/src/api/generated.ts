@@ -122594,6 +122594,7 @@ export namespace Schemas {
     /**
      * * `ask_ai` - Do it with PostHog AI
      * * `open_page` - Open a page in PostHog
+     * * `open_url` - Open a PostHog guide in a new tab
      */
     export type SeasonalActionKindEnum = typeof SeasonalActionKindEnum[keyof typeof SeasonalActionKindEnum];
 
@@ -122601,13 +122602,15 @@ export namespace Schemas {
     export const SeasonalActionKindEnum = {
       AskAi: 'ask_ai',
       OpenPage: 'open_page',
+      OpenUrl: 'open_url',
     } as const;
 
     export interface SeasonalAction {
-      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog.
+      /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.
        *
        * * `ask_ai` - Do it with PostHog AI
-       * * `open_page` - Open a page in PostHog */
+       * * `open_page` - Open a page in PostHog
+       * * `open_url` - Open a PostHog guide in a new tab */
       kind: SeasonalActionKindEnum;
       /**
          * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
@@ -122620,10 +122623,15 @@ export namespace Schemas {
          */
       path?: string | null;
       /**
-         * For open_page, the button text. Null for other actions.
+         * For open_page and open_url, the button text. Null for other actions.
          * @nullable
          */
       button_text?: string | null;
+      /**
+         * For open_url, the posthog.com page to open in a new tab. Null for other actions.
+         * @nullable
+         */
+      url?: string | null;
     }
 
     /**

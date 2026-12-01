@@ -90,11 +90,17 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         assert body["campaign"] == "winter-2026"
         assert body["accessories"] == ["xmas-hat"]
         assert [(entry["key"], entry["action"], entry["done"]) for entry in body["items"]] == [
-            ("first", {"kind": "ask_ai", "prompt": "Do first", "path": None, "button_text": None}, None),
-            ("second", {"kind": "ask_ai", "prompt": "Do second", "path": None, "button_text": None}, None),
+            ("first", {"kind": "ask_ai", "prompt": "Do first", "path": None, "button_text": None, "url": None}, None),
+            ("second", {"kind": "ask_ai", "prompt": "Do second", "path": None, "button_text": None, "url": None}, None),
             (
                 "page",
-                {"kind": "open_page", "prompt": None, "path": "/feature_flags", "button_text": "Review flags"},
+                {
+                    "kind": "open_page",
+                    "prompt": None,
+                    "path": "/feature_flags",
+                    "button_text": "Review flags",
+                    "url": None,
+                },
                 None,
             ),
         ]
@@ -123,7 +129,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
                 "products.today.backend.feature_flags.feature_enabled_or_false",
                 side_effect=lambda flag, *args, **kwargs: flag in BOTH_FLAGS,
             ),
-            patch.object(Facts, "has_active_flags", new_callable=PropertyMock, return_value=True),
+            patch.object(Facts, "has_own_active_flags", new_callable=PropertyMock, return_value=True),
             serve(item("flags", R.ACTIVE_FLAGS), item("first"), item("second")),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/today/seasonal_checklist/", **headers)
@@ -215,7 +221,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             scoped_teams=[environment.id, self.team.id] if include_project else [environment.id],
         )
         self.client.logout()
-        facts = dict.fromkeys(("has_active_flags", "uses_error_tracking", "has_running_experiment"), True)
+        facts = dict.fromkeys(("has_own_active_flags", "uses_error_tracking", "has_running_experiment"), True)
 
         items = self._get_items(
             environment,
@@ -305,6 +311,9 @@ class TestCampaigns(SimpleTestCase):
                 action = resolve_action(entry, campaign_facts(*insights))
                 if action.kind == SeasonalActionKind.ASK_AI:
                     assert action.prompt and action.prompt.strip(), entry.key
+                elif action.kind == SeasonalActionKind.OPEN_URL:
+                    assert action.button_text, entry.key
+                    assert action.url and action.url.startswith("https://posthog.com/"), entry.key
                 else:
                     assert action.button_text, entry.key
                     assert action.path and action.path.startswith("/"), entry.key
@@ -318,7 +327,12 @@ class TestCampaigns(SimpleTestCase):
                 "experiments",
                 "/experiments?status=running&created_by_id=%5B2%5D",
             ),
-            ("flags shows the active ones", "flags", "/feature_flags?active=true"),
+            ("flags shows the person's active ones", "flags", "/feature_flags?active=true&created_by_id=%5B2%5D"),
+            (
+                "errors opens the alert wizard",
+                "errors",
+                "/error_tracking/configuration/alerting?wizard_step=destination",
+            ),
         ]
     )
     def test_page_actions_open_a_filtered_view(self, _name: str, key: str, path: str) -> None:
@@ -339,7 +353,7 @@ def facts(**values: object) -> Facts:
         "viewed_trends_insight": False,
         "has_insight_alert": False,
         "inbox": SimpleNamespace(setup_state=InboxSetupState.NOT_STARTED, can_configure=True),
-        "has_active_flags": False,
+        "has_own_active_flags": False,
         "has_running_experiment": False,
         "has_chat_connector": False,
     }
@@ -373,7 +387,7 @@ class TestSeasonalRules(SimpleTestCase):
             ("scout", {"inbox": inbox(InboxSetupState.AI_DISABLED)}, RuleResult(shown=False)),
             ("scout", {"inbox": inbox(InboxSetupState.NOT_STARTED, can_configure=False)}, RuleResult(shown=False)),
             ("active_flags", {}, RuleResult(shown=False)),
-            ("active_flags", {"has_active_flags": True}, RuleResult(shown=True)),
+            ("active_flags", {"has_own_active_flags": True}, RuleResult(shown=True)),
             ("running_experiments", {}, RuleResult(shown=False)),
             ("running_experiments", {"has_running_experiment": True}, RuleResult(shown=True)),
             ("chat_connector", {}, RuleResult(shown=True, done=False)),
@@ -428,30 +442,34 @@ class TestFacts(SimpleTestCase):
         ):
             assert Facts(TEAM, USER).has_new_issue_alert is expected
 
+
+class TestOwnActiveFlags(APIBaseTest):
+    def _flag(self, key: str, *, active: bool, author: User) -> None:
+        self.client.force_login(author)
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"key": key, "active": active, "filters": {"groups": [{"properties": [], "rollout_percentage": 50}]}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+
     @parameterized.expand(
         [
-            ("sees every flag", True, True, [], True),
-            ("denied some flags", True, True, ["7"], False),
-            ("allowed only listed flags", True, False, ["7"], False),
-            ("access not resolved", False, True, [], False),
+            ("own active flag", True, True, True),
+            ("own disabled flag", True, False, False),
+            ("someone else's active flag", False, True, False),
         ]
     )
-    def test_has_active_flags_needs_access_to_every_flag(
-        self, _name: str, complete: bool, excluded: bool, ids: list[str], expected: bool
+    def test_counts_only_active_flags_the_person_created(
+        self, _name: str, own: bool, active: bool, expected: bool
     ) -> None:
-        allowed = SimpleNamespace(complete=complete, excluded=excluded, ids=ids)
-        with (
-            patch(f"{RULES_MODULE}.authorization.list_objects", return_value=allowed),
-            patch(f"{RULES_MODULE}.has_active_flags", return_value=True),
-        ):
-            assert Facts(TEAM, USER).has_active_flags is expected
+        other = User.objects.create_and_join(self.organization, "today-flag-author@example.com", "password")
+        self._flag("rollout", active=active, author=self.user if own else other)
 
-    def test_has_active_flags_reads_the_owning_project_in_an_environment(self) -> None:
-        project = cast(Team, SimpleNamespace(id=1, pk=1, parent_team_id=None, parent_team=None))
-        environment = cast(Team, SimpleNamespace(id=3, pk=3, parent_team_id=1, parent_team=project))
-        allowed = SimpleNamespace(complete=True, excluded=True, ids=[])
-        with (
-            patch(f"{RULES_MODULE}.authorization.list_objects", return_value=allowed),
-            patch(f"{RULES_MODULE}.has_active_flags", side_effect=lambda team: team is project),
-        ):
-            assert Facts(environment, USER).has_active_flags is True
+        assert Facts(self.team, self.user).has_own_active_flags is expected
+
+    def test_reads_the_owning_project_in_an_environment(self) -> None:
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self._flag("rollout", active=True, author=self.user)
+
+        assert Facts(environment, self.user).has_own_active_flags is True

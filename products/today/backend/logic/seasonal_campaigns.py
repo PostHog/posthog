@@ -47,6 +47,10 @@ def _open_page(path: str, button_text: str) -> SeasonalAction:
     return SeasonalAction(kind=SeasonalActionKind.OPEN_PAGE, path=path, button_text=button_text)
 
 
+def _open_guide(url: str, button_text: str) -> SeasonalAction:
+    return SeasonalAction(kind=SeasonalActionKind.OPEN_URL, url=url, button_text=button_text)
+
+
 def _latest_trends_insight_alerts(facts: Facts) -> SeasonalAction:
     if not facts.recent_trends_insights:
         return _ask_ai("Add an alert to my most viewed trends insight.")
@@ -56,6 +60,11 @@ def _latest_trends_insight_alerts(facts: Facts) -> SeasonalAction:
 def _own_running_experiments(facts: Facts) -> SeasonalAction:
     query = urlencode({"status": "running", "created_by_id": f"[{facts.user.pk}]"})
     return _open_page(f"/experiments?{query}", "Review experiments")
+
+
+def _own_active_flags(facts: Facts) -> SeasonalAction:
+    query = urlencode({"active": "true", "created_by_id": f"[{facts.user.pk}]"})
+    return _open_page(f"/feature_flags?{query}", "Review your flags")
 
 
 def resolve_action(item: "CampaignItem", facts: Facts) -> SeasonalAction:
@@ -83,7 +92,7 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 description="Get an alert when a new issue appears.",
                 icon=SeasonalItemIcon.BUG,
                 rule=SeasonalItemRule.ERROR_ALERTS,
-                action=_open_page("/error_tracking/configuration/alerting", "Set up alerts"),
+                action=_open_page("/error_tracking/configuration/alerting?wizard_step=destination", "Set up alerts"),
             ),
             CampaignItem(
                 key="phone",
@@ -91,7 +100,7 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 description="Connect PostHog to the Claude app.",
                 icon=SeasonalItemIcon.MESSAGE,
                 rule=SeasonalItemRule.CHAT_CONNECTOR,
-                action=_ask_ai("Help me connect PostHog to the Claude app."),
+                action=_open_guide("https://posthog.com/docs/model-context-protocol/claude-desktop", "Open the guide"),
             ),
             CampaignItem(
                 key="metric",
@@ -115,7 +124,7 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 description="Pause or schedule the flags you are still rolling out.",
                 icon=SeasonalItemIcon.TOGGLE,
                 rule=SeasonalItemRule.ACTIVE_FLAGS,
-                action=_open_page("/feature_flags?active=true", "Review active flags"),
+                action=_own_active_flags,
             ),
             CampaignItem(
                 key="experiments",

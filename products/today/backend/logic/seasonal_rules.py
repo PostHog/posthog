@@ -11,13 +11,10 @@ from posthog.models import Team, User
 from posthog.models.oauth import has_live_claude_chat_connector_oauth_access
 
 from products.alerts.backend.facade.api import insight_ids_with_enabled_alerts
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
 from products.error_tracking.backend.facade.alerts import list_alerts, native_alerts_enabled
 from products.error_tracking.backend.facade.api import issue_exists
 from products.experiments.backend.facade.api import list_own_running_experiments
-from products.feature_flags.backend.facade.flags import has_active_flags
+from products.feature_flags.backend.facade.flags import has_active_flags_created_by
 from products.product_analytics.backend.facade.api import recently_viewed_insights, viewable_insights_are_trends
 from products.signals.backend.facade.inbox_status import InboxSetupState, get_inbox_status
 
@@ -95,14 +92,8 @@ class Facts:
         return InboxState(setup_state=status.setup_state, can_configure=status.can_configure)
 
     @cached_property
-    def has_active_flags(self) -> bool:
-        allowed = authorization.list_objects(
-            resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=self.team.parent_team_id or self.team.pk),
-            action=Action.VIEW,
-            subject=Subject(user_id=self.user.pk),
-        )
-        sees_every_flag = allowed.complete and allowed.excluded and not allowed.ids
-        return sees_every_flag and has_active_flags(self.team.parent_team or self.team)
+    def has_own_active_flags(self) -> bool:
+        return has_active_flags_created_by(self.team.parent_team or self.team, self.user.pk)
 
     @cached_property
     def has_running_experiment(self) -> bool:
@@ -171,7 +162,7 @@ class _ActiveFlags(Rule):
     reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
-        return RuleResult(shown=True) if facts.has_active_flags else HIDDEN
+        return RuleResult(shown=True) if facts.has_own_active_flags else HIDDEN
 
 
 class _RunningExperiments(Rule):
