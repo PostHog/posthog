@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import datetime
 from urllib.parse import quote
 from uuid import UUID
@@ -333,11 +334,9 @@ def batch_get_stack_frames(
 ) -> QuerySet[ErrorTrackingStackFrame]:
     qs = stack_frame_queryset(team_id)
     if raw_ids:
-        id_query = Q()
-        for raw_id in raw_ids:
-            hash_id, part = split_stack_frame_raw_id(raw_id)
-            id_query |= Q(raw_id=hash_id, part=part)
-        qs = qs.filter(id_query)
+        # Built in one call: `|=` in a loop copies the accumulated Q each time, which is quadratic.
+        frame_keys = {split_stack_frame_raw_id(raw_id) for raw_id in raw_ids}
+        qs = qs.filter(Q(*(Q(raw_id=hash_id, part=part) for hash_id, part in frame_keys), _connector=Q.OR))
     if symbol_set:
         qs = qs.filter(symbol_set=symbol_set)
     return qs
@@ -345,6 +344,13 @@ def batch_get_stack_frames(
 
 def list_releases(team_id: int) -> QuerySet[ErrorTrackingRelease]:
     return ErrorTrackingRelease.objects.filter(team_id=team_id).order_by("-created_at")
+
+
+def get_releases_by_id(team_id: int, release_ids: Iterable[UUID]) -> dict[UUID, ErrorTrackingRelease]:
+    ids = set(release_ids)
+    if not ids:
+        return {}
+    return {release.id: release for release in ErrorTrackingRelease.objects.filter(team_id=team_id, id__in=ids)}
 
 
 def get_release(team_id: int, release_id: str) -> ErrorTrackingRelease | None:

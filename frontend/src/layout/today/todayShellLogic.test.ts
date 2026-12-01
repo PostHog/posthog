@@ -10,13 +10,8 @@ import { urls } from 'scenes/urls'
 import { navProductHrefForPath } from '~/layout/panel-layout/navbar/tabs/navProductItems'
 import { initKeaTests } from '~/test/init'
 
-import {
-    TODAY_RAIL_WIDTH,
-    TODAY_SIDEBAR_MAX_WIDTH,
-    railPaneForPath,
-    railPaneHref,
-    todayShellLogic,
-} from './todayShellLogic'
+import { TODAY_SIDEBAR_MAX_WIDTH, railPaneForPath, railPaneHref, todayShellLogic } from './todayShellLogic'
+import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 
 describe('todayShellLogic', () => {
     beforeEach(() => {
