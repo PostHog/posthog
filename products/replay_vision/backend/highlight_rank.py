@@ -108,7 +108,7 @@ class HighlightRank:
     contrast: float
 
 
-_ANCHOR_CACHE_KEY = f"replay-vision:watch-rank-anchors:v{ANCHOR_VERSION}:{OBSERVATION_EMBEDDING_MODEL.value}"
+_ANCHOR_CACHE_KEY = f"replay-vision:highlight-rank-anchors:v{ANCHOR_VERSION}:{OBSERVATION_EMBEDDING_MODEL.value}"
 
 
 def normalize(matrix: np.ndarray) -> np.ndarray:

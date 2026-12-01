@@ -112,7 +112,7 @@ def _waiting_out_capacity(team_id: int, prewhere: str, params: dict[str, Any]) -
 
 
 def _read_stored_vectors(team_id: int, prewhere: str, params: dict[str, Any]) -> dict[str, np.ndarray]:
-    with tags_context(product=Product.REPLAY_VISION, query_type="replay_vision_watch_rank_backfill"):
+    with tags_context(product=Product.REPLAY_VISION, query_type="replay_vision_highlight_rank_backfill"):
         # nosemgrep: clickhouse-fstring-param-audit - table name and prewhere are built from module constants
         rows = sync_execute(
             f"""
