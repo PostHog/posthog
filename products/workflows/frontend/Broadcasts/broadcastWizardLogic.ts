@@ -524,6 +524,9 @@ export interface broadcastWizardLogicActions {
     archiveBroadcast: () => {
         value: true
     }
+    autosaveSchedule: () => {
+        value: true
+    }
     brandApplied: (content: Pick<BroadcastEmailValue, 'design' | 'html'>) => {
         content: Pick<BroadcastEmailValue, 'design' | 'html'>
     }
@@ -1028,6 +1031,7 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
         setRecurringStartsAtFromPicker: (pickerDate: string | null) => ({ pickerDate }),
         setScheduleTimezone: (timezone: string, previousTimezone?: string) => ({ timezone, previousTimezone }),
         setRecurringRepeating: (repeating: boolean) => ({ repeating }),
+        autosaveSchedule: true,
         hydrateFromBroadcast: (broadcast: HogFlowApi) => ({ broadcast }),
         saveBroadcastFinished: (broadcast: HogFlowApi | null) => ({ broadcast }),
         ensureDraft: true,
@@ -2882,6 +2886,32 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
     })),
 
     listeners(({ actions, values, cache }) => ({
+        setScheduleMode: () => actions.autosaveSchedule(),
+        setSendAt: () => actions.autosaveSchedule(),
+        setScheduleState: () => actions.autosaveSchedule(),
+        setRecurringStartsAt: () => actions.autosaveSchedule(),
+        setRecurringRepeating: () => actions.autosaveSchedule(),
+        setScheduleTimezone: () => actions.autosaveSchedule(),
+        autosaveSchedule: async (_, breakpoint) => {
+            await breakpoint(1000)
+            if (
+                values.currentStep !== 'schedule' ||
+                values.broadcast?.status !== 'draft' ||
+                !values.currentProjectId ||
+                cache.handedOffToWorkflowEditor
+            ) {
+                return
+            }
+            const projectId = String(values.currentProjectId)
+            try {
+                // Inside the queued save, so a Continue queued behind it sees this schedule and doesn't create a second.
+                await getSaveQueue(cache, values).run(async () => {
+                    actions.draftAutosaved(await saveDraftSchedule(projectId, values.broadcast!, values))
+                })
+            } catch {
+                // Continue saves the schedule again and reports a lasting failure.
+            }
+        },
         // Registered after the listener that applies the draft, so the landing sees the drafted email.
         loadAiEmailDraftSuccess: () => {
             if (cache.landingAwaitsAiDraft) {

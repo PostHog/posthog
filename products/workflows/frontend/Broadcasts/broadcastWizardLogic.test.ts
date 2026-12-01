@@ -889,6 +889,32 @@ describe('broadcastWizardLogic', () => {
         expect(router.values.location.pathname).toContain(testCase.path)
     })
 
+    it('saves a send time picked on the schedule step without waiting for Continue', async () => {
+        const createdSchedules: Record<string, any>[] = []
+        useMocks({
+            post: {
+                '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
+                    const body = (await request.json()) as Record<string, any>
+                    createdSchedules.push(body)
+                    return [201, { id: 'schedule-1', ...body }]
+                },
+            },
+        })
+        router.actions.push('/broadcasts/new')
+        logic.actions.setStep('content')
+        releaseCreate()
+        await expectLogic(logic).toDispatchActions(['draftAutosaved'])
+        logic.actions.setStep('schedule')
+        const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
+
+        logic.actions.setScheduleMode('later')
+        logic.actions.setSendAt(sendAt)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(createdSchedules).toEqual([expect.objectContaining({ starts_at: sendAt })])
+        expect(logic.values.broadcast?.schedules).toEqual([expect.objectContaining({ starts_at: sendAt })])
+    })
+
     it('keeps an email edit made while Continue is saving and moves to the draft URL after it saves', async () => {
         const validEmail = {
             ...DEFAULT_BROADCAST_EMAIL,
