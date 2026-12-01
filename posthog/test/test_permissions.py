@@ -18,6 +18,7 @@ from rest_framework.exceptions import ErrorDetail, PermissionDenied
 from rest_framework.test import APIRequestFactory
 
 from posthog.auth import (
+    CONNECTION_SCOPES_HEADER,
     DelegatedPersonalAPIKeyAuthentication,
     ExportRendererAuthentication,
     IDJagAccessTokenAuthentication,
@@ -49,7 +50,7 @@ from posthog.permissions import (
     resource_for_ref,
 )
 from posthog.scopes.catalog import APIScopeObject
-from posthog.scopes.checks import scopes_not_covered
+from posthog.scopes.checks import scopes_held_by_both, scopes_not_covered
 from posthog.test.authentication_checks import covers_authentication
 
 from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
@@ -286,6 +287,26 @@ class TestExtractOrganizationForRef(BaseTest):
         view = Mock(team_id=self.team.id, organization=self.organization)
 
         assert extract_organization(ref, view) == ref_team.organization
+
+
+class TestScopesHeldByBoth(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("same_scope", ["insight:read"], ["insight:read"], ["insight:read"]),
+            ("write_meets_read", ["insight:write"], ["insight:read"], ["insight:read"]),
+            ("write_on_both_sides", ["insight:write"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("disjoint", ["insight:read"], ["query:read"], []),
+            ("empty_side", ["insight:read"], [], []),
+            ("legacy_task_on_first_side", ["task:write"], ["inbox:write"], ["inbox:read", "inbox:write"]),
+            ("legacy_task_on_second_side", ["inbox:write"], ["task:write"], ["inbox:read", "inbox:write"]),
+            ("wildcard_keeps_the_other_side", ["*"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("wildcard_on_second_side", ["insight:write"], ["*"], ["insight:read", "insight:write"]),
+            ("wildcard_skips_internal_scopes", ["*"], ["signal_scout_internal:write", "query:read"], ["query:read"]),
+            ("wildcard_on_both_sides", ["*"], ["*"], ["*"]),
+        ]
+    )
+    def test_scopes_held_by_both(self, _name: str, first: list[str], second: list[str], expected: list[str]):
+        assert scopes_held_by_both(first, second) == expected
 
 
 class TestProjectSecretAPIKeyAPIScopePermission(SimpleTestCase):
@@ -786,6 +807,32 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
             return self.client.patch(
                 url, data or {}, format="json", headers={"authorization": f"Bearer {self.access_token.token}"}
             )
+
+    @parameterized.expand(
+        [
+            ("no_limit", "feature_flag:read", None, "GET", 200),
+            ("limit_keeps_the_scope", "feature_flag:read", "feature_flag:read", "GET", 200),
+            ("limit_drops_the_scope", "feature_flag:read", "insight:read", "GET", 403),
+            ("empty_limit", "feature_flag:read", "", "GET", 403),
+            ("limit_keeps_read_of_a_write_token", "feature_flag:write", "feature_flag:read", "GET", 200),
+            ("limit_drops_write_of_a_write_token", "feature_flag:write", "feature_flag:read", "POST", 403),
+            ("limit_applies_to_a_wildcard_token", "*", "insight:read", "GET", 403),
+        ]
+    )
+    def test_connection_scopes_header_limits_the_token(
+        self, _name: str, token_scope: str, scope_limit: str | None, method: str, expected_status: int
+    ):
+        self.access_token.scope = token_scope
+        self.access_token.save()
+        headers = {"authorization": f"Bearer {self.access_token.token}"}
+        if scope_limit is not None:
+            headers[CONNECTION_SCOPES_HEADER] = scope_limit
+        url = f"/api/projects/{self.team.id}/feature_flags/"
+        if method == "GET":
+            response = self.client.get(url, headers=headers)
+        else:
+            response = self.client.post(url, {"key": "limited-flag"}, format="json", headers=headers)
+        assert response.status_code == expected_status, response.content
 
     def test_denies_token_with_no_scopes(self):
         """OAuth tokens with empty scopes should not have access"""

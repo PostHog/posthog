@@ -12,6 +12,7 @@ from django.utils import timezone
 from rest_framework import status
 
 from posthog.api.posthog_connection import CONNECTION_MAX_INFLIGHT_PER_CONNECTION
+from posthog.auth import CONNECTION_SCOPES_HEADER
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
@@ -129,6 +130,7 @@ class TestPostHogConnectionForward:
         assert mock_request.call_args[1]["headers"]["Authorization"] == "Bearer AT"
         assert mock_request.call_args[1]["params"] == {"limit": "5"}
         assert mock_request.call_args[1]["allow_redirects"] is False
+        assert CONNECTION_SCOPES_HEADER not in mock_request.call_args[1]["headers"]
 
     def test_forward_marks_the_target_as_mcp_only_for_mcp_origin(self, client: HttpClient):
         from posthog.auth import MCP_USER_AGENT_MARKER
@@ -282,33 +284,55 @@ class TestPostHogConnectionForward:
         mock_request.assert_not_called()
 
     @pytest.mark.parametrize(
-        "granted_scopes,caller_scopes,forwarded",
+        "granted_scopes,caller_scopes,limit_enabled,forwarded_scopes",
         [
-            (["insight:read", "task:write"], ["integration:write"], False),
+            (["insight:read", "task:write"], ["integration:write"], False, None),
             (
                 ["task:read", "task:write", "inbox:read", "inbox:write"],
                 ["integration:write", "task:read", "task:write"],
-                True,
+                False,
+                "inbox:write task:write",
             ),
-            (["task:read", "task:write", "inbox:read", "inbox:write"], ["integration:write", "inbox:write"], False),
+            (
+                ["task:read", "task:write", "inbox:read", "inbox:write"],
+                ["integration:write", "inbox:write"],
+                False,
+                None,
+            ),
+            (["file_system:read"], ["integration:write", "file_system:write"], False, "file_system:read"),
+            ([], ["integration:write"], False, None),
+            (["insight:read", "task:write"], ["integration:write", "insight:write"], True, "insight:read"),
+            (["insight:read"], ["integration:write"], True, None),
+            ([], ["integration:write", "insight:read"], True, "insight:read integration:write"),
         ],
     )
-    def test_forward_requires_caller_token_to_cover_connection_scopes(
-        self, client: HttpClient, granted_scopes: list[str], caller_scopes: list[str], forwarded: bool
+    def test_forward_limits_the_connection_to_the_caller_scopes(
+        self,
+        client: HttpClient,
+        granted_scopes: list[str],
+        caller_scopes: list[str],
+        limit_enabled: bool,
+        forwarded_scopes: str | None,
     ):
         self.integration.config["granted_scopes"] = granted_scopes
         self.integration.save()
         client.force_login(self.user)
-        with patch("posthog.api.posthog_connection.get_authenticator_scopes", return_value=caller_scopes):
-            with patch(FORWARD_PATH) as mock_request:
-                mock_request.return_value = _mock_response(200, {"results": []})
-                response = client.post(
-                    self._forward_url(),
-                    {"method": "GET", "path": "api/projects/2/insights/"},
-                    content_type="application/json",
-                )
+        with (
+            patch("posthog.api.posthog_connection.get_authenticator_scopes", return_value=caller_scopes),
+            patch("posthog.api.posthog_connection.posthoganalytics.feature_enabled", return_value=limit_enabled),
+            patch(FORWARD_PATH) as mock_request,
+        ):
+            mock_request.return_value = _mock_response(200, {"results": []})
+            response = client.post(
+                self._forward_url(),
+                {"method": "GET", "path": "api/projects/2/insights/"},
+                content_type="application/json",
+            )
+        forwarded = forwarded_scopes is not None
         assert response.status_code == (status.HTTP_200_OK if forwarded else status.HTTP_403_FORBIDDEN)
         assert mock_request.called == forwarded
+        if forwarded:
+            assert mock_request.call_args.kwargs["headers"][CONNECTION_SCOPES_HEADER] == forwarded_scopes
 
     @pytest.mark.parametrize(
         "token_scopes,forwarded",
@@ -339,22 +363,6 @@ class TestPostHogConnectionForward:
         assert mock_request.called == forwarded
         if forwarded:
             assert mock_request.call_args.kwargs["headers"][ID_JAG_ORIGIN_HEADER] == "1"
-
-    def test_forward_refuses_scoped_caller_when_granted_scopes_unknown(self, client: HttpClient):
-        # If the target's token response omitted `scope`, `granted_scopes` is empty and we can't bound
-        # what the connection can do — a scoped key must be refused rather than passing by default.
-        self.integration.config["granted_scopes"] = []
-        self.integration.save()
-        client.force_login(self.user)
-        with patch("posthog.api.posthog_connection.get_authenticator_scopes", return_value=["integration:write"]):
-            with patch(FORWARD_PATH) as mock_request:
-                response = client.post(
-                    self._forward_url(),
-                    {"method": "GET", "path": "api/projects/2/insights/"},
-                    content_type="application/json",
-                )
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-        mock_request.assert_not_called()
 
     def test_forward_times_out_when_target_exceeds_deadline(self, client: HttpClient):
         # A target that keeps trickling data past the wall-clock deadline is cut off with a 504 rather
