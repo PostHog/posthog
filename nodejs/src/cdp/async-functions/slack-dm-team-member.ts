@@ -76,6 +76,7 @@ registerAsyncFunction('postHogSlackDmTeamMember', {
             retriableStatuses: [409],
             timeoutMs: SLACK_DM_TEAM_MEMBER_TIMEOUT_MS,
             retryOnTimeout: false,
+            noRetryStatuses: [408, 504],
         })
     },
     mock: (args, logs) => {

@@ -93,6 +93,19 @@ describe('message team member on Slack template', () => {
         expect(response.error).toBeDefined()
     })
 
+    it('does not send again after a gateway timeout whose body breaks off', async () => {
+        tester.mockInternalFetch.mockResolvedValue({
+            status: 504,
+            text: () => Promise.reject(new Error('socket hang up')),
+        })
+
+        let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
+        response = await tester.resumeInvocation(response.invocation)
+
+        expect(tester.mockInternalFetch).toHaveBeenCalledTimes(1)
+        expect(response.error).toBeDefined()
+    })
+
     it('fails the step with the reason Django gives', async () => {
         tester.mockInternalFetchResponse({
             status: 422,

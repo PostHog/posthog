@@ -18,7 +18,6 @@ const BACKOFF_MS = 250
 // Same statuses the queued-fetch path retries (cdp-fetch.ts), so a transient Django 500
 // gets the same resilience here that it would have gotten through executeFetch.
 const RETRIABLE_STATUSES = RETRIABLE_STATUS_CODES
-const TIMEOUT_STATUSES = [408, 504]
 
 /**
  * Calls an internal-only Django route (/api/projects/<team_id>/internal/...) on behalf of a
@@ -46,8 +45,10 @@ export async function callInternalApi(
         retriableStatuses?: number[]
         /** Per-attempt budget. Defaults to internalFetch's inter-service timeout. */
         timeoutMs?: number
-        /** Retry an attempt that hit timeoutMs or got a 408 or 504. Turn it off when the server may still be doing costly work for that attempt. */
+        /** Retry an attempt that hit timeoutMs. Turn it off when the server may still be doing costly work for that attempt. */
         retryOnTimeout?: boolean
+        /** Statuses that end the call without a retry, even when their body cannot be read. */
+        noRetryStatuses?: number[]
     }
 ): Promise<void> {
     const {
@@ -60,6 +61,7 @@ export async function callInternalApi(
         retriableStatuses = [],
         timeoutMs,
         retryOnTimeout = true,
+        noRetryStatuses = [],
     } = options
     const startedAt = performance.now()
 
@@ -109,7 +111,7 @@ export async function callInternalApi(
 
         const shouldRetry =
             status !== null &&
-            (retryOnTimeout || !TIMEOUT_STATUSES.includes(status)) &&
+            !noRetryStatuses.includes(status) &&
             (RETRIABLE_STATUSES.includes(status) || retriableStatuses.includes(status))
         const succeeded = fetchError === null && status !== null && !shouldRetry
         if (succeeded) {
@@ -126,7 +128,9 @@ export async function callInternalApi(
         }
 
         const willRetry =
-            attempt < MAX_ATTEMPTS && (retryOnTimeout || fetchError === null || !isTimeoutError(fetchError))
+            attempt < MAX_ATTEMPTS &&
+            (retryOnTimeout || fetchError === null || !isTimeoutError(fetchError)) &&
+            (status === null || !noRetryStatuses.includes(status))
         result.logs.push({
             level: willRetry ? 'info' : 'error',
             timestamp: DateTime.now(),
