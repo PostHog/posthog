@@ -35,7 +35,11 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
         return scrubLogText(value)
     }
     if (value instanceof URL) {
-        return scrubLogText(value.href)
+        try {
+            return value.toJSON === URL.prototype.toJSON ? scrubLogText(value.href) : value
+        } catch {
+            return value
+        }
     }
     if (depth <= 0 || value === null || typeof value !== 'object') {
         return value

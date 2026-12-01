@@ -316,6 +316,21 @@ describe('scrubUrlForLogs', () => {
             'hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done',
         ],
         [
+            'invalid_port_then_at_in_fragment_kept',
+            'GET https://example.com:bad/manual#contact=alice@example.com failed',
+            'GET https://example.com:bad/manual#contact=alice@example.com failed',
+        ],
+        [
+            'json_escaped_quote_in_credential',
+            '{"url":"https://example.com/?token=ab\\"cd","status":500}',
+            '{"url":"https://example.com/?token=[REDACTED]\\"cd","status":500}',
+        ],
+        [
+            'json_escaped_backslash_before_closing_quote',
+            '{"url":"https://example.com/?token=ab\\\\","status":500}',
+            '{"url":"https://example.com/?token=[REDACTED]","status":500}',
+        ],
+        [
             'comma_inside_a_credential_kept_redacted',
             'GET https://example.com/?token=fake,part&page=2 failed',
             'GET https://example.com/?token=[REDACTED]&page=2 failed',

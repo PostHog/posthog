@@ -65,6 +65,9 @@ describe('Logger', () => {
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
             list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
+            origin: Object.assign(new URL('https://user:pw@example.com/private?token=abc'), {
+                toJSON: () => 'https://example.com',
+            }),
             nested: {
                 status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
                     value: () => ({ state: 'failed' }),
@@ -78,6 +81,7 @@ describe('Logger', () => {
                 request: { headers: ['[REDACTED]'], retries: 2 },
                 target: 'https://example.com/c?token=[REDACTED]#setup',
                 list: ['https://example.com/d?token=[REDACTED]'],
+                origin: 'https://example.com',
                 nested: { status: { state: 'failed' } },
             }),
         ])
@@ -98,7 +102,9 @@ describe('Logger', () => {
             (logger: Logger) => logger.error('lookup failed', { detail: { payload: withThrowingGetter({}) } }),
         ],
     ])('does not read throwing getters for %s', (_name, log) => {
-        expect(() => log(captureLogger().logger)).not.toThrow()
+        const { logger } = captureLogger()
+        logger['pino'].level = 'info'
+        expect(() => log(logger)).not.toThrow()
     })
 
     it('should handle error values', () => {

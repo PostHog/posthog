@@ -112,6 +112,7 @@ const nextMatch = (pattern: RegExp, text: string, from: number): number => {
 }
 
 const JOINED_URL = /,[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/g
+const QUERY_OR_FRAGMENT = /[?#]/g
 
 const stripUserInfo = (text: string): string => {
     const authority = authorityStart(text)
@@ -121,11 +122,16 @@ const stripUserInfo = (text: string): string => {
     const { start, special } = authority
     const end = delimiterAfter(text, start, special)
     let at = text.lastIndexOf('@', end - 1)
+    // A password that holds a delimiter ends the authority scan early, which reads the password as an invalid
+    // port. The user info then runs to a later `@`, but never into a joined URL, and never from a path into
+    // its query or fragment.
     if (at < start && hasInvalidPort(text.slice(start, end))) {
         const next = text.indexOf('@', end)
+        const query = text[end] === '/' || text[end] === '\\' ? nextMatch(QUERY_OR_FRAGMENT, text, end) : -1
         const joined = nextMatch(JOINED_URL, text, start)
+        const beyond = (limit: number): boolean => limit >= 0 && limit < next
         at =
-            next < 0 || (joined >= 0 && joined < next)
+            next < 0 || beyond(query) || beyond(joined)
                 ? -1
                 : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
     }
@@ -262,6 +268,16 @@ const endOfQuotedUrl = (text: string, start: number): number => {
     return text.length
 }
 
+// In JSON text, an odd run of backslashes before a double quote escapes it. The last backslash stays
+// outside the URL, so redacting a credential value keeps the JSON string valid.
+const escapingBackslash = (text: string, start: number, end: number): number => {
+    let backslashes = 0
+    while (end - backslashes > start && text[end - backslashes - 1] === '\\') {
+        backslashes++
+    }
+    return text[end] === '"' && backslashes % 2 === 1 ? 1 : 0
+}
+
 const scrubUrlsInText = (text: string): string => {
     let output = ''
     let last = 0
@@ -272,6 +288,7 @@ const scrubUrlsInText = (text: string): string => {
         if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
             end = endOfQuotedUrl(text, match.index)
         }
+        end -= escapingBackslash(text, match.index, end)
         output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
         last = end
         URL_IN_TEXT.lastIndex = end
