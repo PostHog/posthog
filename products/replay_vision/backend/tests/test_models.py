@@ -325,14 +325,18 @@ class TestSweepStateMirror(BaseTest):
 
         assert loaded.sweep_state.estimated_at is None
 
-    def test_a_full_save_restores_a_missing_sweep_state_row(self) -> None:
-        # A save racing a delete re-inserts the scanner after the cascade removed its row.
+    @parameterized.expand([("loaded_without_the_join", False), ("loaded_with_the_join", True)])
+    def test_a_full_save_restores_a_missing_sweep_state_row(self, _name: str, joined: bool) -> None:
+        # A save racing a delete re-inserts the scanner after the cascade removed its row. The join caches the miss.
         scanner = make_scanner(self.team)
         ReplayScannerSweepState.objects.for_team(self.team.id).filter(pk=scanner.pk).delete()
+        scanners = ReplayScanner.objects.select_related("sweep_state") if joined else ReplayScanner.objects
+        loaded = scanners.get(pk=scanner.pk)
 
-        scanner.save()
+        loaded.save()
 
         assert self._state(scanner).last_swept_at == scanner.last_swept_at
+        assert loaded.sweep_state.last_swept_at == scanner.last_swept_at
 
     def test_a_child_environments_sweep_state_is_found_through_its_own_team(self) -> None:
         # The row is stored under the project's main environment, so a lookup by the scanner's own team must resolve to it.

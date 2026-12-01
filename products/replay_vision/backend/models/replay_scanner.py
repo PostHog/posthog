@@ -686,15 +686,19 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
             return
         values = {name: getattr(self, name) for name in written}
         copied = ReplayScannerSweepState.objects.unscoped().filter(pk=self.pk).update(**values)
-        if loaded.is_cached(self):
-            # A row loaded before this save would otherwise keep showing the values the save replaced.
-            for name, value in values.items():
-                setattr(loaded.get_cached_value(self), name, value)
         if not copied and update_fields is None:
             # A full save re-inserts a scanner that a concurrent delete removed, and that scanner needs its row back.
-            ReplayScannerSweepState.objects.unscoped().get_or_create(
+            state, _ = ReplayScannerSweepState.objects.unscoped().get_or_create(
                 scanner_id=self.pk, defaults={"team_id": self.team_id, **values}
             )
+            loaded.set_cached_value(self, state)
+            return
+        # A join that found no row caches None, so there is nothing loaded to keep current.
+        loaded_state = loaded.get_cached_value(self) if loaded.is_cached(self) else None
+        if loaded_state is not None:
+            # A row loaded before this save would otherwise keep showing the values the save replaced.
+            for name, value in values.items():
+                setattr(loaded_state, name, value)
 
     def turn_off(self, reason: ScannerDisabledReason) -> None:
         """Turn the scanner off and record why, so the owner sees the cause instead of a bare "Off"."""

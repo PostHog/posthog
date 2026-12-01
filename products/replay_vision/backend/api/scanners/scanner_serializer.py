@@ -37,6 +37,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     ScannerType,
     config_experiment_scope,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 from products.replay_vision.backend.models.vision_alert import VisionAlertConfiguration
 from products.replay_vision.backend.prompt_questions import question_fields_for_save, scanner_question
 from products.replay_vision.backend.queries import ESTIMATE_STALE_AFTER, MIN_SAMPLING_RATE
@@ -1105,6 +1106,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         return query
 
     def to_representation(self, instance: ReplayScanner) -> dict[str, Any]:
+        # One scanner without its sweep-state row must not fail the whole list.
+        load_sweep_state_or_default(instance)
         data = super().to_representation(instance)
         # `is not None` (not falsy) so empty-dict queries still revalidate against future schema changes.
         if data.get("query") is not None:
