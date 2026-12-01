@@ -12,6 +12,7 @@
     'posthog.caching.warming.warm_insight_cache_task',
     'posthog.email._send_email',
     'posthog.integrations.mirror.tasks.mirror_integration_row',
+    'posthog.integrations.mirror.tasks.mirror_integration_rows_batch',
     'posthog.models.product_intent.product_intent.calculate_product_activation',
     'posthog.query_cache.tasks.delete_query_cache_blob',
     'posthog.tasks.activity_log.broadcast_activity_log_to_organization',
