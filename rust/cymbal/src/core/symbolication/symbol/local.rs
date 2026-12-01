@@ -231,23 +231,46 @@ impl LocalSymbolResolver {
                     return Err(error);
                 }
             };
-        // Any stored part means the frame is known, so a half-written snapshot is never a miss.
-        let lookup = if stored.fresh {
-            FrameLookup::Fresh
-        } else if stored.records.is_empty() {
-            FrameLookup::Miss
-        } else {
-            FrameLookup::Stale
-        };
-        self.miss_breaker
-            .record(raw_id.team_id, lookup, Instant::now());
         if stored.fresh {
+            self.miss_breaker
+                .record(raw_id.team_id, FrameLookup::Fresh, Instant::now());
             metrics::counter!(FRAME_DB_HITS).increment(1);
             return Ok(stored.records);
         }
 
         metrics::counter!(FRAME_DB_MISSES).increment(1);
 
+        if stored.records.is_empty() {
+            self.miss_breaker
+                .record(raw_id.team_id, FrameLookup::Miss, Instant::now());
+            return self
+                .resolve_and_save(frame, &raw_id, debug_images, ttl_policy, &stored.records)
+                .await;
+        }
+
+        // Any stored part means the frame is known, so a half-written snapshot is stale. A stale
+        // frame whose resolve or save fails is a miss, because nothing refreshes or caches it.
+        let result = self
+            .resolve_and_save(frame, &raw_id, debug_images, ttl_policy, &stored.records)
+            .await;
+        let lookup = if result.is_ok() {
+            FrameLookup::Stale
+        } else {
+            FrameLookup::Miss
+        };
+        self.miss_breaker
+            .record(raw_id.team_id, lookup, Instant::now());
+        result
+    }
+
+    async fn resolve_and_save(
+        &self,
+        frame: &RawFrame,
+        raw_id: &RawFrameId,
+        debug_images: &[DebugImage],
+        ttl_policy: FrameResultTtlPolicy,
+        stored: &[ErrorTrackingStackFrame],
+    ) -> Result<Vec<ErrorTrackingStackFrame>, UnhandledError> {
         let resolved = frame
             .resolve(
                 raw_id.team_id,
@@ -271,22 +294,17 @@ impl LocalSymbolResolver {
 
         let records = frame_records(&resolved, set.as_ref().map(|s| s.id));
 
-        let write_outcome = classify_frame_snapshot(&stored.records, &records);
+        let write_outcome = classify_frame_snapshot(stored, &records);
         let persisted = self.skip_unchanged_rewrites
             && write_outcome == FrameWriteOutcome::Unchanged
             && self
-                .persist_unchanged_snapshot(
-                    &raw_id,
-                    &stored.records,
-                    records.len() as u64,
-                    ttl_policy,
-                )
+                .persist_unchanged_snapshot(raw_id, stored, records.len() as u64, ttl_policy)
                 .await?;
 
         if !persisted {
             let refresh_if_older_than = self
                 .skip_unchanged_rewrites
-                .then(|| Utc::now() - ttl_policy.refresh_age(&raw_id, &stored.records));
+                .then(|| Utc::now() - ttl_policy.refresh_age(raw_id, stored));
             self.save_records(&records, write_outcome, refresh_if_older_than)
                 .await?;
         }
@@ -1061,22 +1079,39 @@ mod test {
     }
 
     #[sqlx::test(migrations = "./tests/test_migrations")]
-    pub async fn stale_frame_rows_do_not_open_the_frame_miss_breaker(pool: PgPool) {
+    pub async fn stale_frame_rows_open_the_frame_miss_breaker_only_when_their_refresh_fails(
+        pool: PgPool,
+    ) {
         let (mut config, catalog, _server) = setup_test_context(pool.clone(), |_, cl| cl).await;
         let catalog = Arc::new(catalog);
-        let team_id = 1;
+        let (refreshing_team, failing_team) = (1, 2);
         let frames: Vec<RawFrame> = (0..10).map(frame_without_chunk_id).collect();
 
         config.frame_miss_breaker_mode = FrameMissBreakerMode::Off;
         let seeding = LocalSymbolResolver::new(&config, catalog.clone(), pool.clone());
-        for frame in &frames {
-            seeding
-                .resolve_raw_frame(team_id, frame, &[])
-                .await
-                .unwrap();
+        for team_id in [refreshing_team, failing_team] {
+            for frame in &frames {
+                seeding
+                    .resolve_raw_frame(team_id, frame, &[])
+                    .await
+                    .unwrap();
+            }
         }
-        sqlx::query(
-            "UPDATE posthog_errortrackingstackframe SET created_at = created_at - interval '1 day'",
+        sqlx::raw_sql(
+            r#"
+            UPDATE posthog_errortrackingstackframe SET created_at = created_at - interval '1 day';
+            CREATE FUNCTION refuse_team_2_frame_writes() RETURNS trigger AS $$
+            BEGIN
+                IF NEW.team_id = 2 THEN
+                    RAISE EXCEPTION 'frame write refused';
+                END IF;
+                RETURN NEW;
+            END
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER refuse_team_2_frame_writes BEFORE INSERT OR UPDATE
+                ON posthog_errortrackingstackframe
+                FOR EACH ROW EXECUTE FUNCTION refuse_team_2_frame_writes();
+            "#,
         )
         .execute(&pool)
         .await
@@ -1085,23 +1120,32 @@ mod test {
         config.frame_miss_breaker_mode = FrameMissBreakerMode::Enforce;
         config.frame_miss_breaker_min_lookups = 3;
         let resolver = LocalSymbolResolver::new(&config, catalog, pool.clone());
-        for frame in &frames {
-            resolver
-                .resolve_raw_frame(team_id, frame, &[])
-                .await
-                .unwrap();
+        for (team_id, expect_failed, expect_refreshed) in
+            [(refreshing_team, 0, 10), (failing_team, 3, 0)]
+        {
+            let mut failed = 0;
+            for frame in &frames {
+                if resolver
+                    .resolve_raw_frame(team_id, frame, &[])
+                    .await
+                    .is_err()
+                {
+                    failed += 1;
+                }
+            }
+            let refreshed: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM posthog_errortrackingstackframe WHERE team_id = $1 AND created_at > now() - interval '1 hour'",
+            )
+            .bind(team_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                (failed, refreshed),
+                (expect_failed, expect_refreshed),
+                "team {team_id}: (failed resolves, refreshed rows). An open breaker skips the save"
+            );
         }
-
-        let refreshed: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM posthog_errortrackingstackframe WHERE created_at > now() - interval '1 hour'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            refreshed, 10,
-            "an open breaker skips the save, so a skipped frame keeps its day-old row"
-        );
     }
 
     async fn insert_release(pool: &PgPool, team_id: i32, days_ago: i32) -> Uuid {

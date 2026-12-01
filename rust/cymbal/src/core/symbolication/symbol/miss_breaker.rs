@@ -172,8 +172,9 @@ struct TeamBreaker {
 // the frame store. After the cooldown, at most `probe_lookups` misses reach Postgres. Their
 // results close the breaker or open it again, and a probe with no result by the next
 // cooldown counts as failed.
-// A stale row is a lookup but not a miss. The in-memory frame TTL equals the row freshness
-// TTL, so every known frame that leaves a pod's cache finds its own row stale.
+// A stale row is a lookup but not a miss, unless its refresh fails. The in-memory frame
+// TTL equals the row freshness TTL, so every known frame that leaves a pod's cache finds
+// its own row stale.
 #[derive(Clone)]
 pub struct FrameMissBreaker {
     config: FrameMissBreakerConfig,
