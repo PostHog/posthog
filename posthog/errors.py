@@ -123,6 +123,10 @@ def clickhouse_error_type(e: Exception) -> str:
 
 
 CSV_ROW_NUMBER_PATTERN = re.compile(r"\(at row ([0-9]{1,19})\)")
+INVALID_BASE64_DECODE_MESSAGE = (
+    "A value passed to `base64Decode` isn't valid base64. Use `tryBase64Decode` to get an empty string "
+    "for invalid values, or add the missing `=` padding to the input."
+)
 _ACRONYM_BOUNDARY = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _WORD_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _SIMPLE_CLICKHOUSE_TYPE = re.compile(
@@ -185,6 +189,10 @@ def _wrap_malformed_csv_row_error(err: ServerException) -> "CHQueryErrorMalforme
 _ARROW_PARQUET_READER_THRIFT_ERROR = "deserialize thrift"
 _PARQUET_V3_READER_THRIFT_ERROR = "Failed to parse Parquet Thrift metadata"
 _PARQUET_V3_READER_THRIFT_ERROR_CODES = ("INCORRECT_DATA", "CANNOT_EXTRACT_TABLE_STRUCTURE")
+
+
+def _is_invalid_base64_decode_error(code_name: str, message: str) -> bool:
+    return code_name == "INCORRECT_DATA" and "Invalid base64Decode value" in message
 
 
 def _is_unparseable_parquet_metadata_error(code_name: str, message: str) -> bool:
@@ -420,6 +428,12 @@ def wrap_clickhouse_query_error(err: Exception) -> Exception:
         # A bad row in a self-managed CSV file. Table validation reads only the first rows, so a later
         # bad row first shows up at query time. The raw message holds row contents, so it stays hidden.
         return _wrap_malformed_csv_row_error(err)
+    elif _is_invalid_base64_decode_error(name, raw_message):
+        # The raw message holds the value that failed to decode, which can be personal data, and a new
+        # value in each message would make a new error tracking issue. So the message stays hidden.
+        return CHQueryErrorInvalidBase64Decode(
+            INVALID_BASE64_DECODE_MESSAGE, code=err.code, code_name="invalid_base64_decode"
+        )
     elif _is_unparseable_parquet_metadata_error(name, raw_message):
         return CHQueryErrorCorruptedParquetMetadata(
             CORRUPTED_PARQUET_METADATA_MESSAGE, code=err.code, code_name="corrupted_parquet_metadata"
@@ -483,6 +497,10 @@ def classify_query_error(e: Exception) -> QueryErrorCategory:
             return QueryErrorCategory.USER_ERROR
         if _is_udf_timeout(meta.name, e.message or ""):
             return QueryErrorCategory.QUERY_PERFORMANCE_ERROR
+        if isinstance(e, CHQueryErrorInvalidBase64Decode) or _is_invalid_base64_decode_error(
+            meta.name, e.message or ""
+        ):
+            return QueryErrorCategory.USER_ERROR
         return meta.get_category()
 
     # Cluster-wide / per-user memory pressure is transient capacity, not a problem with this query,
@@ -552,6 +570,12 @@ class CHQueryErrorCorruptedParquetMetadata(ExposedCHQueryError):
 
 class CHQueryErrorMalformedCsvRow(ExposedCHQueryError):
     """A row in a CSV file backing a warehouse table has the wrong shape."""
+
+    pass
+
+
+class CHQueryErrorInvalidBase64Decode(ExposedCHQueryError):
+    """A query called base64Decode on a value that is not valid base64."""
 
     pass
 
