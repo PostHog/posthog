@@ -11,7 +11,7 @@ export type AccessControlMemberEntry = AccessControlMembersResponse['results'][n
 
 export type AccessControlSettingsEntry = AccessControlRoleEntry | AccessControlMemberEntry
 
-export type AccessControlsTab = 'defaults' | 'roles' | 'members'
+export type AccessControlsTab = 'defaults' | 'roles' | 'members' | 'service_accounts'
 
 export type AccessControlFilters = {
     roleIds: string[]

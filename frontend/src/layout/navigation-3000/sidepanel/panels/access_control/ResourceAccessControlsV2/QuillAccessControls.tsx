@@ -61,6 +61,9 @@ export function QuillAccessControls({
                                 </Tooltip>
                             )}
                             <TabsTrigger value="members">Members</TabsTrigger>
+                            <TabsTrigger value="service_accounts" data-attr="access-control-service-accounts-tab">
+                                Service accounts
+                            </TabsTrigger>
                         </TabsList>
                     </Tabs>
                     {tabsRightSlot}

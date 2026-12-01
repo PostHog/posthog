@@ -44,7 +44,7 @@ export function AccessControls({
     const { setActiveTab, setSearchText, setFilters, openAccessDetail } = useActions(logic)
     const quillSurface = useQuillSurface()
 
-    const scopeType: ScopeType = activeTab === 'roles' ? 'role' : 'member'
+    const scopeType: ScopeType = activeTab === 'roles' ? 'role' : activeTab === 'service_accounts' ? 'service_account' : 'member'
 
     const openInPanelId = openDetailSubject?.scopeType === scopeType ? openDetailSubject.subjectId : null
 
@@ -76,6 +76,7 @@ export function AccessControls({
                         tooltip: !canUseRoles ? 'Requires role-based access' : undefined,
                     },
                     { key: 'members' as AccessControlsTab, label: 'Members' },
+                    { key: 'service_accounts' as AccessControlsTab, label: 'Service accounts' },
                 ]}
                 rightSlot={tabsRightSlot}
                 rightSlotClassName="pr-0"
