@@ -36,19 +36,15 @@ export const PlatformAlertsListQueryParams = () => zod.object({
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
     source_kind: zod
         .array(
-            zod
-                .enum([
-                    'logs',
-                    'insight',
-                    'warehouse_source',
-                    'warehouse_destination',
-                    'metrics',
-                    'traces',
-                    'error_tracking',
-                ])
-                .describe(
-                    '\* `logs` - Logs\n\* `insight` - Insight\n\* `warehouse_source` - Warehouse source\n\* `warehouse_destination` - Warehouse destination\n\* `metrics` - Metrics\n\* `traces` - Traces\n\* `error_tracking` - Error tracking'
-                )
+            zod.enum([
+                'error_tracking',
+                'insight',
+                'logs',
+                'metrics',
+                'traces',
+                'warehouse_destination',
+                'warehouse_source',
+            ])
         )
         .optional()
         .describe(

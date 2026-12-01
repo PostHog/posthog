@@ -7,12 +7,18 @@ import { urls } from 'scenes/urls'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { platformAlertsList, platformAlertsPartialUpdate, platformAlertsSnoozeCreate } from './generated/api'
+import {
+    getPlatformAlertsListUrl,
+    platformAlertsList,
+    platformAlertsPartialUpdate,
+    platformAlertsSnoozeCreate,
+} from './generated/api'
 import { PlatformAlertApi, PlatformAlertConfigurationApi } from './generated/api.schemas'
 import { platformAlertsLogic } from './platformAlertsLogic'
 
 jest.mock('posthog-js')
 jest.mock('./generated/api', () => ({
+    getPlatformAlertsListUrl: jest.requireActual('./generated/api').getPlatformAlertsListUrl,
     platformAlertsFacetsRetrieve: jest.fn().mockResolvedValue({ source_kinds: [] }),
     platformAlertsList: jest.fn(),
     platformAlertsPartialUpdate: jest.fn(),
@@ -238,6 +244,8 @@ describe('platformAlertsLogic', () => {
             offset: 0,
             source_kind: ['metrics', 'traces'],
         })
+        const [, params] = mockList.mock.lastCall!
+        expect(getPlatformAlertsListUrl('1', params)).toContain('source_kind=metrics&source_kind=traces')
     })
 
     it('disables the alert and shows it in the reloaded list', async () => {

@@ -8,7 +8,14 @@ from uuid import UUID
 from django.db import models, transaction
 from django.utils import timezone
 
-from drf_spectacular.utils import OpenApiResponse, PolymorphicProxySerializer, extend_schema, extend_schema_field
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    OpenApiResponse,
+    PolymorphicProxySerializer,
+    extend_schema,
+    extend_schema_field,
+)
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -349,6 +356,20 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Only alerts created by the user with this UUID.",
     )
+
+
+# Overrides the serializer's `source_kind` to mark it explode: the generated client only repeats the
+# key for params the spec marks explode, and a comma-joined value matches no source kind.
+_SOURCE_KIND_LIST_PARAMETER = OpenApiParameter(
+    name="source_kind",
+    type=OpenApiTypes.STR,
+    many=True,
+    location=OpenApiParameter.QUERY,
+    required=False,
+    enum=PlatformAlertConfigurationSourceKind.values,
+    explode=True,
+    description=PlatformAlertConfigurationListQuerySerializer().fields["source_kind"].help_text,
+)
 
 
 class PlatformAlertSourceKindFacetValueSerializer(serializers.Serializer):
@@ -1321,7 +1342,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         )
 
     @extend_schema(
-        parameters=[PlatformAlertConfigurationListQuerySerializer],
+        parameters=[PlatformAlertConfigurationListQuerySerializer, _SOURCE_KIND_LIST_PARAMETER],
         summary="List alerts",
         description="List the alerts of the project that the caller can read.",
     )
