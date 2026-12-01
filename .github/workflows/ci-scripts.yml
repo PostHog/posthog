@@ -8,8 +8,6 @@ on:
         paths:
             - .github/scripts/**
             - .github/auto-assign-labels.json
-            # test_report_test_timings.py fails when the quarantine xfail reason prefix drifts.
-            - tools/hogli-commands/hogli_commands/quarantine/core.py
             - common/storybook/test-sequencer.js
             - bin/find-affected-stories
             - bin/find-affected-stories.test.mjs

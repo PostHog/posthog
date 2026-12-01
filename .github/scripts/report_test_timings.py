@@ -89,10 +89,6 @@ INSTRUMENTATION_NAME = "posthog-ci-test-timings"
 INSTRUMENTATION_VERSION = "0.1.0"
 JEST_QUARANTINE_SIGNAL_GLOB = "posthog-jest-quarantine-*.jsonl"
 MAX_QUARANTINE_SIGNAL_BYTES = 10 * 1024 * 1024
-# The xfail reason the pytest quarantine adapter writes. This standalone script cannot import
-# QUARANTINE_REASON_PREFIX from tools/hogli-commands/hogli_commands/quarantine/core.py, so the
-# test of this script fails when the two differ.
-QUARANTINE_XFAIL_REASON_PREFIX = "quarantined until "
 # ~150 KB serialized at this size — well under capture-logs' 2 MiB body limit.
 SPAN_BATCH_SIZE = 1000
 
@@ -232,17 +228,6 @@ def is_retry_attempt(tag: str) -> bool:
     return tag.startswith("rerun") or tag in ("flakyFailure", "flakyError")
 
 
-def is_quarantined_xfail(skipped: Any) -> bool:
-    """A quarantined test that still fails, as opposed to a deliberate expected failure.
-
-    The engineering analytics product reads ``xfailed`` as a quarantined failure. Any other
-    xfail stays ``skipped``: it failed as designed, so it is not evidence of a broken test.
-    """
-    return skipped.get("type") == "pytest.xfail" and skipped.get("message", "").startswith(
-        QUARANTINE_XFAIL_REASON_PREFIX
-    )
-
-
 def classify_testcase(testcase: Any) -> tuple[str, int]:
     """Return (outcome, attempts) from a single `<testcase>` element.
 
@@ -251,8 +236,14 @@ def classify_testcase(testcase: Any) -> tuple[str, int]:
     conftest's `posthog-junit-timings` plugin surfaces the retry count as a
     `posthog.reruns` testcase property. `<rerunFailure>`/`<rerunError>`
     children from other junit producers are honored too. Walk children once.
+
+    Engineering analytics reads `xfailed` as a quarantined test that still
+    fails, so only an xfail with the quarantine adapter's `posthog.quarantined`
+    property gets it. A deliberate xfail failed as designed and stays `skipped`.
     """
     rerun_count = 0
+    quarantined = False
+    is_xfail = False
     final_outcome: str | None = None
     for child in testcase:
         tag = child.tag
@@ -263,15 +254,17 @@ def classify_testcase(testcase: Any) -> tuple[str, int]:
                         rerun_count += max(0, int(prop.get("value", "0")))
                     except ValueError:
                         pass
+                elif prop.get("name") == "posthog.quarantined":
+                    quarantined = True
         elif is_retry_attempt(tag):
             rerun_count += 1
         elif tag in ("failure", "error", "skipped") and final_outcome is None:
-            if is_quarantined_xfail(child):
-                final_outcome = "xfailed"
-            else:
-                final_outcome = "failed" if tag == "failure" else tag
+            final_outcome = "failed" if tag == "failure" else tag
+            is_xfail = child.get("type") == "pytest.xfail"
     if final_outcome is None:
         final_outcome = "rerun_passed" if rerun_count else "passed"
+    elif is_xfail and quarantined:
+        final_outcome = "xfailed"
     return final_outcome, 1 + rerun_count
 
 
