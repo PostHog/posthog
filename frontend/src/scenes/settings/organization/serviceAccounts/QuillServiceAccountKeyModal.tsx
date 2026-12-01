@@ -10,34 +10,14 @@ import { ServiceAccountKeyReady } from './ServiceAccountKeyReady'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 
 export function QuillServiceAccountKeyModal(props: ServiceAccountLogicProps): JSX.Element {
-    const { keyView, isKeySubmitting, selectedKey, lastKeyOperation } = useValues(serviceAccountLogic(props))
-    const title =
-        keyView === 'secret'
-            ? lastKeyOperation === 'roll'
-                ? 'API key rolled'
-                : 'API key created'
-            : keyView === 'roll'
-              ? `Roll API key "${selectedKey?.label}"?`
-              : keyView === 'delete'
-                ? `Delete API key "${selectedKey?.label}"?`
-                : selectedKey
-                  ? 'Edit API key'
-                  : 'Create API key'
-    const submitLabel =
-        keyView === 'roll'
-            ? 'Roll key'
-            : keyView === 'delete'
-              ? 'Delete key'
-              : selectedKey
-                ? 'Save changes'
-                : 'Create API key'
+    const { keyView, isKeySubmitting, keyModalTitle, keySubmitLabel } = useValues(serviceAccountLogic(props))
     const { finishKeyAction, submitKeyForm, submitKeyAction } = useActions(serviceAccountLogic(props))
     return (
         <QuillSurfaceContext.Provider value>
             <Dialog open={keyView !== 'list'} onOpenChange={(open) => !open && !isKeySubmitting && finishKeyAction()}>
                 <DialogContent size="wide" showCloseButton={!isKeySubmitting}>
                     <DialogHeader>
-                        <DialogTitle>{title}</DialogTitle>
+                        <DialogTitle>{keyModalTitle}</DialogTitle>
                     </DialogHeader>
                     <DialogBody>
                         {keyView === 'secret' ? (
@@ -64,7 +44,7 @@ export function QuillServiceAccountKeyModal(props: ServiceAccountLogicProps): JS
                                     loading={isKeySubmitting}
                                     data-attr="service-account-key-submit"
                                 >
-                                    {submitLabel}
+                                    {keySubmitLabel}
                                 </Button>
                             </>
                         )}

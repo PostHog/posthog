@@ -83,6 +83,8 @@ export interface serviceAccountLogicValues {
     isKeyFormSubmitting: boolean
     isKeyFormValid: boolean
     isKeySubmitting: boolean
+    keyModalTitle: string
+    keySubmitLabel: string
     keyForm: ServiceAccountKeyForm
     keyFormAllErrors: Record<string, any>
     keyFormChanged: boolean
@@ -237,6 +239,12 @@ export interface serviceAccountLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         createKeyDisabledReason: (account: ServiceAccountApi | null) => string | undefined
         isKeySubmitting: (isKeyFormSubmitting: boolean, keyMutationLoading: boolean) => boolean
+        keyModalTitle: (
+            keyView: KeyView,
+            selectedKey: ServiceAccountAPIKeyApi | null,
+            lastKeyOperation: KeyOperation
+        ) => string
+        keySubmitLabel: (keyView: KeyView, selectedKey: ServiceAccountAPIKeyApi | null) => string
         allowedScopes: (
             featureFlags: FeatureFlagsSet,
             hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean
@@ -445,6 +453,34 @@ export const serviceAccountLogic: LogicWrapper<serviceAccountLogicType> = kea<se
         isKeySubmitting: [
             (s) => [s.isKeyFormSubmitting, s.keyMutationLoading],
             (form: boolean, mutation: boolean): boolean => form || mutation,
+        ],
+        keyModalTitle: [
+            (s) => [s.keyView, s.selectedKey, s.lastKeyOperation],
+            (view: KeyView, key: ServiceAccountAPIKeyApi | null, lastOperation: KeyOperation): string => {
+                switch (view) {
+                    case 'secret':
+                        return lastOperation === 'roll' ? 'API key rolled' : 'API key created'
+                    case 'roll':
+                        return `Roll API key "${key?.label}"?`
+                    case 'delete':
+                        return `Delete API key "${key?.label}"?`
+                    default:
+                        return key ? 'Edit API key' : 'Create API key'
+                }
+            },
+        ],
+        keySubmitLabel: [
+            (s) => [s.keyView, s.selectedKey],
+            (view: KeyView, key: ServiceAccountAPIKeyApi | null): string => {
+                switch (view) {
+                    case 'roll':
+                        return 'Roll key'
+                    case 'delete':
+                        return 'Delete key'
+                    default:
+                        return key ? 'Save changes' : 'Create API key'
+                }
+            },
         ],
         allowedScopes: [
             (s) => [s.featureFlags, s.hasAvailableFeature],

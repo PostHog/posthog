@@ -11,27 +11,7 @@ import { ServiceAccountKeyReady } from './ServiceAccountKeyReady'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 
 export function ServiceAccountKeyModal(props: ServiceAccountLogicProps): JSX.Element {
-    const { keyView, isKeySubmitting, selectedKey, lastKeyOperation } = useValues(serviceAccountLogic(props))
-    const title =
-        keyView === 'secret'
-            ? lastKeyOperation === 'roll'
-                ? 'API key rolled'
-                : 'API key created'
-            : keyView === 'roll'
-              ? `Roll API key "${selectedKey?.label}"?`
-              : keyView === 'delete'
-                ? `Delete API key "${selectedKey?.label}"?`
-                : selectedKey
-                  ? 'Edit API key'
-                  : 'Create API key'
-    const submitLabel =
-        keyView === 'roll'
-            ? 'Roll key'
-            : keyView === 'delete'
-              ? 'Delete key'
-              : selectedKey
-                ? 'Save changes'
-                : 'Create API key'
+    const { keyView, isKeySubmitting, keyModalTitle, keySubmitLabel } = useValues(serviceAccountLogic(props))
     const { finishKeyAction, submitKeyForm, submitKeyAction } = useActions(serviceAccountLogic(props))
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
@@ -43,7 +23,7 @@ export function ServiceAccountKeyModal(props: ServiceAccountLogicProps): JSX.Ele
             isOpen={keyView !== 'list'}
             onClose={finishKeyAction}
             closable={!isKeySubmitting}
-            title={title}
+            title={keyModalTitle}
             width={800}
             footer={
                 keyView === 'secret' ? (
@@ -62,7 +42,7 @@ export function ServiceAccountKeyModal(props: ServiceAccountLogicProps): JSX.Ele
                             loading={isKeySubmitting}
                             data-attr="service-account-key-submit"
                         >
-                            {submitLabel}
+                            {keySubmitLabel}
                         </LemonButton>
                     </>
                 )
