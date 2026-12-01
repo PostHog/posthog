@@ -36,23 +36,21 @@ def claude_code_link(prompt: str) -> str:
     return f"claude://code/new?q={quote(prompt, safe='')}"
 
 
-def claude_web_link(prompt: str) -> str:
-    return f"https://claude.ai/new?q={quote(prompt, safe='')}"
+# Claude chat can't run commands, so it gets a request it can act on instead of the hog setup steps.
+CLAUDE_CHAT_LINK = f"https://claude.ai/new?q={quote('Set up PostHog on my site', safe='')}"
 
 
-def _report_setup_event(request: HttpRequest, event: str, properties: dict[str, bool]) -> None:
+def _report_setup_event(request: HttpRequest, event: str) -> None:
     if isinstance(request.user, User):
-        report_user_action(request.user, event, properties)
+        report_user_action(request.user, event)
     else:
         # Without an explicit id, the SDK's Django middleware takes one from a request header that anyone can set.
-        posthoganalytics.capture(
-            distinct_id=str(uuid4()), event=event, properties={**properties, "$process_person_profile": False}
-        )
+        posthoganalytics.capture(distinct_id=str(uuid4()), event=event, properties={"$process_person_profile": False})
 
 
 @require_GET
 def claude_code_setup(request: HttpRequest) -> HttpResponse:
-    _report_setup_event(request, "claude code setup opened", {})
+    _report_setup_event(request, "claude code setup opened")
     return render(
         request,
         "claude_code_setup.html",
@@ -67,5 +65,5 @@ def claude_code_setup(request: HttpRequest) -> HttpResponse:
 
 @require_GET
 def claude_code_setup_web(request: HttpRequest) -> HttpResponse:
-    _report_setup_event(request, "claude code setup fallback used", {"automatic": request.GET.get("automatic") == "1"})
-    return HttpResponseRedirect(claude_web_link(hog_setup_prompt(get_instance_region())))
+    _report_setup_event(request, "claude code setup fallback used")
+    return HttpResponseRedirect(CLAUDE_CHAT_LINK)

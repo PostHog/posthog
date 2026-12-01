@@ -52,11 +52,8 @@ class TestClaudeCodeSetupViews(APIBaseTest):
         assert parse_qs(app_link.query) == {"q": [hog_setup_prompt("EU")]}
         assert links["use-web"] == "/setup/claude-code/web/"
         assert "evil.example.com" not in content
-        nonce = re.search(r"'nonce-([^']+)'", response.headers["Content-Security-Policy"])
-        assert nonce is not None
-        assert f'<script nonce="{nonce.group(1)}">' in content
 
-    def test_web_fallback_redirects_to_claude_with_the_same_prompt_whatever_the_query(self) -> None:
+    def test_web_link_redirects_to_claude_chat_with_a_fixed_request_whatever_the_query(self) -> None:
         self.client.logout()
 
         response = self.client.get(f"/setup/claude-code/web/{UNTRUSTED_QUERY}")
@@ -64,30 +61,28 @@ class TestClaudeCodeSetupViews(APIBaseTest):
         assert response.status_code == 302
         location = urlsplit(response["Location"])
         assert (location.scheme, location.netloc, location.path) == ("https", "claude.ai", "/new")
-        assert parse_qs(location.query) == {"q": [hog_setup_prompt("EU")]}
+        assert parse_qs(location.query) == {"q": ["Set up PostHog on my site"]}
 
     @parameterized.expand(
         product(
             [
-                ("/setup/claude-code/", "claude code setup opened", {}),
-                ("/setup/claude-code/web/", "claude code setup fallback used", {"automatic": False}),
-                ("/setup/claude-code/web/?automatic=1", "claude code setup fallback used", {"automatic": True}),
+                ("/setup/claude-code/", "claude code setup opened"),
+                ("/setup/claude-code/web/", "claude code setup fallback used"),
             ],
             [True, False],
         )
     )
     @patch("posthoganalytics.capture")
     def test_each_visit_reports_its_event(
-        self, visit: tuple[str, str, dict[str, bool]], signed_in: bool, mock_capture: MagicMock
+        self, path_and_event: tuple[str, str], signed_in: bool, mock_capture: MagicMock
     ) -> None:
-        path, event, expected_properties = visit
+        path, event = path_and_event
         if not signed_in:
             self.client.logout()
 
         self.client.get(path)
 
         [call] = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == event]
-        assert {key: call.kwargs["properties"][key] for key in expected_properties} == expected_properties
         if signed_in:
             assert call.kwargs["distinct_id"] == self.user.distinct_id
             assert call.kwargs["groups"]["organization"] == str(self.organization.id)

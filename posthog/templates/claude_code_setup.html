@@ -4,7 +4,7 @@
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <meta name="robots" content="noindex">
-        <title>Opening Claude Code</title>
+        <title>Set up PostHog with Claude Code</title>
         <style>
             body {
                 font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'Roboto', 'Helvetica Neue', helvetica, arial, sans-serif;
@@ -53,45 +53,10 @@
     </head>
     <body>
         <main>
-            <h1>Opening Claude Code</h1>
-            <p>Claude Code opens with a prompt that sets up PostHog in your app.</p>
-            <a id="open-app" class="open-app" href="{{ links.app }}">Open Claude Code</a>
-            <p>Don't have Claude Code? <a id="use-web" href="{{ links.web }}">Use Claude on the web</a> instead.</p>
+            <h1>Set up PostHog with Claude Code</h1>
+            <p>Claude Code installs PostHog in your app and checks that events arrive.</p>
+            <a id="open-app" class="open-app" href="{{ links.app }}">Open in Claude Code</a>
+            <p><a id="use-web" href="{{ links.web }}">Use Claude on the web instead</a></p>
         </main>
-        <script nonce="{{ request.csp_nonce }}">
-            const appLink = document.getElementById('open-app').getAttribute('href')
-            const webLink = document.getElementById('use-web').getAttribute('href')
-            let started = false
-            let leftPage = false
-            const noteLeftPage = () => {
-                leftPage = true
-            }
-            // A tab opened in the background waits until the visitor looks at it. Otherwise it falls back to
-            // Claude on the web before they see it, because a hidden page never loses focus.
-            const openAppWhenSeen = () => {
-                if (started || document.visibilityState !== 'visible' || !document.hasFocus()) {
-                    return
-                }
-                started = true
-                window.addEventListener('blur', noteLeftPage)
-                window.addEventListener('pagehide', noteLeftPage)
-                window.location.href = appLink
-                // A browser reports no error when no app handles claude:// links. Opening the app, or the browser's
-                // prompt to open it, takes focus from this page, so a page that keeps focus falls back to Claude on the web.
-                setTimeout(() => {
-                    if (!leftPage) {
-                        window.location.replace(`${webLink}?automatic=1`)
-                    }
-                }, 3000)
-            }
-            document.addEventListener('visibilitychange', () => {
-                if (started && document.visibilityState === 'hidden') {
-                    noteLeftPage()
-                }
-                openAppWhenSeen()
-            })
-            window.addEventListener('focus', openAppWhenSeen)
-            openAppWhenSeen()
-        </script>
     </body>
 </html>
