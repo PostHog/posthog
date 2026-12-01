@@ -331,7 +331,7 @@ proto-codegen = [
 required-version = ">=0.13.6"
 add-bounds = "major"
 exclude-newer = "7 days"
-exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false, ty = false }
+exclude-newer-package = { brotli = false, certifi = false, hogql-parser = false, hogql-parser-rs = false, deltalite = false, posthoganalytics = false, pixelhog = false, hoglint = false, django = false, modal = false, pydantic = false, pydantic-core = false, posthog-hogland = false, google-ads = false, grpcio = false }
 # The SDK release bot rewrites the dependency spec on every release, so this constraint
 # is what stops a new major from landing by accident. Raise it in the migration PR that
 # moves the call sites to the next major.
