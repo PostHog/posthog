@@ -16,6 +16,8 @@ export type FilterSpec<Config = unknown> = {
     addFilterOptions: AddFilterOption<Config>[]
     pickerLabel?: string
     configSchema: z.ZodType<Config>
+    /** The shape of a picked value, checked where a document saves one, such as a chart's `filterOverrides`. */
+    valueSchema: z.ZodType<unknown>
     /**
      * Names what a filter narrows, such as a select filter's `key`. A dashboard holds one filter per field, so a second
      * one never leaves its meaning unclear. Left out, two filters are the same field when their configs are equal.

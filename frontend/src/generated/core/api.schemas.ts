@@ -5137,6 +5137,44 @@ export interface EventIngestionRestrictionApi {
     pipelines: IngestionPipelineEnumApi[]
 }
 
+export interface ServiceAccountApi {
+    /** Stable identifier of the service account. */
+    readonly id: string
+    /** Display name of the service account. */
+    readonly name: string
+    /** User identity used for permissions and object attribution. */
+    readonly user: UserBasicApi
+    /** Whether credentials can authenticate as this account. */
+    readonly is_active: boolean
+    /** When the service account was created. */
+    readonly created_at: string
+}
+
+export interface PaginatedServiceAccountListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: ServiceAccountApi[]
+}
+
+export interface ServiceAccountWriteApi {
+    /**
+     * Display name of the service account.
+     * @maxLength 150
+     */
+    name: string
+}
+
+export interface PatchedServiceAccountWriteApi {
+    /**
+     * Display name of the service account.
+     * @maxLength 150
+     */
+    name?: string
+}
+
 export interface SharePasswordApi {
     readonly id: number
     readonly created_at: string
@@ -5818,7 +5856,8 @@ export interface EnterprisePropertyDefinitionApi {
     description?: string | null
     tags?: unknown[]
     readonly is_numerical: boolean
-    readonly updated_at: string
+    /** @nullable */
+    readonly updated_at: string | null
     readonly updated_by: UserBasicApi
     /** @nullable */
     readonly is_seen_on_filtered_events: boolean | null
@@ -5859,7 +5898,8 @@ export interface PatchedEnterprisePropertyDefinitionApi {
     description?: string | null
     tags?: unknown[]
     readonly is_numerical?: boolean
-    readonly updated_at?: string
+    /** @nullable */
+    readonly updated_at?: string | null
     readonly updated_by?: UserBasicApi
     /** @nullable */
     readonly is_seen_on_filtered_events?: boolean | null
@@ -6620,34 +6660,30 @@ export interface LeakedKeyReportApi {
 }
 
 /**
- * * `personal_api_key` - personal_api_key
- * * `project_secret_api_key` - project_secret_api_key
- * * `team_secret_token` - team_secret_token
- * * `oauth_access_token` - oauth_access_token
- * * `oauth_refresh_token` - oauth_refresh_token
+ * * `personal_api_key` - Personal Api Key
+ * * `project_secret_api_key` - Project Secret Api Key
+ * * `oauth_access_token` - Oauth Access Token
+ * * `oauth_refresh_token` - Oauth Refresh Token
  */
-export type LeakedKeyReportResponseTypeEnumApi =
-    (typeof LeakedKeyReportResponseTypeEnumApi)[keyof typeof LeakedKeyReportResponseTypeEnumApi]
+export type LeakedKeyTypeEnumApi = (typeof LeakedKeyTypeEnumApi)[keyof typeof LeakedKeyTypeEnumApi]
 
-export const LeakedKeyReportResponseTypeEnumApi = {
+export const LeakedKeyTypeEnumApi = {
     PersonalApiKey: 'personal_api_key',
     ProjectSecretApiKey: 'project_secret_api_key',
-    TeamSecretToken: 'team_secret_token',
     OauthAccessToken: 'oauth_access_token',
     OauthRefreshToken: 'oauth_refresh_token',
 } as const
 
 export interface LeakedKeyReportResponseApi {
-    /** Whether a matching PostHog key or token was found. It was revoked, or, for team_secret_token, its project admins were told to rotate it. */
+    /** Whether a matching PostHog key or token was found and revoked. */
     found: boolean
-    /** The type of key that was found and revoked, or null if no match was found. team_secret_token means the string is a legacy feature flags secure API key: its migrated project secret API key row was removed, but the legacy key itself cannot be auto-rotated, so project admins are emailed to rotate it.
+    /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
      *
-     * * `personal_api_key` - personal_api_key
-     * * `project_secret_api_key` - project_secret_api_key
-     * * `team_secret_token` - team_secret_token
-     * * `oauth_access_token` - oauth_access_token
-     * * `oauth_refresh_token` - oauth_refresh_token */
-    type: LeakedKeyReportResponseTypeEnumApi | null
+     * * `personal_api_key` - Personal Api Key
+     * * `project_secret_api_key` - Project Secret Api Key
+     * * `oauth_access_token` - Oauth Access Token
+     * * `oauth_refresh_token` - Oauth Refresh Token */
+    type: LeakedKeyTypeEnumApi | null
 }
 
 /**
@@ -7890,6 +7926,17 @@ export type OrganizationsProjectsEventIngestionRestrictionsListParams = {
      * A search term.
      */
     search?: string
+}
+
+export type ServiceAccountsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
 }
 
 export type DataDeletionRequestsListParams = {

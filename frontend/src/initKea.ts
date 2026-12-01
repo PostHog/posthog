@@ -148,6 +148,9 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadAeoPromptStats: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptLatestChecks: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptChecks: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
+    // The brand page shows its own not-found and error states, and leaves out the picker when the brands don't load
+    loadDetail: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
+    loadPickerBrands: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
     // llmProviderKeysLogic toasts each of these failures itself, or shows a rejected field under its input
     loadProviderKeys: 'products.ai_observability.settings.llmProviderKeysLogic',
     loadEvaluationConfig: 'products.ai_observability.settings.llmProviderKeysLogic',
@@ -168,7 +171,21 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadTracesPage: 'products.ai_observability.frontend.redesign.traces.tracesListLogic', // The traces list shows the error, or toasts its own when rows stay on screen
     loadMetrics: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home shows the error, or the range banner
     loadDashboardId: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home hides the dashboard link
+    loadExpensivePeoplePage: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home's most expensive users section shows the error with a retry
     loadSessionsPage: 'products.ai_observability.frontend.redesign.sessions.sessionsListLogic', // The sessions list shows the error, or toasts its own when rows stay on screen
+    loadErrorsPage: 'products.ai_observability.frontend.redesign.errors.errorsListLogic', // The errors list shows the error or the range banner, or toasts its own when rows stay on screen
+    loadErrorNewCount: 'products.ai_observability.frontend.redesign.errors.errorNewCountLogic', // The New chip shows a failure mark
+    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
+    loadErrorRecentTraces: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
+    loadToolsPage: 'products.ai_observability.frontend.redesign.tools.toolsListLogic', // The tools list shows the error or the range banner, or toasts its own when rows stay on screen
+    loadToolDetail: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadToolRecentFailures: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadToolRecentCalls: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadPeoplePage: 'products.ai_observability.frontend.redesign.people.peopleListLogic', // The people list shows the error, or toasts its own when rows stay on screen
+    loadPeopleNewCount: 'products.ai_observability.frontend.redesign.people.peopleNewCountLogic', // The New chip shows a failure mark
+    loadPersonDetail: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentTraces: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentSessions: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
     loadConversationPage: 'products.ai_observability.frontend.redesign.sessions.sessionConversationLogic', // The conversation shows the error in place, with a retry
     loadTraceStepItem: 'scenes.ai-observability.saveToDatasetButtonLogic', // The add to dataset dropdown shows the error with a retry
     // Setup mode polls these every few seconds and shows its own retry text, so a toast per poll would stack up
@@ -226,6 +243,12 @@ const NOT_FOUND_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     loadWorkflow: 'products.workflows.frontend.Workflows.workflowLogic',
     loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic',
     loadMetric: 'products.data_catalog.frontend.dataCatalogMetricSceneLogic',
+    // The error drawer says the error has no occurrences in the selected range
+    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic',
+    // The tool drawer says the tool has no calls in the selected range
+    loadToolDetail: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic',
+    // The AI visibility brand page says the brand isn't in the catalog
+    loadDetail: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
 }
 
 function isNotFoundSelfHandled(error: any, actionKey: string, logicPath: string): boolean {

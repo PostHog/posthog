@@ -12,6 +12,9 @@ from typing import ClassVar, Literal
 
 from posthog.dataclasses import frozen
 
+from products.messaging.backend.provider_imports.images import TemplateImages
+from products.workflows.backend.facade.contracts import EmailImageSource
+
 # Where a step continues after a page. Each step defines its own keys. The values are JSON-safe because the
 # checkpoint is stored in the run's `progress`.
 StepCheckpoint = dict[str, str | int]
@@ -66,12 +69,16 @@ class ImportStepSpec:
     requires_fresh: bool = False
     # Steps the run must include for this one to do anything, such as contacts for new people.
     needs: tuple[str, ...] = ()
+    # Earlier steps that read the same records, so the number they read tells how long this one has left.
+    total_from: tuple[str, ...] = ()
     # Creates or updates people, and each of those counts as an event on the bill.
     counts_as_events: bool = False
     # Hides the step, and refuses to start it, unless this flag is on for the team.
     feature_flag: str | None = None
     # Added to the provider's `not_imported` while the flag hides the step.
     hidden_note: str = ""
+    # Added to the provider's `next_steps` while the step is shown.
+    next_steps: tuple[str, ...] = ()
 
 
 @frozen
@@ -110,6 +117,7 @@ class ImportContext:
     run_id: str = ""
     settings: Mapping[str, str] = field(default_factory=dict)
     completed_steps: tuple[str, ...] = ()
+    images: TemplateImages = field(default_factory=TemplateImages)
 
 
 ImportItemStatus = Literal["created", "skipped", "failed", "listed"]
@@ -185,7 +193,11 @@ class ImportProvider(ABC):
     not_imported: ClassVar[str] = ""
     # What the person does once the import has finished, in order.
     next_steps: ClassVar[tuple[str, ...]] = ()
+    # The step in `next_steps` that asks for images to be uploaded by hand. Hidden while imports copy them.
+    hosted_images_next_step: ClassVar[str | None] = None
     settings: ClassVar[tuple[ImportSettingSpec, ...]] = ()
+    # Where the tool hosts images uploaded to it. None for a tool whose emails only show images hosted elsewhere.
+    image_source: ClassVar[EmailImageSource | None] = None
 
     @abstractmethod
     def check_credentials(

@@ -212,6 +212,16 @@ const EXAMPLE_ANSWER_TEXT =
     '3. A self-hosted option if you need to keep data on your own servers.\n\n' +
     `${EXAMPLE_SCORED_SENTENCES[1].sentence} Pick the one that matches how much infrastructure you want to run.`
 
+// List rows carry the start of the answer, as the API returns them; the whole answer comes from one check's read.
+const ANSWER_SNIPPET_CHARS = 300
+const answerFields = (
+    answerText: string | null
+): Pick<AEOPromptCheckApi, 'answer_text' | 'answer_snippet' | 'answer_truncated'> => ({
+    answer_text: null,
+    answer_snippet: answerText?.slice(0, ANSWER_SNIPPET_CHARS) ?? null,
+    answer_truncated: (answerText?.length ?? 0) > ANSWER_SNIPPET_CHARS,
+})
+
 const EXAMPLE_CHECK: AEOPromptCheckApi = {
     id: '00000000-0000-4000-8000-000000000401',
     run_id: '00000000-0000-4000-8000-000000000501',
@@ -240,8 +250,10 @@ const EXAMPLE_CHECK: AEOPromptCheckApi = {
         label,
         score,
     })),
-    answer_text: EXAMPLE_ANSWER_TEXT,
+    ...answerFields(EXAMPLE_ANSWER_TEXT),
 }
+
+export const EXAMPLE_FULL_CHECK: AEOPromptCheckApi = { ...EXAMPLE_CHECK, answer_text: EXAMPLE_ANSWER_TEXT }
 
 export const EXAMPLE_COMPETITOR_BRANDS: AEOBrandApi[] = [
     {
@@ -272,7 +284,7 @@ export const EXAMPLE_PROMPT_CHECKS: AEOPromptCheckApi[] = [
         brand_sentiment: null,
         brand_sentiment_score: null,
         brand_sentiment_sentences: [],
-        answer_text: 'Most startups begin with a hosted tool.\nCompare pricing tiers before you commit.',
+        ...answerFields('Most startups begin with a hosted tool.\nCompare pricing tiers before you commit.'),
     },
     {
         ...EXAMPLE_CHECK,
@@ -291,7 +303,7 @@ export const EXAMPLE_PROMPT_CHECKS: AEOPromptCheckApi[] = [
         brand_sentiment: null,
         brand_sentiment_score: null,
         brand_sentiment_sentences: [],
-        answer_text: null,
+        ...answerFields(null),
     },
 ]
 
@@ -315,7 +327,7 @@ export const EXAMPLE_PROMPT_CITATIONS: AEOPromptCitationApi[] = [
         id: '00000000-0000-4000-8000-000000000404',
         engine: 'exa-answer',
         created_at: '2026-09-27T09:00:00Z',
-        answer_text: 'Example Analytics and Rival Analytics both have free tiers.',
+        ...answerFields('Example Analytics and Rival Analytics both have free tiers.'),
         prompt_id: EXAMPLE_PROMPTS[1].id,
         prompt_text: EXAMPLE_PROMPTS[1].prompt,
         prompt_topic: EXAMPLE_PROMPTS[1].topic,
@@ -537,6 +549,8 @@ export const EXAMPLE_PROMPT_SET_OVERVIEW: AEOPromptSetOverviewApi = {
         mentioned,
         mention_rate: mentioned / answers,
     })),
+    avg_mention_place: 1.8,
+    tracked_competitors: 3,
     top_domains: [
         { domain: 'analytics-review.example.com', answers: 1180, share_of_answers: 0.48, is_target: false },
         { domain: 'example.com', answers: 984, share_of_answers: 0.4, is_target: true },
@@ -592,6 +606,7 @@ export const EXAMPLE_PROMPT_SET_OVERVIEW: AEOPromptSetOverviewApi = {
 const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     {
         domain: 'example.com',
+        brand_id: '01900000-0000-7000-8000-000000000001',
         name: 'example',
         is_target: true,
         answers_mentioning: 1012,
@@ -601,6 +616,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'rival.example.org',
+        brand_id: '01900000-0000-7000-8000-000000000002',
         name: 'rival',
         is_target: false,
         answers_mentioning: 457,
@@ -610,6 +626,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'metrics.example.net',
+        brand_id: '01900000-0000-7000-8000-000000000003',
         name: 'metrics',
         is_target: false,
         answers_mentioning: 425,
@@ -619,6 +636,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'flagship.example.io',
+        brand_id: '01900000-0000-7000-8000-000000000004',
         name: 'flagship',
         is_target: false,
         answers_mentioning: 306,

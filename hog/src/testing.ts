@@ -9,6 +9,7 @@ import type {
     SkillsLibraryOptions,
 } from '@posthog/mcp/src/cli/library-types'
 
+import type { Background } from '@/brand/draw'
 import type { WorkloadProvider } from '@/ci/providers/registry'
 import { parseJson, parseJsonOrUndefined } from '@/core/json'
 import type { Prompts } from '@/core/prompts'
@@ -32,6 +33,10 @@ export interface FakeRuntimeOptions {
     stdoutIsTTY?: boolean
     // Defaults to `stdoutIsTTY`.
     stdinIsTTY?: boolean
+    // Defaults to 24 with `stdoutIsTTY`, and 1 without.
+    colorDepth?: number
+    // What the terminal says its background is. Defaults to not saying.
+    background?: Background
     columns?: number
     cwd?: string
     files?: Record<string, string>
@@ -93,7 +98,7 @@ function fakePrompts(answers: string[]): Prompts {
         password: (message) => next(message),
         confirm: async (message) => (await next(message)) === 'yes',
         note: () => {},
-        spinner: () => ({ stop: () => {}, error: () => {} }),
+        spinner: async () => ({ stop: () => {}, error: () => {} }),
     }
 }
 
@@ -198,7 +203,9 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
         stdinIsTTY: options.stdinIsTTY ?? options.stdoutIsTTY ?? false,
         stdoutIsTTY: options.stdoutIsTTY ?? false,
         stdoutHasColors: options.stdoutIsTTY ?? false,
+        stdoutColorDepth: options.colorDepth ?? (options.stdoutIsTTY ? 24 : 1),
         stdoutColumns: options.columns,
+        terminalBackground: async () => options.background,
         writeStdout: (text) => {
             stdout += text
         },

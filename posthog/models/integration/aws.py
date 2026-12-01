@@ -220,16 +220,12 @@ def validate_aws_role_arn(aws_role_arn: str, our_aws_role_arn: str, external_id:
             f"The provided role '{aws_role_arn}' allows access without a required external id condition. Update the role's policy with a condition to match '{external_id}' as a external id."
         )
 
-    try:
-        _ = external_sts.assume_role(
-            RoleArn=aws_role_arn,
-            RoleSessionName="PostHog-validate-aws-role-arn",
-            ExternalId=external_id,
+    if not _assume_role_is_allowed(external_sts, aws_role_arn, ExternalId=external_id):
+        raise common.IntegrationError(
+            f"AWS didn't let PostHog assume the role '{aws_role_arn}'. Check that its trust policy allows "
+            f"'{our_aws_role_arn}' to assume it, with an sts:ExternalId condition equal to '{external_id}', "
+            "and that the ARN matches the role in IAM."
         )
-    except ClientError:
-        raise common.IntegrationError("AWS role ARN is not valid")
-    except BotoCoreError:
-        raise common.IntegrationError("Could not validate AWS role ARN")
 
 
 def validate_aws_credentials(aws_access_key_id: str, aws_secret_access_key: str) -> str:

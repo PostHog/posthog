@@ -7,7 +7,7 @@ mounts its MCP servers when its sandbox starts, so a tool connected during the w
 import re
 import json
 import asyncio
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from django.core import signing
@@ -24,7 +24,7 @@ from products.mcp_store.backend.facade.contracts import UnconnectedTeamTool
 from products.slack_app.backend.analytics import capture_slack_event
 from products.slack_app.backend.feature_flags import is_slack_app_connect_tool_from_chat_enabled
 from products.slack_app.backend.services.slack_messages import section_block
-from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
+from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, get_workspace_integration
 
 logger = structlog.get_logger(__name__)
 
@@ -34,6 +34,8 @@ CONNECTED_PATH = "/complete/slack-tool-connected/"
 CONNECT_PATH = "/complete/slack-tool-connect/"
 # pinned: analytics event name, renaming breaks dashboards
 CONNECT_OFFERED_EVENT = "slack app connect tool offered"
+# pinned: analytics event name, renaming breaks dashboards
+CONNECT_RESOLVED_EVENT = "slack app connect tool resolved"
 _STATE_SALT = "slack_app_connect_tool"
 # Longer than the mention workflow waits, so a slow OAuth screen still resumes a run that waits.
 _STATE_MAX_AGE_SECONDS = 60 * 60
@@ -73,6 +75,8 @@ def offer_tool_connections(
         {
             "workflow_id": workflow_id,
             "slack_team_id": integration.integration_id,
+            "integration_id": integration.id,
+            "slack_user_id": slack_user_id,
             "channel": channel,
             "return_url": _thread_link(slack, channel, thread_ts),
             "team_id": integration.team_id,
@@ -90,7 +94,10 @@ def offer_tool_connections(
             "type": "button",
             "text": {"type": "plain_text", "text": "Continue without it"},
             "action_id": CONNECT_TOOL_SKIP_ACTION_ID,
-            "value": json.dumps({"integration_id": integration.id, "workflow_id": workflow_id}, separators=(",", ":")),
+            "value": json.dumps(
+                {"integration_id": integration.id, "workflow_id": workflow_id, "template_id": tool.template_id},
+                separators=(",", ":"),
+            ),
         },
     ]
     text_line = (
@@ -104,8 +111,48 @@ def offer_tool_connections(
         text=text_line,
         blocks=[section_block(text_line), {"type": "actions", "elements": buttons}],
     )
-    capture_slack_event(integration, CONNECT_OFFERED_EVENT, slack_user_id=slack_user_id, tool_count=1)
+    capture_slack_event(
+        integration,
+        CONNECT_OFFERED_EVENT,
+        slack_user_id=slack_user_id,
+        tool_count=1,
+        workflow_id=workflow_id,
+        template_id=tool.template_id,
+    )
     return True
+
+
+def capture_connect_resolved(
+    integration_id: object,
+    slack_team_id: str,
+    *,
+    outcome: Literal["connected", "connect_failed", "continued"],
+    workflow_id: str,
+    template_id: object,
+    slack_user_id: str | None,
+    posthog_user: User | None = None,
+) -> None:
+    """An offer with no resolved event inside the mention workflow's wait timed out. ``workflow_id`` joins the two
+    events, so the timeout needs no event of its own.
+
+    Never raises, because the callers still have to redirect the person or remove the offer. An offer posted before
+    it carried ``integration_id`` resolves no integration, so it records nothing."""
+    try:
+        integration = get_workspace_integration(integration_id, slack_team_id)
+    except Exception:
+        logger.warning("slack_app_connect_tool_resolved_capture_failed", workflow_id=workflow_id, exc_info=True)
+        return
+    if integration is None:
+        return
+    capture_slack_event(
+        integration,
+        CONNECT_RESOLVED_EVENT,
+        slack_user_id=slack_user_id,
+        posthog_user=posthog_user,
+        outcome=outcome,
+        workflow_id=workflow_id,
+        template_id=template_id if isinstance(template_id, str) else None,
+    )
 
 
 def _thread_link(slack: SlackIntegration, channel: str, thread_ts: str) -> str | None:
