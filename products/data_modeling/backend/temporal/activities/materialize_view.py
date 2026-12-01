@@ -546,7 +546,7 @@ async def hogql_table(
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
     on_query_start: typing.Callable[[], None] | None = None,
-) -> typing.AsyncGenerator[tuple[pa.RecordBatch, list[tuple[str, str]]]]:
+):
     with _hogql_errors_as_customer_errors():
         async for batch_with_types in _hogql_table_batches(
             query, team, logger, view_name, window, progress, on_query_start
@@ -562,7 +562,7 @@ async def _hogql_table_batches(
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
     on_query_start: typing.Callable[[], None] | None = None,
-) -> typing.AsyncGenerator[tuple[pa.RecordBatch, list[tuple[str, str]]]]:
+):
     """Execute a HogQL query and yield batches of results.
 
     With a ``window``, the query is narrowed to rows at or after its lower bound before anything
@@ -1362,6 +1362,12 @@ class WindowCannotShrinkError(NonReportableError):
 
 
 @frozen
+class _KeyRange:
+    minimum: IncrementalKeyValue | None
+    maximum: IncrementalKeyValue | None
+
+
+@frozen
 class _WindowPlan:
     start: IncrementalKeyValue
     end: IncrementalKeyValue
@@ -1389,6 +1395,9 @@ def _window_deadline_seconds() -> float:
     return HOGQL_INCREASED_MAX_EXECUTION_TIME + WINDOW_DEADLINE_MARGIN.total_seconds()
 
 
+_Read = typing.TypeVar("_Read")
+
+
 class _ReadDeadline:
     """Bounds a query's reads from the moment it holds a ClickHouse slot. Writes run between reads
     and outside the deadline, so a timeout never cancels a write that runs in a thread."""
@@ -1402,9 +1411,7 @@ class _ReadDeadline:
         if self._scope is not None:
             self._scope.reschedule(self._when)
 
-    async def read(
-        self, batches: typing.AsyncGenerator[tuple[pa.RecordBatch, list[tuple[str, str]]]]
-    ) -> typing.AsyncGenerator[tuple[pa.RecordBatch, list[tuple[str, str]]]]:
+    async def read(self, batches: typing.AsyncGenerator[_Read]) -> typing.AsyncGenerator[_Read]:
         async with contextlib.aclosing(batches):
             while True:
                 async with asyncio.timeout_at(self._when) as scope:
@@ -1444,7 +1451,7 @@ async def _probe_key_range(
     logger: FilteringBoundLogger,
     incremental_key: str,
     progress: _AttemptProgress | None = None,
-) -> tuple[IncrementalKeyValue | None, IncrementalKeyValue | None]:
+) -> _KeyRange:
     key = ast.Field(chain=[KEY_RANGE_ALIAS, incremental_key])
     probe = ast.SelectQuery(
         select=[
@@ -1457,8 +1464,8 @@ async def _probe_key_range(
     )
     batch = await _first_batch(probe, team, logger, progress)
     if batch is None:
-        return None, None
-    return batch.column("key_min")[0].as_py(), batch.column("key_max")[0].as_py()
+        return _KeyRange(minimum=None, maximum=None)
+    return _KeyRange(minimum=batch.column("key_min")[0].as_py(), maximum=batch.column("key_max")[0].as_py())
 
 
 async def _sample_key(
@@ -1611,7 +1618,7 @@ async def _first_temporal_build_windows(
     end = _shaped_like(sample, timezone.now())
     start = await search_lower_bound(has_rows_below, end)
     if start is None:
-        start, _ = await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)
+        start = (await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)).minimum
     if start is None or precedes(start, _shaped_like(start, UNIX_EPOCH)) or fits_in_one_window(start, end, span):
         return None
     return _WindowPlan(start=start, end=end, span=span, first_build=True, resumed_first_build=False)
@@ -1624,7 +1631,8 @@ async def _first_integer_build_windows(
     logger: FilteringBoundLogger,
     progress: _AttemptProgress,
 ) -> _WindowPlan | None:
-    key_min, key_max = await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)
+    key_range = await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)
+    key_min, key_max = key_range.minimum, key_range.maximum
     if not isinstance(key_min, int) or not isinstance(key_max, int):
         return None
     # The observed maximum is inclusive and window ends are exclusive.

@@ -1004,6 +1004,11 @@ def _windowing_enabled():
     return unittest.mock.patch(f"{MATERIALIZE_VIEW}.windowed_materialization_enabled", return_value=True)
 
 
+def _width(window: IncrementalWindow) -> timedelta:
+    assert isinstance(window.since, datetime) and isinstance(window.until, datetime)
+    return window.until - window.since
+
+
 def _in_window(key: Any, window: IncrementalWindow | None) -> bool:
     if window is None:
         return True
@@ -1086,7 +1091,7 @@ def _fails_when_window_holds(key: Any, error: BaseException, *, wider_than: Any 
     def fail(window: IncrementalWindow) -> BaseException | None:
         if not _in_window(key, window) or (times is not None and len(failures) >= times):
             return None
-        if wider_than is not None and (window.until is None or window.until - window.since <= wider_than):
+        if wider_than is not None and (window.until is None or _width(window) <= wider_than):
             return None
         failures.append(window)
         return error
@@ -1100,7 +1105,10 @@ async def _run_windowed(
     with (
         _windowing_enabled(),
         unittest.mock.patch(f"{MATERIALIZE_VIEW}.hogql_table", source),
-        unittest.mock.patch(f"{MATERIALIZE_VIEW}._probe_key_range", return_value=key_range),
+        unittest.mock.patch(
+            f"{MATERIALIZE_VIEW}._probe_key_range",
+            return_value=materialize_view_module._KeyRange(minimum=key_range[0], maximum=key_range[1]),
+        ),
         unittest.mock.patch(f"{MATERIALIZE_VIEW}._has_rows", source.has_rows),
         unittest.mock.patch(f"{MATERIALIZE_VIEW}._sample_key", source.sample_key),
     ):
@@ -1237,7 +1245,7 @@ class TestWindowedMaterialization:
         assert _rows(result.table_uri) == rows
         assert result.row_count == len(rows)
         holding = [window for window in windows if window.until is not None and _in_window(RECENT_1, window)]
-        assert holding[-1].until - holding[-1].since <= timedelta(days=1)
+        assert _width(holding[-1]) <= timedelta(days=1)
 
     async def test_a_window_retried_smaller_saves_only_the_rows_it_wrote(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
@@ -1251,7 +1259,7 @@ class TestWindowedMaterialization:
             position = len(windows) - 1
             if window.until is None:
                 return None
-            if not timed_out and window.until - window.since > timedelta(days=1):
+            if not timed_out and _width(window) > timedelta(days=1):
                 timed_out.append(position)
                 return ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded")
             if timed_out and position >= timed_out[0] + 2:

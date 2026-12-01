@@ -75,7 +75,8 @@ class TestKeyRangeSearch(SimpleTestCase):
         oldest = AUG_1 - history
         checks: list[datetime] = []
 
-        async def has_rows_below(bound: datetime) -> bool:
+        async def has_rows_below(bound: IncrementalKeyValue) -> bool:
+            assert isinstance(bound, datetime)
             checks.append(bound)
             return oldest < bound
 
@@ -83,7 +84,7 @@ class TestKeyRangeSearch(SimpleTestCase):
         assert len(checks) == expected_checks
 
     def test_the_search_gives_up_past_its_doubling_limit(self) -> None:
-        async def always(bound: datetime) -> bool:
+        async def always(bound: IncrementalKeyValue) -> bool:
             return True
 
         assert asyncio.run(search_lower_bound(always, AUG_1)) is None
@@ -92,18 +93,19 @@ class TestKeyRangeSearch(SimpleTestCase):
         next_rows = AUG_1 + timedelta(days=7000)
         checks: list[tuple[datetime, datetime]] = []
 
-        async def has_rows_between(since: datetime, until: datetime) -> bool:
+        async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
+            assert isinstance(since, datetime) and isinstance(until, datetime)
             checks.append((since, until))
             return since <= next_rows < until
 
         start = asyncio.run(skip_empty_ranges(has_rows_between, AUG_1, timedelta(days=1), AUG_1 + timedelta(days=9000)))
 
-        assert start <= next_rows
+        assert isinstance(start, datetime) and start <= next_rows
         assert checks[-1][0] == start and start <= next_rows < checks[-1][1]
         assert len(checks) <= 14
 
     def test_a_range_with_rows_right_away_is_not_skipped(self) -> None:
-        async def has_rows_between(since: datetime, until: datetime) -> bool:
+        async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
             return True
 
         assert (
