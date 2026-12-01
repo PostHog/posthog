@@ -29,16 +29,18 @@ with wf.unsafe.imports_passed_through():
 
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_WORKFLOW_NAME
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.activities import (
-    call_scanner_provider_activity,
-    cleanup_gemini_file_activity,
-    create_observation_activity,
-    finalize_observation_activity,
+from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
+from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
+from products.replay_vision.backend.temporal.activities.observation_state import (
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
-    prepare_observation_activity,
-    upload_video_to_gemini_activity,
 )
+from products.replay_vision.backend.temporal.activities.observation_steps import (
+    finalize_observation_activity,
+    prepare_observation_activity,
+)
+from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
 from products.replay_vision.backend.temporal.constants import (
     CREATE_OBSERVATION_TIMEOUT,
     FINALIZE_OBSERVATION_SCHEDULE_TO_CLOSE,
