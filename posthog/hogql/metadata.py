@@ -68,10 +68,10 @@ from posthog.dataclasses import frozen
 from posthog.hogql_queries.query_runner import get_query_runner
 from posthog.models import Team
 from posthog.models.user import User
-from posthog.shared_link_user import SharedLinkUser
-from posthog.synthetic_user import SyntheticUser
 from posthog.ph_client import feature_enabled_or_false
 from posthog.schema_enums import PersonsOnEventsMode
+from posthog.shared_link_user import SharedLinkUser
+from posthog.synthetic_user import SyntheticUser
 
 logger = structlog.get_logger(__name__)
 

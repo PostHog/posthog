@@ -40,9 +40,9 @@ from posthog.hogql.variables import replace_variables
 from posthog.hogql.visitor import clone_expr
 
 from posthog import settings as app_settings
-from posthog.constants import AvailableFeature
 from posthog.caching.utils import ThresholdMode, staleness_threshold_map
 from posthog.clickhouse.query_tagging import get_query_tag_value, is_api_key_access_method, tag_contains_user_hogql
+from posthog.constants import AvailableFeature
 from posthog.event_usage import AnalyticsProps
 from posthog.hogql_queries.paginators import OFFSET_NEEDS_DEFAULT_ROW_LIMIT_MESSAGE, HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import CACHE_ENTRY_FRESHNESS_KEY, AnalyticsQueryRunner, ExecutionMode
@@ -54,9 +54,9 @@ from posthog.hogql_queries.sql_freshness.classifier import (
 )
 from posthog.hogql_queries.sql_freshness.rules import FreshnessReason, Reject
 from posthog.models import User
+from posthog.models.activity_logging.retention import get_activity_log_lookback_restriction
 from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
-from posthog.models.activity_logging.retention import get_activity_log_lookback_restriction
 from posthog.utils import relative_date_parse
 
 from products.managed_warehouse.backend.facade import query_labels as managed_warehouse_query_labels
@@ -232,7 +232,10 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
     def validate_query_runner_access(self, user: User) -> bool:
         if self.query.connectionId and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
             source = get_direct_connection_source(self.team, self.query.connectionId, user=None)
-            if source is not None and get_direct_connection_source(self.team, self.query.connectionId, user=user) is None:
+            if (
+                source is not None
+                and get_direct_connection_source(self.team, self.query.connectionId, user=user) is None
+            ):
                 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 
                 raise UserAccessControlError("external_data_source", "viewer", resource_id=self.query.connectionId)
@@ -245,7 +248,9 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
                     raise UserAccessControlError("external_data_source", "viewer", resource_id=self.query.connectionId)
         return super().validate_query_runner_access(user)
 
-    def _validate_direct_connection(self, *, user: Optional[User | SyntheticUser | SharedLinkUser] = None, force: bool = False) -> None:
+    def _validate_direct_connection(
+        self, *, user: Optional[User | SyntheticUser | SharedLinkUser] = None, force: bool = False
+    ) -> None:
         if not force and self._direct_connection_validated:
             return
         if self.query.executionTarget == ExecutionTarget.MANAGED_TRINO:

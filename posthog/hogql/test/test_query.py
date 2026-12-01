@@ -64,12 +64,12 @@ from posthog.errors import CHQueryErrorS3Error, CHQueryErrorUnknownType, Interna
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.models.exchange_rate.currencies import SUPPORTED_CURRENCY_CODES
 from posthog.models.group.util import create_group
-from posthog.models.team import Team
 from posthog.models.sharing_configuration import SharingConfiguration
-from posthog.shared_link_user import SharedLinkUser
-from posthog.synthetic_user import SyntheticUser
+from posthog.models.team import Team
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
+from posthog.shared_link_user import SharedLinkUser
+from posthog.synthetic_user import SyntheticUser
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 from posthog.uuidt import UUIDT, uuid7
 

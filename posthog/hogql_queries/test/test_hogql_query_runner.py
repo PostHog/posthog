@@ -52,11 +52,11 @@ from posthog.hogql_queries.query_runner import CACHE_ENTRY_FRESHNESS_KEY, Execut
 from posthog.hogql_queries.sql_freshness.classifier import SqlFreshness, freshness_record
 from posthog.hogql_queries.sql_freshness.rules import FreshnessReason, Reject, SqlWindowClass
 from posthog.models import OrganizationMembership, SharingConfiguration
-from products.access_control.backend.facade.user_access_control import UserAccessControlError
-from products.access_control.backend.models.access_control import AccessControl
 from posthog.models.utils import UUIDT
 from posthog.shared_link_user import SharedLinkUser
 
+from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.access_control.backend.models.access_control import AccessControl
 from products.managed_warehouse.backend.facade.query_labels import (
     MANAGED_TRINO_RAW_QUERY_STATUS_LABEL,
     MANAGED_WAREHOUSE_QUERY_STATUS_LABEL_PREFIX,
