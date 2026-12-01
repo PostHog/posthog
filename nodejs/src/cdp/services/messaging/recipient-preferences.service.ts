@@ -41,11 +41,15 @@ end
 if redis.call('ZSCORE', KEYS[1], member) then
     return take_slot()
 end
+if deadline <= now then
+    deadline = 0
+end
 if deadline > 0 and not redis.call('ZSCORE', KEYS[2], member) then
-    while redis.call('ZCOUNT', KEYS[2], deadline, deadline) > 0 do
-        deadline = deadline + 1
+    local score = deadline
+    while redis.call('ZCOUNT', KEYS[2], score, score) > 0 do
+        score = score + 1
     end
-    redis.call('ZADD', KEYS[2], deadline, member)
+    redis.call('ZADD', KEYS[2], score, member)
 end
 local ahead = redis.call('ZRANK', KEYS[2], member) or redis.call('ZCARD', KEYS[2])
 local count = redis.call('ZCARD', KEYS[1])
