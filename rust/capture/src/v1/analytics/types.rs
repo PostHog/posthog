@@ -334,8 +334,7 @@ pub struct WrappedEvent {
     /// Set by the gateway-provenance step when a valid signature was verified;
     /// read by the quota shim to exempt the event from the llm_events limiter.
     pub is_gateway_verified: bool,
-    /// The gateway signature result published in `options` instead of the properties.
-    /// `None` when the step leaves it to the properties, or for non-AI events.
+    /// Gateway signature result for `options`. `None` for non-AI events.
     pub gateway_provenance: Option<GatewayProvenance>,
 }
 
@@ -2044,7 +2043,7 @@ mod tests {
     #[test]
     fn serialize_empty_properties_no_options() {
         let uuid = Uuid::new_v4();
-        let wrapped = WrappedEvent {
+        let mut wrapped = WrappedEvent {
             event: Event {
                 event: "$pageview".to_string(),
                 uuid: uuid.to_string(),
@@ -2086,6 +2085,13 @@ mod tests {
         assert!(
             raw.get("options").is_none(),
             "options must be omitted when no value is present: {raw}"
+        );
+
+        wrapped.gateway_provenance = Some(GatewayProvenance::Unverified);
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
+        assert_eq!(
+            captured.options.map(Value::Object),
+            Some(serde_json::json!({"ai_gateway_verified": false}))
         );
     }
 

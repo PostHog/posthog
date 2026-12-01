@@ -5,10 +5,8 @@
 // the team's billable AIO usage. The `$ai_gateway*` properties are client-settable
 // and untrusted, so the gateway HMAC-signs each event and capture verifies here,
 // before the llm_events limiter: a valid, fresh signature exempts the event.
-// The v1 endpoints publish the result as Kafka `options`, and ingestion stamps the
-// trusted `$ai_gateway_verified` or strips the whole `$ai_gateway*` namespace from it.
-// The legacy `/i/v0/ai` endpoint stamps or strips the properties itself with
-// `stamp_verified` and `strip_gateway`.
+// v1 publishes the result as Kafka `options` and ingestion edits the properties;
+// `/i/v0/ai` edits them here with `stamp_verified` and `strip_gateway`.
 
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
@@ -27,9 +25,8 @@ use super::constants::{
 /// exemptions by it.
 const REQUEST_ID_PROPERTY: &str = "$ai_gateway_request_id";
 
-/// Counter on each provenance decision, labelled by `reason` so forgery and clock skew
-/// are alertable. The v1 endpoints count `verified` and `stale`; the legacy AI endpoint
-/// also counts `forged` and `stripped`.
+/// Provenance decisions by `reason`. v1 counts `verified` and `stale`; `/i/v0/ai` also
+/// counts `forged` and `stripped`.
 pub const PROVENANCE_METRIC: &str = "capture_v1_gateway_provenance";
 
 /// How far `signed_at` may sit from capture's receive time. Capture stamps the
