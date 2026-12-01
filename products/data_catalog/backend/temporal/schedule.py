@@ -128,9 +128,8 @@ async def create_data_catalog_effectiveness_schedule(client: Client) -> None:
 
 
 async def create_data_catalog_proposed_metrics_schedule(client: Client) -> None:
-    # Outside DEBUG, a compute list flag with no payload fails the run, and a self-hosted install can get no payload.
-    # So this schedule registers where the AI schedules in posthog/temporal/schedule.py register: on cloud and on a
-    # local DEBUG install.
+    # The compute list is empty outside cloud and a local DEBUG install, so a run there would take no team. So this
+    # schedule registers where the AI schedules in posthog/temporal/schedule.py register.
     if not (settings.DEBUG or is_cloud()):
         return
     schedule = Schedule(
