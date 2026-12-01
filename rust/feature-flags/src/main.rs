@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use common_log_redaction::ScrubbingMakeWriter;
 use envconfig::Envconfig;
 use opentelemetry::{KeyValue, Value};
 use opentelemetry_otlp::WithExportConfig;
@@ -59,6 +60,7 @@ async fn async_main(mut config: Config, rayon_dispatcher: RayonDispatcher) {
 
     let log_layer = {
         let base_layer = fmt::layer()
+            .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
             .with_target(true)
             .with_thread_ids(true)
             .with_level(true);

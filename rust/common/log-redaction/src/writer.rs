@@ -1,0 +1,126 @@
+use std::io;
+
+use tracing::Metadata;
+use tracing_subscriber::fmt::MakeWriter;
+
+use crate::scrub_log_text;
+
+/// Wraps the writer of a `tracing_subscriber::fmt` layer and scrubs every formatted line with
+/// [`scrub_log_text`] before it reaches the inner writer.
+///
+/// ```ignore
+/// tracing_subscriber::fmt::layer().with_writer(ScrubbingMakeWriter::new(std::io::stdout))
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct ScrubbingMakeWriter<M> {
+    inner: M,
+}
+
+impl<M> ScrubbingMakeWriter<M> {
+    pub fn new(inner: M) -> Self {
+        Self { inner }
+    }
+}
+
+impl<'a, M: MakeWriter<'a>> MakeWriter<'a> for ScrubbingMakeWriter<M> {
+    type Writer = ScrubbingWriter<M::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        ScrubbingWriter {
+            inner: self.inner.make_writer(),
+        }
+    }
+
+    fn make_writer_for(&'a self, meta: &Metadata<'_>) -> Self::Writer {
+        ScrubbingWriter {
+            inner: self.inner.make_writer_for(meta),
+        }
+    }
+}
+
+pub struct ScrubbingWriter<W> {
+    inner: W,
+}
+
+// The fmt layer formats a whole event into one buffer and hands it over in a single `write_all`,
+// so each call holds complete lines and a URL is never split across two calls.
+impl<W: io::Write> io::Write for ScrubbingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match std::str::from_utf8(buf) {
+            Ok(text) => self.inner.write_all(scrub_log_text(text).as_bytes())?,
+            Err(_) => self.inner.write_all(buf)?,
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::fmt::MakeWriter;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::ScrubbingMakeWriter;
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Buffer {
+        type Writer = Buffer;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn log_failed_fetch() {
+        let url = "https://user:pw@example.com/a?api_key=fake&page=2";
+        tracing::warn!(url, "fetch from {url} failed");
+    }
+
+    fn emit(json: bool) -> String {
+        let buffer = Buffer::default();
+        let layer = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(ScrubbingMakeWriter::new(buffer.clone()));
+        if json {
+            let subscriber = tracing_subscriber::registry().with(layer.json());
+            tracing::subscriber::with_default(subscriber, log_failed_fetch);
+        } else {
+            let subscriber = tracing_subscriber::registry().with(layer);
+            tracing::subscriber::with_default(subscriber, log_failed_fetch);
+        }
+        let output = buffer.0.lock().unwrap().clone();
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn scrubs_urls_in_formatted_lines() {
+        for json in [false, true] {
+            let output = emit(json);
+            assert!(
+                output.contains("example.com/a?api_key=[REDACTED]&page=2"),
+                "{output}"
+            );
+            assert!(!output.contains("pw@"), "{output}");
+            assert!(!output.contains("api_key=fake"), "{output}");
+        }
+    }
+}

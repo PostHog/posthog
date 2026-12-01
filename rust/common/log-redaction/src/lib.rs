@@ -1,8 +1,12 @@
+mod writer;
+
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 use url::Url;
+
+pub use writer::{ScrubbingMakeWriter, ScrubbingWriter};
 
 const REDACTED: &str = "[REDACTED]";
 
@@ -60,7 +64,6 @@ static SCHEME_RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
 static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     let shapes = [
         format!("ph[sxarhe]{UNDERSCORE}{}+", body("A-Za-z0-9")),
-        format!(r"(?i:bearer)(?:\s|%20|\+)+{}+", body("A-Za-z0-9._~+/=-")),
         format!(
             "ghs{UNDERSCORE}{}+{UNDERSCORE}{}+",
             body("A-Za-z0-9"),
@@ -80,23 +83,91 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the secret shape patterns are valid")
 });
 
+static BEARER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?:\b|(?P<encoded>%[0-9A-Fa-f]{{2}}))(?i:bearer)(?:\s|%20|\+)+(?P<token>{}+)",
+        body("A-Za-z0-9._~+/=-")
+    ))
+    .expect("the bearer pattern is valid")
+});
+
+// The scheme is at most 32 characters long, which keeps the scan linear on long runs of letters.
+// The ASCII word boundary lets a URL start right after a non-ASCII letter.
+static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'"<>`\x00-\x1f]+"#)
+        .expect("the url in text pattern is valid")
+});
+
+static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([/\\]{2})[^/\\?#@]*@").expect("the nested user info pattern is valid")
+});
+
 fn body(chars: &str) -> String {
     format!("(?:[{chars}]|%[0-9A-Fa-f]{{2}})")
 }
 
 pub fn scrub_url_for_logs(input: &str) -> String {
-    let text = clear_parsed_user_info(strip_user_info(input));
-    let without_fragment = text.split('#').next().unwrap_or_default();
-    let with_params_redacted = match without_fragment.split_once('?') {
-        Some((head, query)) => format!("{head}?{}", redact_credential_params(query)),
-        None => without_fragment.to_owned(),
-    };
-    SECRET_SHAPE
-        .replace_all(&with_params_redacted, |found: &Captures| {
-            let encoded = found.name("encoded").map_or("", |prefix| prefix.as_str());
-            format!("{encoded}{REDACTED}")
+    scrub_url(input, false)
+}
+
+// A URL inside a log line keeps its fragment, because the URL match runs to the next space and the
+// fragment can hold the rest of the line. Credential parameters in the fragment are still redacted.
+pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
+    let with_urls = URL_IN_TEXT.replace_all(text, |found: &Captures| scrub_url(&found[0], true));
+    let with_shapes = replace_if_changed(with_urls, redact_secret_shapes);
+    replace_if_changed(with_shapes, |text| {
+        BEARER.replace_all(text, |found: &Captures| {
+            if looks_like_token(&found["token"]) {
+                redaction(found)
+            } else {
+                found[0].to_owned()
+            }
         })
-        .into_owned()
+    })
+}
+
+// In free text a bearer value must look like a token, so prose such as "the Bearer header" stays.
+fn looks_like_token(token: &str) -> bool {
+    token.len() >= 16 && token.bytes().any(|byte| byte.is_ascii_digit())
+}
+
+fn scrub_url(input: &str, keep_fragment: bool) -> String {
+    let text = clear_parsed_user_info(strip_user_info(input));
+    let (before_fragment, fragment) = match text.split_once('#') {
+        Some((before, fragment)) => (before, Some(fragment)),
+        None => (text.as_ref(), None),
+    };
+    let mut scrubbed = match before_fragment.split_once('?') {
+        Some((head, query)) => format!("{head}?{}", redact_credential_params(query)),
+        None => before_fragment.to_owned(),
+    };
+    if let (true, Some(fragment)) = (keep_fragment, fragment) {
+        let without_user_info = NESTED_USER_INFO.replace_all(fragment, "$1");
+        scrubbed.push('#');
+        scrubbed.push_str(&redact_credential_params(&without_user_info));
+    }
+    let without_bearer = BEARER.replace_all(&scrubbed, redaction);
+    redact_secret_shapes(&without_bearer).into_owned()
+}
+
+fn redact_secret_shapes(text: &str) -> Cow<'_, str> {
+    SECRET_SHAPE.replace_all(text, redaction)
+}
+
+fn redaction(found: &Captures) -> String {
+    let encoded = found.name("encoded").map_or("", |prefix| prefix.as_str());
+    format!("{encoded}{REDACTED}")
+}
+
+fn replace_if_changed<'a>(
+    text: Cow<'a, str>,
+    replace: impl Fn(&str) -> Cow<'_, str>,
+) -> Cow<'a, str> {
+    let changed = match replace(&text) {
+        Cow::Owned(changed) => Some(changed),
+        Cow::Borrowed(_) => None,
+    };
+    changed.map_or(text, Cow::Owned)
 }
 
 fn strip_user_info(text: &str) -> Cow<'_, str> {
@@ -236,7 +307,7 @@ fn unquote_plus(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::scrub_url_for_logs;
+    use super::{scrub_log_text, scrub_url_for_logs};
 
     #[test]
     fn scrubs_credentials_and_keeps_the_rest() {
@@ -322,6 +393,42 @@ mod tests {
 
         for (name, input, expected) in cases {
             assert_eq!(scrub_url_for_logs(&input), expected, "case: {name}");
+        }
+    }
+
+    #[test]
+    fn scrubs_urls_and_secrets_in_log_text() {
+        let cases = [
+            ("url_in_sentence", "Fetching 'https://user:pw@example.com/a?api_key=abc&page=2#x' failed", "Fetching 'https://example.com/a?api_key=[REDACTED]&page=2#x' failed"),
+            ("two_urls", "from http://example.com/?token=a to wss://u:p@example.com/s", "from http://example.com/?token=[REDACTED] to wss://example.com/s"),
+            ("secret_shape_outside_url", "key phx_fakeSecret123 rejected", "key [REDACTED] rejected"),
+            ("posthog_key_after_bearer", "Authorization: Bearer phx_fakeSecret123", "Authorization: Bearer [REDACTED]"),
+            ("bearer_token_in_text", "Authorization: Bearer fake0token0value0x sent", "Authorization: [REDACTED] sent"),
+            ("credentials_in_fragment", "redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done", "redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done"),
+            ("backslash_user_info", "GET https:\\\\user:pw@example.com/a failed", "GET https:\\\\example.com/a failed"),
+            ("tab_in_scheme_user_info", "GET ht\ttps://user:pw@example.com/a failed", "GET ht\ttps://example.com/a failed"),
+            ("url_after_non_ascii_letter", "日本https://user:pw@example.com/a", "日本https://example.com/a"),
+            ("url_before_control_character", "url=https://example.com/?token=fake\u{1b}[0m done", "url=https://example.com/?token=[REDACTED]\u{1b}[0m done"),
+            ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
+            ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
+            ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
+            ("json_body", r#"Fetch response:, {"status":200,"body":{"next":"https://api.example.com/v1/items?page=2&limit=50"}}"#, r#"Fetch response:, {"status":200,"body":{"next":"https://api.example.com/v1/items?page=2&limit=50"}}"#),
+            ("stack_trace", "TypeError: Cannot read properties of undefined (reading 'url')\n    at fn (/app/src/utils.ts:12:5)", "TypeError: Cannot read properties of undefined (reading 'url')\n    at fn (/app/src/utils.ts:12:5)"),
+            ("email_and_public_key", "Sending to someone@example.com with project token phc_fakePublicKey123", "Sending to someone@example.com with project token phc_fakePublicKey123"),
+            ("credential_words_in_prose", "Missing token, key or secret. Check the password and the Bearer header.", "Missing token, key or secret. Check the password and the Bearer header."),
+            ("bearer_without_token_shape", "Expected Bearer authentication-required, got Bearer <token>", "Expected Bearer authentication-required, got Bearer <token>"),
+            ("secret_like_substrings", "task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo", "task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo"),
+            ("urls_without_credentials", "postgres://localhost:5432/posthog and redis://example.com:6379/0 and http://[::1]:8000/x", "postgres://localhost:5432/posthog and redis://example.com:6379/0 and http://[::1]:8000/x"),
+            ("url_then_punctuation", "Read the docs (see https://posthog.com/docs/cdp).", "Read the docs (see https://posthog.com/docs/cdp)."),
+            ("fragment_then_fields", "Read (https://example.com/help#setup),status=failed", "Read (https://example.com/help#setup),status=failed"),
+            ("non_url_schemes", "mailto:someone@example.com and file:///build@cache/report.log", "mailto:someone@example.com and file:///build@cache/report.log"),
+            ("unicode_and_emoji", "🦔 café 日本語 https://example.com/日本?q=café", "🦔 café 日本語 https://example.com/日本?q=café"),
+            ("empty", "", ""),
+        ];
+        for (name, input, expected) in cases {
+            let scrubbed = scrub_log_text(input);
+            assert_eq!(scrubbed, expected, "case: {name}");
+            assert_eq!(scrub_log_text(&scrubbed), scrubbed, "stable case: {name}");
         }
     }
 }

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use assignment_coordination::store::{EtcdStore, StoreConfig};
 use axum::{routing::get, Router};
+use common_log_redaction::ScrubbingMakeWriter;
 use envconfig::Envconfig;
 use k8s_awareness::K8sAwareness;
 use lifecycle::{ComponentOptions, Handle, Manager};
@@ -54,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Initialize tracing
     let log_layer = fmt::layer()
+        .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
         .with_target(true)
         .with_thread_ids(true)
         .with_level(true);
