@@ -3932,8 +3932,11 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         suggestedQueryInput: [
             (s) => [s.suggestionPayload, s.queryInput],
             (suggestionPayload: SuggestionPayload | null, queryInput: string | null) => {
-                if (suggestionPayload?.suggestedValue && suggestionPayload?.suggestedValue !== queryInput) {
-                    return suggestionPayload?.suggestedValue ?? ''
+                if (
+                    suggestionPayload?.suggestedValue !== undefined &&
+                    suggestionPayload.suggestedValue !== queryInput
+                ) {
+                    return suggestionPayload.suggestedValue
                 }
 
                 return queryInput ?? ''
@@ -3943,7 +3946,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             (s) => [s.suggestionPayload, s.queryInput],
             (suggestionPayload: SuggestionPayload | null, queryInput: string | null) => {
                 // If we have a suggestion payload, always show diff mode
-                if (suggestionPayload?.suggestedValue) {
+                if (suggestionPayload?.suggestedValue !== undefined) {
                     // Prefer the stored originalValue if available, otherwise use current queryInput
                     return suggestionPayload.originalValue ?? queryInput
                 }

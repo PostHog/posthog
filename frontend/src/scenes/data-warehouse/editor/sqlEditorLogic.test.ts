@@ -2719,39 +2719,40 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.suggestionPayload).toBeNull()
         })
 
-        it.each(['view', 'insight'])(
-            'shows unsaved %s edits against the saved query before discarding them',
-            async (kind) => {
-                logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
-                logic.mount()
-                const savedQuery = kind === 'insight' ? MOCK_INSIGHT_QUERY.source.query : MOCK_VIEW.query.query
-                logic.actions.createTab(
-                    savedQuery,
-                    kind === 'view' ? MOCK_VIEW : undefined,
-                    kind === 'insight' ? MOCK_INSIGHT : undefined
-                )
-                await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
-                logic.actions.setQueryInput('SELECT 2')
+        it.each([
+            ['view', 'SELECT 2'],
+            ['insight', 'SELECT 2'],
+            ['view', ''],
+        ])('shows unsaved %s edits %j against the saved query before discarding them', async (kind, editedQuery) => {
+            logic = sqlEditorLogic({ tabId: TAB_ID, monaco: createMockMonaco(), editor: createMockEditor() })
+            logic.mount()
+            const savedQuery = kind === 'insight' ? MOCK_INSIGHT_QUERY.source.query : MOCK_VIEW.query.query
+            logic.actions.createTab(
+                savedQuery,
+                kind === 'view' ? MOCK_VIEW : undefined,
+                kind === 'insight' ? MOCK_INSIGHT : undefined
+            )
+            await expectLogic(logic).toDispatchActions(['createTab', 'updateTab'])
+            logic.actions.setQueryInput(editedQuery)
 
-                logic.actions.confirmDiscardChanges()
-                expect(logic.values.suggestionPayload).toMatchObject({
-                    originalValue: savedQuery,
-                    suggestedValue: 'SELECT 2',
-                    acceptText: 'Discard changes',
-                })
-                logic.actions.onRejectSuggestedQueryInput()
-                expect(logic.values).toMatchObject({ queryInput: 'SELECT 2', hasEditorChanges: true })
+            logic.actions.confirmDiscardChanges()
+            expect(logic.values).toMatchObject({
+                originalQueryInput: savedQuery,
+                suggestedQueryInput: editedQuery,
+                acceptText: 'Discard changes',
+            })
+            logic.actions.onRejectSuggestedQueryInput()
+            expect(logic.values).toMatchObject({ queryInput: editedQuery, hasEditorChanges: true })
 
-                logic.actions.reviewEditorChanges('edited_tag')
-                logic.actions.onAcceptSuggestedQueryInput()
-                await expectLogic(logic).toFinishAllListeners()
-                expect(logic.values).toMatchObject({
-                    queryInput: savedQuery,
-                    hasEditorChanges: false,
-                    suggestionPayload: null,
-                })
-            }
-        )
+            logic.actions.reviewEditorChanges('edited_tag')
+            logic.actions.onAcceptSuggestedQueryInput()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values).toMatchObject({
+                queryInput: savedQuery,
+                hasEditorChanges: false,
+                suggestionPayload: null,
+            })
+        })
 
         it.each([
             [
