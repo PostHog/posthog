@@ -156,7 +156,8 @@ These rules hold for the per-job views.
 These rules hold for the friction view.
 
 - The view counts friction and does not score it. A read applies curves and weights, so a weight change needs no new materialization.
-- `kickout_count` counts gate attempts where any workflow run failed. The source does not record which checks are required, so the count is an upper bound.
+- `kickout_count` counts gate attempts where any workflow run or job failed. The source does not record which checks are required, so the count is an upper bound.
+  - The queue cancels the rest of a gate run after a required job fails, so the run concludes `cancelled`. `logic/merge_queue.py` defines gate failure once.
 - The view unions every GitHub source of the team, and each row carries `source_id`. A product read filters on the one source that the caller may use.
 
 These rules hold for the stored CI rows (`logic/views/ci_rows.py`, `logic/views/incremental_floor.py`, `logic/materialized_ci.py`).

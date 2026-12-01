@@ -497,7 +497,26 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert overview.median_time_to_green_seconds == pytest.approx(1650.0)
         assert overview.median_time_to_green_seconds_prev is None
 
-    def test_repo_overview_merge_queue_landing_stats(self) -> None:
+    @parameterized.expand(
+        [
+            ("failed_gate_run", "failure", False),
+            # The queue removes the PR on the first failed required job and cancels the rest of the gate run.
+            ("cancelled_gate_run_with_failed_job", "cancelled", True),
+        ]
+    )
+    def test_repo_overview_merge_queue_landing_stats(
+        self, _name: str, failed_attempt_conclusion: str, has_failed_job: bool
+    ) -> None:
+        if has_failed_job:
+            gate_job = {"started": _ago(4), "completed": _ago(4), "head_branch": "trunk-merge/pr-80/aaaa"}
+            self._create_table(
+                "github_workflow_jobs",
+                WORKFLOW_JOBS_COLUMNS,
+                [
+                    _job_row(1, 9700, "Frontend Tests Pass", "failure", **gate_job),
+                    _job_row(2, 9700, "Backend Tests Pass", "cancelled", **gate_job),
+                ],
+            )
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -517,7 +536,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                     "CI",
                     "g80a",
                     "completed",
-                    "failure",
+                    failed_attempt_conclusion,
                     _ago(4),
                     _ago(4),
                     head_branch="trunk-merge/pr-80/aaaa",
@@ -528,7 +547,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                     "CI",
                     "g80ab",
                     "completed",
-                    "failure",
+                    failed_attempt_conclusion,
                     _ago(4),
                     _ago(4),
                     head_branch="trunk-merge/pr-80/aaaa-bisection",

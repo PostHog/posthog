@@ -512,6 +512,7 @@ class PullRequestTimelinesQuery:
         rows = self._curated.run_paged(
             gate_attempts_sql(
                 runs_source=self._curated.run_source(started_floor=True, since=gate_from),
+                jobs_source=self._curated.jobs_source(created_floor=True, since=gate_from),
                 pull_requests_source=self._curated.pr_source(),
                 pull_request_filter="pr.number IN {pr_numbers}",
                 decisive_failure_conclusions_sql=DECISIVE_FAILURE_CONCLUSIONS_SQL,
@@ -522,6 +523,7 @@ class PullRequestTimelinesQuery:
                 "pr_numbers": ast.Constant(value=pr_numbers),
                 "gate_from": ast.Constant(value=gate_from),
                 "run_started_floor": run_started_floor_constant(gate_from),
+                "job_created_floor": run_windowed_job_created_floor_constant(gate_from),
             },
         )
         gates: dict[int, list[GateAttempt]] = defaultdict(list)

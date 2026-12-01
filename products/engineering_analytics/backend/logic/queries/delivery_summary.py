@@ -32,6 +32,7 @@ from products.engineering_analytics.backend.logic.queries._workflow_filters impo
     UNPAGED_SCAN_LIMIT,
     date_to_filter_clause,
     run_started_floor_constant,
+    run_windowed_job_created_floor_constant,
 )
 from products.engineering_analytics.backend.logic.queries.dora import DeployedPR, DeployedPRs, query_deployed_prs
 from products.engineering_analytics.backend.logic.queries.pr_cost import query_pr_costs
@@ -397,6 +398,7 @@ def _query_gate_attempts(
     response = curated.run(
         gate_attempts_sql(
             runs_source=curated.run_source(started_floor=True, since=gate_from),
+            jobs_source=curated.jobs_source(created_floor=True, since=gate_from),
             pull_requests_source=curated.pr_source(),
             pull_request_filter="pr.number IN {pr_numbers} AND pr.merged_at IS NOT NULL",
             decisive_failure_conclusions_sql=DECISIVE_FAILURE_CONCLUSIONS_SQL,
@@ -407,6 +409,7 @@ def _query_gate_attempts(
             "pr_numbers": ast.Constant(value=pr_numbers),
             "gate_from": ast.Constant(value=gate_from),
             "run_started_floor": run_started_floor_constant(gate_from),
+            "job_created_floor": run_windowed_job_created_floor_constant(gate_from),
         },
     )
     gates: dict[int, list[GateAttempt]] = defaultdict(list)
