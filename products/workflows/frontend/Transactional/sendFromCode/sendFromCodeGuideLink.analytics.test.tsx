@@ -91,9 +91,6 @@ describe('send from code analytics', () => {
             post: { [`${INGESTION_HOST}/e/`]: recordSentEvents },
         })
         app.initKeaTests()
-        app.featureFlagLogic.actions.setFeatureFlags([app.FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE], {
-            [app.FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE]: true,
-        })
         app.rtl.render(
             <app.Provider>
                 <app.TransactionalEmailsTable />
@@ -127,13 +124,9 @@ describe('send from code analytics', () => {
             post: { [`${INGESTION_HOST}/e/`]: recordSentEvents },
         })
         app.initKeaTests()
-        app.featureFlagLogic.actions.setFeatureFlags(
-            [app.FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE, app.FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD],
-            {
-                [app.FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE]: true,
-                [app.FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD]: true,
-            }
-        )
+        app.featureFlagLogic.actions.setFeatureFlags([app.FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD], {
+            [app.FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD]: true,
+        })
         Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} }, configurable: true })
         app.rtl.render(
             <app.Provider>

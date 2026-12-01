@@ -3,7 +3,6 @@ import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
 import { type SupportFormFields, supportLogic } from 'lib/components/Support/supportLogic'
-import { FEATURE_FLAGS } from 'lib/constants'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
@@ -218,9 +217,8 @@ export const workflowsReputationLogic = kea<workflowsReputationLogicType>([
     selectors({
         // A free plan past its first 3 months would not get a higher tier, so it is not invited to ask
         canRequestSendingTierIncrease: [
-            (s) => [s.featureFlags, s.billing, s.isCurrentOrganizationNew],
-            (featureFlags: FeatureFlagsSet, billing: BillingType | null, isCurrentOrganizationNew: boolean): boolean =>
-                !!featureFlags[FEATURE_FLAGS.WORKFLOWS_SENDING_TIER_REQUESTS] &&
+            (s) => [s.billing, s.isCurrentOrganizationNew],
+            (billing: BillingType | null, isCurrentOrganizationNew: boolean): boolean =>
                 canCreateSupportTicket(billing, isCurrentOrganizationNew),
         ],
         awsReputation: [

@@ -1,8 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
@@ -141,34 +139,16 @@ describe('transactionalEmailLogEntryLogic', () => {
     })
 
     it.each([
-        ['without the flag', undefined, { code_email_id: 'code-1', template_id: null }, null],
-        ['with the flag off', false, { code_email_id: 'code-1', template_id: null }, null],
         [
-            'with the flag off',
-            false,
-            { code_email_id: null, template_id: 'tpl-1' },
-            urls.transactionalTemplate('tpl-1'),
-        ],
-        [
-            'with the flag on',
-            true,
             { code_email_id: 'code-1', template_id: null },
             `${urls.transactionalCodeEmail('code-1')}?tab=sends&status=bounced`,
         ],
         [
-            'with the flag on',
-            true,
             { code_email_id: null, template_id: 'tpl-1' },
             `${urls.transactionalTemplate('tpl-1')}?tab=sends&status=bounced`,
         ],
-        ['with the flag on', true, { code_email_id: null, template_id: null }, null],
-    ])('links a send opened from bounced sends %s from %j to %s', async (_name, sendLinks, email, emailPageUrl) => {
-        if (sendLinks !== undefined) {
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags(sendLinks ? [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS] : [], {
-                [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS]: sendLinks,
-            })
-        }
+        [{ code_email_id: null, template_id: null }, null],
+    ])('links a send opened from bounced sends from %j to %s', async (email, emailPageUrl) => {
         sends['msg-1'] = { ...SEND, ...email }
         router.actions.push(urls.transactionalEmailLogEntry('msg-1'), { status: 'bounced' })
         await open('msg-1')

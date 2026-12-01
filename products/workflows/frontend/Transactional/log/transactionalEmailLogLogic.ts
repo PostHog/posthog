@@ -2,7 +2,6 @@ import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path,
 import { loaders } from 'kea-loaders'
 import { actionToUrl, router, urlToAction } from 'kea-router'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
 import { PaginationManual } from 'lib/lemon-ui/PaginationControl'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -260,9 +259,7 @@ export const transactionalEmailLogLogic = kea<transactionalEmailLogLogicType>([
                 {
                     search: values.filters.search,
                     status,
-                    reason: values.featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS]
-                        ? reasonUnder(status, searchParams.reason)
-                        : null,
+                    reason: reasonUnder(status, searchParams.reason),
                     workflowId: searchParams.email ? String(searchParams.email) : null,
                     dateFrom: searchParams.date_from ? String(searchParams.date_from) : DEFAULT_LOG_FILTERS.dateFrom,
                     dateTo: searchParams.date_to ? String(searchParams.date_to) : null,

@@ -8,7 +8,6 @@ import posthog from 'posthog-js'
 import { Suspense } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
@@ -47,8 +46,12 @@ function WorkflowsScene(): JSX.Element {
     return <h1>Workflows {tab}</h1>
 }
 
+// A test-only flag stands in for a scene that can answer "not found", so arrivals skip it.
+const TRANSACTIONAL_FLAG = 'transactional-scene-shown'
+
 function TransactionalScene(): JSX.Element {
-    const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
+    const flags: Record<string, boolean | string> = useValues(featureFlagLogic).featureFlags
+    const showTransactional = !!flags[TRANSACTIONAL_FLAG]
     useMessagingSurfaceArrival(Scene.Transactional, showTransactional ? 'transactional' : null)
     return showTransactional ? <h1>Transactional</h1> : <h1>Not found</h1>
 }
@@ -211,7 +214,7 @@ describe('messagingSurfaceArrivalLogic', () => {
             ['calendar', 'calendar'],
         ],
     ])('%s', async (_, steps, surfaces) => {
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        setFlags([TRANSACTIONAL_FLAG])
         for (const step of steps) {
             await navigate(step)
         }
@@ -230,7 +233,7 @@ describe('messagingSurfaceArrivalLogic', () => {
         ['records no arrival for a scene left while its spinner shows', false, urls.dashboards(), ['broadcasts']],
         ['records no arrival when flags change while the spinner shows', true, urls.dashboards(), ['broadcasts']],
     ])('%s', async (_, flagsChangeWithSpinner, urlDuringSpinner, surfaces) => {
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        setFlags([TRANSACTIONAL_FLAG])
         await navigate({ push: urls.broadcasts() })
         let finishLoading = (): void => {}
         transactionalLoads = new Promise((resolve) => {
@@ -242,13 +245,10 @@ describe('messagingSurfaceArrivalLogic', () => {
         act(() => {
             jest.advanceTimersByTime(500)
             if (flagsChangeWithSpinner) {
-                featureFlagLogic.actions.setFeatureFlags(
-                    [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API, FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
-                    {
-                        [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
-                        [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
-                    }
-                )
+                featureFlagLogic.actions.setFeatureFlags([TRANSACTIONAL_FLAG, FEATURE_FLAGS.EMAIL_MESSAGING_HOME], {
+                    [TRANSACTIONAL_FLAG]: true,
+                    [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
+                })
             }
         })
         expect(screen.getByText('Loading')).toBeInTheDocument()
@@ -313,7 +313,7 @@ describe('messagingSurfaceArrivalLogic', () => {
     it.each<[string, string[], Record<string, unknown>[]]>([
         [
             'reports the home flag',
-            [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API, FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
+            [TRANSACTIONAL_FLAG, FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
             [{ surface: 'transactional', via: 'legacy', flag_enabled: true }],
         ],
         ['skips transactional when its scene is not found', [], []],
@@ -364,7 +364,7 @@ describe('messagingSurfaceArrivalLogic', () => {
         setFlags([])
         await navigate({ push: urls.transactional() })
 
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        setFlags([TRANSACTIONAL_FLAG])
 
         expect(screen.getByText('Transactional')).toBeInTheDocument()
         expect(arrivals()).toEqual([{ surface: 'transactional', via: 'legacy', flag_enabled: false }])
@@ -375,8 +375,8 @@ describe('messagingSurfaceArrivalLogic', () => {
         await navigate({ push: urls.transactional() })
 
         await act(async () => {
-            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API], {
-                [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
+            featureFlagLogic.actions.setFeatureFlags([TRANSACTIONAL_FLAG], {
+                [TRANSACTIONAL_FLAG]: true,
             })
             router.actions.push(urls.dashboards())
             await expectLogic(sceneLogic).toFinishAllListeners()
@@ -393,7 +393,7 @@ describe('messagingSurfaceArrivalLogic', () => {
         jest.useFakeTimers()
 
         act(() => router.actions.push(urls.savedInsights()))
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        setFlags([TRANSACTIONAL_FLAG])
         act(() => router.actions.push(urls.transactional()))
         jest.useRealTimers()
 
@@ -425,7 +425,7 @@ describe('messagingSurfaceArrivalLogic', () => {
         jest.useFakeTimers()
 
         act(() => router.actions.push(urls.savedInsights()))
-        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        setFlags([TRANSACTIONAL_FLAG])
         expect(screen.getByText('Transactional')).toBeInTheDocument()
         jest.useRealTimers()
 

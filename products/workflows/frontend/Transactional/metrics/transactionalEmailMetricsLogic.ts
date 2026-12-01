@@ -2,7 +2,6 @@ import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, redu
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
 import { LemonSelectSection } from 'lib/lemon-ui/LemonSelect/LemonSelect'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -22,7 +21,7 @@ import type {
 } from 'products/messaging/frontend/generated/api.schemas'
 
 import { listCodeEmails } from '../listCodeEmails'
-import { templatePageUrl, transactionalEmailStatsRowUrl } from '../transactionalEmailUrl'
+import { transactionalEmailStatsRowUrl } from '../transactionalEmailUrl'
 import { transactionalTemplatesLogic } from '../transactionalTemplatesLogic'
 
 export const METRICS_DATE_RANGES = [
@@ -302,19 +301,9 @@ export const transactionalEmailMetricsLogic = kea<transactionalEmailMetricsLogic
     })),
     selectors({
         templateStatsLinks: [
-            (s) => [s.templateStats, s.featureFlags],
-            (
-                rows: TransactionalEmailStatsRowApi[] | null,
-                featureFlags: FeatureFlagsSet
-            ): Record<string, string | null> =>
-                Object.fromEntries(
-                    (rows ?? []).map((row) => [
-                        row.key,
-                        featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS]
-                            ? transactionalEmailStatsRowUrl(row)
-                            : templatePageUrl(row.label ? row.key : null),
-                    ])
-                ),
+            (s) => [s.templateStats],
+            (rows: TransactionalEmailStatsRowApi[] | null): Record<string, string | null> =>
+                Object.fromEntries((rows ?? []).map((row) => [row.key, transactionalEmailStatsRowUrl(row)])),
         ],
         canLoadResults: [
             (s) => [s.resultsQuery],
