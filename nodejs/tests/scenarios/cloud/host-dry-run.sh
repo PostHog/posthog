@@ -74,6 +74,7 @@ arm64_bootstrap() {
         -e "s#^AWS_CLI_SHA256=.*#AWS_CLI_SHA256=$(sha256_of "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-${AWS_CLI_VERSION}.zip")#" \
         -e "s#^RUSTUP_INIT_SHA256=.*#RUSTUP_INIT_SHA256=$(sha256_of "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-unknown-linux-gnu/rustup-init")#" \
         -e "s#^GO_SHA256=.*#GO_SHA256=$(sha256_of "https://go.dev/dl/go${GO_VERSION}.linux-arm64.tar.gz")#" \
+        -e "s#^PNPM_EXE_SHA256=.*#PNPM_EXE_SHA256=$(sha256_of "https://registry.npmjs.org/@pnpm/exe.linux-arm64/-/exe.linux-arm64-${PNPM_VERSION}.tgz")#" \
         "$bootstrap"
 }
 
