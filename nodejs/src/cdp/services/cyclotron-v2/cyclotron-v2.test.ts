@@ -5081,6 +5081,21 @@ describe('Cyclotron V2', () => {
 
             await janitor.stop()
         })
+
+        it('finishes its run while another session holds the email delivery table locked', async () => {
+            const holder = await assertPool.connect()
+            await holder.query('BEGIN')
+            await holder.query('LOCK TABLE cyclotron_email_deliveries IN ACCESS EXCLUSIVE MODE')
+            const janitor = createJanitor()
+
+            try {
+                await expect(janitor.runOnce()).resolves.toMatchObject({ stalled: 0 })
+            } finally {
+                await holder.query('ROLLBACK')
+                holder.release()
+                await janitor.stop()
+            }
+        })
     })
 
     describe('dropped Postgres connections', () => {

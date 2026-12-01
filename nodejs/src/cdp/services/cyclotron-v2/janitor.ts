@@ -1,5 +1,5 @@
 import { DateTime } from 'luxon'
-import { Pool } from 'pg'
+import { Pool, PoolClient } from 'pg'
 import { Counter, Gauge } from 'prom-client'
 
 import { logger } from '~/common/utils/logger'
@@ -84,7 +84,9 @@ const emailDeliveriesSweptCounter = new Counter({
 
 type SweptTable =
     | { name: 'conversion_watchers' | 'cyclotron_idempotency_keys'; key: 'id' }
-    | { name: 'cyclotron_email_deliveries'; key: 'message_id' }
+    | { name: 'cyclotron_email_deliveries'; key: 'message_id'; lockTimeoutMs: number }
+
+const EMAIL_DELIVERIES_SWEEP_LOCK_TIMEOUT_MS = 1_000
 
 // An alert fires when this stops advancing, so the name must not change.
 const janitorLastSuccessGauge = new Gauge({
@@ -562,7 +564,11 @@ export class CyclotronV2Janitor {
 
     sweepExpiredEmailDeliveries(): Promise<number> {
         return this.sweepExpiredRows(
-            { name: 'cyclotron_email_deliveries', key: 'message_id' },
+            {
+                name: 'cyclotron_email_deliveries',
+                key: 'message_id',
+                lockTimeoutMs: EMAIL_DELIVERIES_SWEEP_LOCK_TIMEOUT_MS,
+            },
             emailDeliveriesSweptCounter,
             'AND NOT EXISTS (SELECT 1 FROM cyclotron_jobs WHERE cyclotron_jobs.id = cyclotron_email_deliveries.job_id)'
         )
@@ -575,9 +581,8 @@ export class CyclotronV2Janitor {
         keepCondition = '',
         graceSeconds = 0
     ): Promise<number> {
-        try {
-            const result = await this.pool.query(
-                `DELETE FROM ${table.name}
+        const sweep = {
+            text: `DELETE FROM ${table.name}
                  WHERE ${table.key} IN (
                      SELECT ${table.key} FROM ${table.name}
                      WHERE expires_at <= NOW() - make_interval(secs => $2) ${keepCondition}
@@ -585,8 +590,13 @@ export class CyclotronV2Janitor {
                      FOR UPDATE SKIP LOCKED
                  )
                  AND expires_at <= NOW() - make_interval(secs => $2)`,
-                [this.cleanupBatchSize, graceSeconds]
-            )
+            values: [this.cleanupBatchSize, graceSeconds],
+        }
+        try {
+            const result =
+                'lockTimeoutMs' in table
+                    ? await this.withLockTimeout(table.lockTimeoutMs, (client) => client.query(sweep))
+                    : await this.pool.query(sweep)
             const deleted = result.rowCount ?? 0
             if (deleted > 0) {
                 sweptCounter.inc(deleted)
@@ -597,6 +607,24 @@ export class CyclotronV2Janitor {
             logger.error('CyclotronV2Janitor sweep failed', { table: table.name, error: String(err) })
             captureException(err)
             return 0
+        }
+    }
+
+    private async withLockTimeout<T>(lockTimeoutMs: number, run: (client: PoolClient) => Promise<T>): Promise<T> {
+        const client = await this.pool.connect()
+        let broken: Error | undefined
+        try {
+            await client.query(`BEGIN; SET LOCAL lock_timeout = ${Math.max(1, Math.floor(lockTimeoutMs))}`)
+            const result = await run(client)
+            await client.query('COMMIT')
+            return result
+        } catch (err) {
+            await client.query('ROLLBACK').catch((rollbackError: Error) => {
+                broken = rollbackError
+            })
+            throw err
+        } finally {
+            client.release(broken)
         }
     }
 
