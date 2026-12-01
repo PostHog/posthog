@@ -113,6 +113,8 @@ def variant_sampling_plan_for_scope(
     sampling_rate: float,
     user: User | None,
     scanner_id: str | None = None,
+    # A request waits on this count, so it passes a tighter budget than a tick needs.
+    max_execution_time_seconds: int = _EXPOSURE_COUNTS_MAX_EXECUTION_SECONDS,
 ) -> VariantSamplingPlan | None:
     """The plan for a scanner watching an experiment (or its frozen snapshot), from the window's
     exposure counts.
@@ -145,7 +147,12 @@ def variant_sampling_plan_for_scope(
         # experiment's exposure history and reads the team's identity mapping.
         return None
     counts = _variant_exposure_counts(
-        team, experiment_id=experiment_id, selected=selected, user=user, scanner_id=scanner_id
+        team,
+        experiment_id=experiment_id,
+        selected=selected,
+        user=user,
+        scanner_id=scanner_id,
+        max_execution_time_seconds=max_execution_time_seconds,
     )
     if counts is None:
         return None
@@ -153,7 +160,13 @@ def variant_sampling_plan_for_scope(
 
 
 def _variant_exposure_counts(
-    team: Team, *, experiment_id: int, selected: Sequence[str] | None, user: User | None, scanner_id: str | None
+    team: Team,
+    *,
+    experiment_id: int,
+    selected: Sequence[str] | None,
+    user: User | None,
+    scanner_id: str | None,
+    max_execution_time_seconds: int = _EXPOSURE_COUNTS_MAX_EXECUTION_SECONDS,
 ) -> dict[str, float] | None:
     """Exposed persons per watched variant over the experiment window, or None when uncountable.
 
@@ -198,7 +211,7 @@ def _variant_exposure_counts(
                 counts_query,
                 team=team,
                 query_type="ReplayVisionVariantExposureCountsQuery",
-                settings=HogQLGlobalSettings(max_execution_time=_EXPOSURE_COUNTS_MAX_EXECUTION_SECONDS),
+                settings=HogQLGlobalSettings(max_execution_time=max_execution_time_seconds),
                 ch_user=ClickHouseUser.REPLAY_VISION,
             )
     except Exception:

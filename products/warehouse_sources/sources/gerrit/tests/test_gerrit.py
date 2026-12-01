@@ -8,6 +8,7 @@ import pytest
 from unittest import mock
 
 import requests
+from structlog.testing import capture_logs
 
 from products.warehouse_sources.sources.gerrit import gerrit as gerrit_module
 from products.warehouse_sources.sources.gerrit._config import GerritSourceConfig
@@ -188,6 +189,46 @@ class TestGetRows:
                     ],
                 ],
             ),
+            (
+                "project_labels",
+                '{"gerrit": {"id": "gerrit"}, "plugins/replication": {"id": "plugins%2Freplication"}}',
+                # Label listing needs read access to refs/meta/config, which is often missing on some projects.
+                [
+                    _response(
+                        text=")]}'\n" + '[{"name": "Code-Review", "project": "gerrit", "function": "NoBlock",'
+                        ' "values": {"+1": "Looks good", " 0": "No score"}, "default_value": 0}]'
+                    ),
+                    _response(status_code=403),
+                ],
+                ["/a/projects/gerrit/labels/", "/a/projects/plugins%2Freplication/labels/"],
+                [
+                    [
+                        {
+                            "name": "Code-Review",
+                            "project": "gerrit",
+                            "function": "NoBlock",
+                            "values": {"+1": "Looks good", " 0": "No score"},
+                            "default_value": 0,
+                        }
+                    ]
+                ],
+            ),
+            (
+                "project_submit_requirements",
+                '{"plugins/replication": {"id": "plugins%2Freplication"}, "gerrit": {"id": "gerrit"}}',
+                # Servers older than 3.6 have no submit requirements endpoint and answer 404.
+                [
+                    _response(status_code=404),
+                    _response(
+                        text=")]}'\n" + '[{"name": "Verified", "submittability_expression": "label:Verified=MAX"}]'
+                    ),
+                ],
+                [
+                    "/a/projects/plugins%2Freplication/submit_requirements",
+                    "/a/projects/gerrit/submit_requirements",
+                ],
+                [[{"name": "Verified", "submittability_expression": "label:Verified=MAX", "project": "gerrit"}]],
+            ),
         ],
     )
     def test_fanout_fetches_children_per_parent(
@@ -198,6 +239,54 @@ class TestGetRows:
         assert result.raised is None
         assert result.urls[1:] == [f"https://gerrit.example.com{path}" for path in expected_child_paths]
         assert result.items == expected_batches
+        # The first parent is staged as done before the second parent's rows, so a hand-off
+        # mid-page resumes at the second parent instead of the start of the page.
+        assert result.saved_states == [GerritResumeConfig(offset=1)]
+
+    @pytest.mark.parametrize(
+        "page_sizes, max_pages, expected_queries",
+        [
+            # A full page asks for the next one; the short page ends the project's tag list.
+            ([500, 1], 200, ["n=500", "n=500&S=500"]),
+            # More rows than asked for means the server ignored `n` and sent the whole list.
+            ([501], 200, ["n=500"]),
+            # A host that keeps returning full pages is cut off at the page cap.
+            ([500, 500], 2, ["n=500", "n=500&S=500"]),
+        ],
+    )
+    def test_project_tags_pages_each_project(self, page_sizes, max_pages, expected_queries):
+        def tag_page(size: int, start: int) -> ScriptedResponse:
+            tags = ",".join(f'{{"ref": "refs/tags/v{start + i}", "revision": "r{start + i}"}}' for i in range(size))
+            return _response(text=")]}'\n[" + tags + "]")
+
+        starts = [sum(page_sizes[:i]) for i in range(len(page_sizes))]
+        responses = [tag_page(size, start) for size, start in zip(page_sizes, starts)]
+        with mock.patch.object(gerrit_module, "MAX_CHILD_PAGES", max_pages):
+            result = _driver().run(
+                "project_tags", [_response(text=")]}'\n" + '{"gerrit": {"id": "gerrit"}}'), *responses]
+            )
+
+        assert result.raised is None
+        assert result.urls[1:] == [f"https://gerrit.example.com/a/projects/gerrit/tags/?{q}" for q in expected_queries]
+        assert [len(batch) for batch in result.items] == page_sizes
+        assert result.items[-1][-1] == {
+            "ref": f"refs/tags/v{sum(page_sizes) - 1}",
+            "revision": f"r{sum(page_sizes) - 1}",
+            "project": "gerrit",
+        }
+
+    def test_skipped_fanout_parents_are_logged(self):
+        parent_body = ")]}'\n" + '{"gerrit": {"id": "gerrit"}, "infra": {"id": "infra"}}'
+        with capture_logs() as logs:
+            result = _driver().run(
+                "project_labels", [_response(text=parent_body), _response(status_code=403), _response(status_code=403)]
+            )
+
+        assert result.raised is None
+        assert result.items == []
+        assert "Gerrit: project_labels skipped 2 parent resources that answered HTTP 403" in [
+            log["event"] for log in logs
+        ]
 
     def test_fanout_child_error_other_than_ignored_statuses_fails_the_sync(self):
         parent_body = ")]}'\n" + '{"gerrit": {"id": "gerrit"}}'
@@ -237,6 +326,36 @@ class TestGetRows:
         # The resume offset counts changes, not file rows, because `S` skips changes.
         assert result.requests[1].param("S") == "2"
         assert result.saved_states == [GerritResumeConfig(offset=2)]
+
+    def test_change_reviewers_flattens_reviewer_map(self):
+        body = (
+            ")]}'\n"
+            '[{"id": "gerrit~12", "_number": 12, "project": "gerrit", "updated": "u", "created": "c",'
+            ' "reviewers": {'
+            '"REMOVED": [{"_account_id": 7, "name": "Ada"}],'
+            ' "CC": [{"email": "guest@example.com"}, {"name": "no id or email"}],'
+            ' "REVIEWER": [{"_account_id": 7, "name": "Ada"}, {"_account_id": 9, "name": "Bo"}]}},'
+            ' {"id": "gerrit~13", "_number": 13, "project": "gerrit", "updated": "u2", "created": "c2",'
+            ' "reviewers": {"CC": [{"_account_id": 7, "name": "Ada"}]}},'
+            ' {"id": "gerrit~14", "_number": 14, "project": "gerrit"}]'
+        )
+        result = _driver().run("change_reviewers", [_response(text=body)])
+
+        change_12 = {"_change_number": 12, "project": "gerrit", "change_updated": "u", "change_created": "c"}
+        change_13 = {"_change_number": 13, "project": "gerrit", "change_updated": "u2", "change_created": "c2"}
+        assert result.raised is None
+        # One row per reviewer and change: the current state wins over REMOVED, an email-only
+        # reviewer is keyed by email, and an entry with neither is dropped.
+        assert result.items == [
+            [
+                {"_account_id": 7, "name": "Ada", "reviewer_id": "7", "state": "REVIEWER", **change_12},
+                {"_account_id": 9, "name": "Bo", "reviewer_id": "9", "state": "REVIEWER", **change_12},
+                {"email": "guest@example.com", "reviewer_id": "guest@example.com", "state": "CC", **change_12},
+                {"_account_id": 7, "name": "Ada", "reviewer_id": "7", "state": "CC", **change_13},
+            ]
+        ]
+        # The listing only carries the reviewer map when labels are requested.
+        assert "LABELS" in result.requests[0].query["o"]
 
     def test_oversized_response_body_is_rejected(self):
         body = ")]}'\n" + "[" + ",".join(f'{{"id": "p~{i}"}}' for i in range(50)) + "]"

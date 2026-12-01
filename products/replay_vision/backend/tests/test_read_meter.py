@@ -6,6 +6,7 @@ from unittest.mock import patch
 from parameterized import parameterized
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.activities.meter_scanner_reads import meter_scanner_read_bytes_activity
 from products.replay_vision.backend.temporal.constants import (
     DEEP_SPEND_WINDOW_DAYS,
@@ -182,5 +183,7 @@ class TestMeterScannerReadsActivity:
         ):
             meter_scanner_read_bytes_activity()
 
-        assert ReplayScanner.objects.get(pk=metered.pk).sweep_throttle_factor == 3
-        assert ReplayScanner.objects.get(pk=idle.pk).sweep_throttle_factor == 1
+        # Read where the reconciler reads it, so a meter that stopped reaching the sweep-state row would fail here.
+        states = ReplayScannerSweepState.objects.for_team(metered.team_id)
+        assert states.get(pk=metered.pk).sweep_throttle_factor == 3
+        assert states.get(pk=idle.pk).sweep_throttle_factor == 1

@@ -3480,6 +3480,11 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     max_report_actions_per_day = models.SmallIntegerField(
         default=DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY, db_default=DEFAULT_SCOUT_REPORT_ACTIONS_PER_DAY
     )
+    # How many messages this scout may send through its routes in a rolling 24 hours. Null uses the
+    # project default, `0` stops sending and keeps the routes. Resolved against the flag payload's
+    # ceiling by `message_routes.resolve_scout_message_cap`, so a stored value above it is clamped.
+    # Gated in the config API like the routes, because it widens how often the scout interrupts people.
+    max_messages_per_day = models.SmallIntegerField(null=True, blank=True)
     # Opt-in guard on the lifecycle fields (`enabled`, `emit`, deletion, and this flag). Off by
     # default, so the fleet keeps the plain `signal_scout:write` bar. On, only the scout's
     # resolved acting user or a project admin may pause, resume, switch to dry run, or delete it
@@ -4006,6 +4011,8 @@ class SignalScoutMessage(TeamScopedRootMixin, UUIDModel):
         DUPLICATE = "duplicate", "Duplicate"
         # Left queued by a failed send for longer than the cap window, so no longer worth sending.
         EXPIRED = "expired", "Expired"
+        # The scout's cap, read again at send time, was already spent: lowered mid-run, or filled by an overlapping run.
+        OVER_CAP = "over_cap", "Over cap"
 
     # See SignalScoutConfig.all_teams for rationale: the end-of-run send runs with no team scope set.
     all_teams = models.Manager()  # noqa: DJ012
@@ -4920,10 +4927,13 @@ class AnomalyScoringState(TeamScopedRootMixin, UUIDModel):
     insight_id = models.BigIntegerField()
     # The model profile, which scoring profiles with the same local part share. See `ScoringProfile.model_profile`.
     profile = models.CharField(max_length=64)
-    # The insight as the state was built for it. A change to any of them makes the next visit train.
+    # The insight as the state was built for it. A change to the interval or the query makes the next visit train.
+    # A change to the detector version only makes a retrain due, and the model scores with `scoring` until then.
     interval = models.CharField(max_length=16)
     detector_version = models.CharField(max_length=32)
     query_hash = models.CharField(max_length=32)
+    # The local scoring settings that the artifacts were fit with: `min_points` and the detector config.
+    scoring = models.JSONField(null=True, blank=True)
     trained_at = models.DateTimeField()
     # The newest scored bucket start over all series. Null when the insight returned no completed bucket.
     scored_through = models.DateTimeField(null=True, blank=True)

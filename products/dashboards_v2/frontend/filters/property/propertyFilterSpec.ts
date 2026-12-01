@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { PropertyOperator } from '~/types'
+
 import type { FilterSpec } from '../filterSpec'
 import type { LoadedOptions } from '../pickers/useSearchedOptions'
 import type { ValueOption } from '../pickers/ValueList'
@@ -41,6 +43,14 @@ export function propertyFilterSpec(
         })),
         pickerLabel,
         configSchema: z.strictObject({ key: z.string().min(1), source: z.enum(['event', 'person']) }),
+        valueSchema: z
+            .array(
+                z.strictObject({
+                    operator: z.enum(PropertyOperator),
+                    value: z.union([z.array(z.string()), z.string(), z.number()]).optional(),
+                })
+            )
+            .min(1),
         fieldOf: (config) => `${config.source}:${config.key}`,
     }
 }

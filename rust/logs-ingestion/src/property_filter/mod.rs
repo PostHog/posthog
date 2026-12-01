@@ -134,6 +134,15 @@ pub fn match_property_filter(
     filter: &PropertyFilterLeaf,
     override_value: Option<&JsString>,
 ) -> Result<bool, JsTypeError> {
+    match_property_filter_with(filter, override_value, false)
+}
+
+/// `missing_matches_negated` gives a missing value HogQL's meaning: it matches every negated operator.
+pub fn match_property_filter_with(
+    filter: &PropertyFilterLeaf,
+    override_value: Option<&JsString>,
+    missing_matches_negated: bool,
+) -> Result<bool, JsTypeError> {
     let op = filter.op;
     if op == Operator::IsSet {
         return Ok(override_value.is_some_and(|v| !v.is_empty()));
@@ -142,7 +151,16 @@ pub fn match_property_filter(
         return Ok(override_value.is_none_or(|v| v.is_empty()));
     }
     let Some(override_value) = override_value else {
-        return Ok(false);
+        return Ok(missing_matches_negated
+            && matches!(
+                op,
+                Operator::IsNot
+                    | Operator::NotIn
+                    | Operator::NotIcontains
+                    | Operator::NotStartsWith
+                    | Operator::NotEndsWith
+                    | Operator::NotRegex
+            ));
     };
     let value = match &filter.value {
         None | Some(JsValue::Null) => return Ok(false),

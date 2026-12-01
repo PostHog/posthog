@@ -92,7 +92,9 @@ from products.warehouse_sources.backend.facade.source_management import (
     get_cdc_adapter,
     is_history_table_mode,
     is_team_allowlisted_for_internal_hosts,
+    keep_flat_branch_copies,
     known_source_key,
+    nest_flat_select_containers,
     new_history_names_taken,
     new_history_naming,
     new_source_requires_ssl,
@@ -102,6 +104,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     source_type_supports_cdc,
     sql_schema_metadata,
     supports_adding_tables,
+    uses_ssh_tunnel,
     validate_and_coerce_row_filters,
 )
 from products.warehouse_sources.backend.facade.sync_alerts import create_default_failure_alert
@@ -469,7 +472,14 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             if "require_tls" not in tunnel:
                 tunnel["require_tls"] = {"enabled": True}
 
-        stripped = helpers.strip_sensitive_from_dict(job_inputs, nonsensitive, split.sensitive)
+        job_inputs = nest_flat_select_containers(
+            job_inputs, source.get_source_config.fields, source.flat_stored_selects
+        )
+        stripped = keep_flat_branch_copies(
+            helpers.strip_sensitive_from_dict(job_inputs, nonsensitive, split.sensitive),
+            source.get_source_config.fields,
+            source.flat_stored_selects,
+        )
         declared = helpers.get_declared_field_names(source.get_source_config.fields)
         representation["job_inputs"] = helpers.restore_declared_field_names(stripped, declared.hyphenated)
         return representation
@@ -533,7 +543,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             source_inputs = self._source_inputs(instance)
         except UnreadableSourceInputsError:
             return None
-        return added_table_root(instance.source_type, source_inputs)
+        return added_table_root(instance.source_type, source_inputs, instance.team_id)
 
     @extend_schema_field(serializers.BooleanField())
     def get_supports_table_discovery(self, instance: ExternalDataSource) -> bool:
@@ -700,10 +710,16 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             # starts from the settings that `job_inputs` still holds.
             existing_job_inputs = SourceInputsStore.load_settings(instance)
         job_inputs_were_submitted = "job_inputs" in validated_data
-        incoming_job_inputs = validated_data.get("job_inputs", {})
 
         source_type_model = known_source_key(instance.source_type)
         source = SourceRegistry.get_source(source_type_model)
+        source_fields = source.get_source_config.fields
+        existing_job_inputs = nest_flat_select_containers(
+            existing_job_inputs, source_fields, source.flat_stored_selects
+        )
+        incoming_job_inputs: dict[str, Any] = nest_flat_select_containers(
+            validated_data.get("job_inputs", {}), source_fields, source.flat_stored_selects, existing_job_inputs
+        )
         sensitive_fields = helpers.get_sensitive_field_names(source.get_source_config.fields)
         declared_field_names = helpers.get_declared_field_names(source.get_source_config.fields)
         discovered_schemas: list[SourceSchema] | None = None
@@ -806,7 +822,9 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                 raise ValidationError({"job_inputs": {container_key: "Must be an object."}})
             if not (isinstance(existing_container, dict) and isinstance(incoming_container, dict)):
                 continue
-            selection_changed = existing_container.get("selection") != incoming_container.get("selection")
+            selection_changed = existing_container.get("selection") != incoming_container.get(
+                "selection", existing_container.get("selection")
+            )
             if selection_changed:
                 # Selection switched (e.g. password→keypair) — use only incoming, don't carry over old secrets
                 new_job_inputs[container_key] = incoming_container
@@ -842,7 +860,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                 if existing_group.get(key) and not incoming_group.get(key):
                     merged_group[key] = existing_group[key]
             # Drop the other spelling so parsing can't see two competing groups.
-            for key in helpers._name_variants(group_key):
+            for key in helpers.field_name_variants(group_key):
                 new_job_inputs.pop(key, None)
             new_job_inputs[incoming_key] = merged_group
 
@@ -913,6 +931,13 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         validated_data["job_inputs"] = validated_job_inputs
 
         if job_inputs_were_submitted and (connection_config_changed or instance.is_direct_query):
+            sync_config_error = source.validate_sync_config(
+                lambda: source_config,
+                lambda name: instance.schemas.filter(name=name, should_sync=True, deleted=False).exists(),
+            )
+            if sync_config_error:
+                raise ValidationError(sync_config_error)
+
             effective_api_version = source.resolve_api_version(instance.api_version)
             try:
                 if isinstance(source, (PostgresSource, MySQLSource)):
@@ -1374,6 +1399,16 @@ SETUP_400_DESCRIPTION = (
 )
 
 
+def _saved_source_uses_ssh_tunnel(source: ExternalDataSource) -> bool:
+    # Analytics only, and it runs after the update is saved, so no failure here may fail the request.
+    try:
+        config = base.SourceRegistry.get_source(source.source_type).parse_config(SourceInputsStore.load(source))
+        return uses_ssh_tunnel(config)
+    except Exception:
+        base.logger.warning("Could not read saved source inputs for analytics", source_id=str(source.pk), exc_info=True)
+        return False
+
+
 def _reserved_name_response() -> Response:
     return setup_error_response(
         SourceSetupErrorCode.RESERVED_NAME, f"{helpers.RESERVED_SOURCE_NAME_MESSAGE} Choose a different prefix."
@@ -1544,6 +1579,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "source_type": instance.source_type,
                 "created_via": instance.created_via,
                 "source_id": str(instance.pk),
+                "source_access_method": instance.access_method,
+                "ssh_tunnel_enabled": _saved_source_uses_ssh_tunnel(instance),
                 "used_stored_credential": "payload" in serializer.validated_data,
             },
             team=self.team,
@@ -1774,6 +1811,11 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                         )
                     },
                 )
+
+        enabled_schema_names = {schema["name"] for schema in payload_schemas if schema.get("should_sync", False)}
+        sync_config_error = source.validate_sync_config(lambda: source_config, enabled_schema_names.__contains__)
+        if sync_config_error:
+            return setup_error_response(SourceSetupErrorCode.INVALID_CONFIG, sync_config_error)
 
         new_source_model = SourceInputsStore.create(
             source_id=str(uuid.uuid4()),
@@ -2357,6 +2399,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "created_via": created_via,
                 "source_access_method": access_method,
                 "direct_query_enabled": direct_query_enabled,
+                "ssh_tunnel_enabled": uses_ssh_tunnel(source_config),
                 "schema_count": len(active_schemas),
                 "source_id": str(new_source_model.pk),
             },
