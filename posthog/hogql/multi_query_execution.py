@@ -7,9 +7,17 @@ from threading import Event
 from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql import ast
+from posthog.hogql.base_scan_fusion import BaseScanFusionRule
 from posthog.hogql.batch import BatchQueryResult
-from posthog.hogql.constants import LimitContext, get_max_limit_for_context
-from posthog.hogql.multi_query import ExecutionGroup, MultiQueryPlanner, SharingPlan, SharingQuery, SharingRule
+from posthog.hogql.constants import HogQLGlobalSettings, LimitContext, get_max_limit_for_context
+from posthog.hogql.multi_query import (
+    ExecutionGroup,
+    MultiQueryPlanner,
+    SharingPlan,
+    SharingQuery,
+    SharingRule,
+    uses_materialized_cte,
+)
 from posthog.hogql.query import HogQLQueryExecutor
 from posthog.hogql.sharing_rules import CountFusionRule, SameAggregationTopNRule
 from posthog.hogql.visitor import clone_expr
@@ -68,7 +76,7 @@ class MultiQueryExecutor:
     def __init__(self, *, rules: Sequence[SharingRule] | None = None, cancelled: Event | None = None) -> None:
         self.cancelled = cancelled if cancelled is not None else Event()
         self._planner = MultiQueryPlanner(
-            rules if rules is not None else [SameAggregationTopNRule(), CountFusionRule()]
+            rules if rules is not None else [SameAggregationTopNRule(), CountFusionRule(), BaseScanFusionRule()]
         )
 
     @staticmethod
@@ -121,6 +129,10 @@ class MultiQueryExecutor:
             settings.read_overflow_mode = "throw"
             settings.timeout_overflow_mode = "throw"
         query = clone_expr(group.query)
+        if uses_materialized_cte(query):
+            # ClickHouse ignores MATERIALIZED without this setting and computes the CTE once per reference.
+            settings = settings if settings is not None else HogQLGlobalSettings()
+            settings.enable_materialized_cte = True
         row_cap = get_max_limit_for_context(executor.limit_context or LimitContext.QUERY)
         # Without its own LIMIT the shared query would get the default page size and drop rows a member needs.
         if isinstance(query, ast.SelectQuery) and query.limit is None:

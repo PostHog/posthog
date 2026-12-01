@@ -10,7 +10,7 @@ from dataclasses import field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from posthog.schema import DateRange, EventsNode, IntervalType, TrendsQuery
+from posthog.schema import BaseMathType, DateRange, EventPropertyFilter, EventsNode, IntervalType, TrendsQuery
 
 from posthog.hogql.multi_query import SharingQuery
 
@@ -93,9 +93,9 @@ def _top_events(window: DateWindow, order: str) -> str:
     )
 
 
-def _trends(window: DateWindow, *events: str) -> TrendsQuery:
+def _trends(window: DateWindow, *series: str | EventsNode) -> TrendsQuery:
     return TrendsQuery(
-        series=[EventsNode(event=event) for event in events],
+        series=[EventsNode(event=node) if isinstance(node, str) else node for node in series],
         interval=IntervalType.DAY,
         # Without explicitDate, a date-only date_to runs to the end of that day.
         dateRange=DateRange(date_from=window.start.isoformat(), date_to=(window.end - timedelta(days=1)).isoformat()),
@@ -209,6 +209,27 @@ def build_corpus(window: DateWindow = DEFAULT_WINDOW) -> tuple[CorpusBatch, ...]
                     reason="only an unaliased events source without joins or sampling can combine",
                     limit_lifted=True,
                 ),
+            ),
+        ),
+        CorpusBatch(
+            name="trends_same_event",
+            description="A trends insight with three series over one event: a count, unique users and a filtered count",
+            sources=(
+                TrendsSource(
+                    query_id="trends",
+                    query=_trends(
+                        window,
+                        "$pageview",
+                        EventsNode(event="$pageview", math=BaseMathType.DAU),
+                        EventsNode(
+                            event="$pageview",
+                            properties=[EventPropertyFilter(key="$browser", value="Chrome", operator="exact")],
+                        ),
+                    ),
+                ),
+            ),
+            expected_groups=(
+                ExpectedGroup(rule="base_scan_fusion", query_ids=("trends[0]", "trends[1]", "trends[2]")),
             ),
         ),
         CorpusBatch(

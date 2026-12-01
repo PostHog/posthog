@@ -1,0 +1,72 @@
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from posthog.hogql.base_scan_fusion import BaseScanFusionRule, FusedScanRouter
+from posthog.hogql.batch import BatchQueryResult
+from posthog.hogql.multi_query import MultiQueryPlanner, SharingQuery
+from posthog.hogql.parser import parse_select
+
+WINDOW = "timestamp >= '2026-01-01 00:00:00' AND timestamp < '2026-01-08 00:00:00'"
+INNER = (
+    "SELECT count() AS total, toStartOfDay(timestamp) AS day FROM events "
+    f"WHERE event = '$pageview' AND {WINDOW} GROUP BY day"
+)
+DAILY = f"SELECT groupArray(day) AS days, groupArray(total) AS totals FROM ({INNER})"
+SAMPLED = DAILY.replace("FROM events", "FROM events SAMPLE 0.1")
+JOINED = DAILY.replace("FROM events", "FROM events JOIN persons ON persons.id = person_id")
+IN_SUBQUERY = " AND distinct_id IN (SELECT distinct_id FROM events) GROUP BY"
+
+
+class TestBaseScanFusionRule(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("another_filter", DAILY, DAILY.replace(" GROUP BY", " AND properties.$browser = 'Chrome' GROUP BY"), True),
+            ("another_aggregate", DAILY, DAILY.replace("count()", "ifNull(avg(toFloat(properties.price)), 0)"), True),
+            ("another_event", DAILY, DAILY.replace("$pageview", "signup"), False),
+            ("another_window", DAILY, DAILY.replace("2026-01-08", "2026-01-09"), False),
+            ("another_grouping", DAILY, DAILY.replace("toStartOfDay", "toStartOfWeek"), False),
+            ("sampled_events", SAMPLED, SAMPLED, False),
+            ("joined_events", JOINED, JOINED, False),
+            ("many_rows", DAILY, f"SELECT day AS days, total AS totals FROM ({INNER})", False),
+            ("inner_limit", DAILY, DAILY.replace("GROUP BY day", "GROUP BY day LIMIT 3"), False),
+            ("inner_having", DAILY, DAILY.replace("GROUP BY day", "GROUP BY day HAVING total > 1"), False),
+            ("parametric_aggregate", DAILY, DAILY.replace("count()", "quantile(0.5)(toHour(timestamp))"), False),
+            ("random_filter", DAILY, DAILY.replace(" GROUP BY", " AND rand() % 2 = 0 GROUP BY"), False),
+            ("subquery_filter", DAILY, DAILY.replace(" GROUP BY", IN_SUBQUERY), False),
+        ]
+    )
+    def test_only_queries_over_the_same_rows_and_grouping_share(
+        self, _name: str, first: str, second: str, shares: bool
+    ) -> None:
+        queries = [
+            SharingQuery(
+                query_id=query_id,
+                query=parse_select(sql),
+                context_key="request",
+                output_columns=("days", "totals"),
+                sharing_enabled=True,
+            )
+            for query_id, sql in (("first", first), ("second", second))
+        ]
+
+        plan = MultiQueryPlanner([BaseScanFusionRule()]).plan(queries)
+
+        self.assertEqual(
+            [group.query_ids for group in plan.groups], [("first", "second")] if shares else [("first",), ("second",)]
+        )
+
+    @parameterized.expand(
+        [
+            ("no_rows", ()),
+            ("two_rows", ((1, 2, 3), (1, 2, 3))),
+            ("too_few_columns", ((1, 2),)),
+        ]
+    )
+    def test_router_refuses_anything_but_one_complete_row(
+        self, _name: str, rows: tuple[tuple[object, ...], ...]
+    ) -> None:
+        router = FusedScanRouter(query_ids=("first", "second"), columns=(("a", "b"), ("c",)))
+
+        with self.assertRaises(ValueError):
+            router.split(BatchQueryResult(columns=("x", "y", "z"), types=("UInt64",) * 3, rows=rows))

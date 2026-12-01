@@ -47,7 +47,6 @@ from posthog.schema import (
     GroupMathType,
     GroupNode,
     HogQLQueryModifiers,
-    HogQLQueryResponse,
     InCohortVia,
     IntervalType,
     MathGroupTypeIndex,
@@ -68,8 +67,10 @@ from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, LimitContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
-from posthog.hogql.multi_query_execution import NO_SHARING_RULE_REASON, MultiQueryExecutor, SeparateOutcome
-from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query, hogql_execution_override
+from posthog.hogql.multi_query import SharingQuery
+from posthog.hogql.multi_query_execution import MultiQueryExecutor, SharedOutcome
+from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query
+from posthog.hogql.query_stats import query_stats_scope
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.client.execute import sync_execute
@@ -516,33 +517,50 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         assert len(response.results) == 2
         assert mock_create_for.call_count == 1
 
-    def test_series_reach_the_query_sharing_rules(self) -> None:
+    def test_series_over_the_same_rows_share_one_scan(self) -> None:
         self._create_test_events()
-        series: list[EventsNode | ActionsNode] = [EventsNode(event="$pageview"), EventsNode(event="$pageleave")]
-        expected = self._run_trends_query(self.default_date_from, self.default_date_to, IntervalType.DAY, series)
+        browser = EventPropertyFilter(key="$browser", value="Firefox", operator=PropertyOperator.EXACT)
+        runner = self._create_query_runner(
+            self.default_date_from,
+            self.default_date_to,
+            IntervalType.DAY,
+            [
+                EventsNode(event="$pageview"),
+                EventsNode(event="$pageview", math=BaseMathType.DAU),
+                EventsNode(event="$pageview", math=PropertyMathType.AVG, math_property="prop"),
+                EventsNode(event="$pageview", math=PropertyMathType.AVG, math_property="prop", properties=[browser]),
+            ],
+        )
+        executors = [
+            HogQLQueryExecutor(
+                query_type="TrendsQuery",
+                query=query,
+                team=self.team,
+                modifiers=runner.modifiers,
+                limit_context=runner.limit_context,
+                context=runner.build_hogql_context(),
+            )
+            for query in runner.to_queries()
+        ]
         multi_query = MultiQueryExecutor()
-        outcomes: list[object] = []
+        with patch("posthog.hogql.multi_query.posthoganalytics.feature_enabled", return_value=True):
+            prepared = [
+                multi_query.prepare(executor, query_id=str(index), scope_key="request")
+                for index, executor in enumerate(executors)
+            ]
+        [group] = multi_query.plan([query for query in prepared if isinstance(query, SharingQuery)]).groups
+        self.assertEqual((group.rule, group.query_ids), ("base_scan_fusion", ("0", "1", "2", "3")))
 
-        def prepare_then_run(executor: HogQLQueryExecutor) -> HogQLQueryResponse:
-            outcomes.append(multi_query.prepare(executor, query_id=str(len(outcomes)), scope_key="request"))
-            return executor.execute()
-
-        token = hogql_execution_override.set(prepare_then_run)
-        try:
-            with patch("posthog.hogql.multi_query.posthoganalytics.feature_enabled", return_value=True):
-                response = self._run_trends_query(
-                    self.default_date_from, self.default_date_to, IntervalType.DAY, series
-                )
-        finally:
-            hogql_execution_override.reset(token)
+        with query_stats_scope() as shared_stats:
+            shared = multi_query.execute_group(executors[0], group)
+        with query_stats_scope() as separate_stats:
+            separate = [executor.execute() for executor in executors]
 
         self.assertEqual(
-            [result["data"] for result in response.results], [result["data"] for result in expected.results]
+            [outcome.response.results for outcome in shared.values() if isinstance(outcome, SharedOutcome)],
+            [response.results for response in separate],
         )
-        self.assertEqual(
-            outcomes,
-            [SeparateOutcome(query_id=query_id, reason=NO_SHARING_RULE_REASON) for query_id in ("0", "1")],
-        )
+        self.assertLess(shared_stats.rows_read, separate_stats.rows_read)
 
     def test_trends_count(self):
         self._create_test_events()

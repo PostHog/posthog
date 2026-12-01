@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 import django
 
 from posthog.hogql import ast
+from posthog.hogql.base_scan_fusion import BaseScanFusionRule
 from posthog.hogql.batch import BatchQueryResult
 from posthog.hogql.multi_query import MultiQueryPlanner, RuleRejection, SharingPlan, SharingQuery, execute_group
 from posthog.hogql.scripts.batch_demo import DatabaseClickHouse, ExecutionStatistics
@@ -43,7 +44,7 @@ SYNTHETIC_BENCHMARK = "posthog/hogql/scripts/multi_query_bench_synthetic.py::Syn
 
 
 def sharing_planner() -> MultiQueryPlanner:
-    return MultiQueryPlanner([SameAggregationTopNRule(), CountFusionRule()])
+    return MultiQueryPlanner([SameAggregationTopNRule(), CountFusionRule(), BaseScanFusionRule()])
 
 
 def lifted_limit_rejections(prepared: Sequence[SharingQuery]) -> tuple[RuleRejection, ...]:
