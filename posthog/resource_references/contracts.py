@@ -74,7 +74,6 @@ class ReferencingResource:
         )
 
 
-# The model fields `ReferencingResource.from_row` reads.
 REFERENCING_RESOURCE_FIELDS = ("id", "team_id", "name", "created_at", "created_by_id")
 
 

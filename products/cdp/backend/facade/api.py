@@ -173,7 +173,6 @@ def count_hog_functions_referencing_actions(*, team_id: int, action_ids: Sequenc
         return dict(cursor.fetchall())
 
 
-# A hog function's filters name events in `events[].id` and actions in `actions[].id`.
 _EVENT_FILTER_JSONPATH = (
     "$ ? (exists(@.events[*] ? (@.id == $event))"
     " || exists(@.actions[*] ? (@.id == $action_ids[*] || @.id == $action_id_strs[*])))"
