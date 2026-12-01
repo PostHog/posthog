@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 import json
 import time
 import shutil
@@ -507,24 +506,3 @@ def check_cross_lane(scope: Scope) -> Outcome:
         "warning",
         f"{mixed}, which fails CI. Split the PR, or add the {CROSS_LANE_LABEL} label if the halves must land together",
     )
-
-
-AGENT_INSTRUCTION_PATHS_SCRIPT = "posthog/test/repo_invariants/agent_instruction_paths.py"
-
-
-def check_agent_instruction_paths(scope: Scope) -> Outcome:
-    # A path goes stale when an instruction file changes, or when the file it names is deleted or renamed.
-    if not any(path.endswith(".md") or not (REPO_ROOT / path).exists() for path in scope.changed):
-        return "skipped", "no markdown or deleted files"
-    try:
-        result = subprocess.run(
-            [sys.executable, AGENT_INSTRUCTION_PATHS_SCRIPT], cwd=REPO_ROOT, capture_output=True, text=True, timeout=20
-        )
-    except subprocess.TimeoutExpired:
-        return "skipped", "the path scan timed out"
-    if result.returncode != 0:
-        return "skipped", "the path scan failed"
-    findings = result.stdout.splitlines()
-    if not findings:
-        return "pass", "agent instruction files name only paths that exist"
-    return "warning", f"{len(findings)} stale path(s), first: {findings[0]}"

@@ -58,7 +58,6 @@ from hogli_commands.preflight_checks import (
     Outcome,
     Scope,
     Status,
-    check_agent_instruction_paths,
     check_cross_lane,
     check_merge_queue_lane,
     check_semgrep_devex,
@@ -448,9 +447,8 @@ DIFF_CHECKS: list[DiffCheck] = [
     DiffCheck(
         key="agent-instruction-paths",
         label="agent instruction files naming paths that do not exist",
-        triggers=["*"],
-        verify=None,
-        run=check_agent_instruction_paths,
+        triggers=["*.md"],
+        verify=["python", "posthog/test/repo_invariants/agent_instruction_paths.py"],
         soft=True,
     ),
 ]

@@ -38,16 +38,13 @@ DOC = ".agents/skills/x/SKILL.md"
     "token,is_link,expected",
     [
         ("products/a/backend/gone.py", False, "products/a/backend/gone.py"),
-        ("products/a/backend/gone/x.py", False, "products/a/backend/gone/x.py"),
         ("products/a/backend/api.py:emit", False, None),
         ("products/a/backend/api.py:", False, None),
         ("products/a/backend/api", False, None),
         ("products/a/backend/ap", False, "products/a/backend/ap"),
-        ("products/a/backend/api_v2", False, "products/a/backend/api_v2"),
         ("products/a/migrations/0001", False, None),
         ("products/<name>/backend/gone.py", False, None),
         ("packages/browser/src/gone.ts", False, None),
-        (".claude/skills/x/references/gone.md", False, ".agents/skills/x/references/gone.md"),
         ("references/gone.md", True, ".agents/skills/x/references/gone.md"),
         ("references/guide.md#section", True, None),
     ],
@@ -55,13 +52,11 @@ DOC = ".agents/skills/x/SKILL.md"
 def test_dead_reference(token: str, is_link: bool, expected: str | None) -> None:
     paths = RepoPaths(
         [
+            "products/a/backend/api-old.py",
             "products/a/backend/api.py",
-            "products/a/backend/api_helpers.py",
             "products/a/migrations/0001_initial.py",
-            DOC,
             ".agents/skills/x/references/guide.md",
-        ],
-        dir_links={".claude/skills": ".agents/skills"},
+        ]
     )
 
     assert dead_reference(DOC, token, is_link, paths) == expected

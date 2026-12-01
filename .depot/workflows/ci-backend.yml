@@ -599,16 +599,15 @@ jobs:
                       tasks_temporal:
                         - 'products/tasks/backend/temporal/**/*'
                       repo_invariants:
-                        # posthog/test/repo_invariants/ reads every agent instruction file, and the
-                        # semgrep rule ids they name. All are excluded from the backend filter (markdown is dropped outright,
-                        # .semgrep is not listed), so a change to any would skip repo-checks and report green while
-                        # leaving a tag or a path pointing at something that no longer exists.
                         # The out-of-band domain ratchet reads these trees, so a resolver added there must run it.
-                        # An instruction file can name any path, so deleting or renaming any file can strand one.
-                        - deleted: '**'
                         - 'nodejs/src/**'
                         - 'rust/**'
                         - 'products/desktop/**'
+                        # posthog/test/repo_invariants/ reads every agent instruction file, and the semgrep
+                        # rule ids and repo paths they name. The backend filter drops markdown and does not list
+                        # .semgrep, so without these lines a change would skip repo-checks and leave a stale reference.
+                        # An instruction file can name any path, so deleting or renaming any file can strand one.
+                        - deleted: '**'
                         - '**/AGENTS.md'
                         - '**/CLAUDE.md'
                         - '**/.agents/**/*.md'
