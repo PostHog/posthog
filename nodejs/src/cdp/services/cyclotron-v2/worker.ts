@@ -3,7 +3,7 @@ import { Client, Pool, PoolClient, QueryResult, QueryResultRow } from 'pg'
 import { Counter } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
-import { buildIntegerMatcher } from '~/common/config/matchers'
+import { buildStrictIntegerMatcher } from '~/common/config/matchers'
 import { logger } from '~/common/utils/logger'
 import { delay } from '~/common/utils/utils'
 import { ValueMatcher } from '~/types'
@@ -386,7 +386,7 @@ export class CyclotronV2Worker {
         this.nextPollDelayMs = this.pollDelayMs
         this.releaseWriteHeartbeatLimitMs = config.releaseWriteHeartbeatLimitMs ?? 20000
         this.releaseWriteRetry = config.releaseWriteRetry ?? false
-        this.retriesReleaseWriteUntilLimit = buildIntegerMatcher(config.releaseWriteRetryUntilLimitTeams, true)
+        this.retriesReleaseWriteUntilLimit = buildStrictIntegerMatcher(config.releaseWriteRetryUntilLimitTeams, true)
         this.includeEmptyBatches = config.includeEmptyBatches ?? false
         this.boundedPolls = config.boundedPolls ?? false
         this.ownershipReadTimeoutMs = config.ownershipReadTimeoutMs ?? 5_000

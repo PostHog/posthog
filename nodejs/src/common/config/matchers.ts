@@ -23,6 +23,18 @@ export function buildIntegerMatcher(config: string | undefined, allowStar: boole
     }
 }
 
+export function buildStrictIntegerMatcher(config: string | undefined, allowStar: boolean): ValueMatcher<number> {
+    const entries = (config ?? '')
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
+    if (allowStar && entries.length === 1 && entries[0] === '*') {
+        return () => true
+    }
+    const values = new Set(entries.filter((entry) => /^\d+$/.test(entry)).map(Number))
+    return (v: number) => values.has(v)
+}
+
 /**
  * Builds a matcher that supports team IDs and/or percentage-based rollout.
  *
