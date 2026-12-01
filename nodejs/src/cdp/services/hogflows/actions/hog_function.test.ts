@@ -778,7 +778,7 @@ describe('HogFunctionHandler', () => {
             `let send := sendEmail\nlet res := send(inputs.email)`,
         ],
     ] as const)(
-        'defers %s that follows another action on the email queue before it renders or claims a cap slot',
+        'defers %s that follows a sent email on the email queue before it renders or claims a cap slot',
         async (_name, type, templateCode) => {
             const templateId = templateCode
                 ? (
@@ -805,7 +805,7 @@ describe('HogFunctionHandler', () => {
                 invocation,
                 action: emailStep,
                 result: invocationResult,
-                isFirstActionInDequeue: false,
+                emailSentEarlierInDequeue: true,
             })
 
             expect({
