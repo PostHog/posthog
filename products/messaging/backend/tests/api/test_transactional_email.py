@@ -1089,6 +1089,11 @@ class TestTransactionalEmail(APIBaseTest):
                 {"headers": {"X-Entity-Ref-ID": "order-1", "List-Id": "<orders.example.com>"}},
                 {**WELCOME_DELIVERED, "headers": {"X-Entity-Ref-ID": "order-1", "List-Id": "<orders.example.com>"}},
             ),
+            (
+                "tags",
+                {"tags": {"plan": "pro", "Plan": "trial", "flow": "order-shipped"}},
+                {**WELCOME_DELIVERED, "tags": {"plan": "pro", "Plan": "trial", "flow": "order-shipped"}},
+            ),
             ("key_of_256_characters", {"template_key": "k" * 256}, WELCOME_DELIVERED),
             (
                 "cc_and_bcc",
@@ -1297,8 +1302,8 @@ class TestTransactionalEmail(APIBaseTest):
             ("tracking_beside_capture_engagement", {"tracking": True, "capture_engagement": True}, "tracking"),
             ("sensitive_that_is_not_a_boolean", {"sensitive": "sometimes"}, "sensitive"),
             ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, "headers"),
-            ("field_this_server_lacks", {"tags": ["welcome"]}, "tags"),
-            ("empty_key_beside_a_field_this_server_lacks", {"": "", "tags": ["welcome"]}, None),
+            ("field_this_server_lacks", {"labels": ["welcome"]}, "labels"),
+            ("empty_key_beside_a_field_this_server_lacks", {"": "", "labels": ["welcome"]}, None),
             ("html_over_5_mib_in_utf8", {"html": "é" * (5 * 1024 * 1024 // 2 + 1)}, "html"),
             ("text_over_5_mib_in_utf8", {"text": "é" * (5 * 1024 * 1024 // 2 + 1)}, "text"),
         ]
@@ -2096,6 +2101,7 @@ class TestTransactionalEmail(APIBaseTest):
             ("bcc", {"bcc": "hidden@example.com"}),
             ("attachments", {"attachments": TWO_FILES}),
             ("headers", {"headers": {"X-Entity-Ref-ID": "order-1"}}),
+            ("tags", {"tags": {"plan": "pro"}}),
             ("category", {"category": "newsletter"}),
         ]
     )
