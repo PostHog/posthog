@@ -128,7 +128,7 @@ static SCHEME_AHEAD: LazyLock<Regex> = LazyLock::new(|| {
 
 static HOST_THEN_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"^(?P<host>[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^/\\?#@\s'"<>`\x00-\x1f]*@)?(?:\[[0-9A-Fa-f:.]*\]|[^/\\?#@:,\s'"<>`\x00-\x1f]*)(?::[0-9]*)?),[A-Za-z_][A-Za-z0-9_.-]*="#,
+        r#"^(?P<host>[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^/\\?#@,\s'"<>`\x00-\x1f]*@)?(?:\[[0-9A-Fa-f:.]*\]|[^/\\?#@:,\s'"<>`\x00-\x1f]*)(?::[0-9]*)?),[A-Za-z_][A-Za-z0-9_.-]*="#,
     )
     .expect("the host then field pattern is valid")
 });
@@ -136,6 +136,15 @@ static HOST_THEN_FIELD: LazyLock<Regex> = LazyLock::new(|| {
 static COMMA_BEFORE_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r",[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}")
         .expect("the comma before url pattern is valid")
+});
+
+static REDIRECT_START: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\])")
+        .expect("the redirect start pattern is valid")
+});
+
+static PATH_BEFORE_AT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[/\\][^/\\]*[/\\]").expect("the path before at pattern is valid")
 });
 
 static COMMA_FIELD: LazyLock<Regex> = LazyLock::new(|| {
@@ -508,6 +517,9 @@ fn strip_user_info(text: &str) -> Cow<'_, str> {
                 .map(|offset| start + offset)
                 .filter(|&at| {
                     !text[at + 1..delimiter_after(text, at + 1, special)].contains(['&', '='])
+                        && !text
+                            .get(end..at)
+                            .is_some_and(|path| PATH_BEFORE_AT.is_match(path))
                 });
         }
     }
@@ -588,43 +600,65 @@ fn strip_nested_user_info(text: &str) -> Cow<'_, str> {
 fn redact_credential_params(params: &str, place: Place) -> String {
     params
         .split('&')
-        .map(|param| redact_param(&strip_nested_user_info(param), place))
+        .map(|param| {
+            let param = strip_nested_user_info(param);
+            match place {
+                Place::InText => split_before_urls(&param)
+                    .map(|part| redact_param(part, place))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                Place::Alone => redact_param(&param, place),
+            }
+        })
         .collect::<Vec<_>>()
         .join("&")
+}
+
+fn split_before_urls(param: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    COMMA_BEFORE_URL
+        .find_iter(param)
+        .map(|comma| comma.start())
+        .chain([param.len()])
+        .map(move |end| {
+            let part = &param[start..end];
+            start = end + 1;
+            part
+        })
 }
 
 fn redact_param(param: &str, place: Place) -> String {
     let mut kept = String::with_capacity(param.len());
     let mut rest = param;
     let mut nested = false;
-    let mut slash_in_value = false;
+    let mut redirect = false;
     while let Some((name_part, value)) = rest.split_once('=') {
         let name = match name_part.rfind(['?', '#']) {
-            Some(at)
-                if !nested
-                    || name_part[at..].starts_with('#')
-                    || slash_in_value
-                    || name_part[..at].contains('/') =>
-            {
+            Some(at) if !nested || redirect || name_part[at..].starts_with('#') => {
                 Some(&name_part[at + 1..])
             }
             _ if nested => None,
             _ => Some(name_part),
         };
-        slash_in_value = name.is_none() && (slash_in_value || name_part.contains('/'));
+        if name.is_some() {
+            redirect = REDIRECT_START.is_match(value);
+        }
         kept.push_str(name_part);
         kept.push('=');
         if name.is_some_and(is_credential_name) {
             kept.push_str(REDACTED);
             let end = match place {
-                Place::InText => COMMA_BEFORE_URL.find(value).map(|comma| comma.start()),
+                Place::InText => COMMA_FIELD.find(value).map(|comma| comma.start()),
                 Place::Alone => None,
             };
             match end {
-                Some(end) => rest = &value[end..],
+                Some(end) => {
+                    kept.push(',');
+                    rest = &value[end + 1..];
+                    nested = false;
+                }
                 None => return kept,
             }
-            nested = true;
             continue;
         }
         rest = value;
@@ -854,6 +888,9 @@ mod tests {
             ("bracketed_url_with_apostrophe_then_fields_kept", "see (https://example.com/O'Brien?token=fake),status=failed", "see (https://example.com/O'Brien?token=[REDACTED]),status=failed"),
             ("bracketed_url_then_colon_field", "Fetch (https://example.com/?token=fake):status=503", "Fetch (https://example.com/?token=[REDACTED]):status=503"),
             ("bracketed_ipv6_url_keeps_port", "see [https://[::1]:8443/?token=fake] done", "see [https://[::1]:8443/?token=[REDACTED]] done"),
+            ("question_mark_after_slash_in_search_kept", "GET https://example.com/docs?q=why/path?code=404 done", "GET https://example.com/docs?q=why/path?code=404 done"),
+            ("credential_then_comma_fields", "GET https://example.com/?token=fixture,status=503,attempt=2", "GET https://example.com/?token=[REDACTED],status=503,attempt=2"),
+            ("invalid_port_then_path_segments_before_at_kept", "GET https://example.com:bad/docs/@alice/profile failed", "GET https://example.com:bad/docs/@alice/profile failed"),
             ("question_mark_in_safe_value_kept", "GET https://example.com/search?q=what?code=404 done", "GET https://example.com/search?q=what?code=404 done"),
             ("bracketed_url_with_parens_in_path", "see (https://example.com/wiki/Foo_(bar)?token=fake) done", "see (https://example.com/wiki/Foo_(bar)?token=[REDACTED]) done"),
             ("quoted_safe_query_then_fields_kept", "url='https://example.com/?event=signup',result=ok&code=200 done", "url='https://example.com/?event=signup',result=ok&code=200 done"),
