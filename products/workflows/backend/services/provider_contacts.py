@@ -15,8 +15,9 @@ from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.storage import object_storage
 
-from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cohorts.backend.facade.api import (
     find_cohort_ref_by_description,
     get_cohort_ref,
@@ -176,7 +177,6 @@ def send_provider_contact_properties(
 class _Creator:
     team: Team
     user: User
-    access: UserAccessControl
 
 
 def _require_creator(team_id: int, user_id: int | None) -> None:
@@ -191,17 +191,22 @@ def _check_creator(team_id: int, user_id: int | None) -> _Creator | ProviderCont
     user = User.objects.filter(id=user_id).first()
     if user is None:
         return ProviderContactsResult(status="failed", notes=("The person who started this import no longer exists.",))
-    access = UserAccessControl(user=user, team=team)
+    subject = Subject(user_id=user.pk)
     # The import runs in the background, so the person who started it may have lost access since.
-    if not user.is_active or not access.has_project_access:
-        return ProviderContactsResult(
-            status="failed", notes=("The person who started this import can't access this project anymore.",)
-        )
-    if not access.check_access_level_for_resource("person", "editor"):
-        return ProviderContactsResult(
-            status="failed", notes=("The person who started this import can't edit persons in this project.",)
-        )
-    return _Creator(team=team, user=user, access=access)
+    with authorization.authorization_session():
+        if not user.is_active or not authorization.check(
+            resource=Resource.project(team_id), action=Action.VIEW, subject=subject
+        ):
+            return ProviderContactsResult(
+                status="failed", notes=("The person who started this import can't access this project anymore.",)
+            )
+        if not authorization.check(
+            resource=Resource(type=ResourceType.PERSON, project_id=team_id), action=Action.EDIT, subject=subject
+        ):
+            return ProviderContactsResult(
+                status="failed", notes=("The person who started this import can't edit persons in this project.",)
+            )
+    return _Creator(team=team, user=user)
 
 
 def import_contact_chunk(
@@ -274,11 +279,11 @@ def fill_contacts_cohort(
     # Someone can delete the cohort while the parts are sent, and a deleted cohort stays as it was left.
     if cohort is None or cohort.deleted or not cohort.is_static:
         raise ContactsCohortGone("The cohort for this list was deleted or isn't static anymore.")
-    ref = ObjectAccessRef(
-        resource="cohort", id=str(cohort.id), team_id=cohort.team_id, created_by_id=cohort.created_by_id
+    resource = Resource(
+        type=ResourceType.COHORT, id=str(cohort.id), project_id=cohort.team_id, created_by_id=cohort.created_by_id
     )
     # Replacing the members removes people too, so the creator must still be able to edit this cohort.
-    if not creator.access.check_access_level_for_ref(ref, "editor"):
+    if not authorization.check(resource=resource, action=Action.EDIT, subject=Subject(user_id=creator.user.pk)):
         raise ContactsImportAccessLost("The person who started this import can't edit this cohort anymore.")
     members = [
         person["distinct_id"]

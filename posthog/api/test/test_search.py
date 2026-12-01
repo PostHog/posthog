@@ -535,7 +535,7 @@ class TestSearchAccessLevels(APIBaseTest):
 
         assert response.status_code == 200
         assert set(self._levels_by_result_id(response, "feature_flag")) == {str(own.id)}
-        assert set(self._levels_by_result_id(response, "hog_flow")) == {own_workflow.id}
+        assert self._levels_by_result_id(response, "hog_flow") == {own_workflow.id: "manager"}
         assert set(self._levels_by_result_id(response, "event_definition").values()) == {None}
 
     def test_object_grants_resolve_by_pk_for_short_id_entities(self):

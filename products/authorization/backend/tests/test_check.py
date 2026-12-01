@@ -24,6 +24,7 @@ from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
 from products.access_control.backend.facade.testing import (
+    add_role_member,
     create_access_control,
     create_property_access_control,
     create_role,
@@ -170,28 +171,36 @@ class TestCheckMatchesCurrentRules(BaseTest):
             ("denied", True, "none", None, False, False),
             ("read_only", True, "read", None, True, False),
             ("member_override", True, "none", "read_write", True, True),
+            ("role_denies", True, "read_write", "none", False, False),
+            ("role_grants", True, "none", "read_write", True, True),
             ("feature_disabled", False, "none", None, True, True),
             ("outsider", True, "none", None, False, False),
             ("org_admin", True, "none", None, True, True),
         ]
     )
     def test_property_value_checks_agree_with_query_list(
-        self, scenario: str, enabled: bool, default: str, member: str | None, readable: bool, writable: bool
+        self, scenario: str, enabled: bool, default: str, override: str | None, readable: bool, writable: bool
     ) -> None:
         if enabled:
             self.organization.available_product_features = [
-                {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+                {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+                {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
             ]
             self.organization.save()
 
         definition = PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.PERSON)
         create_property_access_control(team_id=self.team.id, property_definition_id=definition.id, access_level=default)
-        if member is not None:
+        if override is not None:
+            role_id = None
+            if scenario.startswith("role_"):
+                role_id = create_role(organization_id=self.organization.id, name="Property readers")
+                add_role_member(role_id=role_id, user_id=self.user.id)
             create_property_access_control(
                 team_id=self.team.id,
                 property_definition_id=definition.id,
-                access_level=member,
-                organization_member_id=self.organization_membership.id,
+                access_level=override,
+                organization_member_id=self.organization_membership.id if role_id is None else None,
+                role_id=role_id,
             )
         if scenario == "outsider":
             self.organization_membership.delete()
@@ -734,6 +743,16 @@ class TestCheckMatchesCurrentRules(BaseTest):
                 ValueError,
             ),
             ("action_without_a_level", {"action": Action.JOIN}, ValueError),
+            (
+                "view_property_values",
+                {"resource": Resource(type=ResourceType.PROPERTY_VALUES, project_id=1, id="1"), "action": Action.VIEW},
+                ValueError,
+            ),
+            (
+                "property_values_without_an_id",
+                {"resource": Resource(type=ResourceType.PROPERTY_VALUES, project_id=1), "action": Action.QUERY},
+                ValueError,
+            ),
             ("no_project", {"resource": Resource(type=ResourceType.DASHBOARD, id="1")}, ValueError),
             (
                 "warehouse_table_without_parent_in_a_missing_team",

@@ -11,7 +11,6 @@ from django.db import models
 from django.db.models import F, Q, Value
 from django.db.models.functions import Coalesce
 
-from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
 from products.authorization.backend.presentation.querysets import filter_queryset
@@ -20,6 +19,7 @@ from products.workflows.backend.facade.enums import HogFlowBatchJobState, HogFlo
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
+from products.workflows.backend.services.hog_flow_reads import workflow_access_levels
 from products.workflows.backend.services.hog_flow_schedules import list_open_schedules
 
 if TYPE_CHECKING:
@@ -111,16 +111,11 @@ def list_send_calendar_flows(
     flows = list(queryset[:SEND_CALENDAR_FLOW_LIMIT])
     if not flows:
         return []
-    access_levels = {}
-    if user_access_control is not None:
-        with authorization.authorization_session():
-            authorization.reuse_current_rules(user_access_control)
-            access_levels = authorization.object_access_levels(
-                resource_type=ResourceType.HOG_FLOW,
-                project_id=team_id,
-                objects=[(str(flow.pk), flow.created_by_id) for flow in flows],
-                subject=Subject(user_id=user_access_control.user.pk),
-            )
+    access_levels = (
+        workflow_access_levels(team_id, [(str(flow.pk), flow.created_by_id) for flow in flows], user_access_control)
+        if user_access_control is not None
+        else {}
+    )
 
     flow_ids = [flow.id for flow in flows]
     schedules_by_flow: defaultdict[UUID, list[WorkflowSchedule]] = defaultdict(list)

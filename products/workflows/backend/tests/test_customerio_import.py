@@ -1052,7 +1052,9 @@ class TestWorkflowImportAPI(APIBaseTest):
         flag.start()
         self.addCleanup(flag.stop)
 
-    def _limit_import_access(self, resource: str, resource_id: str | None = None) -> None:
+    def _limit_import_access(
+        self, resource: str, resource_id: str | None = None, *, access_level: str = "viewer"
+    ) -> None:
         self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
         self.organization.save(update_fields=["available_product_features"])
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
@@ -1061,7 +1063,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             team_id=self.team.id,
             resource=resource,
             resource_id=resource_id,
-            access_level="viewer",
+            access_level=access_level,
             organization_member_id=self.organization_membership.id,
         )
 
@@ -1762,6 +1764,10 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert response.status_code == 200
         assert response.json()["source_id"] == "42"
         assert response.json()["notes"] == result["notes"]
+
+        HogFlow.objects.filter(team=self.team, pk=result["workflow_id"]).update(created_by=None)
+        self._limit_import_access("hog_flow", result["workflow_id"], access_level="none")
+        assert self.client.get(url, {"hog_flow_id": result["workflow_id"]}).status_code == 204
 
         other = HogFlow.objects.create(team=self.team, name="Built by hand")
         assert self.client.get(url, {"hog_flow_id": str(other.id)}).status_code == 204

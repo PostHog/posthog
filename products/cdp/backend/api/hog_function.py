@@ -46,7 +46,6 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.permissions import get_authenticator_scopes
 from posthog.plugins.plugin_server_api import create_hog_invocation_test, rerun_hog_invocations
-from posthog.scopes.catalog import APIScopeObject
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -1364,7 +1363,7 @@ class HogFunctionViewSet(
         super().initial(request, *args, **kwargs)
         for alert_scope in sorted({scope for scopes in self._editable_alert_scopes() for scope in scopes}):
             if not authorization.check(
-                resource=Resource(type=ResourceType(cast(APIScopeObject, alert_scope)), project_id=self.team_id),
+                resource=Resource(type=ResourceType(alert_scope), project_id=self.team_id),
                 action=Action.EDIT,
             ):
                 raise PermissionDenied(f"Editing this alert destination requires {alert_scope} write access.")
@@ -1372,7 +1371,7 @@ class HogFunctionViewSet(
             raise PermissionDenied(refusal)
         for read_scope in self._internal_event_read_scopes(request):
             if not authorization.check(
-                resource=Resource(type=ResourceType(cast(APIScopeObject, read_scope)), project_id=self.team_id),
+                resource=Resource(type=ResourceType(read_scope), project_id=self.team_id),
                 action=Action.VIEW,
             ):
                 raise PermissionDenied(

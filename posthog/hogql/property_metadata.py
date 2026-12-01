@@ -34,7 +34,11 @@ def _no_materialized_columns() -> MaterializedColumnsByTable:
 
 
 def get_restricted_query_properties(*, team_id: int, user: "User") -> set[RestrictedProperty] | None:
-    """Load restricted property names for HogQL. Return None if the query has no usable access filter."""
+    """Load restricted property names for HogQL.
+
+    Return None when the user cannot access the project or when the SDK cannot supply a complete exclusion list,
+    so callers can refuse the query.
+    """
     from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
     from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
     from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415

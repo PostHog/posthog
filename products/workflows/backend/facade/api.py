@@ -282,14 +282,11 @@ def get_workflow_access_levels(
 ) -> Mapping[str, str | None]:
     """The reader's effective access level for each of the team's workflows, keyed by the workflow id as a string."""
     rows = HogFlow.objects.filter(team_id=team_id, id__in=list(workflow_ids)).values_list("id", "created_by_id")
-    with authorization.authorization_session():
-        authorization.reuse_current_rules(user_access_control)
-        return authorization.object_access_levels(
-            resource_type=ResourceType.HOG_FLOW,
-            project_id=team_id,
-            objects=[(str(pk), creator) for pk, creator in rows],
-            subject=Subject(user_id=user_access_control.user.pk),
-        )
+    from products.workflows.backend.services import hog_flow_reads  # noqa: PLC0415
+
+    return hog_flow_reads.workflow_access_levels(
+        team_id, [(str(pk), creator) for pk, creator in rows], user_access_control
+    )
 
 
 def get_workflow_view_access(

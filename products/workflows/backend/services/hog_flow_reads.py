@@ -239,7 +239,7 @@ def list_workflows(
     queryset = _list_queryset(team_id, query, user_access_control, include_all_if_admin)
     flows = select_page(queryset, page)
     access_levels = (
-        _workflow_access_levels(
+        workflow_access_levels(
             team_id, [(str(flow.pk), flow.created_by_id) for flow in flows.results], user_access_control
         )
         if user_access_control is not None
@@ -395,7 +395,7 @@ def _list_queryset(
     return queryset.filter(Q(_action_content_matches(regex_pattern)))
 
 
-def _workflow_access_levels(
+def workflow_access_levels(
     team_id: int, objects: list[tuple[str, int | None]], user_access_control: UserAccessControl
 ) -> dict[str, str | None]:
     with authorization.authorization_session():
@@ -425,17 +425,9 @@ def _to_workflow(
         draft_encrypted_inputs=flow.draft_encrypted_inputs,
         template_cache=template_cache,
     )
-    access_level: Optional[str] = (
-        access_levels.get(str(flow.pk))
-        if access_levels is not None
-        else (
-            _workflow_access_levels(flow.team_id, [(str(flow.pk), flow.created_by_id)], user_access_control).get(
-                str(flow.pk)
-            )
-            if user_access_control is not None
-            else None
-        )
-    )
+    if access_levels is None and user_access_control is not None:
+        access_levels = workflow_access_levels(flow.team_id, [(str(flow.pk), flow.created_by_id)], user_access_control)
+    access_level = access_levels.get(str(flow.pk)) if access_levels is not None else None
     return Workflow(
         id=flow.id,
         team_id=flow.team_id,
@@ -658,7 +650,7 @@ def search_workflows(
 
     rows = list(queryset[offset : offset + limit].values(*fields))
     access_levels = (
-        _workflow_access_levels(
+        workflow_access_levels(
             cast(Team, access_control.team).id,
             [(str(row["id"]), row["created_by_id"]) for row in rows],
             access_control,

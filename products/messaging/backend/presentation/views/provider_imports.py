@@ -22,7 +22,7 @@ from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
-from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.provider_imports import (
     CONTACT_STEPS,
     DOMAIN_SETUP_STEP,
@@ -322,7 +322,9 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     "Importing contacts writes people and cohorts, so this key needs the person:write and "
                     "cohort:write scopes. Leave out Contacts, or use a key that has them."
                 )
-            if not self.user_access_control.check_access_level_for_resource("person", "editor"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType.PERSON, project_id=self.team_id), action=Action.EDIT
+            ):
                 raise PermissionDenied("You need edit access to persons to import contacts.")
             # The Customer.io key stays stored for the project, so anyone else could read every profile with it.
             if data["provider"] == CUSTOMERIO_PROVIDER:

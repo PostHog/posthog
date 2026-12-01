@@ -91,7 +91,6 @@ from posthog.plugins.plugin_server_api import (
 )
 from posthog.scopes.checks import scopes_not_covered
 from posthog.synthetic_user import SyntheticUser
-from posthog.user_permissions import UserPermissions
 from posthog.utils import absolute_uri, relative_date_parse_with_delta_mapping
 from posthog.uuidt import UUIDT
 
@@ -3266,7 +3265,7 @@ class IspDomains:
     shared: tuple[str, ...]
 
 
-def _isp_domains(team: Team, user_access_control: UserAccessControl, user_permissions: UserPermissions) -> IspDomains:
+def _isp_domains(team: Team, user_id: int) -> IspDomains:
     """
     Resolve this project's verified sending domains against who else sends from them.
 
@@ -3292,9 +3291,9 @@ def _isp_domains(team: Team, user_access_control: UserAccessControl, user_permis
     projects = authorization.list_objects(
         resource=Resource(type=ResourceType.PROJECT, organization_id=team.organization_id),
         action=Action.VIEW,
-        subject=Subject(user_id=user_access_control.user.pk),
+        subject=Subject(user_id=user_id),
     )
-    visible = {int(project_id) for project_id in projects.ids}
+    visible = {int(project_id) for project_id in projects.ids} if projects.complete and not projects.excluded else set()
     # Partitioned in one pass so the two lists stay complements. Set comparison is a partial order,
     # not a total one, so a domain whose sharers are neither a subset nor a superset of the visible
     # teams would fall through a pair of independent tests and be reported as neither.
@@ -8575,7 +8574,7 @@ class HogFlowViewSet(
         # Same project-wide gate as `reputation`: the breakdown pools every workflow's email for a
         # sending domain, so object-level grants alone don't earn it.
         isp_domains = (
-            _isp_domains(self.team, self.user_access_control, self.user_permissions)
+            _isp_domains(self.team, self.user_access_control.user.pk)
             if can_read_all_workflows
             else IspDomains(readable=(), withheld=(), shared=())
         )

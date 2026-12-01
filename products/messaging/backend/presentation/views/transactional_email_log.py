@@ -15,7 +15,6 @@ from posthog.api.cdp_permissions import CDPLogPropertyAccessPermission
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import User
-from posthog.permissions import user_can_access_resource
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
@@ -612,7 +611,9 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         workflow_id = str(query["workflow_id"])
         if workflow_id not in self._workflow_access().viewable_ids:
             raise NotFound()
-        if not self.user_access_control.check_access_level_for_resource("query", "viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team_id), action=Action.VIEW
+        ):
             raise PermissionDenied("You need access to querying events to count conversions.")
         with query_concurrency_slots(self.team):
             outcome = transactional_email_results(
@@ -650,8 +651,8 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if workflow_id not in self._workflow_access().viewable_ids:
             raise NotFound()
         event = query.get("event") or None
-        can_query_events = user_can_access_resource(
-            self.team, cast(User, request.user), "query", "viewer", user_access_control=self.user_access_control
+        can_query_events = authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team_id), action=Action.VIEW
         )
         if event and not can_query_events:
             raise PermissionDenied("You need access to querying events to count conversions.")
@@ -687,8 +688,8 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         workflow_id = str(query["workflow_id"])
         if workflow_id not in self._workflow_access().viewable_ids:
             raise NotFound()
-        if not user_can_access_resource(
-            self.team, cast(User, request.user), "query", "viewer", user_access_control=self.user_access_control
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team_id), action=Action.VIEW
         ):
             raise PermissionDenied("You need access to querying events to list sessions.")
         with query_concurrency_slots(self.team):
