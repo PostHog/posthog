@@ -411,6 +411,7 @@ class PullRequestActionsMixin(EngineeringAnalyticsViewSetBase):
         responses={
             200: PRCostSummarySerializer,
             400: OpenApiResponse(description="Missing pr_number/repo, or invalid repo or source_id."),
+            404: OpenApiResponse(description="No pull request with that number in the warehouse."),
         },
         description=(
             "Estimated CI cost for a pull request, summed over the jobs of all its workflow runs. "

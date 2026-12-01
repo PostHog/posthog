@@ -30,7 +30,7 @@ _DATE_FROM = OpenApiParameter(
     type=OpenApiTypes.STR,
     location=OpenApiParameter.QUERY,
     required=False,
-    description="Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.",
+    description="Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.",
 )
 
 # Workflow health defaults to a tighter window than the PR list (a CI-health "now" view), so it
@@ -40,7 +40,7 @@ _WORKFLOW_DATE_FROM = OpenApiParameter(
     type=OpenApiTypes.STR,
     location=OpenApiParameter.QUERY,
     required=False,
-    description="Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.",
+    description="Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.",
 )
 
 _DATE_TO = OpenApiParameter(
@@ -48,7 +48,7 @@ _DATE_TO = OpenApiParameter(
     type=OpenApiTypes.STR,
     location=OpenApiParameter.QUERY,
     required=False,
-    description="Window end: relative or ISO8601. Defaults to now.",
+    description="Window end: relative or ISO8601. Defaults to now. Any other value returns 400.",
 )
 
 _BRANCH = OpenApiParameter(
