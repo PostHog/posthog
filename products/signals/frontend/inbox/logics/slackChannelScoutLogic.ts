@@ -312,7 +312,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
             })
         },
         buildSlackScoutWithAgent: () => {
-            const { source_id, channel_ids, steer, display_name } = values.slackScout
+            const { source_id, channel_ids, steer, display_name, emit, run_cron_schedule } = values.slackScout
             if (!source_id || channel_ids.length === 0) {
                 return
             }
@@ -325,6 +325,8 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                     channel_ids,
                     steer: steer.trim() || undefined,
                     display_name: display_name.trim() || undefined,
+                    emit,
+                    run_cron_schedule,
                 },
             })
         },

@@ -2613,6 +2613,11 @@ export const signalsScoutChatTasksCreateBodySlackChannelsOneSteerMax = 4000
 
 export const signalsScoutChatTasksCreateBodySlackChannelsOneDisplayNameMax = 200
 
+export const signalsScoutChatTasksCreateBodySlackChannelsOneEmitDefault = true
+export const signalsScoutChatTasksCreateBodySlackChannelsOneRunCronScheduleMax = 100
+
+export const signalsScoutChatTasksCreateBodySlackChannelsOneRunCronScheduleRegExp = new RegExp('^[0-9\*\/,\\- ]+$')
+
 export const SignalsScoutChatTasksCreateBody = /* @__PURE__ */ zod.object({
     chat_type: zod
         .enum(['author_scout', 'fleet_overview', 'recent_signals'])
@@ -2656,6 +2661,18 @@ export const SignalsScoutChatTasksCreateBody = /* @__PURE__ */ zod.object({
                 .max(signalsScoutChatTasksCreateBodySlackChannelsOneDisplayNameMax)
                 .optional()
                 .describe('The scout name the person typed in the form, if any.'),
+            emit: zod
+                .boolean()
+                .default(signalsScoutChatTasksCreateBodySlackChannelsOneEmitDefault)
+                .describe("The form's dry-run choice. False asks the chat to create the scout as a dry run."),
+            run_cron_schedule: zod
+                .string()
+                .max(signalsScoutChatTasksCreateBodySlackChannelsOneRunCronScheduleMax)
+                .regex(signalsScoutChatTasksCreateBodySlackChannelsOneRunCronScheduleRegExp)
+                .nullish()
+                .describe(
+                    'The schedule picked in the form, as a five-field cron expression. Null for the daily default.'
+                ),
         })
         .optional()
         .describe(

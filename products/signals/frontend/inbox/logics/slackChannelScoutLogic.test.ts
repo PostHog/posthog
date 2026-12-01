@@ -91,7 +91,12 @@ describe('slackChannelScoutLogic', () => {
 
     it('starts the authoring chat on the picked channels and closes the form', async () => {
         logic.actions.openSlackScoutModal()
-        logic.actions.setSlackScoutValues({ channel_ids: ['C01', 'C02'], steer: '  Billing questions  ' })
+        logic.actions.setSlackScoutValues({
+            channel_ids: ['C01', 'C02'],
+            steer: '  Billing questions  ',
+            emit: false,
+            run_cron_schedule: '0 9 * * 1-5',
+        })
 
         await expectLogic(logic, () => logic.actions.buildSlackScoutWithAgent()).toDispatchActions([
             'startScoutChatTaskSuccess',
@@ -100,7 +105,13 @@ describe('slackChannelScoutLogic', () => {
         expect(chatRequests).toEqual([
             {
                 chat_type: 'author_scout',
-                slack_channels: { source_id: 'source-a', channel_ids: ['C01', 'C02'], steer: 'Billing questions' },
+                slack_channels: {
+                    source_id: 'source-a',
+                    channel_ids: ['C01', 'C02'],
+                    steer: 'Billing questions',
+                    emit: false,
+                    run_cron_schedule: '0 9 * * 1-5',
+                },
             },
         ])
         expect(logic.values.isSlackScoutModalOpen).toBe(false)
