@@ -1,5 +1,36 @@
 # hog
 
+## 1.0.1 — 2026-12-01
+
+### Patch changes
+
+- [6dbb75ecefa](https://github.com/PostHog/posthog/commit/6dbb75ecefa3f265ddbf55e41928b0f9b05285f1) When the uploaded files aren't in a git repository, like Xcode's DerivedData, hog reads the commit and branch from the repository it runs in. — Thanks @rafaeelaudibert!
+- [1061a975995](https://github.com/PostHog/posthog/commit/1061a975995d45b875e230b317f3796dbea09da7) fix(replay-vision): read the variants gate and the scope rules off the scope — Thanks @ksvat!
+- [6dbb75ecefa](https://github.com/PostHog/posthog/commit/6dbb75ecefa3f265ddbf55e41928b0f9b05285f1) A dry run of `hog error-tracking upload` for Hermes maps no longer fails after a dry run of `hog error-tracking clone`, which writes no chunk ID. — Thanks @rafaeelaudibert!
+- Changes built into hog since v1.0.0, from these pull requests:
+
+  - [#143475](https://github.com/PostHog/posthog/pull/143475) fix(skills): page skill-file-get content for long bundled files
+  - [#145194](https://github.com/PostHog/posthog/pull/145194) fix(business-knowledge): stop two mcp tools failing for agents
+  - [#144618](https://github.com/PostHog/posthog/pull/144618) fix(mcp): scan quoted strings in log redaction in linear time
+  - [#144640](https://github.com/PostHog/posthog/pull/144640) chore(deps): Update @posthog/mcp to 1.10.0
+  - [#145292](https://github.com/PostHog/posthog/pull/145292) fix(signals): link scout config update and retrieve to the scout page
+  - [#145009](https://github.com/PostHog/posthog/pull/145009) chore(deps): Update posthog-js-lite to 4.14.2
+  - [#145221](https://github.com/PostHog/posthog/pull/145221) fix(billing): validate usage_types values in proxy and MCP schema
+  - [#144658](https://github.com/PostHog/posthog/pull/144658) fix(deps): upgrade vite to patched releases
+  - [#140298](https://github.com/PostHog/posthog/pull/140298) feat(error-tracking): let an issue be resolved until a new release
+  - [#145495](https://github.com/PostHog/posthog/pull/145495) feat(workflows): reuse the cached audience count for MCP previews
+  - [#143677](https://github.com/PostHog/posthog/pull/143677) feat(error-tracking): expose releases as mcp tools
+  - [#145437](https://github.com/PostHog/posthog/pull/145437) feat(billing): add mcp analytics events to the usage tab
+  - [#145085](https://github.com/PostHog/posthog/pull/145085) feat(customer-analytics): let scouts write feature requests
+  - [#144854](https://github.com/PostHog/posthog/pull/144854) feat(workflows): send custom headers on a code send
+  - [#144831](https://github.com/PostHog/posthog/pull/144831) fix(cohorts): correct what mcp tools say about realtime cohorts
+  - [#145720](https://github.com/PostHog/posthog/pull/145720) fix(dev): scope service file watchers
+  - [#144274](https://github.com/PostHog/posthog/pull/144274) feat(aio): count decision model evals in the usage report
+  - [#145683](https://github.com/PostHog/posthog/pull/145683) feat(signals): build a slack channel scout with an agent
+  - [#144855](https://github.com/PostHog/posthog/pull/144855) feat(workflows): tag a code send
+  - [#141582](https://github.com/PostHog/posthog/pull/141582) feat(mcp): serve context-mill skills by their own header
+  - [#141764](https://github.com/PostHog/posthog/pull/141764) feat(data-warehouse): add warehouse console pages to the data area
+
 ## 1.0.0 — 2026-11-30
 
 ### Major changes
