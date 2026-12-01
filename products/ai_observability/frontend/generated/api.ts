@@ -35,6 +35,7 @@ import type {
     AiObservabilityToolsTraceCallsCreateParams,
     AiObservabilityToolsTraceSharesCreateParams,
     AiObservabilityTracesClustersRetrieveParams,
+    AiObservabilityTracesDistributedTracesRetrieveParams,
     AiObservabilityTracesExportsContentRetrieveParams,
     AiObservabilityTracesFeedbackRetrieveParams,
     AiObservabilityTracesListParams,
@@ -222,6 +223,7 @@ import type {
     TraceAvailabilityApi,
     TraceAvailabilityRequestApi,
     TraceClustersApi,
+    TraceDistributedTracesApi,
     TraceEvaluationResultsApi,
     TraceExportApi,
     TraceExportCreateApi,
@@ -1621,6 +1623,44 @@ export const aiObservabilityTracesClustersRetrieve = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getAiObservabilityTracesDistributedTracesRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityTracesDistributedTracesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/traces/${id}/distributed_traces/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/traces/${id}/distributed_traces/`
+}
+
+/**
+ * The distributed traces in Tracing that the AI trace and its steps link to.
+ */
+export const aiObservabilityTracesDistributedTracesRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityTracesDistributedTracesRetrieveParams,
+    options?: RequestInit
+): Promise<TraceDistributedTracesApi> => {
+    return apiMutator<TraceDistributedTracesApi>(
+        getAiObservabilityTracesDistributedTracesRetrieveUrl(projectId, id, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getAiObservabilityTracesEvaluationsRetrieveUrl = (projectId: string, id: string) => {

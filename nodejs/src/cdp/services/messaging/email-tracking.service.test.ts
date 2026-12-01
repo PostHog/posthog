@@ -1409,7 +1409,7 @@ describe('EmailTrackingService', () => {
                 })
             })
 
-            it.each<[string, Record<string, unknown>, Record<string, string[]>, boolean, Record<string, string>]>([
+            it.each<[string, Record<string, unknown>, Record<string, string[]>, boolean, Record<string, unknown>]>([
                 [
                     'a template send',
                     { template_uuid: 'template-1' },
@@ -1430,6 +1430,13 @@ describe('EmailTrackingService', () => {
                     { ph_template_key: ['welcome'] },
                     true,
                     { $email_template_key: 'welcome' },
+                ],
+                [
+                    'a code send its caller tagged',
+                    { template_key: 'welcome' },
+                    { ph_template_key: ['welcome'], ph_tag_plan: ['pro'] },
+                    true,
+                    { $email_template_key: 'welcome', $email_tags: { plan: 'pro' } },
                 ],
                 ['a template send that carried no template tags', { template_uuid: 'template-1' }, {}, true, {}],
                 ['a transactional workflow saved without a name', {}, {}, true, {}],
@@ -1478,8 +1485,8 @@ describe('EmailTrackingService', () => {
                         .find(({ event }) => event === '$workflows_email_bounced')
                     expect(
                         Object.fromEntries(
-                            Object.entries(bounced.properties as Record<string, unknown>).filter(([key]) =>
-                                key.startsWith('$email_template_')
+                            Object.entries(bounced.properties as Record<string, unknown>).filter(
+                                ([key]) => key.startsWith('$email_template_') || key === '$email_tags'
                             )
                         )
                     ).toStrictEqual(identity)

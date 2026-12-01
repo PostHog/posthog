@@ -109,6 +109,7 @@ import type {
     ProjectSecretAPIKeyApi,
     ProjectSecretApiKeysListParams,
     PropertyDefinitionsListParams,
+    PropertyDefinitionsRetrieveParams,
     PropertyUsageMetricsRequestApi,
     PropertyUsageMetricsResponseApi,
     RenameTagRequestApi,
@@ -2707,16 +2708,33 @@ export const propertyDefinitionsList = async (
     })
 }
 
-export const getPropertyDefinitionsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/property_definitions/${id}/`
+export const getPropertyDefinitionsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: PropertyDefinitionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/property_definitions/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/property_definitions/${id}/`
 }
 
 export const propertyDefinitionsRetrieve = async (
     projectId: string,
     id: string,
+    params?: PropertyDefinitionsRetrieveParams,
     options?: RequestInit
 ): Promise<EnterprisePropertyDefinitionApi> => {
-    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id), {
+    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })

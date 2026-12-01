@@ -21,6 +21,10 @@ from products.warehouse_sources.backend.facade.types import ExternalDataSourceTy
 SLACK_SCOUT_SOURCE_PRODUCT: str = SignalSourceProduct.SLACK.value
 MAX_SLACK_SCOUT_CHANNELS = 20
 SLACK_SCOUT_NAME_MAX_LENGTH: int = SignalScoutConfig.MAX_DISPLAY_NAME_LENGTH
+SLACK_SCOUT_STEER_MAX_LENGTH = 4000
+SLACK_SCOUT_INSTRUCTIONS_MAX_LENGTH = 20000
+SLACK_SCOUT_DESCRIPTION_MAX_LENGTH = 1000
+_PERSONAL_DETAILS_RULE = "Never copy Slack user ids, names, emails, or other personal details into a report."
 # Tables every Slack source syncs. They are not channels.
 _FIXED_SLACK_TABLES = frozenset({"$channels", "$users"})
 
@@ -130,18 +134,21 @@ def select_slack_channels(
     return picked
 
 
-def build_slack_scout_definition(*, channels: list[SlackChannel], steer: str) -> SlackScoutDefinition:
-    """The scout text and pre-check for a set of synced channels."""
+def build_slack_scout_definition(
+    *, channels: list[SlackChannel], steer: str, instructions: str = "", description: str = ""
+) -> SlackScoutDefinition:
+    """The scout text and pre-check for a set of synced channels.
+
+    `instructions` replaces the fixed "What to look for" and "Each run" sections with a drafted text. The channel
+    table list, the pre-check, and the personal details rule stay, so a drafted scout reads the same tables the
+    pre-check counts and keeps that rule.
+    """
     tables = [channel.table_name for channel in channels if channel.table_name]
     if not tables:
         raise SlackChannelSelectionError("Pick at least one synced channel.")
     channel_names = ", ".join(f"#{channel.name}" for channel in channels)
     channel_lines = "\n".join(f"- #{channel.name}: `{channel.table_name}`" for channel in channels)
-    focus = steer.strip() or (
-        "Bug reports, errors, and broken flows people describe. Feature requests and questions that come up "
-        "more than once. Complaints about speed, cost, or confusing behavior."
-    )
-    body = f"""# Slack channel scout
+    header = f"""# Slack channel scout
 
 You read the messages people post in these Slack channels. The PostHog data warehouse syncs each channel into its own
 table:
@@ -151,7 +158,21 @@ table:
 Each row is one message. `channel_id` and `ts` identify the message, `timestamp` is when it was posted, `text` is the
 message, `user` is the Slack user id of the author, and `thread_ts` groups the replies of a thread. The
 `$channels` and `$users` tables of the same source hold the channel and user details.
+"""
+    if instructions.strip():
+        body = f"""{header}
+{instructions.strip()}
 
+## Personal details
+
+Quote short excerpts only. {_PERSONAL_DETAILS_RULE}
+"""
+    else:
+        focus = steer.strip() or (
+            "Bug reports, errors, and broken flows people describe. Feature requests and questions that come up "
+            "more than once. Complaints about speed, cost, or confusing behavior."
+        )
+        body = f"""{header}
 ## What to look for
 
 {focus}
@@ -164,24 +185,36 @@ message, `user` is the Slack user id of the author, and `thread_ts` groups the r
    comes up again, or one message that describes a clear, serious problem, can be.
 3. Before you file, search the inbox and your scratchpad. Edit the existing report when the theme is already there.
 4. File a report only when a person can act on it. Say what people asked for or ran into, how often, and since when.
-   Quote short excerpts only. Never copy Slack user ids, names, emails, or other personal details into a report.
+   Quote short excerpts only. {_PERSONAL_DETAILS_RULE}
 5. Keep a scratchpad entry of the themes you have seen, so later runs can tell a new theme from an old one.
 """
     union = " UNION ALL ".join(f"SELECT timestamp FROM {table}" for table in tables)
     # One count over every picked table. A zero count is the single false value that skips the run.
     precheck_query = f"SELECT count() FROM ({union}) WHERE toDateTime(timestamp) > {{since}}"
     return SlackScoutDefinition(
-        description=f"Reads {channel_names} in Slack and reports the problems and requests people raise there."[:1000],
+        description=(
+            description.strip()
+            or f"Reads {channel_names} in Slack and reports the problems and requests people raise there."
+        )[:SLACK_SCOUT_DESCRIPTION_MAX_LENGTH],
         body=body,
         precheck_query=precheck_query,
     )
 
 
 def plan_slack_channel_scout(
-    *, team_id: int, user_access_control: UserAccessControl, source_id: str, channel_ids: list[str], steer: str
+    *,
+    team_id: int,
+    user_access_control: UserAccessControl,
+    source_id: str,
+    channel_ids: list[str],
+    steer: str,
+    instructions: str = "",
+    description: str = "",
 ) -> SlackScoutDefinition:
     """The scout text and pre-check for the picked channels of one of the team's Slack sources the caller may view."""
     channels = select_slack_channels(
         list_slack_channel_sources(team_id, user_access_control), source_id=source_id, channel_ids=channel_ids
     )
-    return build_slack_scout_definition(channels=channels, steer=steer)
+    return build_slack_scout_definition(
+        channels=channels, steer=steer, instructions=instructions, description=description
+    )
