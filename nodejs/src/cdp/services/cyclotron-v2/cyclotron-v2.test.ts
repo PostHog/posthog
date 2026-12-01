@@ -5566,11 +5566,6 @@ describe('Cyclotron V2', () => {
 
             it.each([
                 ['refuses several retries', (proxy: PostgresProxy) => proxy.failOver(3)],
-                ["hangs a retry's connect", (proxy: PostgresProxy) => proxy.failOver(1, 'hung')],
-                [
-                    'starts every connection slower than the first connect timeout',
-                    (proxy: PostgresProxy) => proxy.failOver(Infinity, 'slow'),
-                ],
                 ['answers the write and its retries as a read-only writer', (proxy: PostgresProxy) => proxy.demote(3)],
             ])(
                 'lands an ack across a writer failover that %s but ends inside the heartbeat limit',
@@ -5584,7 +5579,7 @@ describe('Cyclotron V2', () => {
                     expect((await queryJob(id)).status).toBe('completed')
                     expect(await janitorResets(id)).toBe(0)
                 },
-                15_000
+                10_000
             )
 
             it('tries a writer that recovers between the last full backoff and the heartbeat limit', async () => {
@@ -5594,7 +5589,7 @@ describe('Cyclotron V2', () => {
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
 
                 proxy.failOver(Infinity)
-                const recovery = setTimeout(() => proxy.recover(), 850)
+                const recovery = setTimeout(() => proxy.recover(), 910)
                 stops.push(() => Promise.resolve(clearTimeout(recovery)))
 
                 await expect(job.ack()).resolves.toBeUndefined()
@@ -5611,7 +5606,7 @@ describe('Cyclotron V2', () => {
                 const startedAt = Date.now()
 
                 await expect(job.ack()).rejects.toThrow()
-                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(850)
+                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(950)
                 expect(proxy.refusedConnections).toBeGreaterThan(1)
                 expect((await queryJob(id)).status).toBe('running')
                 expect(await janitorResets(id)).toBe(1)

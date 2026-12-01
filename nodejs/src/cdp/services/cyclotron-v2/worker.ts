@@ -96,9 +96,8 @@ const NODE_PG_CONNECTION_LOST_MESSAGE = /^Connection terminated|is not queryable
 
 const RELEASE_RETRY_FIRST_BACKOFF_MS = 250
 const RELEASE_RETRY_MAX_BACKOFF_MS = 2_000
-const RELEASE_RETRY_CONNECT_TIMEOUT_MS = 2_000
+const RELEASE_RETRY_MIN_WINDOW_MS = 50
 const READ_ONLY_SQL_TRANSACTION = '25006'
-const NODE_PG_CONNECT_TIMEOUT_MESSAGE = 'timeout expired'
 
 type ReleaseDb = SqlRunner
 type ReleaseAttempt = (db: ReleaseDb) => Promise<{ rowCount: number | null }>
@@ -160,14 +159,7 @@ function isConnectionLost(error: unknown): boolean {
 }
 
 function isWriterFailover(error: unknown): boolean {
-    if (isConnectionLost(error)) {
-        return true
-    }
-    return (
-        error instanceof Error &&
-        ((error as { code?: unknown }).code === READ_ONLY_SQL_TRANSACTION ||
-            error.message === NODE_PG_CONNECT_TIMEOUT_MESSAGE)
-    )
+    return isConnectionLost(error) || (error as { code?: unknown } | null)?.code === READ_ONLY_SQL_TRANSACTION
 }
 
 export function countStaleCommit(queue: string, operation: string): void {
@@ -610,8 +602,7 @@ export class CyclotronV2Worker {
         // run at once; the rest wait for a slot until the deadline.
         const retryOnOwnConnection = async (
             attempt: ReleaseAttempt,
-            deadline: number,
-            connectTimeoutMs = Infinity
+            deadline: number
         ): Promise<{ rowCount: number | null }> => {
             const freeSlot = await releaseRetrySlots.acquire(deadline - Date.now())
             if (!freeSlot) {
@@ -620,10 +611,7 @@ export class CyclotronV2Worker {
                 )
             }
             const msLeft = (): number => Math.max(1, Math.ceil(deadline - Date.now()))
-            const client = new Client({
-                connectionString: dbUrl,
-                connectionTimeoutMillis: Math.min(msLeft(), connectTimeoutMs),
-            })
+            const client = new Client({ connectionString: dbUrl, connectionTimeoutMillis: msLeft() })
             client.on('error', () => undefined)
             const run = <R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> => {
                 const query = { text, values, query_timeout: msLeft() }
@@ -673,28 +661,20 @@ export class CyclotronV2Worker {
                     throw retryError
                 }
                 let backoffMs = RELEASE_RETRY_FIRST_BACKOFF_MS
-                let connectTimeoutMs = retriesUntilLimit ? RELEASE_RETRY_CONNECT_TIMEOUT_MS : Infinity
-                let lastTry = false
                 for (;;) {
                     try {
-                        const result = await retryOnOwnConnection(attempt, deadline, connectTimeoutMs)
+                        const result = await retryOnOwnConnection(attempt, deadline)
                         releaseWriteRetriesCounter
                             .labels({ ...retried, outcome: result.rowCount === 0 ? 'no_row' : 'written' })
                             .inc()
                         return result
                     } catch (retryError) {
-                        if (!retriesUntilLimit || !isRetriable(retryError) || lastTry || Date.now() >= deadline) {
-                            giveUp(retryError)
-                        }
-                        const jitter = 0.5 + Math.random() / 2
                         const msLeft = deadline - Date.now()
-                        lastTry = backoffMs * jitter >= msLeft
-                        await delay(lastTry ? (msLeft / 2) * jitter : backoffMs * jitter)
-                        if (Date.now() >= deadline) {
+                        if (!retriesUntilLimit || !isRetriable(retryError) || msLeft < RELEASE_RETRY_MIN_WINDOW_MS) {
                             giveUp(retryError)
                         }
+                        await delay(Math.min(backoffMs, msLeft / 2) * (0.5 + Math.random() / 2))
                         backoffMs = Math.min(backoffMs * 2, RELEASE_RETRY_MAX_BACKOFF_MS)
-                        connectTimeoutMs *= 2
                     }
                 }
             }

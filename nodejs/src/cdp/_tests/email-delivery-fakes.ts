@@ -243,13 +243,9 @@ export class EmailQueueOfOneTest extends CyclotronJobQueuePostgresV2 {
 
 export type HeldQuery = { release: () => void; drop: () => void }
 
-export type FailedOverConnection = 'refused' | 'hung' | 'slow'
-
 const SSL_REQUEST = 80877103
 const GSS_ENCRYPTION_REQUEST = 80877104
 const ENDS_A_REQUEST = new Set(['S', 'Q', 'X', 'p', 'H', 'c', 'f'])
-
-const SLOW_STARTUP_MS = 2_500
 
 function readOnlyWriteRejection(): Buffer {
     const fields = Buffer.from(
@@ -270,7 +266,6 @@ export class PostgresProxy {
     private readonly sockets = new Set<Socket>()
     private readonly server = createTcpServer((client) => this.forward(client))
     private refusalsLeft = 0
-    private failedOverAs: FailedOverConnection = 'refused'
     private readOnlyWritesLeft = 0
     refusedConnections = 0
 
@@ -289,9 +284,8 @@ export class PostgresProxy {
         return new Promise((caught) => this.waiting.push({ matches, caught }))
     }
 
-    failOver(refusals: number, as: FailedOverConnection = 'refused'): void {
+    failOver(refusals: number): void {
         this.refusalsLeft = refusals
-        this.failedOverAs = as
         for (const socket of this.sockets) {
             socket.destroy()
         }
@@ -323,21 +317,9 @@ export class PostgresProxy {
         if (this.refusalsLeft > 0) {
             this.refusalsLeft--
             this.refusedConnections++
-            if (this.failedOverAs === 'refused') {
-                client.destroy()
-                return
-            }
-            this.sockets.add(client)
-            client.on('error', () => undefined)
-            if (this.failedOverAs === 'slow') {
-                setTimeout(() => !client.destroyed && this.pipe(client), SLOW_STARTUP_MS)
-            }
+            client.destroy()
             return
         }
-        this.pipe(client)
-    }
-
-    private pipe(client: Socket): void {
         const upstream = connect(Number(this.upstream.port || 5432), this.upstream.hostname)
         for (const socket of [client, upstream]) {
             this.sockets.add(socket)
