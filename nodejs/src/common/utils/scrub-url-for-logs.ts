@@ -144,7 +144,9 @@ const paramName = (name: string): string => {
     }
 }
 
-const redactParam = (param: string): string => {
+const unbalancedClose = (value: string): number => (value.includes('(') ? -1 : value.search(/[)\]]/))
+
+const redactParam = (param: string, inText: boolean): string => {
     const equals = param.indexOf('=')
     if (equals < 0) {
         return param
@@ -153,24 +155,34 @@ const redactParam = (param: string): string => {
     if (!CREDENTIAL_QUERY_PARAMS.has(name) && !CREDENTIAL_NAME_SUFFIX.test(name)) {
         return param
     }
-    return `${param.slice(0, equals)}=${REDACTED}`
+    const value = param.slice(equals + 1)
+    const close = inText ? unbalancedClose(value) : -1
+    return `${param.slice(0, equals)}=${REDACTED}${close < 0 ? '' : value.slice(close)}`
 }
 
-const redactParams = (params: string): string => params.split('&').map(redactParam).join('&')
+const redactParams = (params: string, inText: boolean): string =>
+    params
+        .split('&')
+        .map((param) => redactParam(param, inText))
+        .join('&')
 
 const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@]*@/g
 
 const redactFragment = (fragment: string): string =>
-    fragment.replace(NESTED_USER_INFO, '$1').split('?').map(redactParams).join('?')
+    fragment
+        .replace(NESTED_USER_INFO, '$1')
+        .split('?')
+        .map((part) => redactParams(part, true))
+        .join('?')
 
-const scrubUrl = (value: unknown, keepFragment: boolean): string => {
+const scrubUrl = (value: unknown, inText: boolean): string => {
     const withoutUserInfo = clearParsedUserInfo(stripUserInfo(asText(value)))
     const hash = withoutUserInfo.indexOf('#')
     const beforeFragment = hash < 0 ? withoutUserInfo : withoutUserInfo.slice(0, hash)
-    const fragment = keepFragment && hash >= 0 ? `#${redactFragment(withoutUserInfo.slice(hash + 1))}` : ''
+    const fragment = inText && hash >= 0 ? `#${redactFragment(withoutUserInfo.slice(hash + 1))}` : ''
     const queryStart = beforeFragment.indexOf('?')
     const head = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart)
-    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1))}`
+    const query = queryStart < 0 ? '' : `?${redactParams(beforeFragment.slice(queryStart + 1), inText)}`
     return redactSecretShapes(`${head}${query}${fragment}`, anyToken)
 }
 

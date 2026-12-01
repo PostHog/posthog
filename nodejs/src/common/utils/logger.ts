@@ -5,7 +5,7 @@ import type { LogLevel } from '~/types'
 
 import { SENSITIVE_KAFKA_KEYS } from '../kafka/sensitive-keys'
 import { isProdEnv, isTestEnv } from './env-utils'
-import { scrubLogText, scrubUrlForLogs } from './scrub-url-for-logs'
+import { scrubLogText } from './scrub-url-for-logs'
 
 // Read from env directly instead of defaultConfig: that module throws at import when
 // Postgres env vars are missing, and entrypoints without them (e.g. the recording
@@ -35,7 +35,7 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
         return scrubLogText(value)
     }
     if (value instanceof URL) {
-        return scrubUrlForLogs(value.href)
+        return scrubLogText(value.href)
     }
     if (depth > 0 && Array.isArray(value)) {
         return value.map((item) => scrubLogValue(item, depth - 1))
@@ -48,14 +48,6 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
 
 const scrubLogValues = (values: Record<string, unknown>, depth = 2): Record<string, unknown> =>
     Object.fromEntries(Object.entries(values).map(([key, value]) => [key, scrubLogValue(value, depth)]))
-
-const scrubExtra = (extra: Record<string, unknown>): Record<string, unknown> => {
-    try {
-        return scrubLogValues(extra)
-    } catch {
-        return extra
-    }
-}
 
 export class Logger {
     private pino: ReturnType<typeof pino>
@@ -101,7 +93,7 @@ export class Logger {
 
     private _log(level: LogLevel, ...args: any[]) {
         // Prevent logging after shutdown to avoid "worker has exited" errors
-        if (this.isShutdown || !this.pino) {
+        if (this.isShutdown || !this.pino || !this.pino.isLevelEnabled(level)) {
             return
         }
 
@@ -120,7 +112,7 @@ export class Logger {
         try {
             this.pino[level]({
                 ...activeTraceContext(),
-                ...(extra ? scrubExtra(extra) : {}),
+                ...(extra ? scrubLogValues(extra) : {}),
                 msg,
             })
         } catch (error) {

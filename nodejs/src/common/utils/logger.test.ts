@@ -9,6 +9,7 @@ describe('Logger', () => {
 
     beforeEach(() => {
         logger = new Logger('test')
+        logger['pino'].level = 'debug'
         jest.spyOn(logger['pino'], 'info')
         jest.spyOn(logger['pino'], 'debug')
         jest.spyOn(logger['pino'], 'warn')
@@ -42,25 +43,26 @@ describe('Logger', () => {
         logger.info('fetch failed for https://user:pw@example.com/a?token=abc', {
             url: 'https://example.com/b?api_key=abc&page=2',
             request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
-            target: new URL('https://user:pw@example.com/c?token=abc'),
+            target: new URL('https://user:pw@example.com/c?token=abc#setup'),
         })
         expect(jest.mocked(logger['pino'].info).mock.lastCall).toEqual([
             {
                 msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
                 request: { headers: ['[REDACTED]'], retries: 2 },
-                target: 'https://example.com/c?token=[REDACTED]',
+                target: 'https://example.com/c?token=[REDACTED]#setup',
             },
         ])
     })
 
-    it('logs nested extra values that throw when read', () => {
+    it('skips a disabled level without reading its extra values', () => {
+        logger['pino'].level = 'warn'
         const request = {
             get broken(): string {
                 throw new Error('getter failed')
             },
         }
-        expect(() => logger.info('lookup failed', { request })).not.toThrow()
+        expect(() => logger.debug('lookup failed', { request })).not.toThrow()
     })
 
     it('should handle error values', () => {

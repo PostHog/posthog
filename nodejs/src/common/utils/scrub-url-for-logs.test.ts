@@ -262,6 +262,16 @@ describe('scrubUrlForLogs', () => {
             'redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done',
         ],
         [
+            'credential_then_fields',
+            'fetch (https://example.com/?token=fake),status=failed',
+            'fetch (https://example.com/?token=[REDACTED]),status=failed',
+        ],
+        [
+            'fragment_credential_then_fields',
+            'open [https://example.com/cb#access_token=fake] next',
+            'open [https://example.com/cb#access_token=[REDACTED]] next',
+        ],
+        [
             'hash_router_query',
             'open https://example.com/#/reset?token=fake&step=2 now',
             'open https://example.com/#/reset?token=[REDACTED]&step=2 now',
