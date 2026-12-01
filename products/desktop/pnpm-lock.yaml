@@ -287,8 +287,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(patch_hash=4dfdf785f5ac51a03f5d6032371cebe89036381acd403621f250a896245647c5)
       posthog-node:
-        specifier: ^6.2.1
-        version: 6.2.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
+        specifier: ^6.2.2
+        version: 6.2.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
       react:
         specifier: 19.2.6
         version: 19.2.6
@@ -4899,9 +4899,6 @@ packages:
     resolution: {integrity: sha512-jR33tYxUGbBJszHZyEGKaliQNk3XJeMqk1AnJQwakzqg0eTsbIUtblt3deGFN1lJpghqRB/l9+Q5rxsHZ6cPYA==}
     engines: {node: '>=14.14', npm: '>=6'}
     hasBin: true
-
-  '@posthog/core@1.69.3':
-    resolution: {integrity: sha512-NntOl0ILg6vylU2nqX9vqiXB6kBPROV4RVga5wD/N/jwjBKa4sO8m1S8VhBRCU7GHwcoykCvn1fLzuhRtoVeNw==}
 
   '@posthog/core@1.69.7':
     resolution: {integrity: sha512-ULFIjGVSFFVAuHXqR7rF342p3UPqbq0N2BUsvfkim/ClPrHEkgDgfVoAa5s0enKoJH5XJtWu31BMJpyO8kKvSA==}
@@ -11013,8 +11010,8 @@ packages:
       react:
         optional: true
 
-  posthog-node@6.2.1:
-    resolution: {integrity: sha512-0DjMZjO+yARJLjtCJHwVxxRBIH/v3DTU2ae98KfuJnsswZxsh2m5FNuBgrCnw/UiHHG5owSJMrkbBCw19s3zdw==}
+  posthog-node@6.2.2:
+    resolution: {integrity: sha512-2wc6y0MlaiTAVqYjfLmiAZ5rL66+L5kyfbUSmkeRZSqxCVwzGS1Bo8eVtehuae4RifvhwzapIhDqCe4+UsRdqw==}
     engines: {node: ^20.20.0 || >=22.22.0}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
@@ -16469,10 +16466,6 @@ snapshots:
   '@posthog/cli@0.19.3':
     dependencies:
       detect-libc: 2.1.2
-
-  '@posthog/core@1.69.3':
-    dependencies:
-      '@posthog/types': 1.428.0
 
   '@posthog/core@1.69.7':
     dependencies:
@@ -23634,9 +23627,9 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  posthog-node@6.2.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
+  posthog-node@6.2.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
     dependencies:
-      '@posthog/core': 1.69.3
+      '@posthog/core': 1.69.7
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       rxjs: 7.8.2

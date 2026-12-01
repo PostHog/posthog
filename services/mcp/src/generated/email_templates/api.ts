@@ -25,7 +25,7 @@ export const MessagingSendEmailCreateHeader = () => zod.object({
         .string()
         .optional()
         .describe(
-            "A unique key for this email, 1 to 255 visible ASCII characters. Retrying with the same key and the same request within 24 hours sends nothing new and returns the first send's `message_id`. Reusing a key for a different request returns a 422."
+            "A unique key for this email, 1 to 255 visible ASCII characters. Retrying with the same key and the same request within 7 days sends nothing new and returns the first send's `message_id`. Reusing a key for a different request returns a 422."
         ),
 })
 
