@@ -483,11 +483,16 @@ export function createCdpCoreServices(
     const redisReader = createCdpReaderRedisPool(config, redis, redisName)
     const valkeyShadow = createCdpValkeyShadowPools(config, redisName)
     // The shared pool lets only a few deadline-bound calls wait for a client, so behind CDP's other Redis work most
-    // limiter checks would fail open. The limiter gets its own pool, opened only when the limit is on.
+    // limiter checks would fail open. The limiter gets its own pool, opened only when the limit is on, and a failing
+    // limiter connection must not restart the pod.
     limitNewConnectionsWith(
         getExternalRequestConfig().EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND > 0
             ? createRedisV2PoolFromConfig({
-                  connection: { ...connection, name: `${connection.name}-connection-limiter` },
+                  connection: {
+                      ...connection,
+                      name: `${connection.name}-connection-limiter`,
+                      exitOnRepeatedErrors: false,
+                  },
                   poolMinSize: 1,
                   poolMaxSize: 2,
               })
