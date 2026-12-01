@@ -183,7 +183,6 @@ class TestDeleteScheduledEventDefinitions(ClickhouseTestMixin, BaseTest):
         real_process = event_definitions_task._process
 
         def stop_again_then_process(read: EventDefinition, hidden: bool, now: Any) -> None:
-            # Someone stops ingestion again after the run read the definition as unhidden
             EventDefinition.objects.filter(pk=definition.pk).update(scheduled_deletion_at=rescheduled_at)
             real_process(read, hidden, now)
 
