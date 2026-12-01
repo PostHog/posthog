@@ -3,8 +3,7 @@ from functools import partial
 from uuid import UUID, uuid4
 
 from django.db import transaction
-from django.db.models import Q
-from django.db.models.functions import Coalesce
+from django.db.models import F, Q
 from django.utils import timezone
 
 from posthog.egress.limiter.policies import Priority
@@ -20,18 +19,26 @@ from products.signals.backend.models import SignalReport, SignalScoutConfig, Sig
 from products.tasks.backend.facade.github_readiness import get_team_github_readiness
 
 
-def pending_github_disconnect(team_id: int) -> UUID | None:
+def _applicable_environments(team_id: int) -> Q:
+    return Q(team_id=team_id) | Q(team_id=Team.objects.filter(pk=team_id).values("parent_team_id")[:1])
+
+
+def _pending_episode(team_id: int) -> tuple[int, UUID] | None:
     return (
-        SignalTeamConfig.objects.filter(
-            team_id=Team.objects.filter(pk=team_id).values_list(Coalesce("parent_team_id", "id"))[:1]
-        )
-        .values_list("github_disconnect_id", flat=True)
+        SignalTeamConfig.objects.filter(_applicable_environments(team_id), github_disconnect_id__isnull=False)
+        .order_by(F("team__parent_team_id").asc(nulls_first=True))
+        .values_list("team_id", "github_disconnect_id")
         .first()
     )
 
 
+def pending_github_disconnect(team_id: int) -> UUID | None:
+    episode = _pending_episode(team_id)
+    return episode[1] if episode else None
+
+
 def record_github_disconnect(row: IntegrationRecord) -> None:
-    project = Team.objects.filter(pk=row.team_id, parent_team__isnull=True).first()
+    project = Team.objects.filter(pk=row.team_id).first()
     if project is None:
         return
     environments = Team.objects.filter(Q(pk=project.pk) | Q(parent_team=project)).values("pk")
@@ -48,23 +55,28 @@ def record_github_disconnect(row: IntegrationRecord) -> None:
     config = get_or_create_team_extension(project, SignalTeamConfig)
     with transaction.atomic():
         config = SignalTeamConfig.objects.select_for_update().get(pk=config.pk)
+        verify_remaining = False
         for other in IntegrationManager.github.oauth.list(project.id):
             if other.id == row.id:
                 continue
             readiness = github_readiness(
                 GitHubIntegration(other, source="signals_github_disconnect", priority=Priority.BATCH)
             )
-            if readiness.status in (GitHubReadinessStatus.READY, GitHubReadinessStatus.TEMPORARILY_UNAVAILABLE):
+            if readiness.status == GitHubReadinessStatus.READY:
                 return
+            verify_remaining |= readiness.status == GitHubReadinessStatus.TEMPORARILY_UNAVAILABLE
         config.github_disconnect_id = uuid4()
         config.save(update_fields=["github_disconnect_id", "updated_at"])
+        if verify_remaining:
+            _schedule_project_recovery(project.id)
 
 
 def clear_disconnect_after_reconnect(team_id: int) -> bool:
-    episode = pending_github_disconnect(team_id)
-    if episode is None:
+    pending = _pending_episode(team_id)
+    if pending is None:
         return True
-    readiness = get_team_github_readiness(team_id, verify=True)
+    project_id, episode = pending
+    readiness = get_team_github_readiness(project_id, verify=True)
     if readiness.status == GitHubReadinessStatus.TEMPORARILY_UNAVAILABLE:
         raise GitHubAccessUnavailable(readiness.status)
     if readiness.status != GitHubReadinessStatus.READY:
@@ -72,10 +84,7 @@ def clear_disconnect_after_reconnect(team_id: int) -> bool:
     with transaction.atomic():
         config = (
             SignalTeamConfig.objects.select_for_update()
-            .filter(
-                team_id=Team.objects.filter(pk=team_id).values_list(Coalesce("parent_team_id", "id"))[:1],
-                github_disconnect_id=episode,
-            )
+            .filter(team_id=project_id, github_disconnect_id=episode)
             .first()
         )
         if config is None:
@@ -83,7 +92,8 @@ def clear_disconnect_after_reconnect(team_id: int) -> bool:
         config.github_disconnect_id = None
         config.onboarding = {**(config.onboarding or {}), "signal_backlog_resumed_at": timezone.now().isoformat()}
         config.save(update_fields=["github_disconnect_id", "onboarding", "updated_at"])
-    return True
+        _schedule_project_recovery(config.team_id)
+    return pending_github_disconnect(team_id) is None
 
 
 def predates_signal_activation(team: Team, observed_at: datetime) -> bool:
@@ -101,19 +111,23 @@ def predates_signal_activation(team: Team, observed_at: datetime) -> bool:
             return True
     if ResearchAccessPolicy.enabled(project_id):
         return False
-    installs = IntegrationManager.github.oauth.list(project_id)
+    installs = IntegrationManager.github.oauth.list(team.id)
     return all(observed_at <= install.created_at for install in installs)
 
 
-def confirm_github_disconnect(project_id: int, episode: UUID, user_id: int) -> None:
-    from products.signals.backend.github_readiness_tasks import (
-        resume_github_blocked_reports,  # noqa: PLC0415 - dispatch imports the research workflow
-    )
+def _schedule_project_recovery(project_id: int) -> None:
+    from products.signals.backend.github_readiness_tasks import resume_github_blocked_reports  # noqa: PLC0415
 
+    team_ids = Team.objects.filter(Q(id=project_id) | Q(parent_team_id=project_id)).values_list("id", flat=True)
+    for team_id in team_ids:
+        transaction.on_commit(partial(resume_github_blocked_reports.delay, team_id), robust=True)
+
+
+def confirm_github_disconnect(team_id: int, episode: UUID, user_id: int) -> None:
     with transaction.atomic():
         config = (
             SignalTeamConfig.objects.select_for_update()
-            .filter(team_id=project_id, github_disconnect_id=episode)
+            .filter(_applicable_environments(team_id), github_disconnect_id=episode)
             .first()
         )
         if config is None:
@@ -128,6 +142,4 @@ def confirm_github_disconnect(project_id: int, episode: UUID, user_id: int) -> N
         }
         config.github_disconnect_id = None
         config.save(update_fields=["onboarding", "github_disconnect_id", "updated_at"])
-        team_ids = Team.objects.filter(Q(id=project_id) | Q(parent_team_id=project_id)).values_list("id", flat=True)
-        for team_id in team_ids:
-            transaction.on_commit(partial(resume_github_blocked_reports.delay, team_id), robust=True)
+        _schedule_project_recovery(config.team_id)

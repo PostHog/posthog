@@ -171,7 +171,7 @@ class InboxOnboarding:
             )
         if not ResearchAccessPolicy.enabled_for_project(project):
             raise InboxOnboardingPermissionError("This project cannot continue without GitHub.")
-        confirm_github_disconnect(project.id, disconnect_id, self.user.pk)
+        confirm_github_disconnect(self.team_id, disconnect_id, self.user.pk)
 
     def state(self) -> dict[str, Any]:
         return self._state(get_or_create_team_extension(self.team, SignalTeamConfig))

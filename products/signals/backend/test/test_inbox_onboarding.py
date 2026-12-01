@@ -28,7 +28,11 @@ from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.signals.backend.facade.api import emit_signal
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
-from products.signals.backend.github_disconnect import clear_disconnect_after_reconnect, pending_github_disconnect
+from products.signals.backend.github_disconnect import (
+    clear_disconnect_after_reconnect,
+    confirm_github_disconnect,
+    pending_github_disconnect,
+)
 from products.signals.backend.github_readiness import check_report_github_readiness
 from products.signals.backend.models import (
     SignalFirstReportNotification,
@@ -43,6 +47,7 @@ from products.signals.backend.onboarding_completion import InboxOnboardingReconc
 from products.signals.backend.scout_harness.config_registry import register_missing_configs
 from products.signals.backend.scout_harness.lazy_seed import seed_canonical_skills
 from products.signals.backend.tasks import launch_inbox_onboarding_job
+from products.signals.backend.temporal.buffer_backlog import _can_group_signals
 
 
 class TestInboxOnboarding(APIBaseTest):
@@ -100,7 +105,7 @@ class TestInboxOnboarding(APIBaseTest):
         assert not check_report_github_readiness(self.team.id, str(report.pk))
         replacement = connect("replacement")
         with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[{"full_name": "example/app"}]):
-            assert clear_disconnect_after_reconnect(self.team.id)
+            assert _can_group_signals(self.team.id)
         assert not self.client.get(self.url).json()["github_disconnect_id"]
         IntegrationManager.github.oauth.delete(self.team.id, replacement.id)
         url = self.url + "continue_without_github/"
@@ -120,6 +125,29 @@ class TestInboxOnboarding(APIBaseTest):
         config = SignalTeamConfig.objects.get(team=self.team)
         assert config.onboarding is not None
         assert config.onboarding["github_disconnect_confirmation"]["user_id"] == self.user.pk
+
+    def test_child_disconnect_can_resume_without_clearing_another_environments_pause(self):
+        child = Team.objects.create(organization=self.organization, parent_team=self.team)
+        SignalReport.objects.create(team=child)
+        connection = Integration.objects.create(team=child, kind="github", integration_id="child")
+        IntegrationManager.github.oauth.delete(child.id, connection.id)
+        episode = pending_github_disconnect(child.id)
+        assert episode is not None
+        assert pending_github_disconnect(self.team.id) is None
+        assert not clear_disconnect_after_reconnect(child.id)
+        confirm_github_disconnect(self.team.id, episode, self.user.pk)
+        assert pending_github_disconnect(child.id) == episode
+        confirm_github_disconnect(child.id, episode, self.user.pk)
+        assert pending_github_disconnect(child.id) is None
+
+    def test_unverified_empty_installation_does_not_skip_disconnect_confirmation(self):
+        removed = Integration.objects.create(team=self.team, kind="github", integration_id="removed")
+        Integration.objects.create(team=self.team, kind="github", integration_id="empty", repository_cache=[])
+        IntegrationManager.github.oauth.delete(self.team.id, removed.id)
+        assert pending_github_disconnect(self.team.id)
+        with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[]):
+            assert not _can_group_signals(self.team.id)
+        assert pending_github_disconnect(self.team.id)
 
     @patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False)
     def test_required_project_pauses_scouts_until_reconnect_without_a_confirmation(self, _flag):

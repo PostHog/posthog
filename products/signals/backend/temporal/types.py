@@ -163,6 +163,21 @@ class TeamSignalGroupingInput:
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
 
 
+@dataclass
+class FlushBufferInput:
+    team_id: int
+    signals: list[EmitSignalInputs]
+
+
+@dataclass
+class SignalBacklogState:
+    prefix: str
+    check_at: datetime
+    head: int = 0
+    tail: int = 0
+    head_expires_at: datetime | None = None
+
+
 @frozen
 class BufferSignalsInput:
     """Inputs for the buffer signals workflow."""
@@ -174,7 +189,7 @@ class BufferSignalsInput:
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
     provider_usage_limited: bool = False
 
-    github_backlog: bool = False
+    backlog: SignalBacklogState | None = None
 
 
 @dataclass(frozen=False)
