@@ -137,7 +137,7 @@ func (m *Manager) dependencies(p *Process) []*Process {
 
 // startWhenReady looks up the dependencies again on every tick, so a dependency
 // that is removed from the manager stops holding p. The wait has no deadline on
-// purpose; README "Startup order" gives the reason.
+// purpose, and README "Startup order" gives the reason.
 func (m *Manager) startWhenReady(p *Process, send func(tea.Msg)) {
 	ticker := time.NewTicker(dependencyPollInterval)
 	defer ticker.Stop()
