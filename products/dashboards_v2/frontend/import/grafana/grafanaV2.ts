@@ -52,7 +52,7 @@ export function fromV2(d: Json, warnings: string[]): Json {
         }
     }
     const panel = (name: string, gridPos: GridPos, item?: Json): Json => {
-        const element = d.elements ? own(d.elements, name) : undefined
+        const element = d.elements ? own<Json>(d.elements, name) : undefined
         if (!element) {
             return undefined
         }
