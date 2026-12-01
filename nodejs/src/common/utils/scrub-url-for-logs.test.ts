@@ -314,6 +314,11 @@ describe('scrubUrlForLogs', () => {
             'url=https://docs.example.org,owner=someone@example.com done',
         ],
         [
+            'host_with_port_then_email_field_kept',
+            'url=https://example.com:443,owner=someone@example.org done',
+            'url=https://example.com:443,owner=someone@example.org done',
+        ],
+        [
             'quoted_credential_url_then_colon_field',
             "GET 'https://example.com/?token=fake':status=500",
             "GET 'https://example.com/?token=[REDACTED]':status=500",

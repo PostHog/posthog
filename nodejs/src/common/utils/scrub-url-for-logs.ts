@@ -261,8 +261,11 @@ const scrubUrl = (value: unknown, inText: boolean, closer?: string): string => {
 
 export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false)
 
+// A host, with an optional port, that a comma and a field name follow, as in
+// `url=https://a.example.com,owner=x@y`, ends the URL at the comma, so the `@` of a later field is not read
+// as the end of user info.
 const URL_IN_TEXT =
-    /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+/g
+    /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^\s'"<>`/\\?#@:,]*(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)|(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+)/g
 
 const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
 
@@ -325,21 +328,12 @@ const escapingBackslash = (text: string, start: number, end: number): number => 
     return text[end] === '"' && backslashes % 2 === 1 ? 1 : 0
 }
 
-// A host with no user info mark before a comma and a field name, as in `url=https://a.example.com,owner=x@y`,
-// ends the URL at the comma, so the `@` of a later field is not read as the end of user info.
-const HOST_THEN_FIELD = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^/\\?#@:,\s]*(?=,[A-Za-z_][\w.-]*=)/y
-
 const scrubUrlsInText = (text: string): string => {
     let output = ''
     let last = 0
     URL_IN_TEXT.lastIndex = 0
     for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
         let end = match.index + match[0].length
-        HOST_THEN_FIELD.lastIndex = match.index
-        const host = HOST_THEN_FIELD.exec(text)
-        if (host && match.index + host[0].length < end) {
-            end = match.index + host[0].length
-        }
         // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one.
         if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
             end = endOfQuotedUrl(text, match.index)
