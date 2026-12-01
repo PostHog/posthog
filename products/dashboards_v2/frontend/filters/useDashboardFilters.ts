@@ -1,20 +1,16 @@
 import type { FilterDefinition } from './filterDefinition'
-import type { QuickRange } from './time/timeRanges'
-import { type TimeRangeController, useTimeRangeController } from './time/useTimeRangeController'
-import { type FiltersController, useFiltersController } from './useFiltersController'
+import { type FiltersController, type TimeFilterOptions, useFiltersController } from './useFiltersController'
 
 export type DashboardFiltersOptions = {
-    /** The filter kinds viewers can add. Left out, the dashboard has no filters. */
+    /** The filter kinds viewers can add. Left out, the dashboard has no filters beyond the time range. */
     types?: FilterDefinition[]
-    /** Offers a time range picker with these quick ranges. Left out, the dashboard has no picker. */
-    time?: { ranges?: QuickRange[]; timezone?: string }
+    /** Offers a time range picker. Left out, the dashboard has no picker. */
+    time?: TimeFilterOptions
 }
 
-export function useDashboardFilters({ types, time }: DashboardFiltersOptions): {
-    filters?: FiltersController
-    timeRange?: TimeRangeController
-} {
-    const filters = useFiltersController(types ?? [])
-    const timeRange = useTimeRangeController(time?.ranges, time?.timezone)
-    return { filters: types ? filters : undefined, timeRange: time ? timeRange : undefined }
+const NO_TYPES: FilterDefinition[] = []
+
+export function useDashboardFilters({ types, time }: DashboardFiltersOptions): FiltersController | undefined {
+    const filters = useFiltersController(types ?? NO_TYPES, time)
+    return types || time ? filters : undefined
 }

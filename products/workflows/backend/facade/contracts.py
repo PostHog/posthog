@@ -9,8 +9,6 @@ from uuid import UUID
 from posthog.dataclasses import frozen
 
 from products.workflows.backend.facade.enums import (
-    AdventCalendarDay,
-    AdventCalendarOption,
     EmailDomainSetupRecordKind,
     EmailDomainSetupRecordStatus,
     EmailDomainSetupRecordType,
@@ -870,8 +868,6 @@ class WorkflowRef:
     has_email_step: bool
 
 
-EMAIL_FROM_CODE_FLAG: Final[str] = "workflows-email-from-code"
-
 # Engagement tracking and message assets key on this id, so it stays stable across versions.
 TRANSACTIONAL_EMAIL_ACTION_ID: Final[str] = "transactional_email"
 
@@ -1551,24 +1547,3 @@ class ConversionGoalBackfill:
     workflows_read: int
     revisions_read: int
     goals_found: int
-
-
-@frozen
-class AdventCalendarShare:
-    option: AdventCalendarOption
-    share: int
-
-
-@frozen
-class AdventCalendarDoorOpenResult:
-    day: int
-    opened_at: datetime
-    ticket_days: tuple[int, ...]
-    ticket_earned: bool
-
-
-@frozen
-class AdventCalendarQuestionResult:
-    day: AdventCalendarDay
-    answer: AdventCalendarOption | None
-    shares: tuple[AdventCalendarShare, ...]

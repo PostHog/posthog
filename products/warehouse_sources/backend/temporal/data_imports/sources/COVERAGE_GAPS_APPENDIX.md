@@ -2857,11 +2857,11 @@ Diffed against: <https://developer.capsulecrm.com/v2/operations/Party>
 - [x] `Board (GET /api/v2/boards, listBoards)` — lookup that groups stages, needed to interpret stage-level funnel data (medium)
 - [x] `Team (GET /api/v2/teams, listTeams)` — lookup resolving team ownership on users, tasks and opportunities (medium). Added as `teams`, with `memberships` embedded.
 - [x] `Goal (GET /api/v2/goals, listGoals + listGoalPeriods)` — sales targets per user/period - the denominator for quota attainment reporting (medium). `listGoals` added as `goals`; `listGoalPeriods` is a per-goal fan-out and is tracked on its own line below.
-- [ ] `Goal periods (GET /api/v2/goals/{goalId}/periods, listGoalPeriods)` — per-period target and current value of each goal; needs a per-goal fan-out (medium)
+- [x] `Goal periods (GET /api/v2/goals/{goalId}/periods, listGoalPeriods)` — per-period target and current value of each goal; needs a per-goal fan-out (medium). Added as `goal_periods`, a full-refresh fan-out over `goals` keyed on `goal_id` + `id`.
 - [x] `Track (GET /api/v2/tracks, listTrack)` — lookup for the task-sequence templates that generate the tasks we sync (medium). There is no top-level `/api/v2/tracks` list (`listTrack` is per party/opportunity/project); the templates are track definitions, added as `track_definitions` via `GET /api/v2/trackdefinitions`.
-- [ ] `Opportunity additional parties (GET /api/v2/opportunities/{id}/parties)` — many-to-many join between opportunities and contacts, otherwise unrecoverable (medium)
-- [ ] `Project additional parties (GET /api/v2/kases/{id}/parties)` — same join for projects/cases we already sync as kases (low)
-- [ ] `Party employees (GET /api/v2/parties/{id}/people, listEmployees)` — organisation-to-person hierarchy for account rollups (low)
+- [x] `Opportunity additional parties (GET /api/v2/opportunities/{id}/parties)` — many-to-many join between opportunities and contacts, otherwise unrecoverable (medium). Added as `opportunity_additional_parties`, a full-refresh fan-out over `opportunities` keyed on `opportunity_id` + `id`, off by default because it makes one request per opportunity.
+- [x] `Project additional parties (GET /api/v2/kases/{id}/parties)` — same join for projects/cases we already sync as kases (low). Added as `kase_additional_parties`, a full-refresh fan-out over `kases` keyed on `kase_id` + `id`, off by default for the same reason.
+- [x] `Party employees (GET /api/v2/parties/{id}/people, listEmployees)` — organisation-to-person hierarchy for account rollups (low). Skipped: a person's primary organisation is already the `organisation` column of `parties`, so this would cost one request per organisation for data the warehouse already has.
 - [ ] `listDeletedParties / listDeletedOpportunities` — tombstones needed to keep an incremental warehouse copy from drifting (low)
 
 Note: The `kases` table PostHog already exposes is the legacy alias for Projects (the Case doc page is now just a pointer to Project), so Projects are NOT a gap. Country/currency reference lists under Internationalization were excluded as static reference data.
@@ -3086,10 +3086,10 @@ Note: Vendor's own swagger.json in the chatwoot/chatwoot repo, 90 paths. Coverag
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/chatwoot/chatwoot/develop/swagger/swagger.json>
 
-- [ ] `Campaigns (GET /api/v1/accounts/{account_id}/campaigns)` — outbound and ongoing message campaigns with inbox and status (medium)
-- [ ] `Canned responses (GET /api/v1/accounts/{account_id}/canned_responses)` — saved reply templates agents use (low)
-- [ ] `Automation rules (GET /api/v1/accounts/{account_id}/automation_rules)` — rules that auto-label, assign or reply, useful to explain conversation changes (low)
-- [ ] `Agent bots (GET /api/v1/accounts/{account_id}/agent_bots)` — bots that handle inbox conversations (low)
+- [x] `Campaigns (GET /api/v1/accounts/{account_id}/campaigns)` — outbound and ongoing message campaigns with inbox and status (medium). Added as `campaigns`, full refresh
+- [x] `Canned responses (GET /api/v1/accounts/{account_id}/canned_responses)` — saved reply templates agents use (low). Added as `canned_responses`, full refresh
+- [x] `Automation rules (GET /api/v1/accounts/{account_id}/automation_rules)` — rules that auto-label, assign or reply, useful to explain conversation changes (low). Added as `automation_rules`, full refresh
+- [x] `Agent bots (GET /api/v1/accounts/{account_id}/agent_bots)` — bots that handle inbox conversations (low). Added as `agent_bots`, full refresh
 - [ ] `Help center portals (GET /api/v1/accounts/{account_id}/portals)` — knowledge base portals for the account (low)
 
 Note (2026-11-19): Diffed the 70-route swagger.json against the current tables and earlier appendix. Account reports under /api/v2 were already skipped. Custom filters, webhooks and integrations apps were excluded as config. Portals list only the portals, the swagger has no article list route.
@@ -4946,7 +4946,7 @@ Note (2026-11-19): Source is the official Python SDK api.md plus the resource mo
 
 ## DoIt — **thin**
 
-Today: report tables are discovered from the user's account at sync time, alongside the fixed `Budgets`, `Insights`, `InsightResourceResults`, `Anomalies`, `Invoices`, `Assets`, `Annotations`, and `SupportTickets` tables.
+Today: report tables are discovered from the user's account at sync time, alongside the fixed `Budgets`, `Insights`, `InsightResourceResults`, `Anomalies`, `Invoices`, `Assets`, `Annotations`, `SupportTickets`, `Commitments`, and `Allocations` tables.
 
 Diffed against: <https://developer.doit.com/openapi/doit-api.yaml>
 
@@ -4956,8 +4956,8 @@ Diffed against: <https://developer.doit.com/openapi/doit-api.yaml>
 - [x] `Budgets (GET /analytics/v1/budgets)` — compare budget limits with current utilization, forecasts, and risk status (high)
 - [x] `Insights (GET /insights/v1/results)` — track optimization opportunities, estimated savings, and operational risks (high)
 - [x] `Insight resource results (GET /insights/v1/results/source/{sourceID}/insight/{insightKey}/resource-results)` — identify cloud resources responsible for savings opportunities and risks (medium)
-- [ ] `Commitments (GET /analytics/v1/commitment-manager)` — compare contractual cloud commitments with current attainment and forecast spending (medium)
-- [ ] `Allocations (GET /analytics/v1/allocations)` — explain how cloud spending is assigned to teams, products, and cost centers (medium)
+- [x] `Commitments (GET /analytics/v1/commitment-manager)` — compare contractual cloud commitments with current attainment and forecast spending (medium)
+- [x] `Allocations (GET /analytics/v1/allocations)` — explain how cloud spending is assigned to teams, products, and cost centers (medium)
 - [x] `Annotations (GET /analytics/v1/annotations)` — relate spending changes to recorded operational events and report annotations (medium)
 - [x] `Support requests (GET /support/v1/tickets)` — analyze support demand, resolution times, and ticket status alongside cloud spending (medium)
 
@@ -12113,10 +12113,10 @@ Diffed against: <https://www.pulumi.com/docs/reference/cloud-rest-api/>
 - [x] `GET /api/orgs/{orgName}/resources/summary` — resources under management, the org's headline usage/billing metric (high)
 - [x] `GET /api/orgs/{orgName}/members` — org membership lookup that resolves the user logins appearing on stack updates and audit logs (high)
 - [x] `GET /api/stacks/{orgName}/{projectName}/{stackName}/tags` — stack tags (environment, owner, cost centre) - the lookup that makes stack and update data groupable (high)
-- [ ] `GET /api/orgs/{orgName}/teams (and /teams/{teamName})` — team lookup for ownership and access reporting on stacks (medium)
-- [ ] `GET /api/orgs/{orgName}/policyresults/policies` — policy definitions lookup that names the policies referenced by violations (medium)
-- [ ] `GET /api/orgs/{orgName}/policyresults/compliance` — aggregated compliance posture over time (medium)
-- [ ] `GET /api/preview/insights/{orgName}/accounts and /accounts/{accountName}/scans` — Pulumi Insights cloud accounts and their scan history, the source of discovered (unmanaged) resources (medium)
+- [x] `GET /api/orgs/{orgName}/teams (and /teams/{teamName})` — team lookup for ownership and access reporting on stacks (medium)
+- [x] `GET /api/orgs/{orgName}/policyresults/policies` — policy definitions lookup that names the policies referenced by violations (medium)
+- [ ] `GET /api/orgs/{orgName}/policyresults/compliance` — aggregated compliance posture over time (medium). Skipped: deprecated, and it returns a current heat map (dynamic columns with score arrays), not a time series.
+- [ ] `GET /api/preview/insights/{orgName}/accounts and /accounts/{accountName}/scans` — Pulumi Insights cloud accounts and their scan history, the source of discovered (unmanaged) resources (medium). Skipped: Preview-visibility routes in the OpenAPI spec, not a stable API.
 - [ ] `GET /api/orgs/{orgName}/discovered-resources/summary` — unmanaged vs managed resource counts, pairs with resources/summary (medium)
 - [ ] `GET /api/esc/environments (and /{orgName}/{projectName}/{envName}/versions)` — ESC environments and their version history, a first-class Pulumi Cloud object entirely unsynced (medium)
 - [ ] `GET /api/orgs/{orgName}/policypacks` — policy pack inventory and versions (low)
@@ -12293,10 +12293,10 @@ Diffed against: <https://docs.ramp.com/openapi/developer-api.json>
 - [x] `entities` — Legal-entity lookup needed to split spend by entity in multi-entity orgs (high)
 - [x] `transfers` — Money movement in and out of the Ramp balance - the settlement side of card spend (medium)
 - [x] `statements` — Billing-period statements that reconcile transactions to what was actually charged (medium)
-- [ ] `cashbacks` — Rewards earned per period, a headline Ramp value metric (medium)
-- [ ] `accounting/fields and accounting/field-options` — Custom accounting dimensions and their allowed values - the breakdown dimensions for coded spend (medium)
-- [ ] `receipts and item-receipts` — Receipt records and line-item detail attached to transactions, for compliance reporting (medium)
-- [ ] `spend-programs / unified-requests` — Spend limits and the approval-request stream that explains why spend was allowed or blocked (medium)
+- [x] `cashbacks` — Rewards earned per period, a headline Ramp value metric (medium)
+- [x] `accounting/fields and accounting/field-options` — Custom accounting dimensions and their allowed values - the breakdown dimensions for coded spend (medium)
+- [x] `receipts and item-receipts` — Receipt records and line-item detail attached to transactions, for compliance reporting (medium)
+- [x] `spend-programs / unified-requests` — Spend limits and the approval-request stream that explains why spend was allowed or blocked (medium). unified-requests skipped: Ramp marks its response schema as not final, with breaking changes planned.
 - [x] `billing/statements` — Ramp billing statements per statement period, with the amount due and statement PDF link (medium)
 
 Note: Ramp publishes a full OpenAPI spec (2.1 MB) plus llms-api.txt; the docs HTML explicitly points machine readers at /openapi/developer-api.json. The spec has ~95 GET paths across ~40 resources; PostHog exposes 5. Also note PostHog syncs the legacy /cards path, which no longer appears in the current spec (now /cards/physical and /cards/virtual) - worth confirming it still returns data.
@@ -13109,8 +13109,8 @@ Diffed against: <https://developer.secureframe.com/>
 - [x] `ssp_report_assessment_objectives (GET /ssp_report_assessment_objectives)` — per-objective assessment results underpinning control status (medium)
 - [x] `ssp_reports (GET /ssp_reports)` — System Security Plan report headers, the parent for all ssp\_\* sections (low)
 - [x] `ssp_report_sections and ssp_report_section_blocks` — section-level SSP content for report reconstruction (low)
-- [ ] `ssp_roles / ssp_duties / ssp_duty_roles` — role and duty assignment lookups referenced from SSP reports (low)
-- [ ] `ssp_vendors (GET /ssp_vendors)` — vendors as recorded in the SSP, distinct from the vendors and tprm/vendors tables (low)
+- [x] `ssp_roles / ssp_duties / ssp_duty_roles` — role and duty assignment lookups referenced from SSP reports (low)
+- [x] `ssp_vendors (GET /ssp_vendors)` — vendors as recorded in the SSP, distinct from the vendors and tprm/vendors tables (low)
 
 Note: The docs page is a Scalar viewer with the full OpenAPI YAML inlined — parse the HTML rather than fetching a separate spec file. Deliberately excluded: /user_security_settings (config), /integration_connections/{id}/archive and similar action endpoints. Note that knowledge_base_questions, knowledge_base_answers, security_questionnaires, evidences and test_exports have no GET index (create-only or fetch-by-id), so they are not syncable as tables.
 
