@@ -84,11 +84,13 @@ A change made on the report screen (resolve, dismiss, reviewers, priority, hand-
 
 `inboxFromReports(reports)`:
 
-- `description` uses the list response's plain-text `summary_lead`. Settings → Inbox view → Detailed shows up to three lines when available. Compact is the default. The offline cache does not store descriptions;
+- `description` uses the list response's plain-text `summary_lead`. Settings → Inbox view → Detailed shows up to three lines when available. Compact is the default. The choice persists on the device (`inboxViewStore.ts`). `mobile_inbox_view_changed` carries `view` and `previous_view`. The offline cache does not store descriptions;
 - `needsInput` is `status === 'pending_input'`; `agent` is the PostHog badge when `assignee.kind` is `task` or `agent`;
 - `state` is `done` for resolved, `dismissed` for suppressed or deleted, else `open`;
 - `sourceProduct` is the first source that is not `signals_scout` or `signals_check`, else the first;
 - `sources` and `createdAt` carry `source_products` and `created_at` for the filters, and `modelScore` is `ranking.scores.pr_merged`, or null.
+
+Row titles show up to two lines on phones and three in the split-pane list, in both views.
 
 Accent: `resolved` when the report is resolved, suppressed or deleted; `alert` when any source is an error source or any source is not feedback; `opportunity` when every source is feedback (support tickets, feedback boards, app reviews) or the report is scout-only.
 
