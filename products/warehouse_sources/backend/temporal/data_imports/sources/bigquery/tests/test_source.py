@@ -1143,6 +1143,19 @@ def test_non_retryable_errors_match_permission_denied(observed_error):
             "bigquery.connections.use",
             "connection",
         ),
+        # Querying an external table backed by a Google Sheet or Drive file that isn't shared with
+        # the service account — a Drive sharing problem, not a BigQuery IAM grant.
+        (
+            str(
+                Forbidden(
+                    "GET https://bigquery.googleapis.com/bigquery/v2/projects/proj/queries/job?maxResults=0"
+                    "&location=US&prettyPrint=false: Access Denied: BigQuery BigQuery: Permission denied "
+                    "while getting Drive credentials."
+                )
+            ),
+            "Permission denied while getting Drive credentials",
+            "Share the file",
+        ),
     ],
 )
 def test_specific_permission_denial_outranks_generic_access_denied(observed_error, expected_key, expected_word):
