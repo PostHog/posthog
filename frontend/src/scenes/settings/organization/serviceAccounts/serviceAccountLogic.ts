@@ -83,8 +83,6 @@ export interface serviceAccountLogicValues {
     isKeyFormSubmitting: boolean
     isKeyFormValid: boolean
     isKeySubmitting: boolean
-    keyModalTitle: string
-    keySubmitLabel: string
     keyForm: ServiceAccountKeyForm
     keyFormAllErrors: Record<string, any>
     keyFormChanged: boolean
@@ -94,8 +92,10 @@ export interface serviceAccountLogicValues {
     keyFormTouched: boolean
     keyFormTouches: Record<string, boolean>
     keyFormValidationErrors: DeepPartialMap<ServiceAccountKeyForm, ValidationErrorType>
+    keyModalTitle: string
     keyMutation: null
     keyMutationLoading: boolean
+    keySubmitLabel: string
     keyView: KeyView
     keyWriteError: string | null
     keysLoadFailed: boolean
