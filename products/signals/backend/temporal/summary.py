@@ -473,6 +473,7 @@ class SignalReportSummaryWorkflow:
             required_signal_id=required_signal_id,
             enabled_sources_only=inputs.github_recovery,
             for_research=True,
+            operator_rerun=inputs.operator_rerun,
         )
         fetch_result: FetchSignalsForReportOutput = await workflow.execute_activity(
             fetch_signals_for_report_activity,

@@ -1,3 +1,3 @@
 from datetime import timedelta
 
-GITHUB_RECOVERY_WINDOW = timedelta(days=7)
+SIGNAL_BACKLOG_WINDOW = timedelta(hours=48)

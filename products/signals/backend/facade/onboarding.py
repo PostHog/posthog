@@ -117,7 +117,7 @@ class InboxOnboarding:
         optional = pilot_enabled or ResearchAccessPolicy.enabled(self.team_id)
         return {
             "github_optional_available": optional,
-            "github_disconnect_id": disconnect_id,
+            "github_disconnect_id": disconnect_id if optional else None,
             "can_confirm_github_disconnect": bool(disconnect_id and optional and self._can_confirm_disconnect()),
             "setup_default_skills": setup_default_skills_for_team(self.team.parent_team_id or self.team_id),
             "draft": state.get("draft"),

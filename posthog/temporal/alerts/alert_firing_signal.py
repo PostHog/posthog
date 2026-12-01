@@ -152,6 +152,7 @@ class AlertFiringSignal:
     alert_check_id: str
     description: str
     extra: dict
+    observed_at: datetime | None = None
 
 
 def prepare_alert_firing_signal(
@@ -248,6 +249,7 @@ async def dispatch_alert_firing_signal(signal: AlertFiringSignal) -> bool:
                 description=signal.description,
                 weight=1,
                 extra=signal.extra,
+                observed_at=signal.observed_at,
             )
     except asyncio.CancelledError:
         # A cancelled attempt sends nothing, so it gives back its token. The shield lets the refund
@@ -385,6 +387,7 @@ def _prepare(
         alert_check_id=firing.check_id,
         description=build_signal_description(alert, breaches),
         extra=build_signal_extra(alert, firing, breaches),
+        observed_at=firing.started_at,
     )
     # Charged last, so a failure above spends no token.
     decision = consume(cap_key(alert.team.id), CAP_BUDGET)

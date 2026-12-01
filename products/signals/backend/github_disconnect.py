@@ -1,3 +1,5 @@
+from datetime import datetime
+from functools import partial
 from uuid import UUID, uuid4
 
 from django.db import transaction
@@ -30,7 +32,7 @@ def pending_github_disconnect(team_id: int) -> UUID | None:
 
 def record_github_disconnect(row: IntegrationRecord) -> None:
     project = Team.objects.filter(pk=row.team_id, parent_team__isnull=True).first()
-    if project is None or not ResearchAccessPolicy.enabled_for_project(project):
+    if project is None:
         return
     environments = Team.objects.filter(Q(pk=project.pk) | Q(parent_team=project)).values("pk")
     if not (
@@ -67,10 +69,40 @@ def clear_disconnect_after_reconnect(team_id: int) -> bool:
         raise GitHubAccessUnavailable(readiness.status)
     if readiness.status != GitHubReadinessStatus.READY:
         return False
-    cleared = SignalTeamConfig.objects.filter(
-        Q(team_id=team_id) | Q(team__child_team__id=team_id), github_disconnect_id=episode
-    ).update(github_disconnect_id=None)
-    return bool(cleared) or pending_github_disconnect(team_id) is None
+    with transaction.atomic():
+        config = (
+            SignalTeamConfig.objects.select_for_update()
+            .filter(
+                team_id=Team.objects.filter(pk=team_id).values_list(Coalesce("parent_team_id", "id"))[:1],
+                github_disconnect_id=episode,
+            )
+            .first()
+        )
+        if config is None:
+            return pending_github_disconnect(team_id) is None
+        config.github_disconnect_id = None
+        config.onboarding = {**(config.onboarding or {}), "signal_backlog_resumed_at": timezone.now().isoformat()}
+        config.save(update_fields=["github_disconnect_id", "onboarding", "updated_at"])
+    return True
+
+
+def predates_signal_activation(team: Team, observed_at: datetime) -> bool:
+    project_id = team.parent_team_id or team.id
+    states = SignalTeamConfig.objects.filter(team_id__in={team.id, project_id}).values_list("onboarding", flat=True)
+    for state in states:
+        if state and any(
+            value and observed_at <= datetime.fromisoformat(value)
+            for value in (
+                state.get("completed_at"),
+                state.get("signal_backlog_resumed_at"),
+                (state.get("github_disconnect_confirmation") or {}).get("confirmed_at"),
+            )
+        ):
+            return True
+    if ResearchAccessPolicy.enabled(project_id):
+        return False
+    installs = IntegrationManager.github.oauth.list(project_id)
+    return all(observed_at <= install.created_at for install in installs)
 
 
 def confirm_github_disconnect(project_id: int, episode: UUID, user_id: int) -> None:
@@ -98,4 +130,4 @@ def confirm_github_disconnect(project_id: int, episode: UUID, user_id: int) -> N
         config.save(update_fields=["onboarding", "github_disconnect_id", "updated_at"])
         team_ids = Team.objects.filter(Q(id=project_id) | Q(parent_team_id=project_id)).values_list("id", flat=True)
         for team_id in team_ids:
-            transaction.on_commit(lambda team_id=team_id: resume_github_blocked_reports.delay(team_id), robust=True)
+            transaction.on_commit(partial(resume_github_blocked_reports.delay, team_id), robust=True)

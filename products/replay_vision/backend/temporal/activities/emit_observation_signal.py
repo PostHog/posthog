@@ -1,5 +1,6 @@
 import time
 import asyncio
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -102,6 +103,14 @@ def emit_observation_signal_summaries(
                 async_to_sync(_emit_within)(
                     remaining_s,
                     team=observation.team,
+                    observed_at=(
+                        min(
+                            llm_inputs.metadata.end_time,
+                            llm_inputs.metadata.start_time + timedelta(seconds=signal.end_time),
+                        )
+                        if llm_inputs is not None
+                        else observation.created_at
+                    ),
                     source_product=VISION_SIGNALS_SOURCE_PRODUCT,
                     source_type=VISION_SIGNALS_SOURCE_TYPE,
                     # Unique per finding so several issues from one observation don't collide on dedup.
