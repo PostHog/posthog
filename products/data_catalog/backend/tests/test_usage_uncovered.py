@@ -23,7 +23,11 @@ from products.data_catalog.backend.logic import usage_uncovered
 from products.data_catalog.backend.logic.measure_fingerprint import extract_measures
 from products.data_catalog.backend.logic.metric_fingerprint import CatalogIndex, CatalogMeasure
 from products.data_catalog.backend.logic.usage_adjusted import AgentQuery
-from products.data_catalog.backend.logic.usage_proposed_metrics import ForeignTeamIds, fetch_shape_sources
+from products.data_catalog.backend.logic.usage_proposed_metrics import (
+    ForeignTeamIds,
+    fetch_shape_sources,
+    query_log_team_ids,
+)
 from products.data_catalog.backend.logic.usage_uncovered import (
     HUMAN_QUERY_FILTER,
     HUMAN_QUERY_PARAMETERS,
@@ -66,8 +70,10 @@ def _index() -> CatalogIndex:
     )
 
 
-def _reply(text: str | None) -> SimpleNamespace:
-    return SimpleNamespace(content=[] if text is None else [SimpleNamespace(type="text", text=text)])
+def _reply(text: str | None, stop_reason: str = "end_turn") -> SimpleNamespace:
+    return SimpleNamespace(
+        content=[] if text is None else [SimpleNamespace(type="text", text=text)], stop_reason=stop_reason
+    )
 
 
 def _client(create: Callable[..., Awaitable[SimpleNamespace]]) -> SimpleNamespace:
@@ -283,9 +289,12 @@ class TestProposalDrafts(SimpleTestCase):
                     ),
                 ],
                 ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
+                2,
             ),
-            ("not_json_twice", [_reply("Keep it.")] * 2, None),
-            ("cut_off_twice", [_reply('{"keep": true, "name": "revenue", "definition": "SELECT')] * 2, None),
+            ("not_json_twice", [_reply("Keep it.")] * 2, None, 2),
+            ("cut_off_twice", [_reply('{"keep": true, "name": "revenue", "definition": "SELECT')] * 2, None, 2),
+            ("stopped_at_the_token_limit", [_reply('{"keep": true, "name": "rev', stop_reason="max_tokens")], None, 1),
+            ("refused", [_reply("I can't help with that.", stop_reason="refusal")], None, 1),
             (
                 "a_refused_reply_without_content",
                 [
@@ -295,16 +304,18 @@ class TestProposalDrafts(SimpleTestCase):
                     ),
                 ],
                 ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
+                2,
             ),
             (
                 "only_thinking_twice",
-                [SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking="")])] * 2,
+                [SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking="")], stop_reason="end_turn")] * 2,
                 None,
+                2,
             ),
         ]
     )
     def test_an_unreadable_reply_is_asked_once_more_and_never_reads_as_noise(
-        self, _name: str, replies: list[SimpleNamespace], expected: ProposalDraft | None
+        self, _name: str, replies: list[SimpleNamespace], expected: ProposalDraft | None, model_calls: int
     ) -> None:
         answers = iter(replies)
         events: list[str] = []
@@ -334,7 +345,7 @@ class TestProposalDrafts(SimpleTestCase):
                 draft()
         else:
             assert draft() == expected
-        assert events == ["model call", "heartbeat", "model call"]
+        assert events == ["model call", "heartbeat", "model call"][: 2 * model_calls - 1]
 
     def test_noise_drops_and_groups_share_a_draft_only_when_the_merge_check_confirms(self) -> None:
         folder = MeasureFolder()
@@ -502,7 +513,61 @@ class TestDraftConsent(SimpleTestCase):
             )
         )
 
-        assert (gateway.calls, drafted.stopped) == (expected_calls, expected_stopped)
+        assert (gateway.calls, drafted.stopped, drafted.failed) == (expected_calls, expected_stopped, 0)
+
+    def test_a_stored_draft_skips_its_call_and_joins_the_merge_check_and_a_failed_call_counts(self) -> None:
+        candidates = [
+            UncoveredGroup(
+                fingerprint_digest=digest,
+                measure=f"sum(amount) {digest}",
+                outcome=ShapeOutcome.UNCOVERED,
+                matched_metric_id=None,
+                distinct_people=2,
+                built=2,
+                sample_sql=REVENUE,
+                draft_name=None,
+                draft_description=None,
+            )
+            for digest in ("stored", "fails", "drafted")
+        ]
+        stored = ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="revenue")
+        calls: list[str] = []
+
+        async def create(**request: Any) -> SimpleNamespace:
+            if '"same"' in request["system"]:
+                calls.append("merge check")
+                return _reply(json.dumps({"same": [["1", "2"]]}))
+            measure = request["messages"][-1]["content"].split("\n")[0].split()[-1]
+            calls.append(measure)
+            if measure == "fails":
+                raise ConnectionError("The gateway is down.")
+            return _reply(
+                json.dumps(
+                    {
+                        "keep": True,
+                        "name": "revenue",
+                        "description": "d",
+                        "definition": "SELECT 1",
+                        "merge_key": "revenue",
+                    }
+                )
+            )
+
+        drafted = asyncio.run(
+            draft_and_merge(
+                _client(create),  # type: ignore[arg-type]
+                candidates=candidates,
+                stored={"stored": stored},
+                heartbeat=lambda: None,
+            )
+        )
+
+        assert (calls, sorted(drafted.drafts), drafted.merges, drafted.failed) == (
+            ["fails", "drafted", "merge check"],
+            ["drafted", "stored"],
+            {"drafted": "stored"},
+            1,
+        )
 
     def test_a_failed_draft_keeps_its_group_and_only_shown_or_drafted_rows_keep_their_whole_query(self) -> None:
         long_sql = "SELECT count() FROM events WHERE " + "x = 1 AND " * 300 + "1"
@@ -626,10 +691,11 @@ class TestBuildersAndViewers(SimpleTestCase):
         folder.add_agent(_agent(REVENUE, "alice"))
         folder.add_agent(_agent(REVENUE, "alice"))
         folder.add_agent(_agent(REVENUE, "bob", trace_id="t2"))
+        folder.add_agent(_agent(REVENUE, "carol", trace_id="t3"), runs=4)
 
         groups = folder.groups(_index())
 
-        assert [(group.built, group.views) for group in groups] == [(2, 3)]
+        assert [(group.built, group.views) for group in groups] == [(3, 7)]
 
     def test_viewers_count_toward_rank_and_a_chart_creator_counts_as_a_builder(self) -> None:
         folder = MeasureFolder()
@@ -799,3 +865,8 @@ class TestQueryLogReadsStayInTheProject(BaseTest):
                 )
 
         assert str(raised.exception) == f"Team {self.team.id} cannot read the query log of teams [{other.id}]."
+
+    def test_the_project_and_its_environments_pass(self) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+
+        assert query_log_team_ids(self.team, (self.team.id, environment.id)) == (self.team.id, environment.id)

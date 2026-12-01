@@ -467,6 +467,21 @@ class DraftReplyUnreadable(DraftFailed):
     """The model answered, but the reply did not hold the expected JSON object."""
 
 
+class DraftReplyStopped(DraftFailed):
+    """The model stopped before the reply was complete, because it refused or reached the token limit."""
+
+    def __init__(self, stop_reason: str) -> None:
+        super().__init__(f"The model stopped the reply early: {stop_reason}")
+        self.stop_reason = stop_reason
+
+
+class DraftStopped(Exception):
+    """``may_continue`` said no before the second call, so the candidate has no draft and no failure."""
+
+
+_STOPPED_EARLY = frozenset({"max_tokens", "refusal"})
+
+
 async def _ask_model(client: AsyncAnthropic, *, system: str, prompt: str) -> str:
     try:
         response = await client.messages.create(
@@ -477,7 +492,9 @@ async def _ask_model(client: AsyncAnthropic, *, system: str, prompt: str) -> str
         )
     except Exception as error:
         raise DraftFailed(f"The model call failed: {error}") from error
-    # A refused or cut-off reply holds no JSON object, so it reads as unreadable and never as noise.
+    # The same prompt and token limit usually stop the same way again, so a second call would only double the cost.
+    if (stop_reason := getattr(response, "stop_reason", None)) in _STOPPED_EARLY:
+        raise DraftReplyStopped(stop_reason)
     return "".join(block.text for block in response.content if block.type == "text")
 
 
@@ -490,12 +507,12 @@ async def _ask_with_one_retry(
 ) -> T:
     try:
         return parse(await ask())
-    except DraftReplyUnreadable:
-        # A malformed reply is rare and random, so a second call usually gives a readable one. The SDK already
-        # retries a failed request, so a failed call gets no second ask here.
+    except DraftReplyUnreadable as error:
+        # A complete reply that does not parse can differ on a second call. The SDK already retries a failed
+        # request, and a stopped reply stops again, so neither gets a second ask here.
         heartbeat()
         if may_continue is not None and not await may_continue():
-            raise
+            raise DraftStopped() from error
         return parse(await ask())
 
 
@@ -567,7 +584,7 @@ async def draft_proposal(
     Raises DraftFailed when the call or the reply fails, so the caller keeps the group without a draft. After an
     unreadable reply, the drafter gets one more call, and ``heartbeat`` runs before it, because two slow calls in a
     row can outlast the activity's heartbeat timeout. ``may_continue`` runs before that call too. When it says no,
-    the unreadable reply raises and the second call does not start.
+    DraftStopped raises and the second call does not start.
     """
     prompt = (
         f"Measure: {group.measure}\n"
@@ -791,7 +808,8 @@ class DraftRound:
 
     A candidate whose draft call failed has no key in ``drafts``, and ``failed`` counts those candidates.
     ``None`` marks a measure the drafter called noise. ``stopped`` is True when ``may_continue`` said no, so a
-    candidate can lack its draft and a merge check can be missing.
+    candidate can lack its draft and a merge check can be missing. A candidate that the stop left without a draft
+    does not count in ``failed``.
     """
 
     drafts: dict[str, ProposalDraft | None]
@@ -820,7 +838,7 @@ async def draft_and_merge(
         if group.fingerprint_digest in stored
     }
     merges: dict[str, str] = {}
-    failed: list[str] = []
+    failed = 0
     stopped = False
 
     async def may_call() -> bool:
@@ -830,6 +848,7 @@ async def draft_and_merge(
         return not stopped
 
     async def draft(group: UncoveredGroup) -> None:
+        nonlocal failed
         async with semaphore:
             if not await may_call():
                 return
@@ -837,10 +856,16 @@ async def draft_and_merge(
                 drafts[group.fingerprint_digest] = await draft_proposal(
                     client, group, heartbeat=heartbeat, may_continue=may_call
                 )
+            except DraftStopped:
+                pass
             except DraftFailed as error:
-                failed.append(group.fingerprint_digest)
+                failed += 1
                 # A validation error repeats the rejected values, which can hold the drafted SQL.
-                logger.warning("data_catalog_usage_draft_failed", error_type=type(error.__cause__ or error).__name__)
+                logger.warning(
+                    "data_catalog_usage_draft_failed",
+                    error_type=type(error.__cause__ or error).__name__,
+                    stop_reason=error.stop_reason if isinstance(error, DraftReplyStopped) else None,
+                )
         heartbeat()
 
     await asyncio.gather(*(draft(group) for group in candidates if group.fingerprint_digest not in stored))
@@ -853,7 +878,7 @@ async def draft_and_merge(
         heartbeat()
 
     await asyncio.gather(*(confirm(members) for members in merge_candidates(candidates, drafts)))
-    return DraftRound(drafts=drafts, merges=merges, failed=len(failed), stopped=stopped)
+    return DraftRound(drafts=drafts, merges=merges, failed=failed, stopped=stopped)
 
 
 async def _draft_all(
