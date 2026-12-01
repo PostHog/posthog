@@ -88,10 +88,10 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         ),
         "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/visits",
         "columns": {
-            "formId": "Identifier of the form the visits are for.",
+            "form_id": "Identifier of the form the visits are for.",
             "bucket": "Time bucket the counts cover, as Tally returns it.",
             "interval": "Width of each time bucket that Tally chose for the form's history.",
-            "totalVisits": "Number of visits to the form in the bucket.",
+            "total_visits": "Number of visits to the form in the bucket.",
         },
     },
     "form_analytics_submissions": {
@@ -101,7 +101,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         ),
         "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/submissions",
         "columns": {
-            "formId": "Identifier of the form the submissions are for.",
+            "form_id": "Identifier of the form the submissions are for.",
             "bucket": "Time bucket the counts cover, as Tally returns it.",
             "interval": "Width of each time bucket that Tally chose for the form's history.",
             "completed": "Number of completed submissions in the bucket.",
@@ -115,7 +115,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         ),
         "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/dimensions",
         "columns": {
-            "formId": "Identifier of the form the breakdown is for.",
+            "form_id": "Identifier of the form the breakdown is for.",
             "dimension": "Breakdown the row belongs to: source, browser, os, device, country, city, or language.",
             "value": (
                 "Value within the breakdown, such as a browser name or a country. For language, a form "
@@ -126,22 +126,27 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     },
     "form_analytics_drop_off": {
         "description": (
-            "Per-question drop-off statistics for a form over its whole history, one row per question "
-            "block. Recomputed on every sync."
+            "Per-question drop-off statistics for a form, one row per question block. Tally keeps this data "
+            "only from data_available_since, so the counts can cover less than the form's whole history. "
+            "Recomputed on every sync."
         ),
         "docs_url": "https://developers.tally.so/api-reference/endpoint/forms/analytics/drop-off",
         "columns": {
-            "formId": "Identifier of the form the question belongs to.",
-            "blockGroupUuid": "Identifier of the question block within the form.",
+            "form_id": "Identifier of the form the question belongs to.",
+            "block_group_uuid": "Identifier of the question block within the form.",
             "title": "Title of the question.",
             "type": "Type of the question block.",
-            "isRequired": "Whether the question must be answered.",
+            "is_required": "Whether the question must be answered.",
             "views": "Number of times the question was viewed.",
-            "startedViews": "Number of views by respondents who had started the form.",
+            "started_views": "Number of views by respondents who had started the form.",
             "answers": "Number of times the question was answered.",
             "drops": "Number of respondents who left the form at this question.",
-            "answerRate": "Share of views that resulted in an answer.",
-            "dropRate": "Share of views where the respondent left the form.",
+            "answer_rate": "Share of views that resulted in an answer.",
+            "drop_rate": "Share of views where the respondent left the form.",
+            "data_available_since": "When Tally started keeping drop-off data for the form. The counts start here.",
+            "has_conditional_logic": (
+                "Whether the form has conditional logic, which can skip questions and so changes their drop rates."
+            ),
         },
     },
     "submissions": {

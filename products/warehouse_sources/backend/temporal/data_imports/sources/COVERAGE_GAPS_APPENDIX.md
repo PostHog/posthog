@@ -14673,7 +14673,7 @@ Diffed against: <https://developers.tally.so/api-reference/changelog>
 - [x] `GET /forms/{formId}/analytics/dimensions` — Visitor breakdowns by source, browser, OS, device, and location (low) → `form_analytics_dimensions` (full refresh, fan-out over `forms` with `period=all`, one row per dimension and value)
 - [x] `GET /forms/{formId}/analytics/drop-off` — Per-question drop-off statistics (low) → `form_analytics_drop_off` (full refresh, fan-out over `forms` with `period=all`, one row per question block)
 
-Note: The folders and form-analytics endpoints were announced in the June 2026 releases (v0.8.0, v0.9.0) and are additive, so they are reachable with the source's pinned `tally-version: 2025-02-01`. Folders returns a bare JSON array; the metrics endpoint returns a single aggregate object per form. The remaining analytics endpoints are time series rather than one-row-per-resource tables, so they are deferred until a bucketed table shape is designed for them.
+Note: The folders and form-analytics endpoints were announced in the June 2026 releases (v0.8.0, v0.9.0) and are additive, so they are reachable with the source's pinned `tally-version: 2025-02-01`. Folders returns a bare JSON array; the metrics endpoint returns a single aggregate object per form. The visits and submissions endpoints are time series, so their tables hold one row per form and time bucket; dimensions holds one row per form, dimension and value; drop-off holds one row per question block.
 
 ## Tavus — gaps
 

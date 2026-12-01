@@ -1,3 +1,4 @@
+import functools
 import dataclasses
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -100,31 +101,63 @@ def _redact_row_fields(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], di
     return _redact
 
 
-def _time_series_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+def _shape_error(endpoint: str, row: dict[str, Any]) -> ValueError:
+    keys = sorted(key for key in row if key != "formId")[:20]
+    return ValueError(
+        f"Tally {endpoint} response did not have the expected shape (body keys: {keys}). "
+        "The API response shape may have changed."
+    )
+
+
+def _time_series_rows(endpoint: str, row: dict[str, Any]) -> list[dict[str, Any]]:
     """Turn `{"data": {bucket: {counts}}, "interval": n}` into one row per bucket."""
     buckets = row.get("data")
-    if not isinstance(buckets, dict):
+    if buckets is None and "data" in row:
         return []
+    if not isinstance(buckets, dict) or not all(isinstance(counts, dict) for counts in buckets.values()):
+        raise _shape_error(endpoint, row)
     return [
         {**counts, "formId": row["formId"], "bucket": bucket, "interval": row.get("interval")}
         for bucket, counts in buckets.items()
-        if isinstance(counts, dict)
     ]
 
 
-def _dimension_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+def _dimension_rows(endpoint: str, row: dict[str, Any]) -> list[dict[str, Any]]:
     """Turn `{"browser": {"Chrome": 12}, ...}` into one row per (dimension, value) pair."""
+    breakdowns = {key: value for key, value in row.items() if key != "formId" and value is not None}
+    if not all(isinstance(breakdown, dict) for breakdown in breakdowns.values()):
+        raise _shape_error(endpoint, row)
     return [
         {"formId": row["formId"], "dimension": dimension, "value": value, "visits": visits}
-        for dimension, breakdown in row.items()
-        if dimension != "formId" and isinstance(breakdown, dict)
+        for dimension, breakdown in breakdowns.items()
         for value, visits in breakdown.items()
     ]
 
 
-ROW_SHAPERS: dict[RowShape, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+def _drop_off_rows(endpoint: str, row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn the drop-off body into one row per question, keeping the window the counts cover."""
+    questions = row.get("data")
+    if questions is None and "data" in row:
+        return []
+    if not isinstance(questions, list) or not all(isinstance(question, dict) for question in questions):
+        raise _shape_error(endpoint, row)
+    # Tally keeps per-question data only from `dataAvailableSince`, so the counts are not always
+    # lifetime figures, and conditional logic skips questions, which changes their drop rates.
+    return [
+        {
+            **question,
+            "formId": row["formId"],
+            "dataAvailableSince": row.get("dataAvailableSince"),
+            "hasConditionalLogic": row.get("hasConditionalLogic"),
+        }
+        for question in questions
+    ]
+
+
+ROW_SHAPERS: dict[RowShape, Callable[[str, dict[str, Any]], list[dict[str, Any]]]] = {
     "time_series": _time_series_rows,
     "dimensions": _dimension_rows,
+    "drop_off": _drop_off_rows,
 }
 
 
@@ -288,7 +321,7 @@ def _fanout_source(
     )
     if config.row_shape is not None:
         # Runs after the parent form id is renamed onto the row, so the shaper can read `formId`.
-        resource = cast(Resource, resource).add_map(ROW_SHAPERS[config.row_shape])
+        resource = cast(Resource, resource).add_map(functools.partial(ROW_SHAPERS[config.row_shape], config.name))
     return _source_response(config, resource)
 
 

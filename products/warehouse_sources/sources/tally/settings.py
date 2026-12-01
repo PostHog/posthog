@@ -36,7 +36,8 @@ FORM_ANALYTICS_PERIOD = "all"
 # How a response body becomes rows, for endpoints whose body is not already a row or a row array.
 # "time_series": `data` maps each time bucket to its counts, one row per bucket.
 # "dimensions": each breakdown (source, browser, ...) maps a value to its visit count, one row per pair.
-RowShape = Literal["time_series", "dimensions"]
+# "drop_off": `data` lists the questions, one row per question with the body's data window merged in.
+RowShape = Literal["time_series", "dimensions", "drop_off"]
 
 
 @dataclass(frozen=False)
@@ -228,13 +229,12 @@ TALLY_ENDPOINTS: dict[str, TallyEndpointConfig] = {
         ),
         row_shape="dimensions",
     ),
-    # One row per question block. The response also carries form-level `stats`, which repeat what
-    # form_analytics_metrics already holds, so only the per-question `data` array is kept. A form
-    # with no drop-off data returns a null body, which yields no rows.
+    # One row per question block. The form-level `stats` repeat what form_analytics_metrics already
+    # holds, so they are dropped. A form with no drop-off data returns a null body, which yields no rows.
     "form_analytics_drop_off": TallyEndpointConfig(
         name="form_analytics_drop_off",
         path="/forms/{formId}/analytics/drop-off",
-        data_selector="data",
+        data_selector="$",
         page_size_param=None,
         paginated=False,
         primary_keys=["formId", "blockGroupUuid"],
@@ -242,6 +242,7 @@ TALLY_ENDPOINTS: dict[str, TallyEndpointConfig] = {
             parent_params={"limit": FORMS_PAGE_SIZE},
             child_params={"period": FORM_ANALYTICS_PERIOD},
         ),
+        row_shape="drop_off",
     ),
 }
 
