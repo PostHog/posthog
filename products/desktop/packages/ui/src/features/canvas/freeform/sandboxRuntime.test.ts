@@ -3,13 +3,19 @@ import {
   CANVAS_SDK_SPECIFIER,
 } from "@posthog/shared";
 import { describe, expect, it, vi } from "vitest";
-import builderSource from "../../../../../../../canvas/packages/canvas_builder/build.mjs?raw";
 import {
   buildSandboxDocument,
   decodeJsxUnicodeEscapes,
   isInteractiveCanvasCommentTarget,
   resolveExternalAnchorUrl,
 } from "./sandboxRuntime";
+
+const builderSource = await import("node:fs/promises").then(({ readFile }) =>
+  readFile(
+    `${import.meta.dirname}/../../../../../../../canvas/packages/canvas_builder/build.mjs`,
+    "utf8",
+  ),
+);
 
 function clickTarget(html: string, selector: string): Element {
   const container = document.createElement("div");

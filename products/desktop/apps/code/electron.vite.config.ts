@@ -120,14 +120,14 @@ export default defineConfig(({ mode }) => {
       },
       resolve: {
         alias: mainAliases,
-        tsconfigPaths: true,
         conditions: ["node"],
         mainFields: ["module", "jsnext:main", "jsnext"],
       },
       cacheDir: ".vite/cache",
       build: {
-        // rolldownOptions.external lists what stays unbundled. Workspace packages such
-        // as @posthog/agent export only `import` conditions, so they fail as externals.
+        // The packaged app ships only native modules from node_modules (see
+        // electron-builder.ts), so every other dependency must be bundled.
+        // rolldownOptions.external lists what stays unbundled.
         externalizeDeps: false,
         outDir: path.join(__dirname, ".vite/build"),
         emptyOutDir: false,
@@ -172,7 +172,6 @@ export default defineConfig(({ mode }) => {
 
     preload: {
       resolve: {
-        tsconfigPaths: true,
         conditions: ["node"],
         mainFields: ["module", "jsnext:main", "jsnext"],
       },
@@ -187,7 +186,6 @@ export default defineConfig(({ mode }) => {
             format: "cjs",
             codeSplitting: false,
             entryFileNames: "preload.js",
-            chunkFileNames: "[name].js",
             assetFileNames: "[name].[ext]",
           },
           external: [
@@ -238,7 +236,6 @@ export default defineConfig(({ mode }) => {
       },
       resolve: {
         alias: rendererAliases,
-        tsconfigPaths: true,
         dedupe: ["react", "react-dom"],
       },
       server: {

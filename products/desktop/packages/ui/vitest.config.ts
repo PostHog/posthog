@@ -25,18 +25,6 @@ export default defineConfig({
       "dayjs/plugin/utc": "dayjs/plugin/utc.js",
     },
   },
-  server: {
-    fs: {
-      // Keeps the workspace root and adds the canvas builder for sandboxRuntime.test.ts.
-      // A file entry fails, because Vite checks the id with `?raw` attached.
-      allow: [
-        fileURLToPath(new URL("../..", import.meta.url)),
-        fileURLToPath(
-          new URL("../../../canvas/packages/canvas_builder", import.meta.url),
-        ),
-      ],
-    },
-  },
   test: {
     server: {
       deps: {

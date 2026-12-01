@@ -144,7 +144,8 @@ overrides:
     qs: 6.17.1
     smol-toml: 1.9.1
     # rolldown loads its WebAssembly binding only on platforms without a native binding,
-    # and every platform these apps run on has one.
+    # and every platform these apps run on has one. The binding is the only path to
+    # @emnapi/core 2.0.0-beta.2, which the dependency scan flags as high risk.
     rolldown>@rolldown/binding-wasm32-wasi: '-'
 
 allowBuilds:
