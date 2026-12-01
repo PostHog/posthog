@@ -495,7 +495,7 @@ class TestRouteThreadMessage(TestCase):
             patch(
                 "products.slack_app.backend.api.SlackIntegration.missing_scopes", return_value=frozenset({"chat:write"})
             ),
-            patch("products.slack_app.backend.api._notify_missing_slack_scopes") as mock_notify,
+            patch("products.slack_app.backend.api.notify_missing_scopes") as mock_notify,
             patch("products.slack_app.backend.api._start_mention_workflow") as mock_start,
         ):
             result = self._route(self._make_event())
