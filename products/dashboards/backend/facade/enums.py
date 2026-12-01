@@ -153,6 +153,30 @@ class QueryBatchEngine(LabeledStrEnum):
     NEW = "new", "New"
 
 
+class QueryBatchPropertyType(LabeledStrEnum):
+    """Which kind of property a query batch property filter reads."""
+
+    EVENT = "event", "Event"
+    PERSON = "person", "Person"
+
+
+class CachedTileStatus(LabeledStrEnum):
+    """What the batched cached-tiles read found for one requested tile."""
+
+    HIT = "hit", "Hit"
+    MISS = "miss", "Miss"
+    FORBIDDEN = "forbidden", "Forbidden"
+    NOT_FOUND = "not_found", "Not found"
+
+
+class DashboardSharingOutcome(LabeledStrEnum):
+    """How one query of a dashboard query stream ran: with another tile's query, alone, or alone after a failed share."""
+
+    SHARED = "shared", "Shared"
+    SEPARATE = "separate", "Separate"
+    FALLBACK = "fallback", "Shared attempt failed"
+
+
 __all__ = [
     "DASHBOARD_GRID_COLUMN_COUNT",
     "DASHBOARD_GRID_COMPACTION_MODES",
@@ -164,8 +188,10 @@ __all__ = [
     "MAX_GROUP_TITLE_LENGTH",
     "MAX_TEXT_TILE_AGENT_CONTEXT_LENGTH",
     "MAX_WIDGETS_BATCH_SIZE",
+    "CachedTileStatus",
     "DashboardAccessMethod",
     "DashboardCreationMode",
+    "DashboardSharingOutcome",
     "DashboardTemplateOrdering",
     "DashboardTemplateScope",
     "DashboardTileBadge",
@@ -178,3 +204,11 @@ __all__ = [
     "TileGroupDisplay",
     "TileSpacing",
 ]
+
+
+class BoardManagedBy(LabeledStrEnum):
+    """Who writes a `dashboard-v2` board. Only native boards can be changed or deleted through the API."""
+
+    NATIVE = "native", "Native"
+    BUILTIN = "builtin", "Built-in"
+    IAC = "iac", "Infrastructure as code"

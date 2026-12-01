@@ -18,15 +18,16 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.signals.backend.facade import api as signals_facade
 from products.signals.backend.facade.slack_channel_scouts import (
     MAX_SLACK_SCOUT_CHANNELS,
+    SLACK_SCOUT_DESCRIPTION_MAX_LENGTH,
+    SLACK_SCOUT_INSTRUCTIONS_MAX_LENGTH,
     SLACK_SCOUT_NAME_MAX_LENGTH,
     SLACK_SCOUT_SOURCE_PRODUCT,
+    SLACK_SCOUT_STEER_MAX_LENGTH,
     SlackChannelSelectionError,
     list_slack_channel_sources,
     plan_slack_channel_scout,
 )
 from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
-
-SLACK_SCOUT_STEER_MAX_LENGTH = 4000
 
 
 class SlackScoutChannelSerializer(serializers.Serializer):
@@ -40,6 +41,12 @@ class SlackScoutChannelSerializer(serializers.Serializer):
 
 class SlackScoutChannelSourceSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Id of the Slack data warehouse source.")
+    label = serializers.CharField(  # type: ignore[assignment]  # field named `label` shadows DRF Field.label
+        help_text=(
+            "Name that tells the project's Slack sources apart: the source's table prefix, or the date it was "
+            "connected when it has no prefix."
+        )
+    )
     channels = SlackScoutChannelSerializer(many=True, help_text="Channels the source syncs, ordered by name.")
 
 
@@ -71,7 +78,27 @@ class SlackChannelScoutCreateSerializer(serializers.Serializer):
         max_length=SLACK_SCOUT_STEER_MAX_LENGTH,
         help_text=(
             "What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, "
-            "repeated requests, and complaints."
+            "repeated requests, and complaints. Ignored when `instructions` is set."
+        ),
+    )
+    instructions = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=SLACK_SCOUT_INSTRUCTIONS_MAX_LENGTH,
+        help_text=(
+            "Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' "
+            "sections of the scout. Write what to look for in the messages, how to group them, and when to file a "
+            "report. Do not list the channel tables: the scout text always lists them, and always keeps the rule "
+            "against copying Slack user ids, names, or emails into a report. Blank uses the default sections."
+        ),
+    )
+    description = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=SLACK_SCOUT_DESCRIPTION_MAX_LENGTH,
+        help_text=(
+            "Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default "
+            "that names the channels."
         ),
     )
     run_cron_schedule = serializers.CharField(
@@ -82,10 +109,6 @@ class SlackChannelScoutCreateSerializer(serializers.Serializer):
             "Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. "
             "Occurrences must be at least 30 minutes apart. Omit for the daily default."
         ),
-    )
-    emit = serializers.BooleanField(
-        default=True,
-        help_text="Whether the scout files reports in the inbox. False is a dry run: it runs and logs only.",
     )
 
 
@@ -143,8 +166,9 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         summary="Create a Slack channel scout",
         description=(
             "Create a scout that reads the messages of the given Slack channels from the data warehouse and files "
-            "inbox reports about the problems and requests people raise there. A scheduled run is skipped when "
-            "none of the channels has a new message."
+            "inbox reports about them. By default it reports the problems and requests people raise there; pass "
+            "`instructions` to set what it reports instead. The scout records the Slack source as its owner, and a "
+            "scheduled run is skipped when none of the channels has a new message."
         ),
     )
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
@@ -160,10 +184,12 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 source_id=source_id,
                 channel_ids=validated["channel_ids"],
                 steer=validated.get("steer", ""),
+                instructions=validated.get("instructions", ""),
+                description=validated.get("description", ""),
             )
         except SlackChannelSelectionError as error:
             raise exceptions.ValidationError({"channel_ids": str(error)})
-        config_options: dict[str, Any] = {"emit": validated["emit"], "precheck_query": definition.precheck_query}
+        config_options: dict[str, Any] = {"precheck_query": definition.precheck_query}
         if validated.get("run_cron_schedule"):
             config_options["run_cron_schedule"] = validated["run_cron_schedule"]
         # The facade checks the skill-authoring bar a scout needs, so this view only adds the warehouse read check.
@@ -186,8 +212,9 @@ class SlackChannelScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             {
                 "channel_count": len(dict.fromkeys(validated["channel_ids"])),
                 "has_steer": bool(validated.get("steer", "").strip()),
+                # Drafted instructions come from the authoring chat, so this tells the two creation paths apart.
+                "path": "assisted" if validated.get("instructions", "").strip() else "form",
                 "has_cron_schedule": bool(validated.get("run_cron_schedule")),
-                "emit": validated["emit"],
             },
             team=self.team,
             request=request,

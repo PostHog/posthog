@@ -25,7 +25,7 @@ from products.tasks.backend.facade import egress
 from products.tasks.backend.presentation.views.agent_egress import AgentEgressRegistrationSerializer
 
 logger = logging.getLogger(__name__)
-GIT_GRANT_LOOKUP_BUDGET = Budget(burst=60, per_hour=600)
+GIT_GRANT_LOOKUP_BUDGET = Budget(burst=60, per_hour=7200)
 
 AGENT_EGRESS_CREDENTIALS_PURPOSE = ScopedServiceJwtPurpose(
     audience=PosthogJwtAudience.AGENT_EGRESS_CREDENTIALS,
@@ -58,6 +58,8 @@ class AgentEgressGitGrantViewSet(ViewSet):
 
     @extend_schema(exclude=True, responses={200: GitReadGrantSerializer})
     def list(self, request: Request, parent_lookup_team_id: str, run_id: str, execution_id: str) -> Response:
+        if request.META.get("REMOTE_ADDR") not in {"127.0.0.1", "::1"}:
+            return Response({"detail": "Git grant access denied."}, status=status.HTTP_403_FORBIDDEN)
         if not request.is_secure() or not settings.AGENT_EGRESS_REGION:
             return Response({"detail": "Git grant unavailable."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         claims = cast(Mapping[str, object], request.auth)

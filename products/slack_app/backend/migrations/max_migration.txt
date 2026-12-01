@@ -1,1 +1,1 @@
-0027_slack_app_web_settings
+0031_untrack_slacksettings_chatgpt_apps_enabled

@@ -63,6 +63,7 @@ class ResourceType(StrEnum):
     CANVAS = "canvas"
     CUSTOMER_TASK = "customer_task"
     DATASET = "dataset"
+    FEATURE_REQUEST = "feature_request"
     HOG_FUNCTION = "hog_function"
     INTEGRATION = "integration"
     SESSION_RECORDING_PLAYLIST = "session_recording_playlist"

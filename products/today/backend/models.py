@@ -43,3 +43,23 @@ class TodayPulsePins(ProductTeamModel):
 
     def __str__(self) -> str:
         return f"{self.user_id} {len(self.pins)} pins"
+
+
+class TodaySeasonalProgress(ProductTeamModel):
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    user_id = models.BigIntegerField()
+    campaign = models.CharField(max_length=100)
+    completed_keys = models.JSONField(default=list)
+    dismissed = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta(ProductTeamModel.Meta):
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team_id", "user_id", "campaign"], name="today_seasonal_progress_unique_user"
+            ),
+        ]
+        indexes = [models.Index(fields=["user_id"], name="today_seasonal_progress_user")]
+
+    def __str__(self) -> str:
+        return f"{self.user_id} {self.campaign}"

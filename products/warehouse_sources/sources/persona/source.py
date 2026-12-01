@@ -102,6 +102,16 @@ Sandbox and production environments use separate API keys — use the one for th
             "403 Client Error: Forbidden for url: https://api.withpersona.com": "Your Persona API key is missing the read permissions needed to sync this data. Grant the required access in your Persona dashboard, then reconnect.",
         }
 
+    def get_retryable_errors(self) -> set[str]:
+        # Temporal retries a refused redirect, so each attempt logs at warning, not as an exception.
+        return set(self.get_retry_exhausted_errors())
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        # The customer cannot fix a vendor redirect, so it must not disable the schema.
+        return {
+            "Persona redirected the API request to": "Persona answered the API request with a redirect. PostHog does not follow redirects, so your API key is only sent to Persona's API host. This is usually temporary, and the next scheduled sync will try again. If it keeps happening, contact Persona support.",
+        }
+
     def get_schemas(
         self,
         config: PersonaSourceConfig,

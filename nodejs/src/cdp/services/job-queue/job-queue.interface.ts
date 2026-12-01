@@ -33,7 +33,6 @@ export interface JobQueue {
     queueInvocationResults(results: CyclotronJobInvocationResult[]): Promise<void>
     dequeueInvocations(invocations: CyclotronJobInvocation[]): Promise<void>
     heartbeatInvocations(invocations: CyclotronJobInvocation[]): Promise<void>
-    stillOwns(invocation: CyclotronJobInvocation): Promise<boolean>
     deferInvocations(deferrals: { invocation: CyclotronJobInvocation; scheduledAt: Date }[]): Promise<void>
 }
 
@@ -45,6 +44,5 @@ export type IdempotentInvocation = {
 
 export interface IdempotentJobQueue extends JobQueue {
     queueInvocationsIdempotently(entries: IdempotentInvocation[]): Promise<CyclotronV2IdempotentClaim[]>
-    findIdempotencyKey(id: string): Promise<CyclotronV2IdempotencyKey | null>
     findIdempotencyKeys(ids: string[]): Promise<(CyclotronV2IdempotencyKey | null)[]>
 }
