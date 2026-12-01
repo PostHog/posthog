@@ -472,13 +472,16 @@ fn ai_default_event_bytes(config: &Config, producer_safe_bytes: u64) -> u64 {
     if !matches!(config.capture_mode, CaptureMode::Ai) || configured <= producer_safe_bytes {
         return configured;
     }
+    // `0` disables the cap, so a producer too small for any event refuses every
+    // event instead.
+    let lowered_to = producer_safe_bytes.max(1);
     warn!(
         configured,
-        lowered_to = producer_safe_bytes,
+        lowered_to,
         "AI_MAX_EVENT_BYTES is more than KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES carries \
          after escaping; lowering the default AI event cap"
     );
-    producer_safe_bytes
+    lowered_to
 }
 
 const EVENT_PAYLOAD_MAX_BYTES: usize = BATCH_BODY_SIZE * 5;
@@ -1315,6 +1318,7 @@ mod tests {
     #[case::ai_lowers_a_default_the_producer_cannot_carry("ai", 12_000_000, 10_485_760, 5_242_624)]
     #[case::ai_keeps_a_default_the_producer_carries("ai", 12_000_000, 25_000_000, 12_000_000)]
     #[case::ai_keeps_a_disabled_default("ai", 0, 10_485_760, 0)]
+    #[case::ai_never_lowers_a_default_to_disabled("ai", 12_000_000, 100, 1)]
     #[case::other_modes_keep_the_configured_default("events", 983_040, 1_000_000, 983_040)]
     fn the_default_cap_fits_an_escaped_event_on_capture_ai(
         #[case] mode: &str,
