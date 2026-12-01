@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
-import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
+import { FilterControlsContext, FiltersContext, TIME_FILTER_TYPE } from '../../filters/filtersContext'
 import type { DataFrame, RunQuery } from '../../query/queryTypes'
 import { useQueryFrames } from '../../query/useQueryFrames'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../core/ErrorBoundary'
@@ -135,27 +135,20 @@ function ChartData({
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
     const filterKinds = useContext(FilterControlsContext).filters?.types
+    const ignoredTypes = useMemo(
+        () => [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])],
+        [panel.config.ignoredFilterTypes, viz.ignoredFilterTypes]
+    )
     const filters = useMemo(
-        () =>
-            chartFilters(
-                surroundingFilters,
-                panel.config.filterOverrides,
-                [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])],
-                filterKinds
-            ),
-        [
-            surroundingFilters,
-            panel.config.filterOverrides,
-            panel.config.ignoredFilterTypes,
-            viz.ignoredFilterTypes,
-            filterKinds,
-        ]
+        () => chartFilters(surroundingFilters, panel.config.filterOverrides, ignoredTypes, filterKinds),
+        [surroundingFilters, panel.config.filterOverrides, ignoredTypes, filterKinds]
     )
     const ignoredOverrides = useMemo(
         () => rejectedOverrideCount(panel.config.filterOverrides, filterKinds),
         [panel.config.filterOverrides, filterKinds]
     )
-    const time = chartTimeOverride(panel.config) ?? surroundingTime
+    const ignoresTime = ignoredTypes.includes(TIME_FILTER_TYPE)
+    const time = chartTimeOverride(panel.config) ?? (ignoresTime ? undefined : surroundingTime)
     const targets = chartTargets(panel.config)
     // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
     const results = useQueryFrames(
@@ -197,7 +190,10 @@ function ChartData({
     const controls = useContext(FilterControlsContext)
     // A chart with its own range ignores the surrounding one, so a drag across it must not change that range.
     const vizControls = useMemo(
-        () => (chartTimeOverride(panel.config) ? { ...controls, timeRange: undefined } : controls),
+        () =>
+            chartTimeOverride(panel.config) && controls.filters
+                ? { ...controls, filters: { ...controls.filters, time: undefined } }
+                : controls,
         [controls, panel.config]
     )
     // Charts draw on a canvas and only report what was clicked, so the menu opens where the pointer last went down.

@@ -30,7 +30,14 @@ import {
 import { getJSHeapMemory } from 'lib/utils/dom'
 
 import { FilterBar } from '../../filters/bar/FilterBar'
-import { type ActiveFilters, FilterControlsContext, FiltersContext, appliedFilters } from '../../filters/filtersContext'
+import {
+    type ActiveFilters,
+    FilterControlsContext,
+    FiltersContext,
+    appliedFilters,
+    pickedTime,
+    setTime,
+} from '../../filters/filtersContext'
 import { TimeRangePicker } from '../../filters/time/TimeRangePicker'
 import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
@@ -151,10 +158,11 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
     const refresh = useDashboardRefresh(controller.refresh)
-    const { capturing, downloadImage, copyImage } = useDashboardImage(
+    const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
         rootRef,
         controller.dashboard,
-        controller.activeTabId
+        controller.activeTabId,
+        controller.onActiveTabChange
     )
     const downloadingImage = capturing !== null
 
@@ -175,10 +183,13 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
             onSectionFoldedChange,
             downloadImage: (format, tileId) => void downloadImage(format, tileId),
             copyImage: (tileId) => void copyImage(tileId),
+            downloadAllTabsImage: (format) => void downloadAllTabsImage(format),
             downloadingImage,
             slideshowTileId,
             showSlideshow,
             refresh: refresh.button,
+            refreshTile: refresh.refreshTile,
+            tileRefreshes: refresh.tileCounts,
         }
     }, [
         controller,
@@ -187,10 +198,13 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         folds,
         onSectionFoldedChange,
         downloadImage,
+        downloadAllTabsImage,
         copyImage,
         downloadingImage,
         slideshowTileId,
         refresh.button,
+        refresh.refreshTile,
+        refresh.tileCounts,
     ])
     const drag = useMemo<GridDragState>(() => ({ dropTarget, setDropTarget }), [dropTarget])
     const [mountScheduler] = useState(createTileMountScheduler)
@@ -220,25 +234,24 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         })
     )
     useEffect(() => () => timing.dispose(), [timing])
-    const timezone = controller.timeRange?.timezone
+    const timezone = controller.filters?.time?.timezone
     const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
 
     const { activeTab, can, history } = state
     const savedFilters = controller.dashboard.filters
     const filterValues = controller.filters?.values
-    const filtersOn = !!controller.filters && !!controller.dashboard.allowFilters
+    const filtersOn = !!controller.filters && controller.filters.types.length > 0 && !!controller.dashboard.allowFilters
+    const timeOptions = controller.filters?.time
     const applied = useMemo(
         () => (filtersOn && filterValues ? appliedFilters(savedFilters ?? [], filterValues) : []),
         [filtersOn, savedFilters, filterValues]
     )
-    const time = controller.timeRange?.value ?? controller.dashboard.time
+    const picked = timeOptions && filterValues ? pickedTime(filterValues) : undefined
+    const time = picked ?? controller.dashboard.time
+    const onValueChange = controller.filters?.onValueChange
     const filterControls = useMemo(
-        () => ({
-            filters: filtersOn ? controller.filters : undefined,
-            timeRange: controller.timeRange,
-            saved: savedFilters,
-        }),
-        [filtersOn, controller.filters, controller.timeRange, savedFilters]
+        () => ({ filters: filtersOn || timeOptions ? controller.filters : undefined, saved: savedFilters }),
+        [filtersOn, timeOptions, controller.filters, savedFilters]
     )
     const activeFilters = useMemo<ActiveFilters>(() => ({ time, filters: applied }), [time, applied])
     const tiles = useMemo(
@@ -286,14 +299,21 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
                                         )}
                                     >
                                         {header}
-                                        {(filtersOn || controller.timeRange) && (
+                                        {(filtersOn || timeOptions) && controller.filters && (
                                             <div className="flex items-start gap-2">
-                                                {controller.timeRange && (
+                                                {timeOptions && (
                                                     <TimeRangePicker
                                                         value={time}
-                                                        onChange={controller.timeRange.onChange}
-                                                        ranges={controller.timeRange.ranges}
-                                                        timezone={controller.timeRange.timezone}
+                                                        onChange={(next) =>
+                                                            onValueChange && setTime(onValueChange, next)
+                                                        }
+                                                        onClear={
+                                                            picked && onValueChange
+                                                                ? () => setTime(onValueChange, undefined)
+                                                                : undefined
+                                                        }
+                                                        ranges={timeOptions.ranges}
+                                                        timezone={timeOptions.timezone}
                                                     />
                                                 )}
                                                 <div className="min-w-0 flex-1">
