@@ -220,16 +220,54 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
             ...HOG_FILTERS_EXAMPLES.no_filters,
             type: 'destination',
         })
+        let destinationEnqueued = false
+        let settleDestinationEnqueue = (): void => {}
         const hogQueue = createMockJobQueue()
-        hogQueue.queueInvocations.mockImplementation((invocations) =>
-            invocations.length === 0 ? Promise.resolve() : new Promise(() => {})
-        )
+        hogQueue.queueInvocations.mockImplementation((invocations) => {
+            if (invocations.length === 0) {
+                return Promise.resolve()
+            }
+            destinationEnqueued = true
+            return new Promise<void>((resolve) => {
+                settleDestinationEnqueue = resolve
+            })
+        })
         const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 300, hogQueue })
         plan = { refuses: () => true, lostCommitReplies: 0 }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
 
+        expect(destinationEnqueued).toBe(true)
         expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
+        settleDestinationEnqueue()
+    })
+
+    it('stops retrying in a later batch once an earlier batch of the consumer failed', async () => {
+        await insertEventFlow()
+        await insertHogFunction(hub.postgres, team.id, {
+            ...HOG_EXAMPLES.simple_fetch,
+            ...HOG_INPUTS_EXAMPLES.simple_fetch,
+            ...HOG_FILTERS_EXAMPLES.no_filters,
+            type: 'destination',
+        })
+        const refusalAnswered = new Promise<void>((resolve) => {
+            onRefusalAnswered = resolve
+        })
+        const hogQueue = createMockJobQueue()
+        hogQueue.queueInvocations.mockImplementationOnce(async () => {
+            await refusalAnswered
+            throw new Error('hog queue down')
+        })
+        const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 5_000, hogQueue })
+        plan = { refuses: (enqueue) => enqueue === 0, lostCommitReplies: 0 }
+        const earlier = await queueBatch(consumer, eventsOfDistinctPeople(1))
+        expect(earlier.failure).toBeInstanceOf(Error)
+        plan = { refuses: () => true, lostCommitReplies: 0 }
+
+        const later = await queueBatch(consumer, eventsOfDistinctPeople(1))
+
+        expect(later.failure).toMatchObject({ code: UNDEFINED_TABLE })
+        expect(enqueuesSeen).toBe(2)
     })
 
     it('stops retrying an enqueue once a destination enqueue of the batch fails after the first refusal', async () => {
@@ -263,20 +301,34 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
     })
 
     it.each([
-        { name: 'one chunk committed', lostCommitReplies: 0, failure: { code: UNDEFINED_TABLE } },
-        { name: 'one chunk committed but lost its reply', lostCommitReplies: 1, failure: LOST_REPLY },
+        {
+            name: 'one chunk committed',
+            chunkSize: 1,
+            refuses: (enqueue: number) => enqueue > 0,
+            lostCommitReplies: 0,
+            failure: { code: UNDEFINED_TABLE },
+            committed: 1,
+        },
+        {
+            name: 'the batch committed but lost its reply',
+            chunkSize: 2,
+            refuses: () => false,
+            lostCommitReplies: 1,
+            failure: LOST_REPLY,
+            committed: 2,
+        },
     ])(
         'lets a replay run the masked runs that were never queued, and only those, after $name',
-        async ({ lostCommitReplies, failure }) => {
+        async ({ chunkSize, refuses, lostCommitReplies, failure, committed }) => {
             await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
-            const consumer = await startConsumer({ chunkSize: 1, retryBudgetMs: 2_000 })
-            plan = { refuses: (enqueue) => enqueue > 0, lostCommitReplies }
+            const consumer = await startConsumer({ chunkSize, retryBudgetMs: 2_000 })
+            plan = { refuses, lostCommitReplies }
             const events = eventsOfDistinctPeople(2)
 
             const batch = await queueBatch(consumer, events)
             expect(batch.failure).toMatchObject(failure)
             const queued = await queuedJobIds()
-            expect(queued).toHaveLength(1)
+            expect(queued).toHaveLength(committed)
             expect(committedRepliesDropped).toBe(lostCommitReplies)
 
             plan = { refuses: () => false, lostCommitReplies: 0 }

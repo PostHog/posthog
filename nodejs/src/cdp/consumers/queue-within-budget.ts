@@ -31,25 +31,52 @@ export async function queueWithinBudget(
 ): Promise<BudgetedEnqueueResult> {
     const deadline = Date.now() + budgetMs
     const chunks = chunk(invocations, chunkSize)
-    const unclear = new AbortController()
-    const stop = AbortSignal.any([fence, unclear.signal])
-    const queueOnce = async (invocationChunk: CyclotronJobInvocation[]): Promise<ChunkOutcome> => {
-        const outcome = await queueChunk(invocationChunk, queue, deadline, stop)
-        if (outcome.status === 'unknown') {
-            unclear.abort(outcome.error)
-        }
-        return outcome
+    const firstFailure = new AbortController()
+    const stop = AbortSignal.any([fence, firstFailure.signal])
+    if (!parallel) {
+        return summarize(
+            chunks,
+            await queueInOrder(chunks, (invocationChunk) => queueChunk(invocationChunk, queue, deadline, stop), stop)
+        )
     }
-    const outcomes = parallel ? await Promise.all(chunks.map(queueOnce)) : await queueInOrder(chunks, queueOnce, stop)
 
+    const settled: (ChunkOutcome | undefined)[] = chunks.map(() => undefined)
+    const attempting = new Set<number>()
+    let markDecided = (): void => {}
+    const decided = new Promise<void>((resolve) => {
+        markDecided = resolve
+    })
+    const queueOnce = async (invocationChunk: CyclotronJobInvocation[], index: number): Promise<void> => {
+        const attempt = async (attempted: CyclotronJobInvocation[]): Promise<void> => {
+            attempting.add(index)
+            try {
+                await queue(attempted)
+            } finally {
+                attempting.delete(index)
+            }
+        }
+        settled[index] = await queueChunk(invocationChunk, attempt, deadline, stop)
+        if (settled[index]?.status !== 'queued') {
+            firstFailure.abort()
+        }
+        if (firstFailure.signal.aborted && settled.every((outcome, other) => outcome || attempting.has(other))) {
+            markDecided()
+        }
+    }
+    await Promise.race([Promise.all(chunks.map(queueOnce)), decided])
+    return summarize(chunks, settled)
+}
+
+function summarize(chunks: CyclotronJobInvocation[][], settled: (ChunkOutcome | undefined)[]): BudgetedEnqueueResult {
+    const outcomes = settled.filter((outcome) => outcome !== undefined)
     const failed =
         outcomes.find((outcome) => outcome.status === 'unknown') ??
         outcomes.find((outcome) => outcome.status !== 'queued')
     return {
-        failed: failed !== undefined,
+        failed: settled.some((outcome) => outcome?.status !== 'queued'),
         failure: failed && 'error' in failed ? failed.error : undefined,
         provenNotQueued: chunks.flatMap((invocationChunk, index) =>
-            outcomes[index].status === 'refused' ? invocationChunk : []
+            settled[index]?.status === 'refused' ? invocationChunk : []
         ),
     }
 }

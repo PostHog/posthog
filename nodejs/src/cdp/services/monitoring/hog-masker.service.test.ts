@@ -478,27 +478,29 @@ describe('HogMasker', () => {
                     expect(extra.masked).toHaveLength(1)
                 })
 
-                it('release() after the mask expired leaves the window that replaced it masked', async () => {
-                    const shortLived = {
-                        ...hogFlowEvery,
-                        id: `hf_replaced_window-${testRunId}`,
-                        trigger_masking: { ...hogFlowEvery.trigger_masking!, ttl: 1 },
-                    } as HogFlow
-                    const claim = await masker.filterByMasking([
-                        createExampleHogFlowInvocation(shortLived),
-                        createExampleHogFlowInvocation(shortLived),
-                    ])
-                    await reallyAdvanceTime(1000)
-                    const nextWindow = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
-                    expect(nextWindow.notMasked).toHaveLength(1)
+                it.each([1, 2])(
+                    'release() of %i claims after the mask expired leaves the window that replaced it masked',
+                    async (claimed) => {
+                        const shortLived = {
+                            ...hogFlowEvery,
+                            id: `hf_replaced_window-${claimed}-${testRunId}`,
+                            trigger_masking: { ...hogFlowEvery.trigger_masking!, ttl: 1 },
+                        } as HogFlow
+                        const claim = await masker.filterByMasking(
+                            Array.from({ length: claimed }, () => createExampleHogFlowInvocation(shortLived))
+                        )
+                        await reallyAdvanceTime(1000)
+                        const nextWindow = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
+                        expect(nextWindow.notMasked).toHaveLength(1)
 
-                    await claim.release()
+                        await claim.release()
 
-                    const replay = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
-                    const extra = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
-                    expect(replay.masked).toHaveLength(1)
-                    expect(extra.masked).toHaveLength(1)
-                })
+                        const replay = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
+                        const extra = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
+                        expect(replay.masked).toHaveLength(1)
+                        expect(extra.masked).toHaveLength(1)
+                    }
+                )
 
                 it('release() leaves the Valkey mirror alone when its increment failed there', async () => {
                     const mirrorWhoseIncrementTimesOut: RedisV2 = {

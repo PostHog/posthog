@@ -66,6 +66,7 @@ export class CdpEventsConsumer<
     private messageByGlobals = new WeakMap<HogFunctionInvocationGlobals, Message>()
     // Shadow scaffolding while the skip is off: a rejected event that still gets invoked is one the skip would drop.
     private rejectedByName = new WeakSet<HogFunctionInvocationGlobals>()
+    private readonly enqueueFence = new AbortController()
 
     constructor(
         config: TConfig,
@@ -192,7 +193,7 @@ export class CdpEventsConsumer<
         // here (synchronously) so the monitoring flush in the background task below picks them up.
         await this.trackPushNotificationOpens(invocationGlobals)
 
-        const fence = new AbortController()
+        const fence = this.enqueueFence
         const fenced = <T>(task: Promise<T>): Promise<T> =>
             task.catch((error: unknown) => {
                 fence.abort(error)

@@ -19,7 +19,8 @@ const MASKER_MAX_TTL_HOG_FUNCTION = 60 * 60 * 24
 const MASKER_MAX_TTL_HOG_FLOW = 60 * 60 * 24 * 365 * 3 // 3 years
 const MASKER_MIN_TTL = 1
 const RELEASE_LIVE_CLAIM_SCRIPT = `local count = tonumber(redis.call('GET', KEYS[1]))
-if count == nil or count + ARGV[1] < 0 then return nil end
+local pttl = redis.call('PTTL', KEYS[1])
+if count == nil or count + ARGV[1] < 0 or pttl < 0 or tonumber(ARGV[2]) - pttl < tonumber(ARGV[3]) then return nil end
 return redis.call('INCRBY', KEYS[1], ARGV[1])`
 
 type MaskContext = {
@@ -208,8 +209,10 @@ export class HogMaskerService {
                         allowedExecutionsForResult(secondary, index, masker)
                 )
         )
+        const claimedAt = Date.now()
 
         const release = async (persisted: CyclotronJobInvocation[] = []): Promise<void> => {
+            const sinceClaimMs = Date.now() - claimedAt
             const kept = new Set(persisted.map((item) => (item as GenericHogInvocationWithMasker).masker))
             const releaseFrom = (store: RedisV2, name: string, landed: (index: number) => boolean) => {
                 const released = maskContexts.filter((masker, index) => !kept.has(masker) && landed(index))
@@ -217,12 +220,14 @@ export class HogMaskerService {
                     return null
                 }
                 return store.usePipeline({ name, failOpen: true }, (pipeline) => {
-                    released.forEach(({ hogFunctionId, hash, increment }) => {
+                    released.forEach(({ hogFunctionId, hash, increment, ttl }) => {
                         pipeline.eval(
                             RELEASE_LIVE_CLAIM_SCRIPT,
                             1,
                             `${REDIS_KEY_TOKENS}/${hogFunctionId}/${hash}`,
-                            -increment
+                            -increment,
+                            ttl * 1000,
+                            sinceClaimMs
                         )
                     })
                 })

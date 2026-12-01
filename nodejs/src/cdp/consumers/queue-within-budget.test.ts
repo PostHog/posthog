@@ -2,7 +2,7 @@ import { DatabaseError } from 'pg'
 
 import { CyclotronEnqueueRefusedError } from '../services/cyclotron-v2/manager'
 import { CyclotronJobInvocation } from '../types'
-import { queueWithinBudget } from './queue-within-budget'
+import { BudgetedEnqueueResult, queueWithinBudget } from './queue-within-budget'
 
 const BUDGET_MS = 1_000
 
@@ -121,6 +121,30 @@ describe('queueWithinBudget', () => {
 
         expect(result.failed).toBe(true)
         expect(result.provenNotQueued).toEqual([])
+    })
+
+    it.each([
+        { name: 'is refused past the budget', error: refusedTable, provenNotQueued: ['run-0'] },
+        { name: 'may have committed', error: connectionLost, provenNotQueued: [] },
+    ])('fails once a chunk $name, without waiting for a chunk still in flight', async ({ error, provenNotQueued }) => {
+        const failure = error()
+        let result: BudgetedEnqueueResult | undefined
+        void queueWithinBudget(invocationsOf(2), {
+            queue: (invocations) =>
+                invocations[0].id === 'run-1' ? new Promise<void>(() => {}) : Promise.reject(failure),
+            chunkSize: 1,
+            parallel: true,
+            budgetMs: BUDGET_MS,
+            fence: new AbortController().signal,
+        }).then((outcome) => {
+            result = outcome
+        })
+
+        await jest.runAllTimersAsync()
+
+        expect(result?.failed).toBe(true)
+        expect(result?.failure).toBe(failure)
+        expect(result?.provenNotQueued.map((invocation) => invocation.id)).toEqual(provenNotQueued)
     })
 
     it('stops retrying a refused chunk once another chunk of the batch may have committed', async () => {
