@@ -3100,7 +3100,9 @@ version = "0.1.0"
 name = "common-log-redaction"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "regex",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
  "url",

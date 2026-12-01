@@ -5,12 +5,6 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use crate::scrub_log_text;
 
-/// Wraps the writer of a `tracing_subscriber::fmt` layer and scrubs every formatted line with
-/// [`scrub_log_text`] before it reaches the inner writer.
-///
-/// ```ignore
-/// tracing_subscriber::fmt::layer().with_writer(ScrubbingMakeWriter::new(std::io::stdout))
-/// ```
 #[derive(Clone, Debug, Default)]
 pub struct ScrubbingMakeWriter<M> {
     inner: M,
@@ -48,7 +42,7 @@ impl<W: io::Write> io::Write for ScrubbingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match std::str::from_utf8(buf) {
             Ok(text) => self.inner.write_all(scrub_log_text(text).as_bytes())?,
-            Err(_) => self.inner.write_all(buf)?,
+            Err(_) => self.inner.write_all(&scrub_lossy(buf))?,
         }
         Ok(buf.len())
     }
@@ -56,6 +50,16 @@ impl<W: io::Write> io::Write for ScrubbingWriter<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
     }
+}
+
+// A line with an invalid byte keeps that byte, and the valid text around it is still scrubbed.
+fn scrub_lossy(buf: &[u8]) -> Vec<u8> {
+    let mut scrubbed = Vec::with_capacity(buf.len());
+    for chunk in buf.utf8_chunks() {
+        scrubbed.extend_from_slice(scrub_log_text(chunk.valid()).as_bytes());
+        scrubbed.extend_from_slice(chunk.invalid());
+    }
+    scrubbed
 }
 
 #[cfg(test)]
@@ -93,6 +97,8 @@ mod tests {
     fn log_failed_fetch() {
         let url = "https://user:pw@example.com/a?api_key=fake&page=2";
         tracing::warn!(url, "fetch from {url} failed");
+        let quoted = "https://example.com/a?api_key=fake";
+        tracing::warn!("fetch \"{quoted}\" failed");
     }
 
     fn emit(json: bool) -> String {
@@ -121,6 +127,24 @@ mod tests {
             );
             assert!(!output.contains("pw@"), "{output}");
             assert!(!output.contains("api_key=fake"), "{output}");
+            if json {
+                for line in output.lines() {
+                    serde_json::from_str::<serde_json::Value>(line).expect(line);
+                }
+            }
         }
+    }
+
+    #[test]
+    fn scrubs_the_valid_text_around_an_invalid_byte() {
+        let buffer = Buffer::default();
+        let mut writer = ScrubbingMakeWriter::new(buffer.clone()).make_writer();
+        let line = b"\xff url=https://user:pw@example.com/?token=fake done\n";
+        io::Write::write_all(&mut writer, line).unwrap();
+        let output = buffer.0.lock().unwrap().clone();
+        assert_eq!(
+            output,
+            b"\xff url=https://example.com/?token=[REDACTED] done\n"
+        );
     }
 }

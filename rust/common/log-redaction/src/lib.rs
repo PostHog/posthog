@@ -92,14 +92,18 @@ static BEARER: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 // The scheme is at most 32 characters long, which keeps the scan linear on long runs of letters.
-// The ASCII word boundary lets a URL start right after a non-ASCII letter.
+// The ASCII word boundary lets a URL start right after a non-ASCII letter. A URL ends at a
+// backslash, so a JSON line keeps the backslash that escapes the quote after a URL.
 static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'"<>`\x00-\x1f]+"#)
+    Regex::new(
+        r#"(?-u:\b)(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):[/\\])[^\s'"<>`\\\x00-\x1f]+"#,
+    )
         .expect("the url in text pattern is valid")
 });
 
 static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"([/\\]{2})[^/\\?#@]*@").expect("the nested user info pattern is valid")
+    Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@]*@")
+        .expect("the nested user info pattern is valid")
 });
 
 fn body(chars: &str) -> String {
@@ -114,8 +118,7 @@ pub fn scrub_url_for_logs(input: &str) -> String {
 // fragment can hold the rest of the line. Credential parameters in the fragment are still redacted.
 pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
     let with_urls = URL_IN_TEXT.replace_all(text, |found: &Captures| scrub_url(&found[0], true));
-    let with_shapes = replace_if_changed(with_urls, redact_secret_shapes);
-    replace_if_changed(with_shapes, |text| {
+    let with_bearer = replace_if_changed(with_urls, |text| {
         BEARER.replace_all(text, |found: &Captures| {
             if looks_like_token(&found["token"]) {
                 redaction(found)
@@ -123,7 +126,8 @@ pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
                 found[0].to_owned()
             }
         })
-    })
+    });
+    replace_if_changed(with_bearer, redact_secret_shapes)
 }
 
 // In free text a bearer value must look like a token, so prose such as "the Bearer header" stays.
@@ -142,12 +146,21 @@ fn scrub_url(input: &str, keep_fragment: bool) -> String {
         None => before_fragment.to_owned(),
     };
     if let (true, Some(fragment)) = (keep_fragment, fragment) {
-        let without_user_info = NESTED_USER_INFO.replace_all(fragment, "$1");
         scrubbed.push('#');
-        scrubbed.push_str(&redact_credential_params(&without_user_info));
+        scrubbed.push_str(&redact_fragment(fragment));
     }
     let without_bearer = BEARER.replace_all(&scrubbed, redaction);
     redact_secret_shapes(&without_bearer).into_owned()
+}
+
+// A hash router puts a query inside the fragment, so each `?` starts another run of parameters.
+fn redact_fragment(fragment: &str) -> String {
+    NESTED_USER_INFO
+        .replace_all(fragment, "$1")
+        .split('?')
+        .map(redact_credential_params)
+        .collect::<Vec<_>>()
+        .join("?")
 }
 
 fn redact_secret_shapes(text: &str) -> Cow<'_, str> {
@@ -195,13 +208,10 @@ fn sits_in_credential_value(before_at: &str) -> bool {
     let Some(params_start) = before_at.find(['?', '#']) else {
         return false;
     };
-    let param = before_at[params_start + 1..]
-        .rsplit(['&', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    param
-        .split_once('=')
-        .is_some_and(|(name, _)| is_credential_name(name))
+    before_at[params_start + 1..]
+        .split(['&', '?', '#'])
+        .filter_map(|param| param.split_once('='))
+        .any(|(name, _)| is_credential_name(name))
 }
 
 // The URL parser removes tabs and newlines before it reads the scheme, so `ht\tps://user:pw@host`
@@ -373,6 +383,7 @@ mod tests {
             ("rust_extra_at_in_first_segment_after_port", "https://example.com:8443/users@example.org/members".into(), "https://example.com:8443/users@example.org/members".into()),
             ("rust_extra_slash_in_password_and_at_in_credential", "postgres://u:pa/ss@example.com/db?token=left@right".into(), "postgres://example.com/db?token=[REDACTED]".into()),
             ("rust_extra_invalid_percent_escape_in_name_kept", "https://example.com/?%+1oken=a&%zz=b".into(), "https://example.com/?%+1oken=a&%zz=b".into()),
+            ("rust_extra_fallback_question_mark_in_credential_value", "https://example.com:bad/path?token=a?b@c".into(), "https://[REDACTED]".into()),
             ("rust_extra_empty", "".into(), "".into()),
             (
                 "rust_extra_fallback_at_in_credential_query_value",
@@ -402,13 +413,20 @@ mod tests {
             ("url_in_sentence", "Fetching 'https://user:pw@example.com/a?api_key=abc&page=2#x' failed", "Fetching 'https://example.com/a?api_key=[REDACTED]&page=2#x' failed"),
             ("two_urls", "from http://example.com/?token=a to wss://u:p@example.com/s", "from http://example.com/?token=[REDACTED] to wss://example.com/s"),
             ("secret_shape_outside_url", "key phx_fakeSecret123 rejected", "key [REDACTED] rejected"),
-            ("posthog_key_after_bearer", "Authorization: Bearer phx_fakeSecret123", "Authorization: Bearer [REDACTED]"),
+            ("posthog_key_after_bearer", "Authorization: Bearer phx_fakeSecret123", "Authorization: [REDACTED]"),
             ("bearer_token_in_text", "Authorization: Bearer fake0token0value0x sent", "Authorization: [REDACTED] sent"),
             ("credentials_in_fragment", "redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done", "redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done"),
             ("backslash_user_info", "GET https:\\\\user:pw@example.com/a failed", "GET https:\\\\example.com/a failed"),
             ("tab_in_scheme_user_info", "GET ht\ttps://user:pw@example.com/a failed", "GET ht\ttps://example.com/a failed"),
             ("url_after_non_ascii_letter", "日本https://user:pw@example.com/a", "日本https://example.com/a"),
             ("url_before_control_character", "url=https://example.com/?token=fake\u{1b}[0m done", "url=https://example.com/?token=[REDACTED]\u{1b}[0m done"),
+            ("posthog_key_inside_bearer", "sent Bearer abc.phx_fakeSecret123.rest0123 ok", "sent [REDACTED] ok"),
+            ("credential_value_with_bracket", "login https://example.com/?password=hunter2)tail done", "login https://example.com/?password=[REDACTED] done"),
+            ("hash_router_query", "open https://example.com/#/reset?token=fake&step=2 now", "open https://example.com/#/reset?token=[REDACTED]&step=2 now"),
+            ("bearer_in_url_without_digit", "GET https://example.com/?h=Bearer%20onlyletterstoken done", "GET https://example.com/?h=[REDACTED] done"),
+            ("file_url_in_fragment", "See https://example.com/ci#file:///build@cache/report.log for details", "See https://example.com/ci#file:///build@cache/report.log for details"),
+            ("url_in_json_string", r#"{"message":"fetch \"https://example.com/?token=fake\" failed"}"#, r#"{"message":"fetch \"https://example.com/?token=[REDACTED]\" failed"}"#),
+            ("special_scheme_with_one_slash", "see https:/user:pw@example.com/a", "see https:/example.com/a"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
