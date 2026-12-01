@@ -41,8 +41,8 @@ describe('InboxRow', () => {
                 <InboxRow item={item} now={NOW} onOpen={jest.fn()} onLongPress={jest.fn()} onSetRead={jest.fn()} />
             </>
         )
-        const compact = screen.getByRole('radio', { name: 'Compact' })
-        const detailed = screen.getByRole('radio', { name: 'Detailed' })
+        const compact = screen.getByLabelText('Compact')
+        const detailed = screen.getByLabelText('Detailed')
         const row = screen.getByTestId(`inbox-row-${item.reportId}`)
         expect(compact).toBeChecked()
         expect(screen.getByText(item.title)).toHaveProp('numberOfLines', 2)
