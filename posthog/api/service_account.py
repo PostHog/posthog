@@ -18,6 +18,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.personal_api_key import (
     PersonalAPIKeyRollSerializer,
     PersonalAPIKeySerializer,
+    validate_expiry_change,
     validate_future_expiry,
     validate_personal_api_key_scopes,
 )
@@ -142,9 +143,6 @@ class ServiceAccountAPIKeyWriteSerializer(serializers.Serializer):
     def validate_description(self, description: str | None) -> str | None:
         return description or None
 
-    def validate_expires_at(self, expires_at: datetime | None) -> datetime | None:
-        return validate_future_expiry(expires_at)
-
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         unknown_fields = set(self.initial_data) - self.fields.keys()
         if unknown_fields:
@@ -159,6 +157,9 @@ class ServiceAccountAPIKeyCreateSerializer(ServiceAccountAPIKeyWriteSerializer):
         allow_empty=False,
         help_text="API scopes granted to the key. Use '*' for all scopes.",
     )
+
+    def validate_expires_at(self, expires_at: datetime | None) -> datetime | None:
+        return validate_future_expiry(expires_at)
 
 
 class ServiceAccountAPIKeyCreatedSerializer(ServiceAccountAPIKeySerializer):
@@ -267,6 +268,11 @@ class ServiceAccountViewSet(
         data = request.validated_data
         if "scopes" in data:
             validate_personal_api_key_scopes(data["scopes"], membership.user, existing_scopes=key.scopes)
+        if "expires_at" in data:
+            try:
+                validate_expiry_change(data["expires_at"], key)
+            except serializers.ValidationError as error:
+                raise serializers.ValidationError({"expires_at": error.detail}) from None
         if "scoped_teams" in data:
             team_ids = data["scoped_teams"]
             if Team.objects.filter(organization=self.organization, pk__in=team_ids).count() != len(set(team_ids)):

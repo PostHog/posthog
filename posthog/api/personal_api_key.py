@@ -94,6 +94,13 @@ def validate_future_expiry(expires_at: datetime | None) -> datetime | None:
     return expires_at
 
 
+def validate_expiry_change(expires_at: datetime | None, key: PersonalAPIKey) -> datetime | None:
+    # Leaving an already-expired value untouched on edit must not block saving other fields
+    if expires_at == key.expires_at:
+        return expires_at
+    return validate_future_expiry(expires_at)
+
+
 class PersonalAPIKeyRollSerializer(serializers.Serializer):
     expires_at = serializers.DateTimeField(
         required=False,
@@ -232,9 +239,8 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         return description or None
 
     def validate_expires_at(self, expires_at: datetime | None) -> datetime | None:
-        # Leaving an already-expired value untouched on edit must not block saving other fields
-        if self.instance is not None and expires_at == self.instance.expires_at:
-            return expires_at
+        if self.instance is not None:
+            return validate_expiry_change(expires_at, self.instance)
         return validate_future_expiry(expires_at)
 
     def validate_scopes(self, scopes):
