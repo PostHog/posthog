@@ -246,7 +246,8 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     async function startWorker(
         limits: InFlightLimits | null,
         sesTransport: SesTransport = sesTransportFor(ses),
-        postgres: PostgresRouter = hub.postgres
+        postgres: PostgresRouter = hub.postgres,
+        overrides: Partial<Hub> = {}
     ): Promise<CdpCyclotronWorkerEmail> {
         const config = {
             ...hub,
@@ -256,6 +257,7 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             CDP_EMAIL_ATTACHMENTS_S3_ENDPOINT: bucket.endpoint,
             CDP_EMAIL_ATTACHMENTS_S3_PREFIX: attachmentStoreConfig.CDP_EMAIL_ATTACHMENTS_S3_PREFIX,
             EMAIL_STATUS_ENABLED: true,
+            ...overrides,
         }
         const worker = new CdpCyclotronWorkerEmail(
             config,
