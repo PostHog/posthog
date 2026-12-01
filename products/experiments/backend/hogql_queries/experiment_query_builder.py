@@ -186,7 +186,7 @@ class ExperimentQueryBuilder:
         cuped_config: CupedQueryConfig | None = None,
         activation_config: ExperimentEventExposureConfig | ActionsNode | None = None,
         feature_flag_rule_id: str | None = None,
-    ):
+    ) -> None:
         self.team = team
         self.metric = metric
         self.only_count_matured_users = only_count_matured_users

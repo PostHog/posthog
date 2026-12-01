@@ -98,7 +98,7 @@ def precompute_person_resolution_enabled(team: Team) -> bool:
     """
     if not _person_deletion_sweeps_precomputed_tables():
         return False
-    return _project_flag_enabled(team, EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY)
+    return project_flag_enabled(team, EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY)
 
 
 def metric_events_in_order_dedup_enabled(team: Team) -> bool:
@@ -108,10 +108,11 @@ def metric_events_in_order_dedup_enabled(team: Team) -> bool:
     past instead of holding every event of the metric in a hash table. Off, the read keeps the hash
     GROUP BY. Default-off and fail-safe: an absent or unevaluable flag keeps it off.
     """
-    return _project_flag_enabled(team, EXPERIMENTS_METRIC_EVENTS_IN_ORDER_DEDUP_FEATURE_FLAG_KEY)
+    return project_flag_enabled(team, EXPERIMENTS_METRIC_EVENTS_IN_ORDER_DEDUP_FEATURE_FLAG_KEY)
 
 
-def _project_flag_enabled(team: Team, flag_key: str) -> bool:
+def project_flag_enabled(team: Team, flag_key: str) -> bool:
+    """A server-side flag that targets the project group, evaluated from the local flag cache."""
     return bool(
         posthoganalytics.feature_enabled(
             flag_key,

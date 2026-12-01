@@ -137,13 +137,10 @@ def build_precomputed_metric_events_cte(
     # dedups at merge time and this read doesn't use FINAL, so a re-applied build
     # INSERT would otherwise double-count sums. Same defense as the exposures read;
     # the funnel read skips it because funnel evaluation tolerates duplicate events.
-    # With aggregate_in_order the key is the sort columns of the table after team_id, which
-    # the WHERE fixes, so ClickHouse finishes each group as the sorted rows stream past
-    # instead of holding every event of the metric in a hash table. For a metric whose
-    # table is as big as the raw events, that hash table cost more memory and time than
-    # the raw scan it replaced. The job id leads the sort order, so it joins the key; the
-    # executor never serves two jobs that overlap in time, so a replayed row still meets
-    # its original under one job id.
+    # With aggregate_in_order the key is the sort columns after team_id, which the WHERE
+    # fixes, so ClickHouse finishes each group as the sorted rows stream past instead of
+    # holding every event of the metric in a hash table. The job id leads the sort order, so
+    # it joins the key; the executor never serves two jobs that overlap in time.
     # For ID-valued math the value is the ID itself: the entity
     # is the person (dau) and session_id is the unique_session value,
     # so the downstream count(distinct) matches the direct path.

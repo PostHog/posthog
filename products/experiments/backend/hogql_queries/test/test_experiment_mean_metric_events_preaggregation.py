@@ -136,8 +136,7 @@ class TestExperimentMeanMetricEventsPreaggregation(ExperimentQueryRunnerBaseTest
             precomputed_result = cast(ExperimentQueryResponse, precomputed_runner.calculate())
         assert precomputed_runner._metric_events_precomputed is True
 
-        # Only the plan shows whether the dedup runs as the sorted rows stream past or holds
-        # every event of the metric in a hash table, so check it on the read that just ran.
+        # Only the plan shows whether the dedup streamed or held every event in a hash table.
         read_sql = next(q for q in reads if "experiment_metric_events_preaggregated AS t" in q)
         pipeline = "\n".join(row[0] for row in sync_execute(f"EXPLAIN PIPELINE {read_sql}"))
         assert ("AggregatingInOrderTransform" in pipeline) == in_order_dedup, f"{read_sql}\n{pipeline}"
