@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from django.db import connection
 from django.db.models import Count, Q, QuerySet
@@ -21,6 +22,7 @@ import tldextract
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend import run_stats
 from products.aeo.backend.brand import brand_names
 from products.aeo.backend.facade.contracts import (
     MAX_RANKED_COMPETITORS,
@@ -167,7 +169,16 @@ def get_rankings(
         check_failed=False,
         mode=CheckMode.WEB_SEARCH,
     )
-    answers = answered.count()
+    # The run stats have no prompt, so a read of the current prompts only counts the checks.
+    use_stats = not scope.current_prompts and run_stats.ready(team_id, timezone_name=timezone_name)
+    answers = (
+        sum(
+            row["checks"] - row["failed"]
+            for row in run_stats.check_slices(team_id, scope=scope, since=window_from, until=window_to)
+        )
+        if use_stats
+        else answered.count()
+    )
 
     # A target like docs.example.com stands for the whole example.com brand.
     targets = {registrable_domain(domain.lower()) for domain in target_domains}
@@ -205,7 +216,7 @@ def get_rankings(
     brands = ([(target_domain, own_ids, True)] if target_domain else []) + [
         (domain, (catalog_ids[domain],), False) for domain in competitors if domain in catalog_ids
     ]
-    brand_days = _brand_days(
+    brand_days = (_brand_days_from_run_stats if use_stats else _brand_days)(
         team_id,
         brands=brands,
         timezone_name=timezone_name,
@@ -388,6 +399,12 @@ def _brand_days(
             },
         )
         rows = cursor.fetchall()
+    return _tally_brand_days(rows, window_from)
+
+
+def _tally_brand_days(rows: list[tuple[str, dt.date, int, int]], window_from: dt.date) -> _BrandDays:
+    current: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
+    previous: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0])
     daily: list[RankedBrandDay] = []
     for domain, day, answers, mentioning in rows:
         totals = current if day >= window_from else previous
@@ -400,6 +417,41 @@ def _brand_days(
     return _BrandDays(
         current=current, previous=previous, daily=tuple(sorted(daily, key=lambda row: (row.date, row.domain)))
     )
+
+
+def _brand_days_from_run_stats(
+    team_id: int,
+    *,
+    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]],
+    timezone_name: str,
+    since: dt.datetime,
+    until: dt.datetime,
+    window_from: dt.date,
+    scope: CheckScope,
+) -> _BrandDays:
+    """`_brand_days` summed from the run stats. Only a competitor's own rows count for it, and the target
+    counts the stats' `own_mentioned`, which holds every own brand and the citations of the own domains."""
+    if not brands:
+        return _BrandDays(current=defaultdict(lambda: [0, 0]), previous=defaultdict(lambda: [0, 0]), daily=())
+    tz = ZoneInfo(timezone_name)
+    since_day = since.astimezone(tz).date()
+    until_day = (until - dt.timedelta(microseconds=1)).astimezone(tz).date()
+    answers: defaultdict[dt.date, int] = defaultdict(int)
+    target: defaultdict[dt.date, int] = defaultdict(int)
+    for row in run_stats.check_slices(team_id, scope=scope, since=since_day, until=until_day):
+        answers[row["day"]] += row["checks"] - row["failed"]
+        target[row["day"]] += row["own_mentioned"]
+    competitors = {brand_ids[0]: domain for domain, brand_ids, is_target in brands if not is_target}
+    mentioning = run_stats.brand_days(
+        team_id, brand_ids=list(competitors), scope=scope, since=since_day, until=until_day
+    )
+    rows = [
+        (domain, day, day_answers, target[day] if is_target else mentioning.get((brand_ids[0], day), 0))
+        for day, day_answers in answers.items()
+        if day_answers
+        for domain, brand_ids, is_target in brands
+    ]
+    return _tally_brand_days(rows, window_from)
 
 
 def _positive_share(answered: QuerySet[AEOCitationCheck]) -> float | None:

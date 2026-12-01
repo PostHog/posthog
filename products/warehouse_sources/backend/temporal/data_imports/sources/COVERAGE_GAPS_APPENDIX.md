@@ -531,7 +531,7 @@ Note: Verified against the published OpenAPI spec linked from https://alguna.com
 
 ## AlphaVantage — **thin**
 
-Today (25): `balance_sheet`, `cash_flow`, `company_overview`, `cpi`, `dividends`, `earnings`, `earnings_calendar`, `earnings_estimates`, `etf_profile`, `federal_funds_rate`, `global_quote`, `income_statement`, `insider_transactions`, `institutional_holdings`, `listing_status`, `news_sentiment`, `real_gdp`, `shares_outstanding`, `splits`, `time_series_daily`, `time_series_daily_adjusted`, `time_series_monthly`, `time_series_weekly`, `treasury_yield`, `unemployment`
+Today (33): `balance_sheet`, `cash_flow`, `company_overview`, `cpi`, `dividends`, `durables`, `earnings`, `earnings_calendar`, `earnings_call_transcript`, `earnings_estimates`, `etf_profile`, `federal_funds_rate`, `global_quote`, `income_statement`, `inflation`, `insider_transactions`, `institutional_holdings`, `ipo_calendar`, `listing_status`, `news_sentiment`, `nonfarm_payroll`, `previous_session_options`, `real_gdp`, `real_gdp_per_capita`, `retail_sales`, `shares_outstanding`, `splits`, `time_series_daily`, `time_series_daily_adjusted`, `time_series_monthly`, `time_series_weekly`, `treasury_yield`, `unemployment`
 
 Diffed against: <https://www.alphavantage.co/documentation/>
 
@@ -552,10 +552,10 @@ Note: Single /query endpoint parameterized by `function=`; the docs page exposes
 
 Re-audited 2026-11-19 against: <https://www.alphavantage.co/documentation/>
 
-- [ ] `IPO_CALENDAR (GET /query?function=IPO_CALENDAR)` — upcoming and recent IPOs, to join with listing_status (medium)
-- [ ] `EARNINGS_CALL_TRANSCRIPT (GET /query?function=EARNINGS_CALL_TRANSCRIPT)` — per-symbol and quarter call transcripts with sentiment tags (medium)
-- [ ] `HISTORICAL_OPTIONS (GET /query?function=HISTORICAL_OPTIONS)` — end-of-day option chains per symbol and date (medium)
-- [ ] `INFLATION, NONFARM_PAYROLL, RETAIL_SALES, DURABLES, REAL_GDP_PER_CAPITA (GET /query?function=...)` — extra macro series next to the synced real_gdp, cpi and unemployment (medium)
+- [x] `IPO_CALENDAR (GET /query?function=IPO_CALENDAR)` - IPOs expected in the next three months (medium)
+- [x] `EARNINGS_CALL_TRANSCRIPT (GET /query?function=EARNINGS_CALL_TRANSCRIPT)` - speaker turns with sentiment for a configured fiscal quarter (medium)
+- [x] `HISTORICAL_OPTIONS (GET /query?function=HISTORICAL_OPTIONS)` - `previous_session_options` holds one trading session and replaces all rows on each sync (medium)
+- [x] `INFLATION, NONFARM_PAYROLL, RETAIL_SALES, DURABLES, REAL_GDP_PER_CAPITA (GET /query?function=...)` - five US economic series (medium)
 - [ ] `CONGRESS_TRADES (GET /query?function=CONGRESS_TRADES)` — stock trades disclosed by US legislators (low)
 - [ ] `INDEX_DATA and INDEX_CATALOG (GET /query?function=INDEX_DATA)` — index level history and the index catalog (low)
 
@@ -5262,7 +5262,7 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/elastic/elastic
 
 ## Electricity Maps — gaps
 
-Today (6): `carbon_intensity`, `carbon_intensity_forecast`, `locational_marginal_price_day_ahead`, `power_breakdown`, `price_day_ahead`, `zones`
+Today (8): `carbon_intensity`, `carbon_intensity_forecast`, `carbon_intensity_fossil_only`, `locational_marginal_price_day_ahead`, `power_breakdown`, `power_breakdown_forecast`, `price_day_ahead`, `zones`
 
 Diffed against: <https://api.electricitymap.org/v3/openapi.json>
 
@@ -5270,9 +5270,9 @@ Diffed against: <https://api.electricitymap.org/v3/openapi.json>
 - [x] `Carbon intensity forecast (GET /v3/carbon-intensity/forecast)` — compare predicted emissions with actual emissions and choose cleaner times for electricity use (high)
 - [x] `Day-ahead price, past range (GET /v3/price-day-ahead/past-range)` — join electricity prices to carbon intensity for cost and emissions analysis (high)
 - [x] `Day-ahead locational marginal price, past range (GET /v3/locational-marginal-price-day-ahead/past-range)` — measure electricity costs at United States pricing nodes alongside regional emissions (high)
-- [ ] `Power breakdown forecast (GET /v3/power-breakdown/forecast)` — compare predicted generation and consumption mixes with actual power records (medium)
-- [ ] `Fossil-only carbon intensity, past range (GET /v3/carbon-intensity-fossil-only/past-range)` — analyze emissions intensity from fossil electricity separately from the complete grid mix (medium)
-- [ ] `Total reported load, past range (GET /v3/total-reported-load/past-range)` — compare reported electricity demand with consumption estimates and identify demand trends (medium)
+- [x] `Power breakdown forecast (GET /v3/power-breakdown/forecast)` — compare predicted generation and consumption mixes with actual power records (medium)
+- [x] `Fossil-only carbon intensity, past range (GET /v3/carbon-intensity-fossil-only/past-range)` — analyze emissions intensity from fossil electricity separately from the complete grid mix (medium)
+- [ ] `Total reported load, past range (GET /v3/total-reported-load/past-range)` — compare reported electricity demand with consumption estimates and identify demand trends (medium) Skipped: the v3 OpenAPI spec has no past-range route for total reported load (only latest, past, history and forecast).
 
 Note: The older vendor hostname supplied the OpenAPI spec, which declares the current v3 API server. Every GET path and response schema was compared with the two past-range tables. Historical energy shares and import/export breakdowns already appear in power_breakdown, so duplicate views are excluded. Forecasts need stored issue times; United States prices require node inputs rather than zone inputs.
 
@@ -6825,8 +6825,8 @@ Diffed against: <https://grafana.com/docs/grafana-cloud/observe-and-act/respond-
 - [x] `Roles (POST /api/plugins/grafana-irm-app/resources/api/v1/RolesService.GetRoles)` — resolve roleID values in synced incident membership previews to named response responsibilities (high)
 - [x] `Alerts (GET /api/v1/alerts/)` — measure individual alert volume and inspect payloads hidden by alert group aggregation (high)
 - [x] `Incident membership (POST /api/plugins/grafana-irm-app/resources/api/v1/IncidentsService.GetIncidentMembership)` — include all responders and observers when comparing incident participation and response workload (medium)
-- [ ] `Final schedule shifts (GET /api/v1/schedules/{schedule_id}/final_shifts)` — measure actual scheduled hours per responder after rotations and overrides are applied (medium)
-- [ ] `Key updates (POST /api/plugins/grafana-irm-app/resources/api/v1/KeyUpdatesService.QueryKeyUpdates)` — analyze incident communications, update frequency, and status changes across incident timelines (medium)
+- [x] `Final schedule shifts (GET /api/v1/schedules/{schedule_id}/final_shifts)` — measure actual scheduled hours per responder after rotations and overrides are applied (medium)
+- [x] `Key updates (POST /api/plugins/grafana-irm-app/resources/api/v1/KeyUpdatesService.QueryKeyUpdates)` — analyze incident communications, update frequency, and status changes across incident timelines (medium)
 
 Note: Read the full Incident RPC reference and the current OnCall alerts and schedules references. Compared collection reads with the static catalog; incident membership previews include only important assignments. RPC reads use POST; alerts need alert group fan-out, membership needs incident fan-out, and final shifts need date windows. Excluded webhook plumbing, notification rules, and write operations.
 
@@ -12846,10 +12846,10 @@ Diffed against: <https://developer.safetyculture.com/reference/thepubservice_fee
 - [x] `feed/action_timeline_items` — state-transition history for actions, the basis of cycle-time analysis (high)
 - [x] `feed/training_course_progress` — training completion per user, a headline compliance metric (high)
 - [x] `feed/issue_timeline_items` — state-transition history for issues (medium)
-- [ ] `feed/activity_log_events` — org-wide audit event stream for usage and adoption analysis (medium)
-- [ ] `feed/investigations (plus investigation fields and relationships)` — incident investigation records linked to the issues and actions we sync (medium)
-- [ ] `feed/assets_maintenance, feed/maintenance_plans, feed/maintenance_programs` — maintenance schedule and status for the assets we already sync (medium)
-- [ ] `feed/contractor_companies and feed/contractor_company_user_memberships` — contractor org lookup plus its membership join (medium)
+- [x] `feed/activity_log_events` — org-wide audit event stream for usage and adoption analysis (medium)
+- [x] `feed/investigations (plus investigation fields and relationships)` — incident investigation records linked to the issues and actions we sync (medium)
+- [x] `feed/assets_maintenance, feed/maintenance_plans, feed/maintenance_programs` — maintenance schedule and status for the assets we already sync (medium)
+- [x] `feed/contractor_companies and feed/contractor_company_user_memberships` — contractor org lookup plus its membership join (medium)
 - [x] `POST /structures/v1/structures/search` — organization hierarchy nodes (sites and groups) with their custom field values, from the Structures API (medium)
 
 Note: SafetyCulture's warehouse-oriented surface is the /feed/\* family, and roughly 30 feed endpoints exist; the connector covers 10 of them (actions, assets, groups, inspection_items, inspections, issues, schedules, sites, templates, users) and none of the assignee, membership, or timeline joins. Also uncovered: feed/schedule_assignees, feed/action_fields, feed/document_types, feed/user_documents, feed/credentials, feed/credential_types, and the separate training-analytics service (lesson attempts, course statistics, survey answers). Static endpoint catalog, no dynamic discovery. feed/template_permissions was excluded as access-control plumbing.
@@ -14142,18 +14142,18 @@ Note: The dev.splunk.com reference is a client-rendered SPA; the full API index 
 
 ## SpotIo — gaps
 
-Today (7): `accounts`, `elastigroup_costs`, `elastigroup_events`, `elastigroups`, `ocean_cluster_nodes`, `ocean_clusters`, `stateful_nodes`
+Today (11): `accounts`, `elastigroup_costs`, `elastigroup_deployments`, `elastigroup_events`, `elastigroups`, `ocean_cluster_nodes`, `ocean_clusters`, `ocean_insights_clusters`, `ocean_virtual_node_groups`, `stateful_node_costs`, `stateful_nodes`
 
 Diffed against: <https://docs.spot.io/api/?version=v3>
 
 - [x] `GET /setup/account (List Accounts)` — lookup table resolving the accountId carried by every elastigroup, ocean cluster and cost row (high). Added as `accounts` (full refresh; listing every account needs an Organization Admin token).
 - [x] `GET /ocean/aws/k8s/cluster/{oceanClusterId}/nodes (also gcp/k8s and azure/np variants)` — the per-node fact table under the ocean_clusters we already sync (high). Added as `ocean_cluster_nodes` (fan-out over `ocean_clusters`; full refresh). The GKE and AKS variants are left out: the source syncs only Ocean AWS clusters, so it has no parent for them.
-- [ ] `GET /ocean/aws/k8s/launchSpec (Virtual Node Groups)` — lookup resolving the launchSpec/VNG id attached to Ocean nodes (high)
+- [x] `GET /ocean/aws/k8s/launchSpec (Virtual Node Groups)` — lookup resolving the launchSpec/VNG id attached to Ocean nodes (high). Added as `ocean_virtual_node_groups` (full refresh; lists the groups of every Ocean AWS cluster in the account).
 - [x] `GET /aws/ec2/group/{groupId}/events (Activity Events)` — scale-up/down and spot-interruption state transition history for groups we already sync (high). Added as `elastigroup_events` (fan-out over `elastigroups`; incremental on `createdAt` through `fromDate`).
-- [ ] `GET /ocean/insights/k8s/cluster (Ocean Insights)` — Spot's headline cluster efficiency/waste metric (high)
+- [x] `GET /ocean/insights/k8s/cluster (Ocean Insights)` — Spot's headline cluster efficiency/waste metric (high). Added as `ocean_insights_clusters` (full refresh). The endpoint returns the Ocean Insights cluster configurations (id, name, controller id, timestamps), not efficiency or waste metrics.
 - [ ] `GET /ocean/{oceanId}/rightSizing/namespaces/{ns}/{type}/{name}/recommendation-history` — rightsizing recommendations over time - the savings number customers report on (high). Skipped: it takes one request per workload, and only a `POST /rightSizing/recommendations` call lists the workloads. It also requires a `containerNames` list, and its items carry no container name, so a row has no stable key.
-- [ ] `GET /aws/ec2/managedInstance/{MI_ID}/costs` — stateful_nodes are synced but their cost series is not, unlike elastigroups (medium)
-- [ ] `GET /aws/ec2/group/{groupId}/roll and /roll/{rollId}/status` — deployment (roll) history per elastigroup (medium)
+- [x] `GET /aws/ec2/managedInstance/{MI_ID}/costs` — stateful_nodes are synced but their cost series is not, unlike elastigroups (medium). Added as `stateful_node_costs` (fan-out over `stateful_nodes`; full refresh of the same trailing 30-day window as `elastigroup_costs`).
+- [x] `GET /aws/ec2/group/{groupId}/roll and /roll/{rollId}/status` — deployment (roll) history per elastigroup (medium). Added the roll list as `elastigroup_deployments` (fan-out over `elastigroups`; full refresh). The per-roll `/status` call is left out: it needs a second fan-out level, and the roll list already carries each roll's status and progress.
 - [ ] `GET /mcs/ecs/cluster/{clusterName}/costs` — Ocean ECS cluster cost breakdown, the ECS analogue of elastigroup_costs (medium)
 - [ ] `GET /aws/ec2/group/{groupId}/status and /instanceHealthiness` — current instance membership and health per group (medium)
 - [ ] `GET /azure/compute/statefulNode/cost/daily` — daily aggregated Azure stateful node cost series (medium)
@@ -14205,11 +14205,11 @@ Diffed against: <https://developers.incidents.cloud.solarwinds.com/llms.txt>
 - [x] `schedules/{scheduleID}/rotations and .../rotations/{id}/participants` — on-call rotations and who is in them; schedules are synced but are meaningless without rotations (high)
 - [ ] `analytics (org-level and team-level)` — the vendor's headline MTTA/MTTR/incident-volume metrics (high); skipped: `/v3/analyticsv2/organization` and `/v3/analyticsv2/team` return one `{mtta, mttr}` aggregate for a requested date range, not records, and both values derive from the synced `incidents` table
 - [ ] `incidents/tags` — incident tag values, the primary breakdown dimension for incident reporting (medium); skipped: the API documents only `PUT` and `PATCH` on `/v3/incidents/{IncidentId}/tags`, so there is no list call, and the `incidents` export already carries each incident's `tags`
-- [ ] `incidents/{incidentID}/notes` — responder commentary attached to incidents (medium)
-- [ ] `incidents/additional-responders` — who else was pulled into an incident beyond the primary assignee (medium)
-- [ ] `schedules/{scheduleID}/overrides` — on-call override history, needed for accurate coverage analysis (medium)
+- [x] `incidents/{incidentID}/notes` — responder commentary attached to incidents (medium). Added as `incident_notes` (`GET /v3/incidents/{IncidentId}/warroom`, incremental with a source cursor and a 30-day lookback, off by default).
+- [x] `incidents/additional-responders` — who else was pulled into an incident beyond the primary assignee (medium). Added as `incident_additional_responders` (incremental with a source cursor and a 30-day lookback, off by default).
+- [x] `schedules/{scheduleID}/overrides` — on-call override history, needed for accurate coverage analysis (medium). Added as `schedule_overrides` (full refresh).
 - [x] `audit-logs` — configuration change history across the org (medium). Added as `audit_logs` (incremental on `timestamp`).
-- [ ] `services/dependencies` — service dependency graph for blast-radius analysis on the services we already sync (medium)
+- [ ] `services/dependencies` — service dependency graph for blast-radius analysis on the services we already sync (medium). Skipped: the API documents only `POST /v3/services/{serviceID}/dependencies`, so there is no read call, and the `services` rows already carry `depends`.
 - [ ] `status-pages/issues` — customer-facing issue records with their own lifecycle (low)
 - [ ] `status-pages/maintenances` — planned maintenance windows to exclude from incident stats (low)
 
@@ -15345,18 +15345,18 @@ Note: Compared all GET operations in the official OpenAPI specification with the
 
 ## TVMaze — gaps
 
-Today (7): `cast`, `episodes`, `people`, `person_updates`, `seasons`, `show_updates`, `shows`
+Today (9): `cast`, `crew`, `episodes`, `people`, `person_updates`, `schedule`, `seasons`, `show_updates`, `shows`
 
 Diffed against: <https://www.tvmaze.com/api>
 
 - [x] `GET /shows/{id}/episodes` — Episodes are the primary child object of every synced show and the grain most analysis needs (high). Added as `episodes` (fan-out over `shows`, with `specials=1` so specials are included).
 - [x] `GET /shows/{id}/cast` — Cast membership joining the shows and people tables we already sync, including character records (high). Added as `cast` (fan-out over `shows`, keyed on show, person and character).
 - [x] `GET /shows/{id}/seasons` — Lookup table resolving the season IDs that episodes reference (high). Added as `seasons` (fan-out over `shows`). Episodes carry the season number, not the season ID, so join on `show_id` and `number`.
-- [ ] `GET /shows/{id}/crew` — Crew membership with role type, the production-side counterpart of cast (medium)
-- [ ] `GET /people/{id}/castcredits and /people/{id}/crewcredits` — Person-to-show credit history, the reverse of the cast/crew join and the natural entry point when starting from people (medium)
-- [ ] `GET /schedule, /schedule/web, /schedule/full` — Airing schedule by date and country - the time-series view of what is broadcasting (medium)
+- [x] `GET /shows/{id}/crew` — Crew membership with role type, the production-side counterpart of cast (medium). Added as `crew` (fan-out over `shows`, keyed on show, person and role type).
+- [ ] `GET /people/{id}/castcredits and /people/{id}/crewcredits` — Person-to-show credit history, the reverse of the cast/crew join and the natural entry point when starting from people (medium). Skipped: one request per person over the whole people index, and the rows hold only links to the same show relationships that `cast` and `crew` sync.
+- [x] `GET /schedule, /schedule/web, /schedule/full` — Airing schedule by date and country - the time-series view of what is broadcasting (medium). Added as `schedule` from `/schedule/full` (all future episodes for every country and web channel, one request). `/schedule` and `/schedule/web` return one date and country of the same rows; past air dates are in `episodes`.
 - ~~`GET /seasons/{id}/episodes` — Episode listing keyed by season, cheaper than per-show fan-out when seasons are already synced (medium)~~ — skipped: it returns the same rows as `episodes` (`/shows/{id}/episodes?specials=1`) and needs one request per season instead of one per show, so it is not cheaper
-- [ ] `GET /episodes/{id}/guestcast and /episodes/{id}/guestcrew` — Per-episode guest appearance membership not covered by show-level cast (low)
+- [ ] `GET /episodes/{id}/guestcast and /episodes/{id}/guestcrew` — Per-episode guest appearance membership not covered by show-level cast (low). Skipped: needs one request per episode (a two-level fan-out over shows and episodes), and the episode list cannot embed guest cast or crew.
 - [ ] `GET /shows/{id}/akas` — Alternative show titles per country, a lookup for cross-region matching (low)
 - [ ] `GET /shows/{id}/images` — Artwork records with type and resolution metadata (low)
 - [ ] `GET /shows/{id}/alternatelists and /alternatelists/{id}/alternateepisodes` — Alternate episode orderings (DVD, streaming) for shows whose broadcast order differs (low)
@@ -16069,14 +16069,14 @@ Note: Static endpoint list, no dynamic table discovery. Deliberately excluded va
 
 ## Wise — **thin**
 
-Today (5): `activities`, `balances`, `profiles`, `recipients`, `transfers`
+Today (6): `activities`, `balance_statements`, `balances`, `profiles`, `recipients`, `transfers`
 
 Diffed against: <https://docs.wise.com/api-reference/legacy.md>
 
-- [ ] `Balance statement (GET /v1/profiles/{profileId}/balance-statements/{balanceId}/statement.json)` — per-balance ledger of every credit and debit with running balance, the base for reconciliation; fan-out over profiles and balances, needs intervalStart and intervalEnd (high)
-- [ ] `Cards (GET /v3/spend/profiles/{profileId}/cards)` — issued cards per profile with status and type; parent for card transactions (high)
-- [ ] `Card transactions (GET /v4/spend/profiles/{profileId}/cards/{cardToken}/transactions)` — card spend by merchant, amount and status; fan-out over profiles and cards (high)
-- [ ] `Account details (GET /v1/profiles/{profileId}/account-details)` — bank account details (IBAN, account numbers) assigned to each balance (medium)
+- [x] `Balance statement (GET /v1/profiles/{profileId}/balance-statements/{balanceId}/statement.json)` — per-balance ledger of every credit and debit with running balance, the base for reconciliation; fan-out over profiles and balances, needs intervalStart and intervalEnd (high). Shipped as `balance_statements` on the `2026Q4` route. Starts with up to 469 days per request and reduces the window when a response is too large.
+- [ ] `Cards (GET /v3/spend/profiles/{profileId}/cards)` — issued cards per profile with status and type; parent for card transactions (high). Skipped because the `2026Q4` endpoint requires an OAuth user token.
+- [ ] `Card transactions (GET /v4/spend/profiles/{profileId}/cards/{cardToken}/transactions)` — card spend by merchant, amount and status; fan-out over profiles and cards (high). Skipped because the `2026Q4` endpoint requires an OAuth user token.
+- [ ] `Account details (GET /v1/profiles/{profileId}/account-details)` — bank account details (IBAN, account numbers) assigned to each balance (medium). Skipped because `2026Q4` does not have the profile-wide list.
 - [ ] `Disputes (GET /v3/spend/profiles/{profileId}/disputes)` — card dispute cases and their status per profile (medium)
 - [ ] `Card orders (GET /v3/spend/profiles/{profileId}/card-orders)` — card ordering requests and their status per profile (low)
 - [ ] `Spend limits (GET /v4/spend/profiles/{profileId}/spend-limits)` — profile-level spend limits; a card-level variant exists under each card token (low)
@@ -16084,7 +16084,7 @@ Diffed against: <https://docs.wise.com/api-reference/legacy.md>
 - [ ] `Addresses (GET /v1/addresses)` — addresses held on profiles (low)
 - [ ] `Currencies (GET /v1/currencies)` — lookup for the currency codes on balances and transfers (low)
 
-Note: Parsed the GET index of the Wise Platform API reference (legacy.md). We sync profiles, balances, transfers, recipients and activities, but not the ledger or the card-issuing area. Card endpoints need Wise card-issuing access and several use SCA or client-credentials tokens, so some may not work for every key. Balance statements and card transactions are date-windowed and need fan-out. Excluded: KYC, SCA, JOSE, quotes, rates, receipts, PDFs, cases and webhooks.
+Note: The audit used the legacy API index. This source uses `2026Q4` and personal API tokens. Balance statements are off by default because Wise limits personal API token access by country. Excluded: KYC, SCA, JOSE, quotes, rates, receipts, PDFs, cases and webhooks.
 
 ## Wistia — gaps
 

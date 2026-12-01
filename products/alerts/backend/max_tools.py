@@ -28,7 +28,11 @@ from posthog.schema_migrations.upgrade_manager import upgrade_insight
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel
-from products.alerts.backend.evaluation.validation import THRESHOLD_BOUNDS_REQUIRED_MESSAGE, validate_alert_config
+from products.alerts.backend.evaluation.validation import (
+    THRESHOLD_BOUNDS_REQUIRED_MESSAGE,
+    config_without_refused_ongoing_flag,
+    validate_alert_config,
+)
 from products.alerts.backend.facade.api import LLMAlertWrite, admit_llm_alert_write
 from products.alerts.backend.facade.contracts import PlatformCannotOwn
 from products.alerts.backend.insight_alert_state_machine import apply_disable, apply_enable, apply_threshold_change
@@ -222,6 +226,22 @@ def _config_refusal(
     except ValueError as error:
         return _SaveRefusal(message=str(error), error_code="validation_failed")
     return None
+
+
+def _cleared_ongoing_config(
+    insight: Insight,
+    *,
+    condition: dict | None,
+    config: dict | None,
+    threshold: dict | None,
+    calculation_interval: str | None,
+    detector_config: dict | None,
+) -> dict | None:
+    """The alert's config with a stale ``check_ongoing_interval`` cleared, as the insight API clears it, or None."""
+    with upgrade_insight(insight):
+        return config_without_refused_ongoing_flag(
+            insight.query or {}, condition, config, threshold, calculation_interval, detector_config
+        )
 
 
 def _native_alert(*, team_id: int, alert_id: str) -> AlertConfiguration | None:
@@ -526,6 +546,17 @@ class UpsertAlertTool(MaxTool):
                     update_fields.extend(self._update_threshold(alert, action, save=not moved))
                 except ValidationError as e:
                     return _SaveRefusal(message=str(e), error_code="validation_failed")
+            if cleared := _cleared_ongoing_config(
+                alert.insight,
+                condition=alert.condition,
+                config=alert.config,
+                threshold=alert.threshold.configuration if alert.threshold else None,
+                calculation_interval=alert.calculation_interval,
+                detector_config=alert.detector_config,
+            ):
+                alert.config = cleared
+                if "config" not in update_fields:
+                    update_fields.append("config")
             if conditions_or_threshold_changed:
                 update_fields.extend(apply_threshold_change(alert))
             if schedule_reset_required:
@@ -657,6 +688,15 @@ class UpsertAlertTool(MaxTool):
             )
             if rescheduled:
                 changes["next_check_at"] = timezone.now()
+            if cleared := _cleared_ongoing_config(
+                locked.insight,
+                condition=changes.get("condition", locked.condition),
+                config=changes.get("config", locked.config),
+                threshold=self._proposed_threshold_configuration(locked, action),
+                calculation_interval=new_interval,
+                detector_config=locked.detector_config,
+            ):
+                changes["config"] = cleared
             try:
                 write_native_alert_edit(
                     team_id=locked.team_id,

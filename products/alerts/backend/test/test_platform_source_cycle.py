@@ -1386,6 +1386,8 @@ class TestPlatformInsightEvaluation(APIBaseTest):
             )
             assert investigation.evaluated["value"] == 150.0
             assert investigation.evaluated["triggered_dates"] == ["2026-09-16"]
+            # Deleting the insight row must not delete the investigation, so the claim does not link it.
+            assert investigation.alert_configuration_id is None
         assert len(claims.deliveries) == (1 if not claimed and verdict is None else 0)
 
     @parameterized.expand([("created with no row", False), ("a copy whose row is deleted", True)])

@@ -356,11 +356,6 @@ def _no_insight_row(*args: object, **kwargs: object) -> None:
     raise TypeError("This insight alert has no insight row. Write it through the platform.")
 
 
-def is_built_from_platform(alert: AlertConfiguration) -> bool:
-    """Whether the alert has no insight row: built from its platform alert, and never saved."""
-    return alert._state.adding
-
-
 def alert_from_platform(
     configuration: PlatformAlertCheckInput | PlatformAlertConfigurationView, *, team_id: int, enabled: bool
 ) -> AlertConfiguration | None:

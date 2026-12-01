@@ -61,6 +61,7 @@ READERS: dict[str, str] = {
     "products/alerts/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
     "products/logs/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
     "products/alerts/backend/legacy_history_copy.py": "G1 history copy",
+    "products/alerts/backend/investigation_row_detach.py": "G2 clears investigations' row link before rows go",
     "products/logs/backend/legacy_history_copy.py": "G1 history copy",
     "products/alerts/backend/platform_native_cleanup.py": "tells native alerts from copies by row existence (E2)",
     "products/alerts/backend/alert_comparison.py": "shadow comparison of row and copy checks (D4)",
@@ -78,7 +79,6 @@ READERS: dict[str, str] = {
     "posthog/temporal/ai/anomaly_investigation/workflow.py::_investigated_alert": (
         "investigation loads the row with its copy's settings, else the alert from its copy (G3)"
     ),
-    "products/alerts/backend/platform_investigation.py": "investigation's row, with its copy's settings (G3)",
     "products/alerts/backend/activity_logging.py": "activity log of row edits (G2)",
     "products/logs/backend/activity_logging.py": "activity log of row edits (G2)",
     # The legacy evaluators, which stop when the source stacks shut down.
@@ -103,11 +103,10 @@ READERS: dict[str, str] = {
     "products/logs/backend/presentation/views/alerts_api.py::LogsAlertViewSet.simulate": (
         "simulation builds an unsaved row and saves nothing (G3)"
     ),
-    "products/alerts/backend/platform_subscribers.py": "subscriber rows point at the row (H3)",
-    "products/alerts/backend/tasks/tasks.py": "removes a departed member's subscriptions (H3)",
-    "products/alerts/backend/facade/api.py::insight_short_ids_watched_by": (
-        "subscriptions on the row; a moved alert's on/off and creator from its copy (H3)"
+    "products/alerts/backend/platform_subscribers.py": (
+        "copies subscriptions of alerts the insight stack owns; native subscribers build an unsaved row (G3)"
     ),
+    "products/alerts/backend/tasks/tasks.py": "removes a departed member's subscriptions (H3)",
     "products/alerts/backend/facade/api.py::snooze_alert_from_slack": (
         "locks the row; a moved alert's on/off and snooze live on its copy (G3)"
     ),
@@ -133,7 +132,7 @@ READERS: dict[str, str] = {
     ),
     "posthog/hogql/database/schema/system.py::<module>": "`system.alerts` and `system.logs_alerts` (B1, B3)",
     "products/alerts/backend/alert_search.py": "Max entity search (B3)",
-    "products/alerts/backend/logic/alert_email.py": "recipients from the row's insight and subscriptions (H3)",
+    "products/alerts/backend/logic/alert_email.py": "the legacy evaluator's recipients, for rows it owns (G3)",
     "products/logs/backend/destination_buckets.py": "report that informs a cutover",
     "products/logs/backend/delivery_path_report.py": "report that informs a cutover",
     "products/alerts/backend/presentation/views/alert.py::ThresholdViewSet": "thresholds endpoint (B6)",
