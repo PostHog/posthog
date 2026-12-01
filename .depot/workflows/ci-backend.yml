@@ -2206,11 +2206,6 @@ jobs:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
-            - name: Set up Python
-              uses: ./.depot/actions/setup-python-cached
-              with:
-                  python-version: 3.14.10
-                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Direct install: The job later checks out the PR head, which may predate the local action, so its post step would fail.
             - name: Install uv
               id: setup-uv
@@ -2341,7 +2336,8 @@ jobs:
               timeout-minutes: 5
               retry: 1
               run: |
-                  UV_PROJECT_ENVIRONMENT=$pythonLocation timeout --kill-after=10s "$PY_DEPS_SYNC_TIMEOUT" uv sync --frozen --dev
+                  UV_PROJECT_ENVIRONMENT=.venv timeout --kill-after=10s "$PY_DEPS_SYNC_TIMEOUT" uv sync --frozen --dev
+                  echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
             - name: Get app token for CI report
               # Depot's ambient token must not write, so the CI report sections post with a
               # posthog-tests token that can write pull requests and nothing else. When the
@@ -2927,11 +2923,6 @@ jobs:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
-            - name: Set up Python
-              uses: ./.depot/actions/setup-python-cached
-              with:
-                  python-version: 3.14.10
-                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Direct install: Generated changes target the PR head, which may predate the local action.
             - name: Install uv
               id: setup-uv
@@ -2952,7 +2943,10 @@ jobs:
             - name: Install python dependencies
               timeout-minutes: 5
               retry: 1
-              run: UV_PROJECT_ENVIRONMENT=$pythonLocation timeout --kill-after=10s "$PY_DEPS_SYNC_TIMEOUT" uv sync --frozen --dev
+              # The PR head can require a different Python from the workflow's merge ref.
+              run: |
+                  UV_PROJECT_ENVIRONMENT=.venv timeout --kill-after=10s "$PY_DEPS_SYNC_TIMEOUT" uv sync --frozen --dev
+                  echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
             - name: Install pnpm dependencies
               uses: ./.depot/actions/pnpm-install
               with:

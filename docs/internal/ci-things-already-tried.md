@@ -772,6 +772,9 @@ Thus a person without Python 3.12.12 on the local machine could not build the en
 
 Remember the constraint, not the versions. The repository now uses Python 3.14.10, and this pin is obsolete.
 Before you increase the Python version, examine which versions the pinned flox uv can get.
+CI jobs that check out a PR head let uv select that revision's Python in a virtual environment.
+An unrebased head can require an older interpreter than the workflow.
+Migration validation keeps master and the PR in separate environments for the same reason.
 
 _Also asked as:_ bump Python, upgrade the interpreter, why is Python pinned to an exact version
 
