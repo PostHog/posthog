@@ -579,10 +579,12 @@ describe('hogFlowOutputMappingLogic', () => {
                 ['a new key another row already uses', 2, 'summary'],
                 ['a new key named after a variable another step writes', 2, 'owner'],
                 ['a new key the task result reserves', 2, 'ci_status'],
-                ['an empty name on a saved key', 1, ''],
-                ['a rename onto an existing variable', 1, 'notes'],
+                ['an empty name on a saved key', 4, ''],
+                ['a rename onto an existing variable', 4, 'notes'],
+                ['a rename of a key another step also writes', 1, 'rating'],
+                ['a rename of a key another row reads into', 0, 'brief'],
             ])('refuses %s and leaves every variable alone', async (_case, index, name) => {
-                const variables = ['summary', 'score', 'notes', 'owner'].map((key) => ({
+                const variables = ['summary', 'score', 'notes', 'owner', 'detail', 'plain'].map((key) => ({
                     key,
                     label: key,
                     type: 'string',
@@ -592,13 +594,18 @@ describe('hogFlowOutputMappingLogic', () => {
                 wfLogic.actions.setWorkflowInfo({
                     actions: [
                         ...wfLogic.values.workflow.actions,
-                        makeActionNode('other-step', { key: 'owner', result_path: 'body.owner' }).data,
+                        makeActionNode('other-step', [
+                            { key: 'owner', result_path: 'body.owner' },
+                            { key: 'score', result_path: 'body.score' },
+                        ]).data,
                     ],
                 })
                 const mappings = [
                     { key: 'summary', result_path: 'output.summary' },
                     { key: 'score', result_path: 'output.score' },
                     { key: '', result_path: '' },
+                    { key: 'detail', result_path: 'output.summary.detail' },
+                    { key: 'plain', result_path: 'output.plain' },
                 ]
                 logic.actions.initMappings(mappings)
 
@@ -630,9 +637,12 @@ describe('hogFlowOutputMappingLogic', () => {
                         aiTask('weekly-report', [
                             { key: 'report_dates', result_path: 'final_message.dates', spread: true },
                             { key: 'report_dates', result_path: 'final_message.date_range' },
-                            { key: 'triage_summary', result_path: 'output.summary' },
+                            { key: 'triage_summary', result_path: 'output.summary', spread: true },
                             { key: 'task_run_id', result_path: 'run_id' },
-                            { key: 'risk_score', result_path: 'output.details.score' },
+                            { key: 'run', result_path: '["run_id"]' },
+                            { key: 'report', result_path: 'output.details' },
+                            { key: 'report_score', result_path: 'output.details.score' },
+                            { key: 'risk_score', result_path: 'output.missing.score' },
                             { key: 'task_final_message', result_path: 'final_message' },
                         ]),
                     ],
@@ -643,6 +653,9 @@ describe('hogFlowOutputMappingLogic', () => {
                         'triage_summary',
                         'task_final_message',
                         'task_run_id',
+                        'run',
+                        'report',
+                        'report_score',
                         'risk_score',
                     ].map(variable) as any,
                 })
@@ -651,10 +664,13 @@ describe('hogFlowOutputMappingLogic', () => {
                 logic.actions.setSelectedActionId('weekly-report')
 
                 expect(wfLogic.values.workflow.actions.find((a) => a.id === 'weekly-report')?.output_variable).toEqual([
-                    { key: 'report_dates', result_path: 'output.report_dates', spread: true },
-                    { key: 'triage_summary', result_path: 'output.triage_summary' },
+                    { key: 'report_dates', result_path: 'output.report_dates' },
+                    { key: 'triage_summary', result_path: 'output.triage_summary', spread: true },
                     { key: 'task_run_id', result_path: 'run_id' },
-                    { key: 'risk_score', result_path: 'output.details.score' },
+                    { key: 'run', result_path: '["run_id"]' },
+                    { key: 'report', result_path: 'output.details' },
+                    { key: 'report_score', result_path: 'output.details.score' },
+                    { key: 'risk_score', result_path: 'output.risk_score' },
                     { key: 'task_final_message', result_path: 'final_message' },
                     { key: 'pr_urls_3', result_path: 'pr_urls' },
                 ])
@@ -665,6 +681,9 @@ describe('hogFlowOutputMappingLogic', () => {
                     'triage_summary',
                     'task_final_message',
                     'task_run_id',
+                    'run',
+                    'report',
+                    'report_score',
                     'risk_score',
                     'pr_urls_3',
                 ])

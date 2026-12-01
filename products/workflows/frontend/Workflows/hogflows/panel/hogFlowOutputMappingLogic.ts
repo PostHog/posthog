@@ -52,17 +52,36 @@ export const AI_TASK_BUILT_IN_RESULTS = [
 const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => result.result_path))
 // Fields the task result carries next to the agent's own, so a path into them reads a real value.
 const RESULT_FIELDS = new Set(['id', 'run_id', 'status', 'error_message', 'pr_urls', 'warnings'])
-// The tasks API refuses any other agent field name.
+// The tasks API refuses any other agent field name, and more than MAX_AGENT_FIELDS fields.
 const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const MAX_AGENT_FIELDS = 20
 
-function readsRealResult(mapping: OutputMapping): boolean {
-    return (
-        !mapping.result_path ||
-        BUILT_IN_RESULT_PATHS.has(mapping.result_path) ||
-        RESULT_FIELDS.has(mapping.result_path.split(/[.[]/)[0]) ||
-        // A path into an agent field, such as `output.details.score`, reads a value the agent returns.
-        /^output\.[^.[]+[.[]/.test(mapping.result_path)
-    )
+const OUTPUT_FIELD = /^output\.([^.[]+)([.[])?/
+
+// The agent field a path reads, and whether it reads into that field, such as `output.details.score`.
+function outputField(path: string): { field: string; nested: boolean } | null {
+    const match = OUTPUT_FIELD.exec(path)
+    return match ? { field: match[1], nested: !!match[2] } : null
+}
+
+function isReadInto(field: string, rows: OutputMapping[]): boolean {
+    return rows.some((row) => {
+        const read = outputField(row.result_path)
+        return !!read?.nested && read.field === field
+    })
+}
+
+function readsRealResult(mapping: OutputMapping, rows: OutputMapping[]): boolean {
+    const path = mapping.result_path
+    if (!path || BUILT_IN_RESULT_PATHS.has(path) || path.startsWith('[') || RESULT_FIELDS.has(path.split(/[.[]/)[0])) {
+        return true
+    }
+    const read = outputField(path)
+    if (!read) {
+        return false
+    }
+    // A nested path works while another row asks the agent for its field, and that row keeps its field for it.
+    return read.nested ? rows.some((row) => row.result_path === `output.${read.field}`) : isReadInto(read.field, rows)
 }
 
 function isAiTaskAction(action: HogFlowAction): boolean {
@@ -73,12 +92,15 @@ function isAiTaskAction(action: HogFlowAction): boolean {
 // nothing, such as `final_message.dates` from before agent fields existed, asks the agent for its key instead.
 function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
     const seen = new Set<string>()
+    const fields = new Set(mappings.map((mapping) => outputField(mapping.result_path)?.field).filter(Boolean))
     const rows = mappings.flatMap((mapping) => {
+        const isNewField = !mapping.result_path.startsWith('output.')
         if (
             !mapping.key ||
-            readsRealResult(mapping) ||
+            readsRealResult(mapping, mappings) ||
             !AGENT_FIELD_NAME.test(mapping.key) ||
-            RESERVED_AGENT_FIELD_NAMES.has(mapping.key)
+            RESERVED_AGENT_FIELD_NAMES.has(mapping.key) ||
+            (isNewField && fields.size >= MAX_AGENT_FIELDS)
         ) {
             return [mapping]
         }
@@ -87,7 +109,10 @@ function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMap
             return []
         }
         seen.add(mapping.key)
-        return [{ ...mapping, result_path: `output.${mapping.key}` }]
+        fields.add(mapping.key)
+        const keyRow = { key: mapping.key, result_path: `output.${mapping.key}` }
+        // A working `output.<field>` mapping may feed `<key>_<property>` variables; a path that read nothing fed none.
+        return [isNewField ? keyRow : { ...mapping, ...keyRow }]
     })
     const taken = new Set([...takenKeys, ...rows.map((row) => row.key)])
     for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
@@ -119,6 +144,11 @@ function renameVariable(variables: NonNullable<HogFlow['variables']>, from: stri
     )
 }
 
+// Renaming a key another step writes, or one another row reads into, would leave that writer or reader behind.
+function isSharedKey(key: string, rows: OutputMapping[], otherStepsKeys: Set<string>): boolean {
+    return !!key && (otherStepsKeys.has(key) || isReadInto(key, rows))
+}
+
 function isRefusedKey(
     name: string,
     index: number,
@@ -131,6 +161,7 @@ function isRefusedKey(
         rows.some((mapping, i) => i !== index && mapping.key === name) ||
         (!!row.key && !!variables?.some((variable) => variable.key === name)) ||
         otherStepsKeys.has(name) ||
+        isSharedKey(row.key, rows, otherStepsKeys) ||
         (!BUILT_IN_RESULT_PATHS.has(row.result_path) && RESERVED_AGENT_FIELD_NAMES.has(name))
     )
 }
