@@ -155,11 +155,11 @@ from products.alerts.backend.facade.platform import (
     moved_alert_statuses,
     native_insight_alert_ids_by_insight,
     native_insight_alert_matches,
-    native_insight_alert_view,
     native_insight_alert_views,
     platform_subscriber_ids,
     platform_takes_new_alert_with,
     queue_delivery_test,
+    rowless_insight_alert_view,
     set_moved_alert_subscribers,
     set_native_subscribers,
     subscribers_with_insight_access,
@@ -186,6 +186,7 @@ from products.alerts_platform.backend.facade.api import (
     delete_source_destination_rows,
     list_source_destinations,
     lock_source_configuration,
+    owned_copies_by_legacy_id,
     record_source_destination,
     redact_destination_data as redact_platform_destination_data,
     standalone_destination_counts,
@@ -1303,7 +1304,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
         for insight_id in sorted(insight_ids):
             if not lock_insight_for_evaluation(team_id=instance.team_id, insight_id=insight_id):
                 raise ValidationError({"insight": ["The insight no longer exists. Refresh the alert."]})
-        view = native_insight_alert_view(instance.team_id, instance.id, lock=True)
+        view = rowless_insight_alert_view(instance.team_id, instance.id, lock=True)
         locked = AlertConfiguration.from_platform_view(view, team_id=instance.team_id) if view is not None else None
         if locked is None:
             raise Http404
@@ -2470,16 +2471,36 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             alert_id = uuid.UUID(str(self.kwargs[self.lookup_url_kwarg or self.lookup_field]))
         except ValueError:
             return None
-        view = native_insight_alert_view(self.team_id, alert_id)
+        if self._rows_of([alert_id]):
+            # A row hidden by the read gates or a list filter is not an alert with no row.
+            return None
+        view = rowless_insight_alert_view(self.team_id, alert_id)
         alert = AlertConfiguration.from_platform_view(view, team_id=self.team_id) if view is not None else None
-        if alert is None:
-            return None
-        # The same read gates `safely_get_queryset` applies to a row.
-        if not self._viewable_insights().filter(id=alert.insight_id).exists():
-            return None
-        if _token_lacks_metrics_scope(self.request) and alert.insight.alertable_query_kind == NodeKind.METRICS_QUERY:
-            return None
-        return alert
+        return next(iter(self._readable([alert])), None) if alert is not None else None
+
+    def _rows_of(self, alert_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
+        """Which of these ids the team keeps an insight row under, whatever the read gates allow."""
+        if not alert_ids:
+            return set()
+        return set(
+            AlertConfiguration.objects.filter(team_id=self.team_id, id__in=list(alert_ids)).values_list("id", flat=True)
+        )
+
+    def _readable(self, alerts: Collection[AlertConfiguration]) -> list[AlertConfiguration]:
+        """The alerts presented from the platform that pass the read gates `safely_get_queryset` applies
+        to a row, on their insight as the platform keeps it."""
+        if not alerts:
+            return []
+        viewable = set(
+            self._viewable_insights().filter(id__in={alert.insight_id for alert in alerts}).values_list("id", flat=True)
+        )
+        lacks_metrics_scope = _token_lacks_metrics_scope(self.request)
+        return [
+            alert
+            for alert in alerts
+            if alert.insight_id in viewable
+            and not (lacks_metrics_scope and alert.insight.alertable_query_kind == NodeKind.METRICS_QUERY)
+        ]
 
     def _platform_matches(self, *, search: str | None) -> list[NativeConfigurationMatch]:
         """The insight alerts with no insight row, and the copies the platform owns, that pass the
@@ -2589,6 +2610,20 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             native_insight_alert_views(self.team_id, [key.id for key in listed if key.native]), team_id=self.team_id
         )
         loaded.update(native)
+        # A copy whose row was deleted is listed from the copy, under its row's id, through the same gates.
+        unloaded = [key.id for key in listed if not key.native and key.id not in loaded]
+        with_rows = self._rows_of(unloaded)
+        rowless_copies = owned_copies_by_legacy_id(
+            team_id=self.team_id,
+            source_kind=SourceKind.INSIGHT,
+            legacy_configuration_ids=[alert_id for alert_id in unloaded if alert_id not in with_rows],
+        )
+        loaded.update(
+            (alert.id, alert)
+            for alert in self._readable(
+                list(AlertConfiguration.from_platform_views(rowless_copies.values(), team_id=self.team_id).values())
+            )
+        )
         if searched:
             for key in listed:
                 if key.id in loaded:
@@ -2687,7 +2722,7 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def _alert_watches(self, alert_id: uuid.UUID, insight_id: int) -> bool:
         if AlertConfiguration.objects.filter(team_id=self.team_id, id=alert_id, insight_id=insight_id).exists():
             return True
-        view = native_insight_alert_view(self.team_id, alert_id)
+        view = rowless_insight_alert_view(self.team_id, alert_id)
         native = AlertConfiguration.from_platform_view(view, team_id=self.team_id) if view is not None else None
         return native is not None and native.insight_id == insight_id
 
