@@ -28,6 +28,7 @@ class AppBlockSource:
     display: str = ""
     input_kind: str = ""
     table_columns: list[str] = field(default_factory=list)
+    submit_action: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)

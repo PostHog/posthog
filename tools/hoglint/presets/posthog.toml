@@ -585,6 +585,12 @@ module    = "products/{product}/backend/routes.py"
 attribute = "register_routes"
 lifecycle = "setup"
 
+[registries.notebook_app_actions]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/notebook_app_actions.py"
+attribute = "TARGET_PROVIDERS"
+lifecycle = "on-demand"
+
 [registries.data_freshness]
 loader    = "posthog.products.load_product_modules"
 module    = "products/{product}/backend/data_freshness.py"

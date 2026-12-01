@@ -66,11 +66,13 @@ export function PublishedNotebookAppControls({
     release,
     cells,
     activeTab,
+    submitting,
 }: {
     viewer: ViewerProps
     release: NotebookAppReleaseApi
     cells: NotebookBlockNode[]
     activeTab: string
+    submitting: boolean
 }): JSX.Element {
     const { shortId } = viewer
     const { layout } = release
@@ -124,9 +126,17 @@ export function PublishedNotebookAppControls({
                 </>
             )}
             <ResultTimestamp updatedAt={results?.updatedAt} publishedAsOf={release.results_as_of} />
-            {variables.length > 0 && <LemonCheckbox label="Auto-update results" checked={auto} onChange={setAuto} />}
+            {variables.length > 0 && (
+                <LemonCheckbox label="Auto-update results" checked={auto} onChange={setAuto} disabled={submitting} />
+            )}
             {(hasRefreshableOutput || variables.length > 0) && (
-                <LemonButton type="secondary" size="small" loading={busy} onClick={() => refresh(!dirty)}>
+                <LemonButton
+                    type="secondary"
+                    size="small"
+                    loading={busy}
+                    disabledReason={submitting ? 'Wait for the submission to finish' : undefined}
+                    onClick={() => refresh(!dirty)}
+                >
                     {dirty ? 'Apply filters' : 'Refresh results'}
                 </LemonButton>
             )}

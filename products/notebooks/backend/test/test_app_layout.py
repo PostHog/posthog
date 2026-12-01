@@ -1,3 +1,4 @@
+import json
 from typing import Any
 from uuid import uuid4
 
@@ -10,8 +11,10 @@ from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
-from posthog.models import Team
+from posthog.constants import AvailableFeature
+from posthog.models import Team, User
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.notebooks.backend.markdown_conversion import build_markdown_notebook_content
 from products.notebooks.backend.models import (
     GeneratedWidget,
@@ -27,6 +30,7 @@ from products.notebooks.backend.presentation.app_serializers import (
     NotebookAppSelectionSerializer,
 )
 from products.notebooks.backend.presentation.views.notebook import NotebookSerializer
+from products.workflows.backend.facade.testing import create_workflow_for_test
 
 LAYOUT = {
     "tabs": [{"id": "overview", "title": "Overview"}],
@@ -104,7 +108,137 @@ def test_app_selection_compiles_conditions_and_resolves_targets(
         assert layout.validated_data["blocks"][1]["selection"]["condition_bytecode"][0] == "_H"
 
 
+@pytest.mark.parametrize(
+    ("options", "field"),
+    [
+        ({"display": "source", "submit_action": "create_cohort"}, "submit_action"),
+        ({"submit_action": "run_workflow"}, "workflow_id"),
+    ],
+)
+def test_row_action_requires_visible_output_and_a_workflow_target(options: dict[str, str], field: str) -> None:
+    block = {"id": "rows", "node_id": "rows", "kind": "cell", "tab_id": "overview", **options}
+    layout = NotebookAppLayoutSerializer(data={**LAYOUT, "blocks": [block]})
+    assert not layout.is_valid()
+    assert set(layout.errors["blocks"][0]) == {field}
+
+
 class TestNotebookAppLayout(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("active", "manual", False, 200),
+            ("active", "schedule", False, 200),
+            ("draft", "manual", False, 400),
+            ("active", "event", False, 400),
+            ("active", "manual", True, 400),
+        ]
+    )
+    def test_publish_checks_workflow_eligibility(
+        self, status: str, trigger: str, other_project: bool, expected: int
+    ) -> None:
+        team = Team.objects.create(organization=self.organization, name="Other project") if other_project else self.team
+        workflow = create_workflow_for_test(team_id=team.id, status=status, trigger={"type": trigger})
+        notebook, layout = self.workflow_layout(workflow.id)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/",
+            {"app_revision": 0, "app_published": layout},
+            format="json",
+        )
+        assert response.status_code == expected, response.json()
+
+    def workflow_layout(self, workflow_id: str, *, author: User | None = None) -> tuple[Notebook, dict[str, Any]]:
+        notebook = Notebook.objects.create(team=self.team, created_by=author or self.user)
+        run = NotebookNodeRun.objects.for_team(self.team.id).create(
+            team=self.team,
+            notebook=notebook,
+            node_id="rows",
+            node_type="hogql",
+            code="SELECT 1",
+            status="done",
+            envelope={"columns": ["value"], "first_page": [[1]]},
+        )
+        notebook.content = build_markdown_notebook_content(
+            f'<SQLV2 nodeId="rows" code="SELECT 1" runId="{run.id}" result={{{{"first_page":[[1]]}}}} />'
+        )
+        notebook.save(update_fields=["content"])
+        layout = {
+            **LAYOUT,
+            "blocks": [
+                {
+                    "id": "rows",
+                    "kind": "cell",
+                    "tab_id": "overview",
+                    "node_id": "rows",
+                    "submit_action": "run_workflow",
+                    "workflow_id": workflow_id,
+                }
+            ],
+        }
+        return notebook, layout
+
+    def test_publish_requires_author_access_to_workflow(self) -> None:
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save()
+        author = User.objects.create_and_join(self.organization, "author@example.com", "testtest")
+        workflow = create_workflow_for_test(team_id=self.team.id, status="active", trigger={"type": "manual"})
+        notebook, layout = self.workflow_layout(workflow.id, author=author)
+        create_access_control(team_id=self.team.id, resource="hog_flow", access_level="none")
+        self.client.force_login(author)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/",
+            {"app_revision": 0, "app_published": layout},
+            format="json",
+        )
+        assert response.status_code == 400, response.content
+        assert "Choose an active workflow" in str(response.json())
+
+    def test_restore_rechecks_workflow_status(self) -> None:
+        workflow = create_workflow_for_test(
+            team_id=self.team.id,
+            status="active",
+            trigger={"type": "manual"},
+            actions=[{"id": "start", "name": "Start", "type": "trigger", "config": {"type": "manual"}}],
+        )
+        notebook, layout = self.workflow_layout(workflow.id)
+        url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/"
+        assert self.client.patch(url, {"app_revision": 0, "app_published": layout}, format="json").status_code == 200
+        assert self.client.patch(url, {"app_revision": 1, "app_published": LAYOUT}, format="json").status_code == 200
+        before = self.client.get(url + "app_release/").json()
+        paused = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{workflow.id}", {"status": "draft"}, format="json"
+        )
+        assert paused.status_code == 200, paused.content
+        response = self.client.patch(url, {"app_revision": 2, "restore_previous_app_release": True}, format="json")
+        assert response.status_code == 400, response.content
+        assert "Choose an active workflow" in str(response.json())
+        assert self.client.get(url + "app_release/").json() == before
+
+    @parameterized.expand(
+        [
+            ("PythonV2", "value", ["rows: choose a SQL cell for the submit action."]),
+            ("SQLV2", "value", ["rows: include a person_id column in the SQL result to create a cohort."]),
+            ("SQLV2", "person_id", []),
+        ]
+    )
+    def test_cohort_action_preview_checks_source_and_columns(self, tag: str, column: str, problems: list[str]) -> None:
+        notebook, layout = self.workflow_layout(str(uuid4()))
+        block = layout["blocks"][0]
+        block.pop("workflow_id")
+        block["submit_action"] = "create_cohort"
+        run = NotebookNodeRun.objects.for_team(self.team.id).get(notebook=notebook)
+        result = json.dumps({"columns": [column], "first_page": [[1]]})
+        notebook.content = build_markdown_notebook_content(
+            f'<{tag} nodeId="rows" code="SELECT 1" runId="{run.pk}" result={{{result}}} />'
+        )
+        notebook.save(update_fields=["content"])
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/app_preview/", layout, format="json"
+        )
+        assert response.status_code == 200, response.content
+        assert response.json()["problems"] == problems
+
     def setUp(self) -> None:
         super().setUp()
         self.app_flag = self.enterContext(
