@@ -21,6 +21,7 @@ import {
     CyclotronJobInvocationResult,
     HogFlowInvocationContext,
 } from '../types'
+import { CdpCyclotronWorkerEmailSandbox } from './cdp-cyclotron-worker-email-sandbox.consumer'
 import { CdpCyclotronWorkerHogFlow } from './cdp-cyclotron-worker-hogflow.consumer'
 
 jest.setTimeout(1000)
@@ -736,29 +737,42 @@ describe('CdpCyclotronWorkerHogFlow', () => {
         })
 
         it.each([
-            ['is canceled', (invocation: CyclotronJobInvocation) => (invocation.cancelRequestedAt = DateTime.now())],
+            [
+                'is canceled',
+                (invocation: CyclotronJobInvocation) => (invocation.cancelRequestedAt = DateTime.now()),
+                () => processor,
+            ],
             [
                 'lost its workflow',
                 (invocation: CyclotronJobInvocation) => (invocation.functionId = new UUIDT().toString()),
+                () => processor,
             ],
-        ])('releases the place in the frequency cap line of a held send whose run %s', async (_label, leave) => {
-            const valkey = createFrequencyCapValkeyPool(hub)!
-            const line = { key: `@posthog/workflows-frequency-cap/test/${new UUIDT()}/held`, member: 'held-send' }
-            await valkey.useClient({ name: 'test' }, (client) =>
-                client.zadd(line.key, Date.now() + 60_000, line.member)
-            )
-            const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
-                event: { distinct_id: 'distinct_A_1', properties: {} } as any,
-                currentAction: { id: 'email', startedAtTimestamp: Date.now(), frequencyCapHoldLine: line },
-            })
-            leave(invocation)
+            [
+                'is canceled on the sandbox email queue',
+                (invocation: CyclotronJobInvocation) => (invocation.cancelRequestedAt = DateTime.now()),
+                () => new CdpCyclotronWorkerEmailSandbox(hub, createCdpConsumerDeps(hub), jobQueue),
+            ],
+        ])(
+            'releases the place in the frequency cap line of a held send whose run %s',
+            async (_label, leave, worker) => {
+                const valkey = createFrequencyCapValkeyPool(hub)!
+                const line = { key: `@posthog/workflows-frequency-cap/test/${new UUIDT()}/held`, member: 'held-send' }
+                await valkey.useClient({ name: 'test' }, (client) =>
+                    client.zadd(line.key, Date.now() + 60_000, line.member)
+                )
+                const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
+                    event: { distinct_id: 'distinct_A_1', properties: {} } as any,
+                    currentAction: { id: 'email', startedAtTimestamp: Date.now(), frequencyCapHoldLine: line },
+                })
+                leave(invocation)
 
-            await processor.processInvocations([invocation])
+                await worker().processInvocations([invocation])
 
-            expect(
-                await valkey.useClient({ name: 'test' }, (client) => client.zscore(line.key, line.member))
-            ).toBeNull()
-        })
+                expect(
+                    await valkey.useClient({ name: 'test' }, (client) => client.zscore(line.key, line.member))
+                ).toBeNull()
+            }
+        )
 
         it('terminates cancel-requested invocations without loading the flow, so cancel works for deleted flows', async () => {
             const invocation = createSerializedHogFlowInvocation(hogFlows[0], {

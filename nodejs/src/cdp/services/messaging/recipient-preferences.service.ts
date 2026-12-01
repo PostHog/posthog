@@ -26,7 +26,7 @@ export type RecipientSkipReason = 'suppressed' | 'opted_out'
 // that holds a slot passes and moves its score to now, because the email queue can delay the send by hours.
 // KEYS[2] is the line of held sends, scored by hold deadline, so a new send cannot take a slot a held send waits for.
 // A capped call returns when this send's slot frees, in ms, and joins the line when that is before its deadline
-// (ARGV[5], 0 for none). An allowed call returns 0.
+// (ARGV[5], 0 for none). It returns the time negated when the send must skip. An allowed call returns 0.
 const FREQUENCY_CAP_SCRIPT = `
 local now, window, max, member, deadline =
     tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4], tonumber(ARGV[5])
@@ -42,6 +42,10 @@ if redis.call('ZSCORE', KEYS[1], member) then
     return take_slot()
 end
 if deadline <= now then
+    deadline = 0
+end
+-- A bounded line keeps each call's work small on the shared Valkey, and a send past it skips.
+if deadline > 0 and not redis.call('ZSCORE', KEYS[2], member) and redis.call('ZCARD', KEYS[2]) >= 100 then
     deadline = 0
 end
 if deadline > 0 and not redis.call('ZSCORE', KEYS[2], member) then
@@ -76,13 +80,13 @@ for k = 0, ahead do
         taken = taken + 1
     end
 end
-if deadline > 0 and slot < deadline then
+if deadline > 0 and slot < deadline and redis.call('ZSCORE', KEYS[2], member) then
     local last = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
     redis.call('PEXPIRE', KEYS[2], tonumber(last[2]) - now)
-else
-    redis.call('ZREM', KEYS[2], member)
+    return slot
 end
-return slot
+redis.call('ZREM', KEYS[2], member)
+return -slot
 `
 
 const RELEASE_HOLD_DEADLINE_MS = 2_000
@@ -178,7 +182,7 @@ export class RecipientPreferencesService {
                 key: `${capKey}/held{${capKey}}`,
                 member: dispatchKey,
             }
-            const nextSlotAt = await valkey.useClient(
+            const slot = await valkey.useClient(
                 { name: 'workflows-frequency-cap', failOpen: true },
                 (client) =>
                     client.eval(
@@ -193,14 +197,10 @@ export class RecipientPreferencesService {
                         deadlineAt
                     ) as Promise<number>
             )
-            if (!nextSlotAt) {
+            if (!slot) {
                 return { capped: false }
             }
-            return {
-                capped: true,
-                nextSlotAt,
-                hold: deadlineAt && nextSlotAt < deadlineAt ? { deadlineAt, line } : null,
-            }
+            return { capped: true, nextSlotAt: Math.abs(slot), hold: slot > 0 ? { deadlineAt, line } : null }
         } catch (error) {
             // Fail open: a config or Valkey pool error must never block a send. failOpen above only
             // covers errors inside the Valkey callback.
@@ -220,7 +220,7 @@ export class RecipientPreferencesService {
                 (client) => client.zrem(line.key, line.member)
             )
         } catch (error) {
-            // The held send leaves the line at its deadline anyway, so a failed release only delays the sends behind it.
+            // A failed release leaves the entry ahead of this person's other sends until its deadline.
             logger.error(`Failed to release a frequency cap hold for team ${teamId}:`, error)
         }
     }

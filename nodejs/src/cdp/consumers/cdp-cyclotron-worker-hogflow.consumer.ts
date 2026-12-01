@@ -24,7 +24,7 @@ import { CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
 // Read before the run executes, which replaces the current action state in place.
-function frequencyCapHoldLines(
+export function frequencyCapHoldLines(
     invocations: CyclotronJobInvocation[]
 ): Map<string, { teamId: number; line: FrequencyCapLine }> {
     const lines = new Map<string, { teamId: number; line: FrequencyCapLine }>()
@@ -62,7 +62,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         return results
     }
 
-    private async releaseLeftFrequencyCapHolds(
+    protected async releaseLeftFrequencyCapHolds(
         heldLines: Map<string, { teamId: number; line: FrequencyCapLine }>,
         results: CyclotronJobInvocationResult[]
     ): Promise<void> {

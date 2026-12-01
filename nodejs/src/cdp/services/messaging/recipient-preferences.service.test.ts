@@ -868,6 +868,19 @@ describe('RecipientPreferencesService', () => {
                 })
             })
 
+            it('skips a send instead of holding it once the line is full', async () => {
+                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 24 * 365 }
+                expect(await sendAt(emailAction(), start)).toBe(false)
+                for (let i = 0; i < 100; i++) {
+                    await checkHeld(createFunctionStepInvocation(action), start + 1 + i)
+                }
+
+                expect(await checkHeld(createFunctionStepInvocation(action), start + 200)).toMatchObject({
+                    capped: true,
+                    hold: null,
+                })
+            })
+
             it('ranks a held send that has no place in line, such as one held before a deploy, by its deadline', async () => {
                 frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 48 }
                 const [heldEarlier, newer] = [1, 2].map(() => createFunctionStepInvocation(action))
