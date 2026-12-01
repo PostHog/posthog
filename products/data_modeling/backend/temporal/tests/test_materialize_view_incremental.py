@@ -29,9 +29,11 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.clickhouse import ClickHouseQueryTimeoutError
 
 from products.data_modeling.backend.facade.api import get_incremental_state, set_incremental_state
-from products.data_modeling.backend.facade.models import DataModelingJob
+from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine
 from products.data_modeling.backend.temporal.activities import (
+    FailMaterializationInputs,
     MaterializeViewInputs,
+    fail_materialization_activity,
     incremental_write,
     materialize_view as materialize_view_module,
     materialize_view_activity,
@@ -51,7 +53,7 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
     _build_model_table_uri,
     get_aws_storage_options,
 )
-from products.data_modeling.backend.temporal.activities.utils import is_externally_aborted
+from products.data_modeling.backend.temporal.activities.utils import count_leading_failures, is_externally_aborted
 from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_warehouse.backend.facade.api import get_s3_client
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
@@ -1013,6 +1015,11 @@ def _width(window: IncrementalWindow) -> timedelta:
     return window.until - window.since
 
 
+def _key_width(window: IncrementalWindow) -> int:
+    assert isinstance(window.since, int) and isinstance(window.until, int)
+    return window.until - window.since
+
+
 def _in_window(key: Any, window: IncrementalWindow | None) -> bool:
     if window is None:
         return True
@@ -1095,7 +1102,10 @@ def _fails_when_window_holds(key: Any, error: BaseException, *, wider_than: Any 
     def fail(window: IncrementalWindow) -> BaseException | None:
         if not _in_window(key, window) or (times is not None and len(failures) >= times):
             return None
-        if wider_than is not None and (window.until is None or _width(window) <= wider_than):
+        if wider_than is not None and (
+            window.until is None
+            or (_key_width(window) if isinstance(window.since, int) else _width(window)) <= wider_than
+        ):
             return None
         failures.append(window)
         return error
@@ -1123,11 +1133,12 @@ async def _run_windowed(
 
 
 @contextlib.contextmanager
-def _unique_key_disk_budget_of_nothing():
-    # Budgets of zero make the first batch move the keys to disk and the disk check refuse them.
+def _unique_key_disk_budget_of_nothing(memory_bytes: int = 0):
+    # A disk budget of zero makes any check past ``memory_bytes`` of keys refuse them.
     with (
         unittest.mock.patch(
-            f"{MATERIALIZE_VIEW}.UniqueKeyTracker", functools.partial(incremental_write.UniqueKeyTracker, max_bytes=0)
+            f"{MATERIALIZE_VIEW}.UniqueKeyTracker",
+            functools.partial(incremental_write.UniqueKeyTracker, max_bytes=memory_bytes),
         ),
         unittest.mock.patch.object(incremental_write, "MAX_UNIQUE_KEY_SPILL_BYTES", 0),
     ):
@@ -1213,10 +1224,83 @@ class TestWindowedMaterialization:
 
         assert interrupted.watermark == 20, "the repeated key must be below the resume start"
 
+    @pytest.mark.parametrize(
+        "unique_key,rows,fail,error_type,expected_error",
+        [
+            pytest.param(
+                ["c"],
+                [(0, 1), (20, 2), (40, 1)],
+                None,
+                DuplicateUniqueKeyError,
+                "Built through 20 so far. The unique key (c) does not identify a single row: one key appears 2 "
+                "times in this run's result. Add the columns that tell those rows apart.",
+                id="duplicate_unique_key",
+            ),
+            pytest.param(
+                ["day"],
+                [(0, 1), (20, 2)],
+                _fails_when_window_holds(20, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded")),
+                WindowCannotShrinkError,
+                "Built through 0 so far. The window from 20 did not finish even at its smallest size (1), so "
+                "the next run will stop here too. Add a filter on day or simplify the query.",
+                id="window_cannot_shrink",
+            ),
+        ],
+    )
+    async def test_a_non_retryable_failure_after_progress_says_how_far_and_counts_as_a_strike(
+        self,
+        activity_environment,
+        ateam,
+        anode,
+        asaved_query,
+        ajob,
+        bucket_name,
+        adag,
+        unique_key,
+        rows,
+        fail,
+        error_type,
+        expected_error,
+    ):
+        await _configure(asaved_query, {**CONFIG, "unique_key": unique_key})
+        # Integer keys keep the window bounds independent of the clock, so the first window is written
+        # cleanly before the window that fails.
+        source = _WindowedSource(rows, windows=[], integer_keys=True, fail=fail)
+
+        with _settings(bucket_name):
+            with pytest.raises(error_type) as raised:
+                await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (0, 63))
+            with (
+                unittest.mock.patch(
+                    "products.data_modeling.backend.temporal.activities.notify_materialization_failure.create_notification"
+                ),
+                unittest.mock.patch(
+                    "products.data_modeling.backend.temporal.activities.notify_materialization_failure.send_matview_failure_immediate_email"
+                ),
+            ):
+                await activity_environment.run(
+                    fail_materialization_activity,
+                    FailMaterializationInputs(
+                        team_id=ateam.pk,
+                        node_id=str(anode.id),
+                        dag_id=str(adag.id),
+                        job_id=str(ajob.id),
+                        error=str(raised.value),
+                    ),
+                )
+
+        assert str(raised.value) == expected_error
+        await database_sync_to_async(ajob.refresh_from_db)()
+        assert ajob.error == expected_error
+        failures = await database_sync_to_async(count_leading_failures)(
+            asaved_query.id, DataModelingJobEngine.CLICKHOUSE
+        )
+        assert failures == 1
+
     async def test_a_first_build_over_the_unique_key_disk_budget_fails_without_halving(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
     ):
-        await _configure(asaved_query)
+        await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
         windows: list[Any] = []
         source = _WindowedSource([(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)], windows=windows)
 
@@ -1228,6 +1312,37 @@ class TestWindowedMaterialization:
             await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
 
         assert len({window.since for window in windows}) == len(windows)
+
+    async def test_a_key_repeated_inside_one_window_fails_when_the_incremental_key_is_unique(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        source = _WindowedSource([(RECENT_0, 10), (RECENT_0, 11), (RECENT_2, 30)], windows=[])
+
+        with _settings(bucket_name), pytest.raises(DuplicateUniqueKeyError, match="does not identify a single row"):
+            await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
+
+    async def test_a_first_build_keyed_on_its_incremental_key_holds_no_keys_across_windows(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        # Two int64 keys per window fit a 24-byte budget, and the six keys of the build do not.
+        rows = [(0, 1), (1, 2), (20, 3), (21, 4), (40, 5), (41, 6)]
+        windows: list[Any] = []
+
+        with _settings(bucket_name), _unique_key_disk_budget_of_nothing(memory_bytes=24):
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=windows, integer_keys=True),
+                (0, 63),
+            )
+
+        assert _rows(result.table_uri) == rows
+        assert all(sum(_in_window(key, window) for key, _ in rows) <= 2 for window in windows)
 
     @pytest.mark.parametrize(
         "rows,key_range,failing_key,integer_keys",
@@ -1270,21 +1385,25 @@ class TestWindowedMaterialization:
                 await _run_windowed(activity_environment, ateam, anode, ajob, adag, failing, key_range)
             interrupted = await _state(asaved_query)
 
-            result = await _run_windowed(
-                activity_environment,
-                ateam,
-                anode,
-                ajob,
-                adag,
-                _WindowedSource(rows, windows=retry, integer_keys=integer_keys),
-                key_range,
-            )
+            with unittest.mock.patch(
+                f"{MATERIALIZE_VIEW}._seed_unique_keys", wraps=materialize_view_module._seed_unique_keys
+            ) as reload_written_keys:
+                result = await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=retry, integer_keys=integer_keys),
+                    key_range,
+                )
 
         assert interrupted.first_build_in_progress is True
         assert interrupted.progress_job_id == str(ajob.id)
         assert interrupted.watermark == (rows[0][0] if integer_keys else rows[0][0].isoformat())
         assert retry[0].since == rows[0][0]
         assert _rows(result.table_uri) == rows
+        assert reload_written_keys.call_count == 0, "a key in a later window can never repeat an earlier one"
         finished = await _state(asaved_query)
         assert finished.first_build_in_progress is False
         assert finished.backfill_until is None
@@ -1344,6 +1463,36 @@ class TestWindowedMaterialization:
         assert _rows(result.table_uri) == [seeded, *rows]
         holding = [window for window in windows if window.until is not None and _in_window(RECENT_1, window)]
         assert _width(holding[-1]) <= timedelta(days=1)
+
+    async def test_a_build_grows_its_windows_again_after_one_times_out(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        # Integer keys keep the window bounds independent of the clock. A row every 4 keys means no
+        # window is empty, so every window after the halve is sized by the grow rule alone.
+        rows = [(key, key) for key in range(0, 256, 4)]
+        windows: list[Any] = []
+        source = _WindowedSource(
+            rows,
+            windows=windows,
+            integer_keys=True,
+            fail=_fails_when_window_holds(
+                20, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), wider_than=16, times=1
+            ),
+        )
+
+        with _settings(bucket_name):
+            result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (0, 255))
+
+        assert _rows(result.table_uri) == rows
+        widths = [_key_width(window) for window in windows if window.until is not None]
+        timed_out = next(
+            index for index, window in enumerate(windows) if _in_window(20, window) and _key_width(window) > 16
+        )
+        retried, after_retry = widths[timed_out + 1], widths[timed_out + 2]
+        assert retried == widths[timed_out] // 2
+        assert after_retry == retried, "a span that just timed out does not grow straight back"
+        assert max(widths[timed_out + 3 :]) > retried
 
     async def test_a_window_retried_smaller_saves_only_the_rows_it_wrote(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag

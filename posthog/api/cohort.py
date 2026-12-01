@@ -123,6 +123,7 @@ from products.cdp.backend.filters import build_behavioral_event_expr
 from products.cohorts.backend.cohort_enablement import (
     RealtimeLimitReached,
     RealtimeTurnOnRefused,
+    backfill_refusal,
     flag_calls_table_refusal,
     prepare_again,
     refuse_edit_over_plan_limits,
@@ -164,6 +165,7 @@ from products.cohorts.backend.realtime_state import (
     CohortRealtimeUnavailableReason,
     cohorts_with_realtime_state,
     has_event_criteria,
+    realtime_unavailable_reason,
     resolve_realtime_readiness,
 )
 from products.experiments.backend.facade.cohorts import experiments_using_cohort
@@ -320,6 +322,11 @@ def _experiments_block(
 
 COHORT_USED_BY_WORKFLOWS_ERROR_CODE = "cohort_used_by_workflows"
 REALTIME_LIMIT_REACHED_ERROR_CODE = "realtime_limit_reached"
+REALTIME_CRITERIA_UNSUPPORTED_ERROR_CODE = "realtime_criteria_unsupported"
+REALTIME_CRITERIA_UNSUPPORTED_MESSAGE = (
+    "Realtime is on for this cohort, and PostHog can't prepare one of its criteria in realtime. "
+    "Change that criterion, or turn realtime off first."
+)
 
 
 class CohortPersonsResponseSerializer(serializers.Serializer):
@@ -587,14 +594,17 @@ def _single_value_operator_value(operator: str | None, value: Any) -> Any:
 
 
 _COMPUTED_FILTER_KEYS = frozenset({"bytecode", "bytecode_error", "conditionHash"})
+_FALSE_MEANS_ABSENT_KEYS = frozenset({"negation", "filterTestAccounts"})
 
 
 def _canonical_criteria(node: Any) -> Any:
-    """The criteria with server-computed keys and a false negation removed, and single-child groups collapsed.
+    """The criteria with server-computed keys and false flags removed, and single-child groups collapsed.
 
     The editor wraps conditions in an extra group and the server recompiles bytecode on every save,
     so comparing raw filters would count a save that touched no criteria as a change. The validator
     adds `negation: false` to every criterion, and a criterion without the key means the same thing.
+    The editor drops `filterTestAccounts` when it loads a cohort, so a rename sends no key where the
+    stored filters can hold `false`.
     """
     if isinstance(node, list):
         return [_canonical_criteria(item) for item in node]
@@ -603,7 +613,7 @@ def _canonical_criteria(node: Any) -> Any:
     canonical = {
         key: _canonical_criteria(value)
         for key, value in node.items()
-        if key not in _COMPUTED_FILTER_KEYS and not (key == "negation" and value is False)
+        if key not in _COMPUTED_FILTER_KEYS and not (key in _FALSE_MEANS_ABSENT_KEYS and value is False)
     }
     values = canonical.get("values")
     if (
@@ -1438,6 +1448,38 @@ def _report_realtime_limit_reached(
         },
         team=cohort.team,
         request=request,
+    )
+
+
+_REALTIME_EDIT_REFUSAL_REASONS: dict[str, str] = {
+    CohortRealtimeUnavailableReason.TEST_ACCOUNT_FILTER: 'Realtime cohorts can\'t apply "Filter out internal and test users".',
+    CohortRealtimeUnavailableReason.ACTION_CRITERIA: "One of the criteria is an action, which realtime cohorts can't match on.",
+    CohortRealtimeUnavailableReason.UNSUPPORTED_CRITERIA: "One of the criteria can't be matched in realtime.",
+    CohortRealtimeUnavailableReason.INCLUDES_NON_REALTIME_COHORT: "The criteria include a cohort that isn't realtime.",
+    CohortRealtimeUnavailableReason.HISTORY_OVER_LIMIT: "The criteria look back further than realtime cohorts can.",
+}
+
+
+def _backfill_refusal_message(reason: CohortRealtimeUnavailableReason | None) -> str:
+    if reason == CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE:
+        return (
+            "Realtime is on for this cohort, and one of its event criteria uses a time range realtime cohorts "
+            "don't support. Use a range of whole days back from today, such as the last 7 days, or turn realtime "
+            "off first."
+        )
+    return REALTIME_CRITERIA_UNSUPPORTED_MESSAGE
+
+
+def _typed_off_realtime_message(reason: CohortRealtimeUnavailableReason | None) -> str:
+    sentence = _REALTIME_EDIT_REFUSAL_REASONS.get(reason) if reason is not None else None
+    if sentence is None:
+        return (
+            "Realtime is on for this cohort, and it can't stay on with this change. "
+            "Undo the change, or turn realtime off for this cohort first."
+        )
+    return (
+        f"Realtime is on for this cohort, and it can't stay on with this change. {sentence} "
+        "Change that, or turn realtime off for this cohort first."
     )
 
 
@@ -2379,6 +2421,63 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         )
         raise ValidationError(message, code=code)
 
+    def _refuse_edit_out_of_realtime(
+        self,
+        cohort: Cohort,
+        *,
+        message: str,
+        on_filters: bool,
+        reason: CohortRealtimeUnavailableReason | None,
+        backfill_reason: str | None = None,
+    ) -> NoReturn:
+        """Refuse an edit that would leave a cohort with realtime on that the pipeline never prepares.
+
+        Like `_reject_delete`, it records the refusal, because a 400 is not an event otherwise.
+        """
+        request = self.context["request"]
+        logger.info(
+            "cohort_realtime_edit_refused",
+            cohort_id=cohort.pk,
+            team_id=cohort.team_id,
+            reason=reason.value if reason is not None else None,
+            backfill_reason=backfill_reason,
+        )
+        # The criteria in the metadata are the refused ones, and criteria can hold personal data.
+        metadata = {key: value for key, value in cohort.get_analytics_metadata().items() if key != "filters"}
+        report_user_action(
+            request.user,
+            "cohort realtime edit blocked",
+            {**metadata, "cohort_id": cohort.pk, "reason": reason.value if reason is not None else backfill_reason},
+            team=cohort.team,
+            request=request,
+        )
+        raise ValidationError(
+            {"filters": message} if on_filters else message, code=REALTIME_CRITERIA_UNSUPPORTED_ERROR_CODE
+        )
+
+    def _refuse_criteria_the_backfill_refuses(self, cohort: Cohort, *, judged: bool) -> None:
+        if not judged or cohort.cohort_type != CohortType.REALTIME:
+            return
+        # The behavioral backfill predicate reads `condition_type`, and `save()` computes it only later.
+        cohort.condition_type = Cohort.compute_condition_type(cohort.filters)
+        backfill_reason = backfill_refusal(cohort)
+        if backfill_reason is not None and _realtime_targeting_enabled(self.context):
+            reason = realtime_unavailable_reason(cohort)
+            self._refuse_edit_out_of_realtime(
+                cohort,
+                message=_backfill_refusal_message(reason),
+                on_filters=True,
+                reason=reason,
+                backfill_reason=backfill_reason,
+            )
+
+    def _refuse_edit_that_types_it_off_realtime(self, cohort: Cohort, *, judged: bool, filters_changed: bool) -> None:
+        if judged and cohort.cohort_type != CohortType.REALTIME and _realtime_targeting_enabled(self.context):
+            reason = realtime_unavailable_reason(cohort)
+            self._refuse_edit_out_of_realtime(
+                cohort, message=_typed_off_realtime_message(reason), on_filters=filters_changed, reason=reason
+            )
+
     def _user_access_control(self) -> Optional[UserAccessControl]:
         return getattr(self.context.get("view"), "user_access_control", None)
 
@@ -2466,6 +2565,8 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
 
         # A criteria edit that moves a behavioral leaf of a cohort with realtime on queues a behavioral backfill.
         # The backfill refuses a cohort whose flag calls it can't read. The cohort would then never be ready.
+        # Unlike the refusals after the workflows check, it also judges a cohort that was daily or deleted, and a user
+        # outside the realtime rollout, so it can't share their `judged` condition or their rollout gate.
         if (
             filters_changed
             and cohort.realtime_enabled
@@ -2482,11 +2583,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
                     reason=refusal,
                 )
                 raise ValidationError(
-                    {
-                        "filters": "Realtime is on for this cohort, and PostHog can't prepare one of its criteria in "
-                        "realtime. Change that criterion, or turn realtime off first."
-                    },
-                    code="realtime_criteria_unsupported",
+                    {"filters": REALTIME_CRITERIA_UNSUPPORTED_MESSAGE}, code=REALTIME_CRITERIA_UNSUPPORTED_ERROR_CODE
                 )
 
         # A cohort that stops being realtime stops emitting membership changes, so its workflows would
@@ -2514,6 +2611,19 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
                     "Please remove the cohort from these workflows before changing its criteria.",
                     code=COHORT_USED_BY_WORKFLOWS_ERROR_CODE,
                 )
+
+        # Both checks run after the workflows check, so a cohort an active workflow relies on keeps the refusal that
+        # names the workflows. Each asks for the rollout gate last, only for an edit it would refuse, because the flag
+        # lookup can make a remote call. A user outside the rollout can't see or turn off realtime for the cohort.
+        judged = (
+            was_realtime
+            and cohort.realtime_enabled
+            and not cohort.is_static
+            and not cohort.deleted
+            and (filters_changed or not validated_data.get("deleted"))
+        )
+        self._refuse_criteria_the_backfill_refuses(cohort, judged=judged and filters_changed)
+        self._refuse_edit_that_types_it_off_realtime(cohort, judged=judged, filters_changed=filters_changed)
 
         deleted_state = cast(bool | None, validated_data.get("deleted"))
 

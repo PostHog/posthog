@@ -661,6 +661,15 @@ _LIFTING_FOLDER_FILE = "---\nstamphog:\n  size_gate:\n    max_lines: 1500\n---\n
             None,
             id="size-lifted-by-a-folder-file",
         ),
+        pytest.param(
+            [_big_api_file("gen/big.py", 1300)],
+            None,
+            False,
+            False,
+            "not_final:no_failing_gate",
+            None,
+            id="size-skips-a-generated-file",
+        ),
         pytest.param(_pr_files(), None, False, False, "not_final:no_failing_gate", None, id="clean"),
     ],
 )
@@ -687,6 +696,7 @@ def test_a_final_gate_verdict_is_posted_without_a_sandbox_review(
     stamphog_chain.recorder.repo_files[(REPO, "src/AGENT_APPROVALS.md")] = _LIFTING_FOLDER_FILE
     stamphog_chain.recorder.repo_symlinks[(REPO, "sym/AGENT_APPROVALS.md")] = "../../shared/policy.md"
     stamphog_chain.recorder.policy_files[".stamphog/policy.yml"] = _MIGRATION_RISK_POLICY
+    stamphog_chain.recorder.repo_files[(REPO, ".gitattributes")] = "gen/** linguist-generated\n"
 
     engine_failure = EnginePregateError("the engine pre-check exited with code 1") if engine_breaks else None
     with (
@@ -1652,6 +1662,24 @@ def test_default_branch_steering_is_injected_into_sandbox(team, stamphog_chain: 
 
     injected = {path: payload.decode() for path, payload in stamphog_chain.sandbox_writes}
     assert injected[f"{STAMPHOG_SANDBOX_REPO_DIR}/.stamphog/steering.md"] == "Prefer squash merges.\n"
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_default_branch_gitattributes_is_injected_into_sandbox(team, stamphog_chain: StamphogChain) -> None:
+    # The sandbox, the pre-check and the attestation must read the same .gitattributes, or one of them
+    # could reach a size verdict the others do not.
+    _repo_config(team.id)
+    recorder = stamphog_chain.recorder
+    recorder.repo_files[(REPO, ".gitattributes")] = "gen/** linguist-generated\n"
+    author, head_sha = "devex-dev", "sha506a"
+    recorder.register_pr(REPO, 101, _pr_object(101, author, head_sha), _pr_files())
+
+    assert stamphog_chain.post_webhook(_opened_event(101, author, head_sha), delivery_id=str(uuid.uuid4())) == 202
+
+    run = ReviewRun.objects.for_team(team.id).latest("created_at")
+    assert run.output["policy_files"][".gitattributes"] == "gen/** linguist-generated\n"
+    injected = {path: payload.decode() for path, payload in stamphog_chain.sandbox_writes}
+    assert injected[f"{STAMPHOG_SANDBOX_REPO_DIR}/.gitattributes"] == "gen/** linguist-generated\n"
 
 
 @pytest.mark.parametrize(

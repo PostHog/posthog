@@ -1302,6 +1302,13 @@ class TestPrinter(BaseTest):
             expected_skip_indexes_used={"properties_group_custom_keys_bf", "properties_group_custom_values_bf"},
         )
 
+        # Only the flag_evaluations table reads one flag from its subcolumn. The events table reads the map.
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` = 'value' as eq",
+            "equals(events.properties_group_feature_flags[%(hogql_val_0)s], %(hogql_val_1)s) AS eq",
+            {"hogql_val_0": "$feature/beta", "hogql_val_1": "value"},
+        )
+
         # Don't optimize comparisons to types that require non-trivial type conversions.
         self._test_property_group_comparison("properties.key = 1", None)
 
@@ -1718,6 +1725,10 @@ class TestPrinter(BaseTest):
         self._test_property_group_comparison(
             "properties.key in [NULL, NULL, NULL]",
             "in(if(has(events.properties_group_custom, %(hogql_val_0)s), events.properties_group_custom[%(hogql_val_1)s], NULL), [NULL, NULL, NULL])",
+        )
+        self._test_property_group_comparison(
+            "properties.`$feature/beta` in NULL",
+            "in(if(has(events.properties_group_feature_flags, %(hogql_val_0)s), events.properties_group_feature_flags[%(hogql_val_1)s], NULL), NULL)",
         )
 
         # Don't optimize comparisons to types that require additional type conversions.

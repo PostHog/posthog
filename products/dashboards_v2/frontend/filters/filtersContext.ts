@@ -28,7 +28,14 @@ export const FiltersContext = createContext<ActiveFilters>({ filters: [] })
  * The host's filter and time range controls, so a panel can change them as well as read them. Each is left out when
  * the dashboard has none. Only panels that change filters read this, because it changes with every picked value.
  */
-export const FilterControlsContext = createContext<{ filters?: FiltersController; timeRange?: TimeRangeController }>({})
+export const FilterControlsContext = createContext<FilterControls>({})
+
+export type FilterControls = {
+    filters?: FiltersController
+    timeRange?: TimeRangeController
+    /** The filters the dashboard has, so a panel can set the value of one it didn't render, such as from a chart click. */
+    saved?: SavedFilter[]
+}
 
 /** A filter's value, read as an own property, so an id such as `constructor` never picks up an inherited one. */
 export function filterValue(values: Record<string, unknown>, id: string): unknown {

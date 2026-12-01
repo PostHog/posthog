@@ -39,6 +39,7 @@ __all__ = [
     "count_leading_failures",
     "get_previous_jobs",
     "is_externally_aborted",
+    "built_through_error",
     "progress_saved_error",
     "saved_progress",
     "is_node_suspended",
@@ -194,7 +195,13 @@ PROGRESS_SAVED_SENTENCE = "Progress is saved, and the next run continues from th
 
 def progress_saved_error(through: object, error: str) -> str:
     """The error of a failed job that saved progress, which says how far the build got."""
-    return f"{PROGRESS_SAVED_PREFIX}{through} so far. {PROGRESS_SAVED_SENTENCE} Last error: {error}"
+    return built_through_error(through, f"{PROGRESS_SAVED_SENTENCE} Last error: {error}")
+
+
+def built_through_error(through: object, error: str) -> str:
+    """``error`` after how far the build got. Without the progress-saved sentence, so a failure that no
+    later run gets past still counts toward suspension."""
+    return f"{PROGRESS_SAVED_PREFIX}{through} so far. {error}"
 
 
 def saved_progress(error: str) -> bool:

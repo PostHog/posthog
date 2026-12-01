@@ -222,7 +222,7 @@ export interface SlackAppSettingsApi {
      * @nullable
      */
     slack_workspace_name: string | null
-    /** Whether this person can change workspace settings: the person who installed Slack, or a project admin. */
+    /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
     can_edit_workspace: boolean
     /** Settings for everyone in the Slack workspace. */
     workspace: SlackAppWorkspaceSettingsApi
@@ -231,6 +231,7 @@ export interface SlackAppSettingsApi {
 }
 
 /**
+ * * `auto` - Answers automatically
  * * `ask` - Asks before answering
  * * `never` - Only answers @-mentions
  */
@@ -238,6 +239,7 @@ export type SlackChannelQuestionModeEnumApi =
     (typeof SlackChannelQuestionModeEnumApi)[keyof typeof SlackChannelQuestionModeEnumApi]
 
 export const SlackChannelQuestionModeEnumApi = {
+    Auto: 'auto',
     Ask: 'ask',
     Never: 'never',
 } as const
@@ -255,8 +257,9 @@ export interface SlackAppChannelSettingsApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
@@ -270,6 +273,16 @@ export interface SlackAppChannelSettingsApi {
      * @nullable
      */
     updated_at: string | null
+    /**
+     * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+     * @nullable
+     */
+    approved_at: string | null
+    /**
+     * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+     * @nullable
+     */
+    approved_by_name: string | null
 }
 
 export interface SlackAppChannelSettingsListApi {
@@ -289,8 +302,9 @@ export interface SlackAppChannelSettingsUpdateApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null

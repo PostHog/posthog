@@ -233,8 +233,12 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
     )
     const time = controller.timeRange?.value ?? controller.dashboard.time
     const filterControls = useMemo(
-        () => ({ filters: filtersOn ? controller.filters : undefined, timeRange: controller.timeRange }),
-        [filtersOn, controller.filters, controller.timeRange]
+        () => ({
+            filters: filtersOn ? controller.filters : undefined,
+            timeRange: controller.timeRange,
+            saved: savedFilters,
+        }),
+        [filtersOn, controller.filters, controller.timeRange, savedFilters]
     )
     const activeFilters = useMemo<ActiveFilters>(() => ({ time, filters: applied }), [time, applied])
     const tiles = useMemo(

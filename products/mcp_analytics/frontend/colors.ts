@@ -23,24 +23,37 @@ export function labColor(theme: ChartTheme, lab: string): string | undefined {
  */
 export function modelColors(theme: ChartTheme, models: string[]): Map<string, string | undefined> {
     const unique = [...new Set(models)]
-    const modelsByLab = new Map<AiLab, string[]>()
     const colors = new Map<string, string | undefined>()
     for (const model of unique) {
-        const lab = seriesLab(model)
         if (NEUTRAL_LABELS.has(model)) {
             colors.set(model, theme.axisColor)
-        } else if (lab === 'Other') {
+        } else if (seriesLab(model) === 'Other') {
             colors.set(model, theme.colors[hashCodeForString(model) % theme.colors.length] ?? theme.axisColor)
-        } else {
-            modelsByLab.set(lab, [...(modelsByLab.get(lab) ?? []), model])
         }
     }
-    for (const [lab, labModels] of modelsByLab) {
+    const labShadeColors = labShades(
+        unique.filter((model) => !colors.has(model)),
+        (model) => seriesLab(model) as AiLab
+    )
+    return new Map(unique.map((model) => [model, colors.get(model) ?? labShadeColors.get(model)]))
+}
+
+/** Spreads each lab's labels over its shades, darkest first. Pass only the labels a chart shows, so they span the ramp. */
+export function labShades(labels: string[], labOf: (label: string) => AiLab | undefined): Map<string, string> {
+    const byLab = new Map<AiLab, string[]>()
+    for (const label of new Set(labels)) {
+        const lab = labOf(label)
+        if (lab && lab in AI_LAB_SHADES) {
+            byLab.set(lab, [...(byLab.get(lab) ?? []), label])
+        }
+    }
+    const colors = new Map<string, string>()
+    for (const [lab, labLabels] of byLab) {
         const shades = AI_LAB_SHADES[lab]
-        const gaps = labModels.length - 1
+        const gaps = labLabels.length - 1
         const step = gaps > 0 ? Math.min((shades.length - 1) / gaps, MAX_SHADE_STEP) : 0
         const first = MAIN_LAB_SHADE - (step * gaps) / 2
-        labModels.forEach((model, rank) => colors.set(model, shadeAt(shades, first + step * rank)))
+        labLabels.forEach((label, rank) => colors.set(label, shadeAt(shades, first + step * rank)))
     }
     return colors
 }

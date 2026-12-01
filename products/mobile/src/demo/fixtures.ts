@@ -409,6 +409,7 @@ function itemFor(briefing: DemoBriefing, anchor: Date): InboxItem {
         id: briefing.id,
         reportId: briefing.id,
         title: briefing.title,
+        description: briefing.lede,
         sourceProduct: briefing.sourceProduct,
         sourceLabel: briefing.sourceLabel,
         sources: [briefing.sourceProduct],

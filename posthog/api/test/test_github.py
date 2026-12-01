@@ -524,6 +524,12 @@ class TestProjectSecretAPIKeySecretAlert(APIBaseTest):
         self.assertNotEqual(key.secure_value, old_secure_value)
         self.assertNotEqual(key.mask_value, old_mask_value)
         self.assertIsNotNone(key.last_rolled_at)
+        # RevokedTeamSecretToken is only for migrated legacy mirrors (created_by=None); an
+        # ordinary key's hash never matches a legacy column value, so recording it would
+        # only grow the table with rows the backfill rerun can never match.
+        self.assertFalse(
+            RevokedTeamSecretToken.objects.for_team(self.team.id).filter(secure_value=old_secure_value).exists()
+        )
 
         mock_psak_exposed.assert_called_once()
         call_args = mock_psak_exposed.call_args[0]

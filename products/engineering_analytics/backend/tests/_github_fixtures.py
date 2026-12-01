@@ -298,7 +298,7 @@ def _issue_event_row(
 
 
 def _run_row(
-    run_id: int,
+    run_id: int | None,
     name: str,
     head_sha: str,
     status: str,

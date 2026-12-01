@@ -49,6 +49,10 @@ export type ChartConfig = {
     ignoredFilterTypes?: string[]
     /** Filters the chart always applies. They stack onto the filters around it, or replace them with `replace`. */
     filterOverrides?: ChartFilterOverrides
+    /** What a click on one of the chart's items does: `menu` lists every click action, an action's key runs that one, `none` nothing. Left out, the host's `defaultClick`. */
+    click?: string
+    /** The property a clicked item's label is a value of, such as `$device_type`, for a query that doesn't say, like SQL. */
+    clickProperty?: string
 }
 
 export type ChartFilterOverrides = {
@@ -148,6 +152,8 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
                 timeOverride: timeRangeSchema.optional(),
                 time: timeRangeSchema.optional(),
                 ignoredFilterTypes: z.array(z.string().min(1)).optional(),
+                click: z.string().min(1).max(100).optional(),
+                clickProperty: z.string().min(1).max(400).optional(),
                 filterOverrides: z
                     .strictObject({
                         replace: z.boolean().optional(),
