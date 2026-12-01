@@ -13434,8 +13434,6 @@ export interface SlackChannelScoutCreateApi {
      * @nullable
      */
     run_cron_schedule?: string | null
-    /** Whether the scout files reports in the inbox. False is a dry run: it runs and logs only. */
-    emit?: boolean
 }
 
 export interface SlackChannelScoutCreateResponseApi {
