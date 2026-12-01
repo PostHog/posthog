@@ -353,7 +353,10 @@ class SlackAppSettingsSerializer(serializers.Serializer):
         allow_null=True, help_text="Name of the Slack workspace, as Slack sent it at install time."
     )
     can_edit_workspace = serializers.BooleanField(
-        help_text="Whether this person can change workspace settings: the person who installed Slack, or a project admin."
+        help_text=(
+            "Whether this person can change workspace settings: the person who last connected Slack, "
+            "a Slack admin or owner they linked, or a project admin."
+        )
     )
     workspace = SlackAppWorkspaceSettingsSerializer(help_text="Settings for everyone in the Slack workspace.")
     personal = SlackAppPersonalSettingsSerializer(help_text="Settings for this person's own Slack messages.")
