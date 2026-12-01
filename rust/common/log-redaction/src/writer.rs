@@ -98,12 +98,13 @@ mod tests {
         tracing::warn!(url, "fetch from {url} failed");
         let quoted = "https://example.com/a?api_key=fake";
         tracing::warn!("fetch \"{quoted}\" failed");
+        tracing::warn!(target = %url, "fetch failed");
     }
 
     fn emit(json: bool) -> String {
         let buffer = Buffer::default();
         let layer = tracing_subscriber::fmt::layer()
-            .with_ansi(false)
+            .with_ansi(!json)
             .with_writer(ScrubbingMakeWriter::new(buffer.clone()));
         if json {
             let subscriber = tracing_subscriber::registry().with(layer.json());

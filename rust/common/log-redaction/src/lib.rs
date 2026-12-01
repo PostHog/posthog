@@ -47,9 +47,10 @@ const SPECIAL_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "ftp"];
 
 const UNDERSCORE: &str = "(?:_|%5[Ff])";
 const HYPHEN: &str = "(?:-|%2[Dd])";
-// A percent-encoded byte or a JSON escape such as `\n` hides the word boundary before a key, so
-// the match may start after one and keeps it.
-const ESCAPE: &str = r"%[0-9A-Fa-f]{2}|\\[bfnrt]|\\u[0-9A-Fa-f]{4}";
+// A percent-encoded byte, a JSON escape such as `\n` or an ANSI colour code hides the word boundary
+// before a key, so the match may start after one and keeps it. The text formatter puts a colour
+// reset right before each field value when ANSI output is on.
+const ESCAPE: &str = r"%[0-9A-Fa-f]{2}|\\[bfnrt]|\\u[0-9A-Fa-f]{4}|\x1b\[[0-9;]*m";
 
 static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$")
@@ -99,12 +100,13 @@ static BEARER: LazyLock<Regex> = LazyLock::new(|| {
 // The ASCII word boundary lets a URL start right after a non-ASCII letter. A URL ends at a
 // backslash, so a JSON line keeps the backslash that escapes the quote after a URL. A password
 // may hold an apostrophe, but one that starts with digits and then an apostrophe is a port before
-// a closing quote, as in `'https://host:8080'someone@example.com`.
+// a closing quote, as in `'https://host:8080'someone@example.com`. A URL may also start right after an
+// ANSI colour code, which the scan keeps.
 static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?-u:\b)(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):[/\\])(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#,
+        r#"(?:(?-u:\b)|(?P<colour>\x1b\[[0-9;]*m))(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):[/\\])(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#,
     )
-        .expect("the url in text pattern is valid")
+    .expect("the url in text pattern is valid")
 });
 
 static AUTHORITY_ENDED: LazyLock<Regex> = LazyLock::new(|| {
@@ -151,17 +153,21 @@ pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
 fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     let mut scrubbed = String::new();
     let mut kept_until = 0;
-    while let Some(found) = URL_IN_TEXT.find_at(text, kept_until) {
+    while let Some(captures) = URL_IN_TEXT.captures_at(text, kept_until) {
+        let found = captures.get(0).expect("a match has a whole group");
+        let start = captures
+            .name("colour")
+            .map_or(found.start(), |colour| colour.end());
         let mut end = found.end();
-        if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(found.as_str()) {
+        if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
             end = text[end..]
                 .find(|c: char| {
                     c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '\\')
                 })
                 .map_or(text.len(), |offset| end + offset);
         }
-        scrubbed.push_str(&text[kept_until..found.start()]);
-        scrubbed.push_str(&scrub_url(&text[found.start()..end], true));
+        scrubbed.push_str(&text[kept_until..start]);
+        scrubbed.push_str(&scrub_url(&text[start..end], true));
         kept_until = end;
     }
     if kept_until == 0 {
@@ -512,6 +518,9 @@ mod tests {
             ("json_escape_before_key", r#"{"message":"line one\nphx_fakeSecret123"}"#, r#"{"message":"line one\n[REDACTED]"}"#),
             ("json_escape_before_bearer", r#"{"message":"auth\tBearer fake0token0value0x"}"#, r#"{"message":"auth\t[REDACTED]"}"#),
             ("json_escape_after_bearer", r#"{"message":"auth Bearer\tfake0token0value0x"}"#, r#"{"message":"auth [REDACTED]"}"#),
+            ("ansi_colour_before_url", "url\x1b[2m=\x1b[0mhttps://user:pw@example.com/a?token=fake done", "url\x1b[2m=\x1b[0mhttps://example.com/a?token=[REDACTED] done"),
+            ("ansi_colour_before_key", "key\x1b[2m=\x1b[0mphx_fakeSecret123 done", "key\x1b[2m=\x1b[0m[REDACTED] done"),
+            ("ansi_colour_before_bearer", "auth\x1b[2m=\x1b[0mBearer fake0token0value0x done", "auth\x1b[2m=\x1b[0m[REDACTED] done"),
             ("json_unicode_escape_before_key", r#"{"message":"bell\u0007phx_fakeSecret123"}"#, r#"{"message":"bell\u0007[REDACTED]"}"#),
             ("fragment_in_nested_redirect", "open https://example.com/#/cb?next=https://example.org/cb#access_token=fake&step=2 now", "open https://example.com/#/cb?next=https://example.org/cb#access_token=[REDACTED]&step=2 now"),
             ("email_after_nested_url_kept", "GET https://example.com/?next=https://example.org&email=alice@example.com failed", "GET https://example.com/?next=https://example.org&email=alice@example.com failed"),
