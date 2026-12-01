@@ -423,6 +423,8 @@ The check embeds the files it vouches for in a `<!-- stamphog:v1 ... -->` marker
 The engine lifts only the listed files that are in the diff and match the entry's paths, by exact path, and only for the entry's categories.
 Those files still count toward every other deny category.
 A lifted file never rides the allow-list or the test-only route to a T0 approval, because an attestation lifts the deny, not the review.
+The reviewer prompt lists each lifted category with its check and files in a trusted "Proven by CI" block, and the guidance tells the reviewer that a listed category is not risky territory for those files.
+A gate refusal names a category that a pending check may still lift as waiting on that check, not as blocked.
 An entry may set `title`, a pattern for the PR titles its publisher posts a result for, such as `^Revert` for a revert proof.
 A PR whose title does not match never waits for that check.
 An entry that pins its publisher accepts only a result whose `blobs` hold every one of those paths, and only while the default branch still holds every object the result pins, so a proof made by an older publisher or under older rules lifts nothing.
