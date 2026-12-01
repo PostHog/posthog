@@ -264,18 +264,38 @@ def test_cleanup_sandbox_destroys_before_accounting_lookup(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "run_status,revoked",
-    [(TaskRun.Status.COMPLETED, True), (TaskRun.Status.IN_PROGRESS, False)],
-    ids=["ended_run", "live_run_that_left_an_old_sandbox"],
+    "run_status,ended_ago,gateway_answer,revoke_requested,hashes_left",
+    [
+        (TaskRun.Status.COMPLETED, timedelta(minutes=5), {"json": {"revoked": True}}, True, False),
+        (TaskRun.Status.COMPLETED, timedelta(minutes=70), {"json": {"revoked": True}}, True, False),
+        (TaskRun.Status.IN_PROGRESS, None, {"json": {"revoked": True}}, False, True),
+        (TaskRun.Status.COMPLETED, timedelta(minutes=5), {"body": RuntimeError("gateway client broke")}, True, True),
+    ],
+    ids=[
+        "ended_run",
+        "run_that_ended_before_the_sweep_window",
+        "live_run_that_left_an_old_sandbox",
+        "revoke_that_raises",
+    ],
 )
 def test_cleanup_sandbox_revokes_gateway_tokens_only_for_an_ended_run(
-    mocker: MockerFixture, settings, test_task_run: TaskRun, run_status: str, revoked: bool
+    mocker: MockerFixture,
+    settings,
+    test_task_run: TaskRun,
+    run_status: str,
+    ended_ago: timedelta | None,
+    gateway_answer: dict,
+    revoke_requested: bool,
+    hashes_left: bool,
 ) -> None:
     token_hash = "a" * 64
     settings.SANDBOX_AI_GATEWAY_URL = "https://ai-gateway.example.com"
     settings.SANDBOX_AI_GATEWAY_MINT_KEY = "phs_test_mint"
     TaskRun.objects.filter(id=test_task_run.id).update(
-        status=run_status, environment=TaskRun.Environment.CLOUD, state={"gateway_token_hashes": [token_hash]}
+        status=run_status,
+        environment=TaskRun.Environment.CLOUD,
+        completed_at=timezone.now() - ended_ago if ended_ago else None,
+        state={"gateway_token_hashes": [token_hash]},
     )
     mocker.patch.object(Sandbox, "get_by_id", return_value=mocker.Mock(id="sandbox-123"))
     mocker.patch(
@@ -284,13 +304,13 @@ def test_cleanup_sandbox_revokes_gateway_tokens_only_for_an_ended_run(
     )
 
     with responses.RequestsMock(assert_all_requests_are_fired=False) as gateway:
-        gateway.post("https://ai-gateway.example.com/v1/tokens/revoke", json={"revoked": True})
+        gateway.post("https://ai-gateway.example.com/v1/tokens/revoke", **gateway_answer)
         cleanup_sandbox_now(CleanupSandboxInput(sandbox_id="sandbox-123", run_id=str(test_task_run.id)))
         revoke_requests = [json.loads(call.request.body) for call in gateway.calls]
 
     test_task_run.refresh_from_db()
-    assert revoke_requests == ([{"token_hashes": [token_hash]}] if revoked else [])
-    assert ("gateway_token_hashes" in test_task_run.state) is not revoked
+    assert revoke_requests == ([{"token_hashes": [token_hash]}] if revoke_requested else [])
+    assert ("gateway_token_hashes" in test_task_run.state) is hashes_left
 
 
 @pytest.mark.django_db

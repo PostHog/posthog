@@ -88,7 +88,6 @@ def _keep_for_retry(run_id: UUID) -> None:
 
 
 def ended_runs_with_tokens(run_id: UUID | None = None) -> list[EndedRunTokens]:
-    now = timezone.now()
     runs = TaskRun.objects.filter(
         status__in=_ENDED_STATUSES,
         environment=TaskRun.Environment.CLOUD,
@@ -96,15 +95,15 @@ def ended_runs_with_tokens(run_id: UUID | None = None) -> list[EndedRunTokens]:
     )
     if run_id is not None:
         runs = runs.filter(id=run_id)
-    ended = (
-        runs.annotate(ended_at=Coalesce(F("completed_at"), F("updated_at"), output_field=DateTimeField()))
-        .filter(
+    else:
+        now = timezone.now()
+        runs = runs.annotate(
+            ended_at=Coalesce(F("completed_at"), F("updated_at"), output_field=DateTimeField())
+        ).filter(
             Q(ended_at__gte=now - ENDED_WITHIN)
             | Q(ended_at__gte=now - REVOKE_RETRY_WINDOW, state__has_key=REVOKE_PENDING_STATE_KEY)
         )
-        .order_by()
-        .values_list("id", "team_id", "task__profile", f"state__{TOKEN_HASHES_STATE_KEY}")
-    )
+    ended = runs.order_by().values_list("id", "team_id", "task__profile", f"state__{TOKEN_HASHES_STATE_KEY}")
     return [
         EndedRunTokens(run_id=run_id, team_id=team_id, profile=profile, token_hashes=token_hashes)
         for run_id, team_id, profile, stored in ended
