@@ -173,9 +173,14 @@ def snapshot_quota_stores(selected: Mapping[str, Sequence[str]]) -> QuotaReconci
     retries = _read_retries()
 
     def read(client: QuotaRedisClient) -> tuple[dict[str, list[str]], int | None]:
+        started = monotonic()
         client, cutoff = _retry_secondary_read(
             client, ROWS_SYNCED_LIMIT_KEY, deadline, retries, lambda c: rows_synced_snapshot_cutoff(c, selected)
         )
+        if cutoff is not None:
+            # A retried read returns a later Redis time. Move it back to the first attempt, so clears made
+            # during the retry delay still block this run's limits. An earlier cutoff only blocks more limits.
+            cutoff -= int((monotonic() - started) * 1_000_000)
         snapshot: dict[str, list[str]] = {}
         for key in selected:
             client, scores = _read_quota_set(client, key, retries, deadline)

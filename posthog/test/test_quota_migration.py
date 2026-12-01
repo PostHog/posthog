@@ -623,9 +623,23 @@ class TestQuotaMigration(SimpleTestCase):
                     raise RedisTimeoutError("member=private-token")
             return cutoff(client, keys)
 
+        clock = 0.0
+
+        def wait(seconds: float) -> None:
+            nonlocal clock
+            clock += seconds
+            # A billing clear lands while the cutoff read waits to retry.
+            for at, action in (("12:00:00.5", "clear"), ("12:00:01", None)):
+                traveller = time_machine.travel(f"2026-11-12T{at}Z", tick=False)
+                traveller.start()
+                self.addCleanup(traveller.stop)
+                if action:
+                    quota_redis.remove_quota_tokens(self.secondary, quota_redis.ROWS_SYNCED_LIMIT_KEY, ["cleared"])
+
         with (
             capture_logs() as logs,
-            patch("posthog.quota_migration.sleep") as delay,
+            patch("posthog.quota_migration.monotonic", side_effect=lambda: clock),
+            patch("posthog.quota_migration.sleep", side_effect=wait) as delay,
             patch(
                 "posthog.quota_migration.get_secondary_quota_redis_client",
                 return_value=self.secondary,
@@ -636,7 +650,10 @@ class TestQuotaMigration(SimpleTestCase):
         assert secondary_calls == 2
         assert delay.call_count == 1
         assert snapshots.secondary == {quota_redis.ROWS_SYNCED_LIMIT_KEY: []}
-        assert isinstance(snapshots.secondary_rows_synced_cutoff, int)
+        secondary_cutoff = snapshots.secondary_rows_synced_cutoff
+        assert isinstance(secondary_cutoff, int)
+        quota_redis.add_rows_synced_quota_batch(self.secondary, (("cleared", 1900000100),), secondary_cutoff)
+        assert self.secondary.zscore(quota_redis.ROWS_SYNCED_LIMIT_KEY, "cleared") is None
         assert logs == [
             {
                 "event": "quota_secondary_read_retry",
