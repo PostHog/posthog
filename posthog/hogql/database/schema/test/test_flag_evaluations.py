@@ -112,10 +112,7 @@ def _create_flag_calls_expression(team: Team) -> str:
     DataWarehouseExpression.objects.for_team(team.pk).create(
         team=team, table_name="events", field_name="flag_calls", expression=f"({FLAG_CALLS_AFTER_A_JOIN})"
     )
-    # This filter names $feature_flag_called in the query text, so the second pass over resolved filters runs. That pass
-    # skips the expression's subquery only because record_added marks it. Then
-    # `expression_field_reading_flag_calls_from_events` names the field in its error. Without record_added the second
-    # pass raises a different error first.
+    # The filter runs the pass over resolved filters. Without record_added that pass raises first, with another error.
     return "SELECT flag_calls FROM events WHERE event != '$feature_flag_called' AND timestamp >= now() - INTERVAL 7 DAY"
 
 
@@ -137,7 +134,6 @@ def _create_negated_exclusion_expression(team: Team) -> str:
 
 
 def _create_unfiltered_view_expression(team: Team) -> str:
-    # The view names no flag calls, so the view swap never reads it.
     DataWarehouseSavedQuery.objects.create(
         team=team,
         name="event_names",

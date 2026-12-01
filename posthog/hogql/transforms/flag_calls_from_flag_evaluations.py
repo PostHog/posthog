@@ -1767,9 +1767,8 @@ class _ExpressionFieldFlagCallFinder(SyntaxVisitor):
             super().visit(node)
 
     def visit_alias(self, node: ast.Alias) -> None:
-        # The resolver expands an expression field into a hidden alias named after the field. Its other hidden aliases
-        # wrap a single field, which holds no constant. A nested expansion lies inside the outer one, so the walk checks
-        # only the outermost hidden alias, and the error names the outer field.
+        # The resolver expands an expression field into a hidden alias. Its other hidden aliases wrap one field and hold
+        # no constant. The walk stops at the outermost expansion, so the error names the outer field.
         if not node.hidden:
             super().visit_alias(node)
             return

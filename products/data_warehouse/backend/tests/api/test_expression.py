@@ -101,7 +101,6 @@ class TestExpressionApi(APIBaseTest):
         self._read_flag_calls_only_from_flag_evaluations()
         self.assertEqual(self._create(field_name="event_name", expression="event").status_code, 201)
         self._saved_view("event_names", "SELECT event FROM events", ["event"])
-        # The literal labels a column and filters nothing, so the flag-call swap leaves the view's scan on events.
         self._saved_view(
             "labeled_event_names",
             "SELECT event, '$feature_flag_called' AS flag_name FROM events",

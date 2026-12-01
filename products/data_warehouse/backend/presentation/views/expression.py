@@ -1,5 +1,5 @@
 import hashlib
-from typing import Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from django.core.validators import RegexValidator
 from django.db import IntegrityError, connection, transaction
@@ -9,7 +9,7 @@ from rest_framework import filters, response, serializers, viewsets
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLDialect
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.models import ExpressionField
+from posthog.hogql.database.models import ExpressionField, Table
 from posthog.hogql.direct_connection import resolve_database_for_connection
 from posthog.hogql.direct_sql import get_adapter_for_source
 from posthog.hogql.errors import BaseHogQLError, ExposedHogQLError
@@ -26,6 +26,13 @@ from posthog.models.user import User
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseExpression
+
+if TYPE_CHECKING:
+    from posthog.hogql.database.database import Database
+
+    from posthog.models.team import Team
+
+    from products.warehouse_sources.backend.facade.models import ExternalDataSource
 
 # Same simple-identifier shape as `escape_hogql_identifier`. A whitelist rather than a
 # blacklist: names outside it range from unqueryable to actively dangerous ("*" resolves
@@ -162,11 +169,22 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 {"field_name": [f'An expression named "{field_name}" already exists on table "{table_name}".']}
             )
 
-        # A soft-deleted expression leaves the database, so nothing reads it. The probe below would also raise for an
-        # expression that queries can no longer read, and that must stay deletable.
-        if not self._becomes_active(attrs):
-            return attrs
+        # Nothing reads a soft-deleted expression. The probe would refuse one that queries can no longer read.
+        if self._becomes_active(attrs):
+            self._probe_expression(expression, field_name, table, table_name, team, source, database)
 
+        return attrs
+
+    def _probe_expression(
+        self,
+        expression: str,
+        field_name: str,
+        table: Table,
+        table_name: str,
+        team: "Team",
+        source: "ExternalDataSource | None",
+        database: "Database",
+    ) -> None:
         try:
             expr_node = parse_expr(expression)
         except ExposedHogQLError as e:
@@ -183,7 +201,7 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 adapter = get_adapter_for_source(source, team=team)
                 dialect = adapter.dialect if adapter is not None and adapter.dialect is not None else "postgres"
             context = HogQLContext(
-                team_id=team_id,
+                team_id=team.pk,
                 database=database,
                 enable_select_queries=True,
                 is_direct_query=source is not None,
@@ -192,25 +210,7 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 select=[ast.Field(chain=[field_name])],
                 select_from=ast.JoinExpr(table=ast.Field(chain=cast(list[str | int], table_name.split(".")))),
             )
-            # The probe resolves saved views the way the printer does, so a view body that the flag-call swap moves no
-            # longer reads events. The swap runs only for an organization that reads flag calls from
-            # posthog.flag_evaluations, so elsewhere every view body reads events and the check refuses the expression.
-            if dialect == "clickhouse" and expression_field_reading_flag_calls_from_events(
-                resolve_types(
-                    clone_expr(probe_query),
-                    context,
-                    dialect,
-                    resolver_factory=swapping_flag_calls_in_views(None),
-                )
-            ):
-                raise serializers.ValidationError(
-                    {
-                        "expression": [
-                            "Expressions can't read $feature_flag_called events from events, because those events are "
-                            "moving to posthog.flag_evaluations. Query posthog.flag_evaluations directly instead."
-                        ]
-                    }
-                )
+            self._refuse_flag_call_reads(probe_query, context, dialect)
             if dialect == "trino":
                 from posthog.hogql.transforms.trino.manifest import (
                     transpile_hogql_to_trino_with_database,  # noqa: PLC0415 -- load the pure compiler only for Trino expressions
@@ -235,7 +235,29 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
             else:
                 table.fields[field_name] = previous_field
 
-        return attrs
+    def _refuse_flag_call_reads(
+        self, probe_query: ast.SelectQuery, context: HogQLContext, dialect: HogQLDialect
+    ) -> None:
+        """Raise when a ClickHouse probe reads `$feature_flag_called` from events through the new field.
+
+        Saved views resolve as the printer resolves them, so a view body that the flag-call swap moves no longer reads
+        events. The swap runs only for an organization that reads flag calls from posthog.flag_evaluations. Elsewhere
+        every view body reads events, and an expression that reads flag calls through a view is refused.
+        """
+        if dialect != "clickhouse":
+            return
+        resolved = resolve_types(
+            clone_expr(probe_query), context, "clickhouse", resolver_factory=swapping_flag_calls_in_views(None)
+        )
+        if expression_field_reading_flag_calls_from_events(resolved):
+            raise serializers.ValidationError(
+                {
+                    "expression": [
+                        "Expressions can't read $feature_flag_called events from events, because those events are "
+                        "moving to posthog.flag_evaluations. Query posthog.flag_evaluations directly instead."
+                    ]
+                }
+            )
 
     def _duplicate_error(self, field_name: str, table_name: str) -> serializers.ValidationError:
         return serializers.ValidationError(
