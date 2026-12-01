@@ -317,14 +317,27 @@ def to_posthog_date(expression: str) -> Optional[str]:
     return expression
 
 
+# A range query needs a range, so a telemetry target the batch gives none covers the last hour, as Grafana does.
+TELEMETRY_DEFAULT_RANGE = ("now-1h", "now")
+
+
+def telemetry_range(item: QueryBatchInput) -> tuple[str, str]:
+    return (item.date_from, item.date_to or "now") if item.date_from else TELEMETRY_DEFAULT_RANGE
+
+
 def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
-    date_from, date_to = to_posthog_date(item.date_from), to_posthog_date(item.date_to)
+    has_time = item.date_from is not None
+    date_from = to_posthog_date(item.date_from) if item.date_from else None
+    date_to = to_posthog_date(item.date_to) if item.date_to else None
     target = item.target
     if target.language == QueryBatchLanguage.PROMQL:
+        telemetry_from, telemetry_to = telemetry_range(item)
+        if not has_time:
+            date_from, date_to = to_posthog_date(telemetry_from), to_posthog_date(telemetry_to)
         try:
             interval = promql_interval(
-                item.date_from,
-                item.date_to,
+                telemetry_from,
+                telemetry_to,
                 max_data_points=item.max_data_points,
                 min_interval=item.interval,
                 tz=tz,
@@ -351,7 +364,7 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
                     "kind": "HogQLQuery",
                     "query": target.query,
                     "filters": {
-                        "dateRange": {"date_from": date_from, "date_to": date_to},
+                        **({"dateRange": {"date_from": date_from, "date_to": date_to}} if has_time else {}),
                         **({"properties": item.properties} if item.properties else {}),
                     },
                     # The rows a chart can draw. `hasMore` still marks the line truncated past it.
@@ -384,7 +397,7 @@ def resolve_query(item: QueryBatchInput, *, tz: tzinfo = UTC) -> ResolvedQuery:
     raw_filters = parsed.get("filters")
     filters: dict[str, Any] = raw_filters if isinstance(raw_filters, dict) else {}
     # A target that sets its own date_from pins its range, as a tile's date override does.
-    if "date_from" not in filters:
+    if has_time and "date_from" not in filters:
         filters = {**filters, "date_from": date_from, "date_to": date_to}
     if item.properties:
         own = filters.get("properties")
@@ -1210,8 +1223,8 @@ class QueryBatch:
                 response = run_logql(
                     team=self._team,
                     logql=item.target.query,
-                    date_from=item.date_from,
-                    date_to=item.date_to,
+                    date_from=telemetry_range(item)[0],
+                    date_to=telemetry_range(item)[1],
                     min_interval=item.interval,
                     max_data_points=item.max_data_points,
                     budget=budget,
