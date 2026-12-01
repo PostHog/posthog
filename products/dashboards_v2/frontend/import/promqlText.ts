@@ -26,7 +26,7 @@ function tokenize(expr: string): Token[] {
     }))
 }
 
-const AGGREGATORS = new Set([
+export const AGGREGATORS = new Set([
     'sum',
     'avg',
     'count',
@@ -40,48 +40,88 @@ const AGGREGATORS = new Set([
     'count_values',
     'group',
     'limitk',
+    'limit_ratio',
 ])
 const GROUPING = new Set(['by', 'without', 'on', 'ignoring', 'group_left', 'group_right'])
-const KEYWORDS = new Set([...GROUPING, 'bool', 'and', 'or', 'unless', 'offset', 'atan2', 'inf', 'nan'])
+export const KEYWORDS = new Set([...GROUPING, 'bool', 'and', 'or', 'unless', 'offset', 'atan2', 'inf', 'nan'])
+
+function closingIndex(tokens: Token[], open: number, opener: string, closer: string): number {
+    let depth = 0
+    for (let index = open; index < tokens.length; index++) {
+        if (tokens[index].kind !== 'punct') {
+            continue
+        }
+        if (tokens[index].text === opener) {
+            depth++
+        } else if (tokens[index].text === closer && --depth === 0) {
+            return index
+        }
+    }
+    return tokens.length - 1
+}
+
+function unquote(literal: string): string {
+    const body = literal.slice(1, -1)
+    return literal.startsWith('`') ? body : body.replace(/\\(.)/gs, '$1')
+}
+
+function selectorElements(tokens: Token[]): Token[][] {
+    const elements: Token[][] = [[]]
+    for (const token of tokens) {
+        if (token.kind === 'punct' && token.text === ',') {
+            elements.push([])
+        } else {
+            elements[elements.length - 1].push(token)
+        }
+    }
+    return elements.filter((element) => element.length > 0)
+}
+
+function selectorMetricName(element: Token[]): string | undefined {
+    // A quoted name on its own is the UTF-8 selector form for a dotted OTel name: {"http.server.duration"}.
+    if (element.length === 1 && element[0].kind === 'string') {
+        return unquote(element[0].text)
+    }
+    if (
+        element.length === 3 &&
+        (element[0].kind === 'ident' || element[0].kind === 'string') &&
+        element[1].text === '=' &&
+        element[2].kind === 'string'
+    ) {
+        const label = element[0].kind === 'ident' ? element[0].text : unquote(element[0].text)
+        return label === '__name__' ? unquote(element[2].text) : undefined
+    }
+    return undefined
+}
 
 export function promqlMetrics(expr: string): string[] {
     const tokens = tokenize(expr).filter((token) => token.kind !== 'space')
     const names: string[] = []
-    let skipDepth = 0
     for (let index = 0; index < tokens.length; index++) {
         const token = tokens[index]
-        if (token.kind === 'punct' && (token.text === '{' || token.text === '[')) {
-            skipDepth++
+        if (token.kind === 'punct' && token.text === '[') {
+            index = closingIndex(tokens, index, '[', ']')
             continue
         }
-        if (
-            token.text === '__name__' &&
-            tokens[index + 1]?.text === '=' &&
-            tokens[index + 2]?.kind === 'string' &&
-            tokens[index + 2].text.length > 2
-        ) {
-            names.push(tokens[index + 2].text.slice(1, -1))
-            index += 2
+        if (token.kind === 'punct' && token.text === '{') {
+            const end = closingIndex(tokens, index, '{', '}')
+            for (const element of selectorElements(tokens.slice(index + 1, end))) {
+                const name = selectorMetricName(element)
+                if (name) {
+                    names.push(name)
+                }
+            }
+            index = end
             continue
         }
-        if (token.kind === 'punct' && (token.text === '}' || token.text === ']')) {
-            skipDepth = Math.max(0, skipDepth - 1)
+        if (token.kind !== 'ident') {
             continue
         }
-        if (skipDepth > 0 || token.kind !== 'ident') {
-            continue
-        }
-        const calls = tokens[index + 1]?.text === '('
+        const calls = tokens[index + 1]?.kind === 'punct' && tokens[index + 1].text === '('
         const lowered = token.text.toLowerCase()
         if (GROUPING.has(lowered) && calls) {
             // The label list of `by (...)` holds labels, not metrics.
-            let depth = 0
-            for (index++; index < tokens.length; index++) {
-                depth += tokens[index].text === '(' ? 1 : tokens[index].text === ')' ? -1 : 0
-                if (depth === 0) {
-                    break
-                }
-            }
+            index = closingIndex(tokens, index + 1, '(', ')')
             continue
         }
         if (!calls && !AGGREGATORS.has(lowered) && !KEYWORDS.has(lowered)) {

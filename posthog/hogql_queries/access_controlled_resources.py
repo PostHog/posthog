@@ -86,6 +86,12 @@ _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
     "system._insight_alert_rows": frozenset({"insight"}),
     "system._platform_insight_alerts": frozenset({"insight"}),
     "system._platform_insight_alert_instances": frozenset({"insight"}),
+    "system.alert_checks": frozenset({"insight"}),
+    # A ClickHouse table with no scope of its own, which reads only the checks of `system._platform_insight_alerts`.
+    "system._platform_insight_alert_events": frozenset({"alert", "insight"}),
+    "system.alert_investigations": frozenset({"insight"}),
+    "system._insight_alert_investigation_rows": frozenset({"insight"}),
+    "system._alert_investigation_notebooks": frozenset({"insight"}),
 }
 
 

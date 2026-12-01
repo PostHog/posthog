@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime
 from typing import Any, cast
@@ -64,6 +65,7 @@ from products.cohorts.backend.models.util import (
     sort_cohorts_topologically,
     validate_actors_query_for_cohort,
 )
+from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 
@@ -861,7 +863,7 @@ class TestCohortUtils(BaseTest):
         self.assertEqual(settings["max_bytes_before_external_group_by"], cap // 2)
         self.assertEqual(settings["max_bytes_before_external_sort"], cap // 2)
 
-    def test_recalculation_caps_memory_for_a_cohort_that_reads_a_feature_property_on_mode_2(self):
+    def _recalculate_cohort_that_reads_a_feature_property_on_mode_2(self) -> Any:
         OrganizationFeatureFlagsConfig.objects.update_or_create(
             organization=self.organization,
             defaults={"flag_evaluations_mode": FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY},
@@ -907,7 +909,24 @@ class TestCohortUtils(BaseTest):
             patch("products.cohorts.backend.models.util.sync_execute", return_value=0) as execute,
         ):
             _recalculate_cohortpeople_for_team_hogql(cohort, 1, self.team, history)
-        self._assert_flag_call_memory_capped(execute.call_args.kwargs["settings"])
+        return execute.call_args
+
+    def test_recalculation_caps_memory_for_a_cohort_that_reads_a_feature_property_on_mode_2(self):
+        call = self._recalculate_cohort_that_reads_a_feature_property_on_mode_2()
+
+        self._assert_flag_call_memory_capped(call.kwargs["settings"])
+
+    def test_recalculation_reads_a_boolean_feature_property_from_its_flag_subcolumn_on_mode_2(self):
+        PropertyDefinition.objects.create(
+            team=self.team, name="$feature/new-checkout", property_type="Boolean", type=PropertyDefinition.Type.EVENT
+        )
+        # Cloud teams default to the optimized property-groups mode, which reads flag_evaluations from its maps.
+        with patch("posthog.hogql.modifiers.is_cloud", return_value=True):
+            sql = self._recalculate_cohort_that_reads_a_feature_property_on_mode_2().args[0]
+
+        assert "properties_group_feature_flags.`key_$feature/new-checkout`" in sql, sql
+        assert "properties_group_feature_flags[" not in sql, sql
+        assert re.search(r"has\([\w.]*properties_group_feature_flags", sql) is None, sql
 
     def test_insert_actors_into_cohort_by_query_caps_memory_when_the_context_marks_a_flag_call_read(self):
         from products.cohorts.backend.models.util import insert_actors_into_cohort_by_query

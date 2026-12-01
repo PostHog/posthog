@@ -158,6 +158,23 @@ describe('createQueryBatchRunner', () => {
         expect(globalThis.fetch).not.toHaveBeenCalled()
     })
 
+    it('fails only the query whose filter has more values than the endpoint takes', async () => {
+        const runQuery = createQueryBatchRunner(7)
+        const values = Array.from({ length: 101 }, (_, index) => `browser-${index}`)
+        const filters = [
+            {
+                id: 'browser',
+                type: 'property',
+                config: { key: '$browser', source: 'event' },
+                value: [{ operator: 'exact', value: values }],
+            },
+        ]
+        await expect(runQuery({ ...SQL, filters })).rejects.toThrow('too many values')
+        await flush()
+
+        expect(globalThis.fetch).not.toHaveBeenCalled()
+    })
+
     it('rejects the queries a stream ended without answering', async () => {
         const runQuery = createQueryBatchRunner(7)
         const result = runQuery(SQL)

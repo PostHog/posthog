@@ -56,7 +56,6 @@ from posthog.temporal.common.schedule import a_create_schedule, a_delete_schedul
 from posthog.temporal.entitlement_reactions.schedule import create_entitlement_repair_schedule
 from posthog.temporal.health_checks.schedule import create_health_check_schedules
 from posthog.temporal.ingestion_acceptance_test.schedule import create_ingestion_acceptance_test_schedule
-from posthog.temporal.logs_alerting.schedule import create_logs_alert_check_schedule
 from posthog.temporal.mcp_analytics.intent_clustering.schedule import create_intent_clustering_coordinator_schedule
 from posthog.temporal.quota_limiting.run_quota_limiting import RunQuotaLimitingInputs
 from posthog.temporal.salesforce_enrichment.conversations_slack_workflow import ConversationsSlackEnrichmentInputs
@@ -75,7 +74,6 @@ from posthog.temporal.weekly_digest.types import WeeklyDigestInput
 from products.ai_observability.backend.facade.temporal import EVAL_SUGGESTIONS_SCHEDULE_ID
 from products.error_tracking.backend.facade.temporal import RecommendationsRefreshInputs
 from products.managed_warehouse.backend.facade.temporal import DucklakeCompactionInput
-from products.product_analytics.backend.facade.temporal import UpgradeQueriesWorkflowInputs
 from products.web_analytics.backend.temporal.digest_notification.types import WADigestNotificationInput
 from products.web_analytics.backend.temporal.weekly_digest.types import WAWeeklyDigestInput
 
@@ -99,6 +97,10 @@ async def cleanup_retired_replay_vision_schedules(client: Client):
     await _delete_retired_schedules(
         client, ["replay-vision-search-suggestions-refresher-schedule", "replay-vision-jev-watch-rank-schedule"]
     )
+
+
+async def cleanup_retired_logs_alert_check_schedule(client: Client):
+    await _delete_retired_schedules(client, ["logs-alert-check-schedule"])
 
 
 async def cleanup_purge_deleted_recording_metadata_schedule(client: Client) -> None:
@@ -140,30 +142,6 @@ async def create_run_quota_limiting_schedule(client: Client):
         await a_create_schedule(
             client, "run-quota-limiting-schedule", run_quota_limiting_schedule, trigger_immediately=False
         )
-
-
-async def create_upgrade_queries_schedule(client: Client):
-    """Create or update the schedule for the UpgradeQueriesWorkflow.
-
-    This schedule runs every 6 hours.
-    """
-    upgrade_queries_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "upgrade-queries",
-            asdict(UpgradeQueriesWorkflowInputs()),
-            id="upgrade-queries-schedule",
-            task_queue=settings.GENERAL_PURPOSE_TASK_QUEUE,
-        ),
-        spec=ScheduleSpec(
-            intervals=[ScheduleIntervalSpec(every=timedelta(hours=6), offset=timedelta(minutes=2))],
-            jitter=timedelta(minutes=30),
-        ),
-    )
-
-    if await a_schedule_exists(client, "upgrade-queries-schedule"):
-        await a_update_schedule(client, "upgrade-queries-schedule", upgrade_queries_schedule)
-    else:
-        await a_create_schedule(client, "upgrade-queries-schedule", upgrade_queries_schedule, trigger_immediately=False)
 
 
 async def create_salesforce_enrichment_schedule(client: Client):
@@ -551,6 +529,7 @@ async def create_replay_count_metrics_schedule(client: Client) -> None:
         spec=ScheduleSpec(
             # nosemgrep: schedule-must-avoid-minute-zero -- the metric query reads a rolling hour with no cursor, so shifting the schedule skips data
             intervals=[ScheduleIntervalSpec(every=timedelta(hours=1))],
+            jitter=timedelta(minutes=5),
         ),
     )
 
@@ -838,7 +817,6 @@ async def create_error_tracking_recommendations_refresh_schedule(client: Client)
 schedules = [
     cleanup_sync_vectors_schedule,
     create_run_quota_limiting_schedule,
-    create_upgrade_queries_schedule,
     create_count_all_playlists_schedule,
     create_error_tracking_recommendations_refresh_schedule,
     create_enforce_max_replay_retention_schedule,
@@ -858,7 +836,7 @@ schedules = [
     create_health_check_schedules,
     create_wa_weekly_digest_schedule,
     create_wa_digest_notification_schedule,
-    create_logs_alert_check_schedule,
+    cleanup_retired_logs_alert_check_schedule,
     create_schedule_due_alert_checks_schedule,
     create_run_investigation_safety_net_schedule,
     create_cleanup_alert_checks_schedule,

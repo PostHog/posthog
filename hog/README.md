@@ -4,7 +4,6 @@
 It replaces `posthog-cli` (in `cli/`), which keeps working until `hog` covers everything it does.
 
 `hog` is written in TypeScript and compiles to a single binary with [Bun](https://bun.sh).
-The first release is 0.1.0.
 
 ## Install
 
@@ -17,7 +16,7 @@ npx hog setup                                                 # run once without
 ```
 
 - The install script picks the build for your OS, processor and C library (glibc or musl), checks it against `SHA256SUMS`, and puts `hog` in `~/.local/bin`, with `hog-worker`, the program hog runs for `hog error-tracking`, next to it. It tells you when that folder isn't on your `PATH`.
-- `--version <version>` (or `HOG_VERSION`) installs another version, and `--dir <folder>` (or `HOG_INSTALL_DIR`) installs somewhere else: `curl -fsSL https://releases.posthog.com/hog/install.sh | sh -s -- --version 0.1.0`.
+- `--version <version>` (or `HOG_VERSION`) installs another version, and `--dir <folder>` (or `HOG_INSTALL_DIR`) installs somewhere else: `curl -fsSL https://releases.posthog.com/hog/install.sh | sh -s -- --version 1.0.0`.
 - Builds exist for macOS (Apple silicon and Intel), Linux (x64 and arm64, glibc and musl) and Windows (x64 and arm64).
 - On Alpine and other musl systems, hog needs `libstdc++` and `libgcc`. Install them first, as in `apk add libstdc++ libgcc`.
 - The npm package `hog` is a small launcher. npm, pnpm and bun install only the `@posthog/hog-<platform>` package with `hog` and `hog-worker` for your machine.
@@ -168,7 +167,7 @@ The commands `posthog-cli` keeps under `exp` (`query`, `endpoints`, `logs`, `tas
 ## What's left
 
 The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-cli deprecation RFC](https://github.com/PostHog/requests-for-comments-internal/pull/1378), which is internal to PostHog.
-[MIGRATING.md](MIGRATING.md) is the guide for moving from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
+The [migration guide](https://posthog.com/docs/cli/migrating) moves a repository from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
 
 ## Agents, people and pipes
 
@@ -353,6 +352,7 @@ hog reads only the `HOG_` names. posthog-cli's `POSTHOG_CLI_` variables, `POSTHO
 hog sends usage events to PostHog, so the team can see who uses which commands and where they fail.
 
 - `posthog cli command run`, once per command, the same event posthog-cli sends: the command, exit code, duration, the names of the options passed, the detected agent, the CI provider and runner (such as GitHub Actions on Depot or Blacksmith), the OS, and counts from the result, such as rows returned or endpoints pushed.
+- `$mcp_tool_call`, once per `hog api call`, the event posthog-cli and PostHog's MCP server send for a tool call, so per-tool analytics count all three: the tool, its category, the duration, and whether it failed, with an error class and PostHog's error code. It never carries the input or the answer.
 - `$exception` when a command fails, with the error code, message, hint and HTTP status. A message can name a file, or quote part of a query or an API answer.
 - `error_tracking_cli_sourcemaps_upload_started`, `_finished` and `_endpoint_fallback`, as in posthog-cli.
 - `cli notice shown`, once for each notice hog shows, with its ID and level, where it came from and whether it was a GitHub Actions annotation.
@@ -363,6 +363,7 @@ hog looks them up once per key with `/api/users/@me/` and `/api/projects/<id>/`,
 A CI job that uses its OIDC token counts as its workload instead: events carry an ID hashed from the provider and the repository, the provider's name and your organization, and no person.
 Without a key, with a self-hosted PostHog, or with a key that can't read those, events belong to a random ID in `~/.posthog/hog-telemetry-id`.
 Usage events never carry argument or option values or API keys, except the setup answer above.
+`hog api call` adds the name of the tool it ran, also when the call fails.
 When you log in, hog ties the random ID's earlier events to your PostHog user, so what you did before logging in, such as the first `hog setup` answers, counts with your sign-up.
 `hog skills read` adds the names of the PostHog skills it served, how it read them, and whether each release came from the network or the saved copy. A name counts only once it matched a published skill, so the event never carries what you typed, such as a skill that doesn't exist. `hog skills search` adds only how many skills it found, never the keywords.
 
@@ -619,10 +620,10 @@ A release takes two merges, the change and then the release pull request, and on
 - Changesets that merge while a release pull request waits start the next release when it merges.
 - To retire a broken release, set `minimumVersion` in `release/minimum-version.json`. The next release carries it in its manifest.
 - To send a message to installed hogs, such as an end of support, add a notice to `CLI_NOTICES` in `posthog/cli_notices.py`, as [Notices](#notices) describes.
-- Don't run `sampo publish` or push `hog/v*` tags by hand. The one exception comes before the first release: the approval check starts at the tag of the version in `hog/package.json`, so a maintainer tags the commit where the first release's check starts as `hog/v0.0.0`. The check runs as that tag has it, so the tag must be on a commit with `hog/release/check-approvers.sh`.
+- Don't run `sampo publish` or push `hog/v*` tags by hand.
 
 ```bash
-bun release/compile.ts --version 0.1.0 --target darwin-arm64   # a release build for this machine
-release/build-worker.sh --version 0.1.0 --target darwin-arm64  # its hog-worker, built in Docker
+bun release/compile.ts --version 1.0.0 --target darwin-arm64   # a release build for this machine
+release/build-worker.sh --version 1.0.0 --target darwin-arm64  # its hog-worker, built in Docker
 bun test release/                                              # the install script and launcher tests
 ```

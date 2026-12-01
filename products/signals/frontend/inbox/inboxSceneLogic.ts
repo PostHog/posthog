@@ -563,6 +563,7 @@ export interface inboxSceneLogicValues {
     activeTab: InboxTabKey
     activeTabState: InboxTabKey | null
     breadcrumbs: Breadcrumb[]
+    homePaneHidesTabs: boolean
     isFindingsOpen: boolean
     isRunsOpen: boolean
     isScratchpadOpen: boolean
@@ -586,7 +587,6 @@ export interface inboxSceneLogicValues {
     signalRunsResponse: SignalRun[] | null
     signalRunsResponseLoading: boolean
     titleName: string
-    todayHomePane: boolean
     todayRecent: TodayAutomateRecent | null
 }
 
@@ -699,8 +699,12 @@ export interface inboxSceneLogicMeta {
             selectedScoutSkillName: string | null,
             scoutConfigs: SignalScoutConfig[] | null
         ) => SignalScoutConfig | null
-        todayHomePane: (featureFlags: FeatureFlagsSet, activePane: TodayRailPane) => boolean
-        settingsInInbox: (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null) => boolean
+        homePaneHidesTabs: (featureFlags: FeatureFlagsSet, activePane: TodayRailPane) => boolean
+        settingsInInbox: (
+            homePaneHidesTabs: boolean,
+            activeTab: InboxTabKey,
+            selectedReportId: string | null
+        ) => boolean
         titleName: (scoutsInAutomate: boolean, settingsInInbox: boolean) => string
         breadcrumbs: (
             selectedReport: SignalReport | null,
@@ -1018,17 +1022,19 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 scoutConfigs?.find((candidate) => candidate.skill_name === selectedScoutSkillName) ?? null,
         ],
         // Only while the inbox is open from the Home pane, which links each inbox page itself. Opened from the
-        // Products pane, the tabs stay so the rest of Self-driving stays reachable.
-        todayHomePane: [
+        // Products pane, or with TODAY_HOME_INBOX_TABS on, the tabs stay so the rest of Self-driving stays reachable.
+        homePaneHidesTabs: [
             (s) => [s.featureFlags, s.activePane],
             (featureFlags: FeatureFlagsSet, activePane: TodayRailPane): boolean =>
-                isTodayHomePaneEnabled(featureFlags) && activePane === 'home',
+                isTodayHomePaneEnabled(featureFlags) &&
+                activePane === 'home' &&
+                !featureFlags[FEATURE_FLAGS.TODAY_HOME_INBOX_TABS],
         ],
         /** The Home pane has no Settings row or tab, so settings reads as a page inside the inbox. */
         settingsInInbox: [
-            (s) => [s.todayHomePane, s.activeTab, s.selectedReportId],
-            (todayHomePane: boolean, activeTab: InboxTabKey, selectedReportId: string | null): boolean =>
-                todayHomePane && activeTab === 'settings' && !selectedReportId,
+            (s) => [s.homePaneHidesTabs, s.activeTab, s.selectedReportId],
+            (homePaneHidesTabs: boolean, activeTab: InboxTabKey, selectedReportId: string | null): boolean =>
+                homePaneHidesTabs && activeTab === 'settings' && !selectedReportId,
         ],
         /** The list view's scene title. The trail takes its parent from the breadcrumbs below. */
         titleName: [

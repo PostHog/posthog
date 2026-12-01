@@ -13,9 +13,9 @@ import type {
 import { ChangeTag } from '../../diagnostics/components/ChangeTag'
 import { EntityDetailChart } from '../../diagnostics/components/EntityDetailChart'
 import { RecentTraceMoment, RecentTracesList } from '../../diagnostics/components/RecentTracesList'
-import type { DetailLoad } from '../../diagnostics/diagnosticsDrawerReads'
 import type { CellLoads, TraceCellLoad } from '../../shared/cellLoads'
 import { EntityDrawer, EntityDrawerProps, EntityDrawerTile } from '../../shared/components/EntityDrawer'
+import type { DetailLoad } from '../../shared/drawerReads'
 import type { ToolTraceSection } from '../toolDrawerLogic'
 import { FailureRateCell } from './FailureRateCell'
 
