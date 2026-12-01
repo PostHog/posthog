@@ -28,6 +28,7 @@ from products.signals.backend.models import (
     SignalReportTask,
 )
 from products.signals.backend.pull_request_merger import PullRequestMerger
+from products.signals.backend.report_auto_close import REPORT_INACTIVITY_WINDOW
 from products.signals.backend.report_lifecycle import report_status_filter
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.task_run_artefacts import (
@@ -414,7 +415,7 @@ def implementation_pr_needed_by_another_report(*, team_id: int, report_id: str, 
     )
 
 
-PrCloseReason = Literal["suppressed", "snoozed", "resolved", "superseded"]
+PrCloseReason = Literal["suppressed", "snoozed", "resolved", "superseded", "inactive"]
 
 _SUPERSEDED_COMMENT = (
     "Closing this PR because later research changed the fix. "
@@ -443,6 +444,12 @@ def _pr_close_comment(
             _SUPERSEDED_COMMENT.format(replacement=replacement_pr_url)
             if replacement_pr_url
             else _SUPERSEDED_COMMENT_NO_URL
+        )
+    if reason == "inactive":
+        return (
+            f"🔕 Closing this PR because the {report_link} had no activity for {REPORT_INACTIVITY_WINDOW.days} days.\n\n"
+            "If you still want this change, restore the report in PostHog and reopen this PR. "
+            'To keep inactive reports and their PRs open, turn off "Close inactive reports" in the inbox settings.'
         )
     if reason == "resolved":
         opening = (

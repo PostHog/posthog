@@ -468,7 +468,7 @@ def _pr_close_reason(
         return None
 
     if instance.status == SignalReport.Status.SUPPRESSED:
-        return "suppressed"
+        return "inactive" if getattr(instance, "_closed_for_inactivity", False) else "suppressed"
 
     if instance.status == SignalReport.Status.POTENTIAL and prior_status in _SNOOZE_SOURCE_STATUSES:
         return "snoozed"
@@ -1093,6 +1093,8 @@ def capture_status_change_analytics(
             properties["resolution_reason"] = "pr_merged"
         elif instance.status == SignalReport.Status.SUPPRESSED:
             properties["dismissal_cause"] = "pr_closed_without_merge"
+    elif getattr(instance, "_closed_for_inactivity", False):
+        properties["dismissal_cause"] = "inactive"
     report_id = str(instance.id)
     new_status = instance.status
     team = instance.team

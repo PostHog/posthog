@@ -43,6 +43,7 @@ FIELD_NAME_OVERRIDES = {
         "pull_request_label_enabled": "label self-driving PRs",
         "pull_request_label": "self-driving PR label",
         "anomaly_scoring_enabled": "anomaly scoring",
+        "auto_close_inactive_reports": "close inactive reports",
         "scout_instructions": "scout instructions",
         "research_instructions": "research instructions",
         "implementation_instructions": "implementation instructions",

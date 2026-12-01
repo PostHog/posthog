@@ -64,6 +64,11 @@ from products.signals.backend.enums import (
 )
 from products.signals.backend.filter_expression import FilterValidationError
 from products.signals.backend.hybrid_search import SearchMode
+from products.signals.backend.report_auto_close import (
+    AUTO_CLOSE_DEFAULT_ON_FROM,
+    REPORT_INACTIVITY_WINDOW,
+    auto_close_enabled,
+)
 from products.signals.backend.report_check_monitoring_timing import (
     MonitoringCheckTiming,
     MonitoringCheckTimingState as MonitoringCheckTimingPhase,
@@ -1080,6 +1085,18 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "project that anomaly_scoring_available reports as not covered."
         ),
     )
+    auto_close_inactive_reports = serializers.BooleanField(
+        required=False,
+        help_text=(
+            f"Whether PostHog closes inbox reports that had no activity for {REPORT_INACTIVITY_WINDOW.days} days. A report counts as "
+            "active when a signal joined it, an agent or a person added to its work log, a person opened "
+            "it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed "
+            "list with the reason `inactive`, and its open pull requests that PostHog opened are closed "
+            "with a comment. The report can be restored. A later signal about the same issue starts a "
+            "new report. Reports written by a person are never closed this way. True by default for "
+            f"projects created on or after {AUTO_CLOSE_DEFAULT_ON_FROM.date().isoformat()}, false by default for older projects."
+        ),
+    )
     anomaly_scoring_available = serializers.SerializerMethodField(
         help_text=(
             "Whether the anomaly scoring rollout covers this project. PostHog decides which projects it "
@@ -1104,6 +1121,9 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
         for field in STEERING_FIELDS.values():
             representation[field] = representation[field] or ""
         representation["default_autostart_priority"] = effective_autostart_priority(instance).value
+        representation["auto_close_inactive_reports"] = auto_close_enabled(
+            instance.auto_close_inactive_reports, instance.team.created_at
+        )
         return representation
 
     def update(self, instance: SignalTeamConfig, validated_data: dict[str, Any]) -> SignalTeamConfig:
@@ -1196,6 +1216,7 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "pull_request_label",
             "implementation_repositories",
             "anomaly_scoring_enabled",
+            "auto_close_inactive_reports",
             "anomaly_scoring_available",
             "reports_generated_today",
             "daily_report_limit_reached",
@@ -3048,8 +3069,9 @@ class SignalReportSerializer(serializers.ModelSerializer):
     suppression_source = serializers.SerializerMethodField(
         help_text=(
             "Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or "
-            "agent dismissed it, it was merged into another report, or its pull request closed without "
-            "merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge "
+            "agent dismissed it, it was merged into another report, its pull request closed without "
+            "merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. "
+            "`safety_judge`: the safety judge "
             "marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. "
             "`system`: suppressed by the pipeline for another reason. Every value except `dismissed` is "
             "a verdict nobody has reviewed, listed by the `held_back` inbox view."

@@ -83,6 +83,7 @@ from products.signals.backend.rated_usage_tasks import (
     enqueue_signals_rated_usage as enqueue_signals_rated_usage,
     report_signals_rated_usage as report_signals_rated_usage,
 )
+from products.signals.backend.report_auto_close import close_inactive_reports
 from products.signals.backend.report_generation.repo_activity import (
     ACTIVITY_KEEP_WARM_WINDOW,
     rebuild_repository_activity,
@@ -533,6 +534,12 @@ def sweep_stuck_research_reports() -> None:
     )
 
     recover_stuck_research_reports()
+
+
+@shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
+@skip_team_scope_audit
+def sweep_inactive_reports() -> None:
+    close_inactive_reports(deadline=time.monotonic() + 240)
 
 
 @shared_task(

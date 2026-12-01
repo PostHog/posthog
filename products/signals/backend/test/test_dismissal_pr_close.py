@@ -308,6 +308,7 @@ class TestCloseImplementationPrForReport(BaseTest):
             ("suppressed", "suppressed", "assignment"),
             ("snoozed", "snoozed", "assignment"),
             ("resolved", "resolved", "assignment"),
+            ("inactive", "inactive", "assignment"),
             ("legacy_suppressed", "suppressed", "legacy"),
             ("legacy_snoozed", "snoozed", "legacy"),
             ("legacy_resolved", "resolved", "legacy"),

@@ -655,6 +655,27 @@ function DailyReportLimitRow(): JSX.Element {
     )
 }
 
+function InactiveReportsRow(): JSX.Element {
+    const { autoCloseInactiveReports, teamConfigUpdating } = useValues(signalTeamConfigLogic)
+    const { patchTeamConfig } = useActions(signalTeamConfigLogic)
+
+    return (
+        <AutonomySettingRow
+            title="Close inactive reports"
+            description="Dismiss reports that had no activity for 14 days and close their open PRs. A new signal, an agent update, a view, or PR activity keeps a report open. You can restore a dismissed report."
+            control={
+                <LemonSwitch
+                    checked={autoCloseInactiveReports}
+                    loading={teamConfigUpdating}
+                    onChange={(enabled) => patchTeamConfig({ auto_close_inactive_reports: enabled })}
+                    aria-label="Close reports that had no activity for 14 days"
+                    data-attr="signals-auto-close-inactive-reports"
+                />
+            }
+        />
+    )
+}
+
 /**
  * Team-wide opt-in to commenting back on a GitHub issue that raised a report. Off by default,
  * because the comment is public on the issue thread. It carries a link to the report and nothing
@@ -944,6 +965,7 @@ export function SelfDrivingSection(): JSX.Element {
             </AutonomySettingGroup>
             <AutonomySettingGroup title="Reports" description="Applies to everyone in this project.">
                 <DailyReportLimitRow />
+                <InactiveReportsRow />
             </AutonomySettingGroup>
         </div>
     )

@@ -312,6 +312,8 @@ class SignalTeamConfig(ModelActivityMixin, UUIDModel):
     # Opt-out of anomaly scoring (see anomaly_scores/queue.py). The `anomaly-scoring` flag payload
     # still decides which projects are enrolled, so turning this on cannot enroll a project.
     anomaly_scoring_enabled = models.BooleanField(default=True, db_default=True)
+    # Null means the team never chose, which `auto_close_enabled` in report_auto_close.py resolves.
+    auto_close_inactive_reports = models.BooleanField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

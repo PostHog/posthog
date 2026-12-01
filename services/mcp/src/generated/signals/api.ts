@@ -519,6 +519,12 @@ export const SignalsConfigCreateBody = () => zod.object({
         .describe(
             "Whether anomaly scoring runs while the Product analytics source (analytics \/ anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered."
         ),
+    auto_close_inactive_reports: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Whether PostHog closes inbox reports that had no activity for 14 days. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. True by default for projects created on or after 2026-12-01, false by default for older projects.'
+        ),
 })
 
 /**
