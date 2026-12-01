@@ -1380,77 +1380,92 @@ describe('EmailTrackingService', () => {
                 }
 
                 it.each([
-                    ['from an allowed SNS topic', sesTopicArn, 3],
+                    ['from an allowed SNS topic', sesTopicArn, 1],
                     ['nothing when no SNS topic is allowed', '', 0],
                 ])(
                     'counts a second provider message of a step or a transactional send once, from its Send, Delivery or Bounce, and only within its team, %s',
-                    async (_desc, allowedTopics, repeats) => {
+                    async (_desc, allowedTopics, perRepeat) => {
                         startWithAllowedTopics(allowedTopics)
-                        const messageTag = new UUIDT().toString()
+                        const repeatsFrom = async (post: () => Promise<void>): Promise<number> => {
+                            mockProducerObserver.resetKafkaProducer()
+                            const before = await repeatSendsAt('repeat')
+                            await post()
+                            await consumer.processBatch(queuedSesNotifications())
+                            return (await repeatSendsAt('repeat')) - before
+                        }
+                        const stepTag = new UUIDT().toString()
                         const transactionalTag = new UUIDT().toString()
                         const bouncedTag = new UUIDT().toString()
                         const destinationTag = new UUIDT().toString()
-                        const before = await repeatSendsAt('repeat')
-                        const transactionalSend = {
-                            eventType: 'Send' as const,
-                            messageTag: transactionalTag,
-                            actionId: null,
-                            transactional: true,
-                        }
+                        const transactional = { messageTag: transactionalTag, actionId: null, transactional: true }
+                        const destination = { eventType: 'Send' as const, messageTag: destinationTag, actionId: null }
 
                         const firstSend = new UUIDT().toString()
-                        await postProviderEvent({ eventType: 'Send', messageTag, sesMessageId: firstSend })
-                        await postProviderEvent({ eventType: 'Delivery', messageTag, sesMessageId: firstSend })
-                        await postProviderEvent({
-                            eventType: 'Send',
-                            messageTag,
-                            sesMessageId: new UUIDT().toString(),
-                            teamId: team.id + 1,
-                        })
-                        const destinationSend = {
-                            eventType: 'Send' as const,
-                            messageTag: destinationTag,
-                            actionId: null,
-                        }
-                        await postProviderEvent({ ...destinationSend, sesMessageId: new UUIDT().toString() })
-                        await postProviderEvent({ ...destinationSend, sesMessageId: new UUIDT().toString() })
-                        await postProviderEvent({ ...transactionalSend, sesMessageId: new UUIDT().toString() })
-                        await postProviderEvent({
-                            eventType: 'Send',
-                            messageTag: bouncedTag,
-                            sesMessageId: new UUIDT().toString(),
-                        })
-                        await consumer.processBatch(queuedSesNotifications())
-                        expect(await repeatSendsAt('repeat')).toBe(before)
+                        expect(
+                            await repeatsFrom(async () => {
+                                await postProviderEvent({
+                                    eventType: 'Send',
+                                    messageTag: stepTag,
+                                    sesMessageId: firstSend,
+                                })
+                                await postProviderEvent({
+                                    eventType: 'Delivery',
+                                    messageTag: stepTag,
+                                    sesMessageId: firstSend,
+                                })
+                                await postProviderEvent({
+                                    eventType: 'Send',
+                                    messageTag: stepTag,
+                                    sesMessageId: new UUIDT().toString(),
+                                    teamId: team.id + 1,
+                                })
+                                await postProviderEvent({ ...destination, sesMessageId: new UUIDT().toString() })
+                                await postProviderEvent({ ...destination, sesMessageId: new UUIDT().toString() })
+                                await postProviderEvent({
+                                    ...transactional,
+                                    eventType: 'Send',
+                                    sesMessageId: new UUIDT().toString(),
+                                })
+                                await postProviderEvent({
+                                    eventType: 'Send',
+                                    messageTag: bouncedTag,
+                                    sesMessageId: new UUIDT().toString(),
+                                })
+                            })
+                        ).toBe(0)
 
-                        mockProducerObserver.resetKafkaProducer()
                         const secondSend = new UUIDT().toString()
                         const secondSendNotification = new UUIDT().toString()
-                        await postProviderEvent({
-                            eventType: 'Send',
-                            messageTag,
-                            sesMessageId: secondSend,
-                            snsMessageId: secondSendNotification,
-                        })
-                        await postProviderEvent({
-                            eventType: 'Send',
-                            messageTag,
-                            sesMessageId: secondSend,
-                            snsMessageId: secondSendNotification,
-                        })
-                        await postProviderEvent({ eventType: 'Delivery', messageTag, sesMessageId: secondSend })
-                        await postProviderEvent({
-                            ...transactionalSend,
-                            eventType: 'Delivery',
-                            sesMessageId: new UUIDT().toString(),
-                        })
-                        await postProviderEvent({
-                            eventType: 'Bounce',
-                            messageTag: bouncedTag,
-                            sesMessageId: new UUIDT().toString(),
-                        })
-                        await consumer.processBatch(queuedSesNotifications())
-                        expect(await repeatSendsAt('repeat')).toBe(before + repeats)
+                        expect(
+                            await repeatsFrom(async () => {
+                                for (const eventType of ['Send', 'Send', 'Delivery'] as const) {
+                                    await postProviderEvent({
+                                        eventType,
+                                        messageTag: stepTag,
+                                        sesMessageId: secondSend,
+                                        snsMessageId: eventType === 'Send' ? secondSendNotification : undefined,
+                                    })
+                                }
+                            })
+                        ).toBe(perRepeat)
+                        expect(
+                            await repeatsFrom(() =>
+                                postProviderEvent({
+                                    ...transactional,
+                                    eventType: 'Delivery',
+                                    sesMessageId: new UUIDT().toString(),
+                                })
+                            )
+                        ).toBe(perRepeat)
+                        expect(
+                            await repeatsFrom(() =>
+                                postProviderEvent({
+                                    eventType: 'Bounce',
+                                    messageTag: bouncedTag,
+                                    sesMessageId: new UUIDT().toString(),
+                                })
+                            )
+                        ).toBe(perRepeat)
                     }
                 )
 
@@ -1475,9 +1490,7 @@ describe('EmailTrackingService', () => {
                         poolMaxSize: 1,
                         acquireTimeoutMillis: 30_000,
                     })
-                    jest.spyOn(consumer['emailTrackingService']['engagementRedis']!, 'useClient').mockImplementation(
-                        silentRedis.useClient
-                    )
+                    jest.spyOn(consumer.redis, 'useClient').mockImplementation(silentRedis.useClient)
                     const postSend = (): Promise<void> =>
                         postProviderEvent({
                             eventType: 'Send',
@@ -1495,7 +1508,9 @@ describe('EmailTrackingService', () => {
                         valkey.stopAnswering()
                         mockProducerObserver.resetKafkaProducer()
                         await postSend()
+                        const stalledBatchStarted = Date.now()
                         await consumer.processBatch(queuedSesNotifications())
+                        expect(Date.now() - stalledBatchStarted).toBeLessThan(3_000)
                         expect(await queuedAtStage('recorded')).toBe(recordedBefore + 2)
                         expect(await repeatSendsAt('unchecked')).toBe(uncheckedBefore + 1)
 

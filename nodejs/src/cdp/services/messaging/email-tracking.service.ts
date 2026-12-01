@@ -703,7 +703,7 @@ export class EmailTrackingService {
                 return { outcome: 'rejected', status, body }
             }
 
-            await countRepeatSends(this.engagementRedis, sentMessages ?? [])
+            const repeatSendsCounted = countRepeatSends(this.engagementRedis, sentMessages ?? [])
 
             for (const metric of metrics || []) {
                 await this.trackMetric({
@@ -813,6 +813,7 @@ export class EmailTrackingService {
                 emailTrackingErrorsCounter.inc({ error_type: 'suppression_update_failed', source: 'ses' })
             }
 
+            await repeatSendsCounted
             return { outcome: 'recorded', body }
         } catch (error) {
             countSesWebhookError(error)
