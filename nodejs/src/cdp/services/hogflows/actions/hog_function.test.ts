@@ -829,6 +829,41 @@ describe('HogFunctionHandler', () => {
     )
 
     it.each([
+        ['a string', `let label := 'sendEmail'`],
+        ['a local function', `fun sendEmail(email) {\n  return email\n}\nlet res := sendEmail(inputs.email)`],
+    ])(
+        'runs a function step inline after a sent email when its template only has %s named sendEmail',
+        async (_name, code) => {
+            const { template_id } = await insertHogFunctionTemplate(hub.postgres, {
+                id: `template-test-names-send-email-${team.id}`,
+                name: 'Names Send Email Template',
+                code,
+                inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
+            })
+            const step = {
+                ...action,
+                type: 'function',
+                config: { ...action.config, template_id },
+            } as unknown as Extract<HogFlowAction, { type: 'function_email' }>
+            invocation.queue = 'email'
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'email',
+                queuePriority: 0,
+            })
+
+            const handlerResult = await hogFunctionHandler.execute({
+                invocation,
+                action: step,
+                result: invocationResult,
+                emailSentEarlierInDequeue: true,
+            })
+
+            expect(invocationResult.invocation.state.currentAction?.routingOnlyReschedule).toBeFalsy()
+            expect(handlerResult.nextAction?.id).toBe('exit')
+        }
+    )
+
+    it.each([
         ['a workflow run', undefined],
         ['a broadcast run', 'broadcast-run-id'],
     ])(
