@@ -36,8 +36,6 @@ pub struct ScrubbingWriter<W> {
     inner: W,
 }
 
-// The fmt layer formats a whole event into one buffer and hands it over in a single `write_all`,
-// so each call holds complete lines and a URL is never split across two calls.
 impl<W: io::Write> io::Write for ScrubbingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match std::str::from_utf8(buf) {
