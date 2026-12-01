@@ -544,7 +544,7 @@ export function HostedSurveyEdit({ id }: { id: string }): JSX.Element {
                     onConvertToInApp={convertToInAppSurvey}
                 />
                 <SurveyPublicContentNotice />
-                <div className="grid min-h-[640px] grid-cols-1 gap-4 xl:h-[min(85dvh,900px)] xl:grid-cols-[300px_minmax(0,1fr)] xl:grid-rows-[minmax(0,1fr)]">
+                <div className="HostedSurveyEditorGrid grid min-h-[640px] grid-cols-1 gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
                     <HostedSurveyQuestionRail
                         id={id}
                         survey={survey}
@@ -567,7 +567,7 @@ export function HostedSurveyEdit({ id }: { id: string }): JSX.Element {
                         onDeleteQuestion={deleteSurveyQuestion}
                         onIframeEmbeddingChange={(checked) => setSurveyValue('enable_iframe_embedding', checked)}
                     />
-                    <div className="HostedSurveyCanvasLayout xl:min-h-0 xl:grid-rows-[minmax(0,1fr)]">
+                    <div className="HostedSurveyCanvasLayout">
                         <HostedSurveyCanvas
                             survey={previewSurvey}
                             activePageIndex={activePageIndex}

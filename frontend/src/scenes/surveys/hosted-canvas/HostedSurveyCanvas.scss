@@ -186,10 +186,21 @@ textarea.inline-editable {
     @media (min-width: 1440px) {
         grid-template-columns: minmax(0, 1fr) 360px;
     }
+}
 
-    // Matches the xl breakpoint where HostedSurveyEdit caps the row height.
-    @media (min-width: 1280px) {
-        .HostedSurveyCanvasStage {
+// Matches the xl breakpoint where the rail, canvas, and settings sit side by side.
+@media (min-width: 1280px) {
+    .HostedSurveyEditorGrid {
+        grid-template-rows: minmax(0, 1fr);
+        height: min(85dvh, 900px);
+    }
+
+    .HostedSurveyCanvasLayout {
+        grid-template-rows: minmax(0, 1fr);
+        min-height: 0;
+
+        .HostedSurveyCanvasStage,
+        .HostedSurveySettingsPanel {
             min-height: 0;
             overflow-y: auto;
         }
