@@ -789,6 +789,8 @@ describe('sqlEditorLogic', () => {
         ])(
             '%s the newer saved view when the view changed after the edits began',
             async (_name, choice, expectedQuery) => {
+                const storedDraft = (): ReturnType<NonNullable<ReturnType<typeof sqlEditorDraftStorage>>['get']> =>
+                    sqlEditorDraftStorage(MOCK_DEFAULT_USER.uuid, MOCK_DEFAULT_TEAM.id, `view:${MOCK_VIEW.id}`)!.get()
                 serverViewHistoryId = 'original-revision'
                 mountEditor()
                 await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
@@ -813,6 +815,10 @@ describe('sqlEditorLogic', () => {
                         rejectText: 'Use saved version',
                     },
                 })
+                expect(storedDraft()).toMatchObject({
+                    q: 'SELECT unfinished',
+                    edited_history_id: 'original-revision',
+                })
 
                 if (choice === 'accept') {
                     logic.props.editor!.getValue = () => logic.values.suggestedQueryInput
@@ -828,6 +834,13 @@ describe('sqlEditorLogic', () => {
                 })
                 if (choice === 'accept') {
                     expect(logic.values.inProgressViewEdits[MOCK_VIEW.id]).toEqual('new-revision')
+                    expect(storedDraft()).toMatchObject({
+                        q: 'SELECT unfinished',
+                        baseline_query: 'SELECT another_edit',
+                        edited_history_id: 'new-revision',
+                    })
+                } else {
+                    expect(storedDraft()).toBeNull()
                 }
             }
         )

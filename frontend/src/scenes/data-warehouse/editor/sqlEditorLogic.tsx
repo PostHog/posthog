@@ -2051,7 +2051,8 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 values.isEmbeddedMode ||
                 values.queryInput === null ||
                 !values.activeTab ||
-                values.activeTab.metricName
+                values.activeTab.metricName ||
+                values.suggestedSource === 'outdated_draft'
             ) {
                 return
             }
@@ -2271,6 +2272,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
 
                 posthog.capture('sql-editor-accepted-suggestion', { source })
                 actions._setSuggestionPayload(null)
+                persistEditorDraft()
             },
             onRejectSuggestedQueryInput: () => {
                 values.suggestionPayload?.onReject(actions, values, props)
@@ -2284,6 +2286,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     source: values.suggestedSource,
                 })
                 actions._setSuggestionPayload(null)
+                persistEditorDraft()
             },
             editView: ({ query, view, biEditorState }) => {
                 actions.createTab(query, view, undefined, undefined, undefined, biEditorState)
@@ -4468,10 +4471,11 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     }
 
                     const savedViewQuery = view.query?.query ?? ''
-                    const outdatedDraftQuery =
-                        localDraft && isDraftOutdated(localDraft, view) && localDraft.q !== undefined
-                            ? String(localDraft.q)
+                    const outdatedDraft =
+                        localDraft && localDraft.q !== undefined && isDraftOutdated(localDraft, view)
+                            ? localDraft
                             : null
+                    const outdatedDraftQuery = outdatedDraft ? String(outdatedDraft.q) : null
                     const queryToOpen =
                         outdatedDraftQuery !== null
                             ? savedViewQuery
@@ -4514,6 +4518,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                             onReject: queryHistorySuggestionOnReject,
                             source: 'outdated_draft',
                         })
+                        draftStorage?.set(outdatedDraft)
                     }
                     actions.setViewLoading(false)
                     actions.setViewQueryLoading(false)
