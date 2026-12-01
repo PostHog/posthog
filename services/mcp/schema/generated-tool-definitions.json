@@ -8524,7 +8524,7 @@
         "feature": "customer_analytics",
         "summary": "Create feature request product area",
         "title": "Create feature request product area",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_request_product_areas/"],
         "annotations": {
             "destructiveHint": false,
@@ -8540,7 +8540,7 @@
         "feature": "customer_analytics",
         "summary": "List feature request product areas",
         "title": "List feature request product areas",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_request_product_areas/"],
         "annotations": {
             "destructiveHint": false,
@@ -8556,7 +8556,7 @@
         "feature": "customer_analytics",
         "summary": "Update feature request product area",
         "title": "Update feature request product area",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["PATCH /api/projects/{project_id}/feature_request_product_areas/{id}/"],
         "annotations": {
             "destructiveHint": false,
@@ -8572,7 +8572,7 @@
         "feature": "customer_analytics",
         "summary": "Link account to feature request",
         "title": "Link account to feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/add_account/"],
         "annotations": {
             "destructiveHint": false,
@@ -8588,7 +8588,7 @@
         "feature": "customer_analytics",
         "summary": "Add feature request evidence",
         "title": "Add feature request evidence",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/add_evidence/"],
         "annotations": {
             "destructiveHint": false,
@@ -8604,7 +8604,7 @@
         "feature": "customer_analytics",
         "summary": "Archive feature request",
         "title": "Archive feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/archive/"],
         "annotations": {
             "destructiveHint": false,
@@ -8620,7 +8620,7 @@
         "feature": "customer_analytics",
         "summary": "Create feature request",
         "title": "Create feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/"],
         "annotations": {
             "destructiveHint": false,
@@ -8636,7 +8636,7 @@
         "feature": "customer_analytics",
         "summary": "List feature request history",
         "title": "List feature request history",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/{id}/history/"],
         "annotations": {
             "destructiveHint": false,
@@ -8652,7 +8652,7 @@
         "feature": "customer_analytics",
         "summary": "Link feature request to GitHub issue",
         "title": "Link feature request to GitHub issue",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/link_github/"],
         "annotations": {
             "destructiveHint": false,
@@ -8668,7 +8668,7 @@
         "feature": "customer_analytics",
         "summary": "List feature requests",
         "title": "List feature requests",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/"],
         "annotations": {
             "destructiveHint": false,
@@ -8684,7 +8684,7 @@
         "feature": "customer_analytics",
         "summary": "Update feature request",
         "title": "Update feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["PATCH /api/projects/{project_id}/feature_requests/{id}/"],
         "annotations": {
             "destructiveHint": false,
@@ -8700,7 +8700,7 @@
         "feature": "customer_analytics",
         "summary": "Delete feature request evidence",
         "title": "Delete feature request evidence",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/remove_evidence/"],
         "annotations": {
             "destructiveHint": true,
@@ -8716,7 +8716,7 @@
         "feature": "customer_analytics",
         "summary": "Restore feature request",
         "title": "Restore feature request",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/restore/"],
         "annotations": {
             "destructiveHint": false,
@@ -8732,7 +8732,7 @@
         "feature": "customer_analytics",
         "summary": "Get feature request",
         "title": "Get feature request",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/{id}/"],
         "annotations": {
             "destructiveHint": false,
@@ -8748,7 +8748,7 @@
         "feature": "customer_analytics",
         "summary": "List feature request status history",
         "title": "List feature request status history",
-        "required_scopes": ["customer_analytics:read"],
+        "required_scopes": ["feature_request:read"],
         "api_operations": ["GET /api/projects/{project_id}/feature_requests/{id}/status_history/"],
         "annotations": {
             "destructiveHint": false,
@@ -8764,7 +8764,7 @@
         "feature": "customer_analytics",
         "summary": "Update feature request evidence",
         "title": "Update feature request evidence",
-        "required_scopes": ["customer_analytics:write"],
+        "required_scopes": ["feature_request:write"],
         "api_operations": ["POST /api/projects/{project_id}/feature_requests/{id}/update_evidence/"],
         "annotations": {
             "destructiveHint": false,
@@ -20001,7 +20001,7 @@
         }
     },
     "workflows-transactional-email-activity": {
-        "description": "Get the events of one transactional email's recipient from the 7 days before and after the send, oldest first, with the page and session of each. Use it to answer \"did jane come back after the password reset\" or \"what did this person do before the email\". Find the send's message_id with workflows-transactional-emails-list first. Events from before the person signed in count too. It returns at most 50 events before and 100 after, and has_more_before or has_more_after is true when it left some out. sessions lists each session once, and started_after_send is true when the person started it after the email. Pass a session_id to the session recording tools to watch it. The lists are empty when the send named no distinct ID. Pass expand to get the element each autocaptured click happened on.",
+        "description": "Get the events of one transactional email's recipient from the 7 days before and after the send, oldest first, with the page and session of each. Use it to answer \"did jane come back after the password reset\" or \"what did this person do before the email\". Find the send's message_id with workflows-transactional-emails-list first. Events from before the person signed in count too. It returns at most 50 events before and 100 after, and has_more_before or has_more_after is true when it left some out. sessions lists each session once, and started_after_send is true when the person started it after the email. Pass a session_id to the session recording tools to watch it. The lists are empty when the send named no distinct ID. Pass expand to get the element each autocaptured click happened on. clicks lists the newest 200 clicks on the email's links, oldest first, each with its link_url, and has_more_clicks is true when it left older clicks out. link_url is missing when no engagement event of the click carries a link: the project or the send turned engagement events off, the send named no distinct ID, or the link could not be read.",
         "category": "Workflows",
         "feature": "workflows",
         "summary": "Get what a transactional email's recipient did around the send",
