@@ -237,7 +237,9 @@ class ReplayVisionGatesMixin:
         """
         if not is_uuid(scanner_id):
             return None
-        scanner = ReplayScanner.objects.filter(team_id=self._team.id, id=scanner_id).first()
+        scanner = (
+            ReplayScanner.objects.filter(team_id=self._team.id, id=scanner_id).select_related("sweep_state").first()
+        )
         if scanner is None or not self.user_access_control.check_access_level_for_object(scanner, level):
             return None
         return scanner
@@ -1384,12 +1386,13 @@ def _scanner_config_for(
 
 
 def _estimate_is_fresh(scanner: ReplayScanner) -> bool:
-    return scanner.estimated_at is not None and timezone.now() - scanner.estimated_at < ESTIMATE_STALE_AFTER
+    estimated_at = scanner.sweep_state.estimated_at
+    return estimated_at is not None and timezone.now() - estimated_at < ESTIMATE_STALE_AFTER
 
 
 def _scanner_facts(scanner: ReplayScanner) -> str:
     """The scanner fields the model needs to act on a scanner, without the user-editable name or prompt."""
-    observations = scanner.estimated_monthly_observations
+    observations = scanner.sweep_state.estimated_monthly_observations
     if observations is None:
         estimate = "unknown (not estimated yet, call estimate_replay_vision_scanner)"
     elif not _estimate_is_fresh(scanner):
@@ -1682,7 +1685,7 @@ def _monthly_spend_sentence(team: Team, scanner: ReplayScanner, sampling_rate: f
     A per-recording price understates a schedule. The estimate is the same number the UI shows before
     saving; when it hasn't been computed yet, say so rather than imply a small one-off charge.
     """
-    observations = scanner.estimated_monthly_observations
+    observations = scanner.sweep_state.estimated_monthly_observations
     if observations is None or not _estimate_is_fresh(scanner):
         return "Its monthly volume hasn't been estimated recently, so the cost isn't known up front."
     # The stored estimate is for the scanner's saved rate; rescale when the rate is changing.
@@ -1910,7 +1913,7 @@ class ListReplayVisionScannersTool(ReplayVisionGatesMixin, MaxTool):
     def _list(self, enabled_only: bool) -> tuple[str, dict[str, Any]]:
         # Configured only, and RBAC-filtered like the scanner list endpoint: inline scans are throwaways
         # and a scanner the caller can't read shouldn't be nameable here.
-        queryset = ReplayScanner.objects.filter(team_id=self._team.id)
+        queryset = ReplayScanner.objects.filter(team_id=self._team.id).select_related("sweep_state")
         if enabled_only:
             queryset = queryset.filter(enabled=True)
         readable = self.user_access_control.filter_queryset_by_access_level(queryset).order_by("name", "id")
@@ -1924,7 +1927,7 @@ class ListReplayVisionScannersTool(ReplayVisionGatesMixin, MaxTool):
                 "scanner_type": s.scanner_type,
                 "enabled": s.enabled,
                 "sampling_rate": s.sampling_rate,
-                "estimated_monthly_observations": s.estimated_monthly_observations,
+                "estimated_monthly_observations": s.sweep_state.estimated_monthly_observations,
             }
             for s in listed
         ]
@@ -2056,11 +2059,12 @@ class EstimateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         means the number still matches the config. Rescaling by rate keeps a model iterating on sampling
         off ClickHouse entirely, which is the common case for this tool.
         """
-        if scanner.estimated_monthly_observations is None or not _estimate_is_fresh(scanner):
+        observations = scanner.sweep_state.estimated_monthly_observations
+        if observations is None or not _estimate_is_fresh(scanner):
             return None
         if not scanner.sampling_rate:
             return None
-        return round(scanner.estimated_monthly_observations * rate / scanner.sampling_rate)
+        return round(observations * rate / scanner.sampling_rate)
 
     @database_sync_to_async
     def _estimate(self, scanner_id: str, sampling_rate: float | None) -> tuple[str, dict[str, Any]]:

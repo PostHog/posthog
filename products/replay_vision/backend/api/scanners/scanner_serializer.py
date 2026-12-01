@@ -298,11 +298,13 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         help_text="Increments on every config-changing save. Observations snapshot this value.",
     )
     estimated_monthly_observations = serializers.IntegerField(
+        source="sweep_state.estimated_monthly_observations",
         read_only=True,
         allow_null=True,
         help_text="Latest projected observations/month for this scanner. Null until first computed.",
     )
     estimated_at = serializers.DateTimeField(
+        source="sweep_state.estimated_at",
         read_only=True,
         allow_null=True,
         help_text=(
@@ -393,8 +395,19 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         ),
     )
     last_swept_at = serializers.DateTimeField(
+        source="sweep_state.last_swept_at",
         read_only=True,
         help_text="Watermark for the scanner's last scheduled fire. Mirrors Temporal schedule state for recovery.",
+    )
+    filter_error = serializers.CharField(
+        source="sweep_state.filter_error",
+        read_only=True,
+        allow_null=True,
+        style={"base_template": "textarea.html"},
+        help_text=(
+            "Why the scanner's recording filter cannot run, from the last sweep or estimate that tried it. "
+            "Cleared when the filter changes or a sweep runs it."
+        ),
     )
     created_by = UserBasicSerializer(
         read_only=True,
@@ -484,7 +497,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
 
     @extend_schema_field(serializers.IntegerField(allow_null=True))
     def get_estimated_monthly_credits(self, scanner: ReplayScanner) -> int | None:
-        return projected_monthly_credits(scanner.model, scanner.estimated_monthly_observations, scanner.credit_limit)
+        return projected_monthly_credits(
+            scanner.model, scanner.sweep_state.estimated_monthly_observations, scanner.credit_limit
+        )
 
     def _page_scanners(self) -> list[ReplayScanner] | None:
         """The list page's scanners, or None when serializing a single scanner."""
@@ -545,8 +560,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     @extend_schema_field(serializers.IntegerField())
     def get_sweep_throttle_factor(self, scanner: ReplayScanner) -> int:
         return current_sweep_throttle_factor(
-            scanner.fast_read_bytes_by_hour,
-            scanner.sweep_read_bytes_by_hour,
+            scanner.sweep_state.fast_read_bytes_by_hour,
+            scanner.sweep_state.sweep_read_bytes_by_hour,
             scanner.sweep_throttle_factor_override,
             datetime.now(UTC),
         )
@@ -559,11 +574,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             SweepCadenceInputs(
                 created_at=scanner.created_at,
                 updated_at=scanner.updated_at,
-                last_found_candidates_at=scanner.last_found_candidates_at,
-                sweep_paused_until=scanner.sweep_paused_until,
+                last_found_candidates_at=scanner.sweep_state.last_found_candidates_at,
+                sweep_paused_until=scanner.sweep_state.sweep_paused_until,
                 # The stored factor, not the live one, so the interval shown is the one the schedule runs at.
                 throttle_factor=scheduled_sweep_throttle_factor(
-                    scanner.sweep_throttle_factor, scanner.sweep_throttle_factor_override
+                    scanner.sweep_state.sweep_throttle_factor, scanner.sweep_throttle_factor_override
                 ),
                 has_enabled_alert=scanner.id in self._page_alerting_scanner_ids(scanner),
             ),
@@ -1268,6 +1283,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 scanner = super().update(instance, validated_data)
             except IntegrityError as e:
                 self._reraise_unique_name_violation(e)
+        # The save rewrote sweep-state values that a row loaded before it does not show.
+        scanner._state.fields_cache.pop("sweep_state", None)
         if limit_changed:
             # A changed limit starts a fresh notification cycle: reaching the new limit is news.
             # Targeted update because the model save deliberately never writes this sweep-owned column.
@@ -1275,8 +1292,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             scanner.limit_notified_period_start = None
         # Model save clears `estimated_at` when volume inputs change. Re-enables only refresh inline when
         # the background refresher has fallen behind, so a stale number never enters the quota sum.
-        needs_refresh = scanner.estimated_at is None or (
-            scanner.enabled and not was_enabled and timezone.now() - scanner.estimated_at >= ESTIMATE_STALE_AFTER
+        estimated_at = scanner.sweep_state.estimated_at
+        needs_refresh = estimated_at is None or (
+            scanner.enabled and not was_enabled and timezone.now() - estimated_at >= ESTIMATE_STALE_AFTER
         )
         if needs_refresh:
             lifecycle._refresh_estimate_fail_soft(scanner)

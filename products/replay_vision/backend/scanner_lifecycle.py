@@ -13,7 +13,7 @@ def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
     """Config choices at save time, so launch dashboards can see whether the defaults get changed.
     Filter *values* stay out: they can carry customer data (URLs, emails)."""
     query = scanner.query if isinstance(scanner.query, dict) else {}
-    estimate = scanner.estimated_monthly_observations
+    estimate = scanner.sweep_state.estimated_monthly_observations
     experiment_scope = scanner.experiment_scope()
     return {
         "scanner_id": str(scanner.id),

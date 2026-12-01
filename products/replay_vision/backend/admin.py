@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from django.contrib import admin
 from django.db.models import QuerySet
 from django.http import HttpRequest
@@ -17,7 +19,13 @@ class ReplayScannerAdmin(admin.ModelAdmin):
     search_fields = ("name", "description")
     raw_id_fields = ("team", "created_by")
     # `scope` stays read-only until the API validates it; an admin edit would bypass that.
-    readonly_fields = ("id", "created_at", "updated_at", "last_swept_at", "scanner_version", "scope")
+    readonly_fields = ("id", "created_at", "updated_at", "sweep_state_last_swept_at", "scanner_version", "scope")
+    # Shown read-only from the sweep-state row instead, so the scanner's own column must not become an editable input.
+    exclude = ("last_swept_at",)
+
+    @admin.display(description="last swept at")
+    def sweep_state_last_swept_at(self, obj: ReplayScanner) -> datetime:
+        return obj.sweep_state.last_swept_at
 
 
 @admin.register(ReplayObservation)
