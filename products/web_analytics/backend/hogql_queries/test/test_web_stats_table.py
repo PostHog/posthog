@@ -42,6 +42,7 @@ from posthog.schema import (
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_and_print_ast
 
+from posthog import redis
 from posthog.clickhouse.query_tagging import get_query_tags, reset_query_tags
 from posthog.models import Element
 from posthog.models.utils import uuid7
@@ -3276,12 +3277,58 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
 
         self._run_restriction_preflight(includeBounceRate=True)
         unfiltered_matching = get_query_tags().web_analytics_session_restriction_matching_sessions
+        # Both reads share a cache key, because the key leaves person filters out. The second read has to count.
+        redis.get_client().flushdb()
         self._run_restriction_preflight(includeBounceRate=True, filterTestAccounts=True)
         filtered_matching = get_query_tags().web_analytics_session_restriction_matching_sessions
 
         # The lazy join's pushdown keeps only events fields, so it ships every session the person filter removes.
         assert unfiltered_matching
         assert filtered_matching == unfiltered_matching
+
+    def test_session_restriction_preflight_is_shared_by_reads_with_the_same_key(self):
+        self._create_channel_sessions()
+        self._create_server_only_sessions(10)
+        host_filter = EventPropertyFilter(key="$host", value="example.com", operator=PropertyOperator.EXACT)
+
+        reads = []
+        for properties in ([], [], [host_filter]):
+            self._run_restriction_preflight(includeBounceRate=False, properties=properties)
+            tags = get_query_tags()
+            reads.append(
+                (
+                    tags.web_analytics_session_restriction_preflight_cached,
+                    tags.web_analytics_session_restriction_sessions_in_range,
+                )
+            )
+
+        first, second, other_filter = reads
+        assert first[1]
+        assert (first[0], second, other_filter[0]) == (False, (True, first[1]), False)
+
+    def test_session_restriction_skips_the_preflight_once_the_team_is_known_to_be_small(self):
+        self._create_channel_sessions()
+        self._create_server_only_sessions(10)
+
+        skipped = []
+        for _ in range(2):
+            reset_query_tags()
+            with (
+                time_machine.travel(self.QUERY_TIMESTAMP, tick=False),
+                patch.object(WebStatsTableQueryRunner, "_session_restriction_flag_enabled", True),
+            ):
+                runner = self._make_runner(breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE, includeBounceRate=False)
+                runner.calculate()
+            tags = get_query_tags()
+            skipped.append(
+                (
+                    tags.web_analytics_session_restriction_preflight_skipped,
+                    tags.web_analytics_session_restriction_sessions_in_range is not None,
+                    tags.web_analytics_sessions_restricted,
+                )
+            )
+
+        assert skipped == [(None, True, False), ("small_range", False, False)]
 
     def test_session_restriction_preflight_counts_only_the_compared_periods(self):
         self._create_channel_sessions()

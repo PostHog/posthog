@@ -519,6 +519,12 @@ class QueryTags(BaseModel):
     web_analytics_session_restriction_matching_sessions: Optional[int] = None
     web_analytics_session_restriction_sessions_in_range: Optional[int] = None
     web_analytics_session_restriction_preflight_ms: Optional[int] = None
+    # True when the counts came from the cache or from a concurrent read's preflight, so query_log can tell those
+    # reads apart from the ones that ran the preflight query.
+    web_analytics_session_restriction_preflight_cached: Optional[bool] = None
+    # Why a read declined without counting: "small_range" when the team's cached sessions per day put the range
+    # under half of the restriction's minimum.
+    web_analytics_session_restriction_preflight_skipped: Optional[str] = None
     entity_math: Optional[list[str]] = None
 
     # replays

@@ -82,6 +82,16 @@ from products.web_analytics.backend.hogql_queries.metrics import (
     WEB_ANALYTICS_QUERY_DURATION,
     WEB_ANALYTICS_QUERY_ERRORS,
 )
+from products.web_analytics.backend.hogql_queries.session_restriction_preflight import (
+    SessionCounts,
+    cached_sessions_per_day,
+    counts_cache_key,
+    hash_filters,
+    lookup_session_counts,
+    range_too_small_to_restrict,
+    sessions_per_day_from_counts,
+    store_sessions_per_day,
+)
 from products.web_analytics.backend.hogql_queries.traffic_type import get_traffic_category_expr, get_traffic_type_expr
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import (
     compute_filters_eligibility_hash,
@@ -537,14 +547,54 @@ WHERE and(
         The pushdown drops person, session, cohort and group filters, so the preflight leaves them out too. The
         events these filters match are a superset of the events the full filters match.
         """
-        filters = [
+        return property_to_expr(self._events_evaluable_property_filters(), team=self.team)
+
+    def _events_evaluable_property_filters(self) -> list[Any]:
+        return [
             p
             for p in [*self.effective_query_properties, *self._test_account_filters]
             if get_property_type(p) == "event"
         ]
-        return property_to_expr(filters, team=self.team)
 
     def _run_session_restriction_preflight(self) -> bool:
+        sessions_table = (
+            "raw_sessions_v3" if self.modifiers.sessionTableVersion == SessionTableVersion.V3 else "raw_sessions"
+        )
+        periods = [self.query_date_range]
+        if self.query_compare_to_date_range is not None:
+            periods.append(self.query_compare_to_date_range)
+        days = (self.query_date_range.date_to().date() - self.query_date_range.date_from().date()).days + 1
+
+        sessions_per_day = cached_sessions_per_day(self.team.pk, sessions_table)
+        if range_too_small_to_restrict(
+            sessions_per_day, days, len(periods), min_sessions_in_range=SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE
+        ):
+            tag_queries(web_analytics_session_restriction_preflight_skipped="small_range")
+            return False
+
+        lookup = lookup_session_counts(
+            counts_cache_key(
+                team_id=self.team.pk,
+                sessions_table=sessions_table,
+                periods=[(p.date_from().date().isoformat(), p.date_to().date().isoformat()) for p in periods],
+                filters_hash=hash_filters(self._events_evaluable_property_filters()),
+            ),
+            self._count_restriction_sessions,
+        )
+        if lookup.counts is None:
+            return False
+        if not lookup.cached:
+            store_sessions_per_day(
+                self.team.pk, sessions_table, sessions_per_day_from_counts(lookup.counts.in_range, days, len(periods))
+            )
+        tag_queries(
+            web_analytics_session_restriction_matching_sessions=lookup.counts.matching,
+            web_analytics_session_restriction_sessions_in_range=lookup.counts.in_range,
+            web_analytics_session_restriction_preflight_cached=lookup.cached,
+        )
+        return session_restriction_pays(lookup.counts.matching, lookup.counts.in_range)
+
+    def _count_restriction_sessions(self) -> Optional[SessionCounts]:
         v3 = self.modifiers.sessionTableVersion == SessionTableVersion.V3
         raw_table = "raw_sessions_v3" if v3 else "raw_sessions"
         extractor = SessionMinTimestampWhereClauseExtractorV3 if v3 else SessionMinTimestampWhereClauseExtractorV2
@@ -608,15 +658,13 @@ SELECT
             )
         except Exception as e:
             logger.exception("web_analytics_session_restriction_preflight_failed", error=e)
-            return False
+            return None
         if not response.results:
-            return False
+            return None
         matching, in_range = response.results[0]
-        tag_queries(
-            web_analytics_session_restriction_matching_sessions=matching,
-            web_analytics_session_restriction_sessions_in_range=in_range,
-        )
-        return session_restriction_pays(matching, in_range)
+        if matching is None or in_range is None:
+            return None
+        return SessionCounts(matching=matching, in_range=in_range)
 
     @cached_property
     def filters_eligibility_hash(self) -> Optional[str]:

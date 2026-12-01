@@ -1,0 +1,141 @@
+import json
+from typing import Optional
+
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from posthog.schema import EventPropertyFilter, PropertyOperator
+
+from posthog import redis
+
+from products.web_analytics.backend.hogql_queries.session_restriction_preflight import (
+    SessionCounts,
+    cached_sessions_per_day,
+    counts_cache_key,
+    hash_filters,
+    lookup_session_counts,
+    range_too_small_to_restrict,
+    sessions_per_day_from_counts,
+    store_sessions_per_day,
+)
+
+KEY = counts_cache_key(
+    team_id=1, sessions_table="raw_sessions", periods=[("2026-11-01", "2026-11-30")], filters_hash="abc"
+)
+COUNTS = SessionCounts(matching=5_000_000, in_range=77_000_000)
+
+
+def _host_filter(value: str) -> EventPropertyFilter:
+    return EventPropertyFilter(key="$host", value=value, operator=PropertyOperator.EXACT)
+
+
+class _Counter:
+    def __init__(self, result: Optional[SessionCounts]) -> None:
+        self.result = result
+        self.runs = 0
+
+    def __call__(self) -> Optional[SessionCounts]:
+        self.runs += 1
+        return self.result
+
+
+class TestSessionRestrictionPreflight(SimpleTestCase):
+    def setUp(self) -> None:
+        redis.get_client().flushdb()
+
+    def tearDown(self) -> None:
+        redis.get_client().flushdb()
+
+    @parameterized.expand(
+        [
+            ("no_estimate_yet", None, 7, 1, False),
+            ("small_team", 1_000, 7, 1, True),
+            ("under_half_the_minimum", 70_000, 7, 1, True),
+            ("compare_period_doubles_the_range", 70_000, 7, 2, False),
+            ("long_range_of_a_small_team", 12_000, 90, 1, False),
+            ("large_team", 2_000_000, 7, 1, False),
+        ]
+    )
+    def test_range_too_small_to_restrict(
+        self, _name: str, sessions_per_day: Optional[float], days: int, periods: int, expected: bool
+    ) -> None:
+        assert range_too_small_to_restrict(sessions_per_day, days, periods, min_sessions_in_range=2_000_000) is expected
+
+    def test_a_stored_estimate_reproduces_the_count_it_came_from(self) -> None:
+        store_sessions_per_day(1, "raw_sessions", sessions_per_day_from_counts(in_range=2_600_000, days=7, periods=2))
+
+        estimate = cached_sessions_per_day(1, "raw_sessions")
+
+        assert estimate == 100_000
+        assert cached_sessions_per_day(1, "raw_sessions_v3") is None
+        assert not range_too_small_to_restrict(estimate, 7, 2, min_sessions_in_range=2_000_000)
+        assert range_too_small_to_restrict(estimate, 1, 1, min_sessions_in_range=2_000_000)
+
+    def test_filter_hash_ignores_order_and_separates_values(self) -> None:
+        test_account_filter = {"key": "realm", "value": "demo", "operator": "is_not", "type": "event"}
+
+        assert hash_filters([_host_filter("a.example.com"), test_account_filter]) == hash_filters(
+            [test_account_filter, _host_filter("a.example.com")]
+        )
+        assert hash_filters([_host_filter("a.example.com")]) != hash_filters([_host_filter("b.example.com")])
+        assert hash_filters([]) != hash_filters([_host_filter("a.example.com")])
+
+    def test_second_read_with_the_same_key_reuses_the_counts(self) -> None:
+        count = _Counter(COUNTS)
+
+        first = lookup_session_counts(KEY, count)
+        second = lookup_session_counts(KEY, count)
+        other_range = lookup_session_counts(KEY.replace("2026-11-01", "2026-10-01"), count)
+
+        assert (first.counts, first.cached) == (COUNTS, False)
+        assert (second.counts, second.cached) == (COUNTS, True)
+        assert other_range.cached is False
+        assert count.runs == 2
+
+    def test_concurrent_read_waits_for_the_first_reads_counts(self) -> None:
+        client = redis.get_client()
+        client.set(f"{KEY}:lock", "1")
+        count = _Counter(SessionCounts(matching=1, in_range=1))
+
+        def first_read_finishes(_seconds: float) -> None:
+            client.set(KEY, json.dumps({"matching": COUNTS.matching, "in_range": COUNTS.in_range}))
+
+        lookup = lookup_session_counts(KEY, count, sleep=first_read_finishes)
+
+        assert (lookup.counts, lookup.cached) == (COUNTS, True)
+        assert count.runs == 0
+
+    def test_concurrent_read_counts_for_itself_when_the_first_read_fails(self) -> None:
+        client = redis.get_client()
+        client.set(f"{KEY}:lock", "1")
+        count = _Counter(COUNTS)
+
+        def first_read_fails(_seconds: float) -> None:
+            client.delete(f"{KEY}:lock")
+
+        lookup = lookup_session_counts(KEY, count, sleep=first_read_fails)
+
+        assert (lookup.counts, lookup.cached) == (COUNTS, False)
+        assert count.runs == 1
+
+    def test_failed_count_is_not_cached_and_frees_the_key(self) -> None:
+        failed = lookup_session_counts(KEY, _Counter(None))
+        retry = lookup_session_counts(KEY, _Counter(COUNTS))
+
+        assert (failed.counts, failed.cached) == (None, False)
+        assert (retry.counts, retry.cached) == (COUNTS, False)
+
+    def test_count_runs_when_redis_is_unavailable(self) -> None:
+        with patch(
+            "products.web_analytics.backend.hogql_queries.session_restriction_preflight.redis.get_client",
+            side_effect=ConnectionError("redis unavailable"),
+        ):
+            lookup = lookup_session_counts(KEY, _Counter(COUNTS))
+            estimate = cached_sessions_per_day(1, "raw_sessions")
+            store_sessions_per_day(1, "raw_sessions", 5.0)
+
+        assert (lookup.counts, lookup.cached) == (COUNTS, False)
+        assert estimate is None
