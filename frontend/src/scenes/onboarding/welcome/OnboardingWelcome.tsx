@@ -10,6 +10,7 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { ProjectTokenSnippet } from '../shared/ProjectTokenSnippet'
 import { onboardingWelcomeLogic, WELCOME_PRODUCTS } from './onboardingWelcomeLogic'
 import { WelcomeAiPanel } from './WelcomeAiPanel'
+import { WelcomeInstallCallout } from './WelcomeInstallCallout'
 import { WelcomeProductNavItem } from './WelcomeProductNavItem'
 import { WelcomeProductPanel } from './WelcomeProductPanel'
 
@@ -33,6 +34,7 @@ export function OnboardingWelcome(): JSX.Element {
                 </div>
                 <ProjectTokenSnippet />
             </div>
+            <WelcomeInstallCallout />
             <div className="grid grid-cols-1 gap-4 @min-[56rem]/main-content:grid-cols-[18rem_minmax(0,1fr)]">
                 {/* A wrapping row when the columns stack, so the panel stays near the top. */}
                 <nav

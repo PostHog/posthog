@@ -4,6 +4,7 @@ import { Meta, StoryObj } from '@storybook/react'
 import { useActions } from 'kea'
 import { router } from 'kea-router'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { useDelayedOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { App } from 'scenes/App'
 import { teamLogic } from 'scenes/teamLogic'
@@ -63,7 +64,16 @@ function welcomeStory(productKey: ProductKey | undefined, waitForSelector: strin
 
 export const Default: Story = welcomeStory(undefined, '[data-attr="onboarding-welcome-ai-prompt"]')
 
-/** No saved insights yet, so product analytics shows its own setup screen under the Wizard callout. */
+/** The `welcome-hog-setup` test arm offers hog setup and a prompt for a coding agent in place of the Wizard. */
+export const HogSetupVariant: Story = {
+    ...welcomeStory(undefined, '[data-attr="onboarding-welcome-hog-setup"]'),
+    parameters: {
+        featureFlags: { [FEATURE_FLAGS.WELCOME_HOG_SETUP]: 'test' },
+        testOptions: { waitForSelector: '[data-attr="onboarding-welcome-hog-setup"]', snapshotBrowsers: [] },
+    },
+}
+
+/** No saved insights yet, so product analytics shows its own setup screen. */
 export const ProductNeedsSetup: Story = welcomeStory(ProductKey.PRODUCT_ANALYTICS, '[data-attr="product-empty-state"]')
 
 /** Recordings exist, so session replay reads as set up, with what to try first and a link in. */
