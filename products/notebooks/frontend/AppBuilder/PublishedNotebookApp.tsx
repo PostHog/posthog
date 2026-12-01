@@ -2,18 +2,25 @@ import './NotebookAppBuilder.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useId, useMemo, useState } from 'react'
+import posthog from 'posthog-js'
+import { useId, useMemo, useRef, useState } from 'react'
 
 import { LemonBanner, LemonTabs, Spinner } from '@posthog/lemon-ui'
 
 import { ApiConfig } from 'lib/api'
+import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { cn } from 'lib/utils/css-classes'
+import { isChunkLoadError } from 'lib/utils/isChunkLoadError'
 import { objectsEqual } from 'lib/utils/objects'
+import { reloadAfterChunkLoadError } from 'lib/utils/stableChunks'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
 import { WidgetFrameSessionContext } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
+import { NotebookAppQueryChoicesContext, queryChoices, sqlChoiceSource } from './notebookAppChoices'
 import { appSourceCells } from './notebookAppLayout'
+import { savedQueryResult } from './notebookAppPublishedResults'
+import { resolveAppSelection } from './notebookAppSelection'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
@@ -69,6 +76,7 @@ function AppSession({
     const [activeTab, setActiveTab] = useState(
         layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
     )
+    const selectionSequence = useRef(0)
     const chartInputFilters = Object.fromEntries(
         chartFilterVariables.map((v) => [
             v.name,
@@ -117,34 +125,90 @@ function AppSession({
                 onChange={setActiveTab}
                 tabs={layout.tabs.map((tab) => ({ key: tab.id, label: tab.title }))}
             />
-            <WidgetFrameSessionContext.Provider
-                value={(nodeId, versionId) => viewerWidgetSession(results?.outputs ?? {}, nodeId, versionId)}
-            >
-                <NotebookAppTableCanvas
-                    layout={layout}
-                    activeTab={activeTab}
-                    cells={cells}
-                    staleNodeIds={{}}
-                    variables={variables}
-                    editing={false}
-                    selectedId={null}
-                    canInteract
-                    onInput={changeInputs}
-                    renderOutput={(cell) =>
-                        cell.type === 'component' && cell.tagName === 'SQLV2' ? (
-                            <PublishedNotebookQuery
-                                cell={cell}
-                                sessionId={sessionId}
-                                draft={!!viewer.draft}
-                                current={results?.outputs[cell.id]}
-                                pinned={publishedResults[cell.id]}
-                                chartInputFilters={chartInputFilters}
-                            />
-                        ) : undefined
+            <NotebookAppQueryChoicesContext.Provider
+                value={(cell, column) => {
+                    const attributes = sqlChoiceSource(cell)
+                    if (!cell || !attributes) {
+                        return null
                     }
-                    onSource={(node) => router.actions.push(urls.notebook(shortId), {}, { node })}
-                />
-            </WidgetFrameSessionContext.Provider>
+                    const current = results?.outputs[cell.id]?.result
+                    if (current) {
+                        return queryChoices(current.columns, current.results, column, !!current.hasMore)
+                    }
+                    const saved = savedQueryResult(attributes, publishedResults[cell.id])
+                    if (saved === 'unavailable') {
+                        return saved
+                    }
+                    return saved && typeof saved === 'object'
+                        ? queryChoices(saved.result.columns, saved.result.results, column, saved.rows !== 'complete')
+                        : null
+                }}
+            >
+                <WidgetFrameSessionContext.Provider
+                    value={(nodeId, versionId) => viewerWidgetSession(results?.outputs ?? {}, nodeId, versionId)}
+                >
+                    <NotebookAppTableCanvas
+                        layout={layout}
+                        activeTab={activeTab}
+                        cells={cells}
+                        staleNodeIds={{}}
+                        variables={variables}
+                        editing={false}
+                        selectedId={null}
+                        canInteract
+                        onInput={changeInputs}
+                        renderOutput={(cell, block) => {
+                            if (cell.type !== 'component' || cell.tagName !== 'SQLV2') {
+                                return undefined
+                            }
+                            const selection = block.selection
+                            const select = async (row: Record<string, unknown>): Promise<void> => {
+                                if (!selection) {
+                                    return
+                                }
+                                const sequence = ++selectionSequence.current
+                                try {
+                                    const input = await resolveAppSelection(selection, row, variables)
+                                    if (!input || sequence !== selectionSequence.current || !logic.isMounted()) {
+                                        return
+                                    }
+                                    changeInput(input.name, input.value)
+                                    if (selection.tab_id && layout.tabs.some((tab) => tab.id === selection.tab_id)) {
+                                        setActiveTab(selection.tab_id)
+                                    }
+                                    posthog.capture('notebook app result selected', {
+                                        short_id: shortId,
+                                        conditional: !!selection.condition,
+                                    })
+                                } catch (error) {
+                                    if (isChunkLoadError(error)) {
+                                        lemonToast.error('Reload the app to use this selection.', {
+                                            button: { label: 'Reload', action: () => reloadAfterChunkLoadError(error) },
+                                        })
+                                        return
+                                    }
+                                    lemonToast.error(
+                                        'Could not apply the selection. Check the Hog condition in the app builder.'
+                                    )
+                                }
+                            }
+                            return (
+                                <PublishedNotebookQuery
+                                    cell={cell}
+                                    sessionId={sessionId}
+                                    draft={!!viewer.draft}
+                                    current={results?.outputs[cell.id]}
+                                    pinned={publishedResults[cell.id]}
+                                    chartInputFilters={chartInputFilters}
+                                    selectionColumn={selection?.column}
+                                    onSelectResultRow={selection ? select : undefined}
+                                />
+                            )
+                        }}
+                        onSource={(node) => router.actions.push(urls.notebook(shortId), {}, { node })}
+                    />
+                </WidgetFrameSessionContext.Provider>
+            </NotebookAppQueryChoicesContext.Provider>
         </main>
     )
 }

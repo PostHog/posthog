@@ -1,10 +1,20 @@
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 from rest_framework import status
 
 HASH = "a" * 64
+
+
+class TestAIBlobRouting(SimpleTestCase):
+    @parameterized.expand([("non_hex", "zz" * 32), ("too_short", "abc")])
+    def test_bad_hash_is_404_via_routing(self, _name: str, hash: str) -> None:
+        with patch("posthog.rate_limit.is_rate_limit_enabled", return_value=False):
+            response = self.client.get(f"/api/projects/1/ai_blob/v1/sha256/{hash}")
+        assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 class TestAIBlobEndpoint(APIBaseTest):
@@ -47,10 +57,6 @@ class TestAIBlobEndpoint(APIBaseTest):
     def test_missing_object_is_404(self, mock_read) -> None:
         mock_read.return_value = None
         assert self.client.get(self._url()).status_code == status.HTTP_404_NOT_FOUND
-
-    def test_bad_hash_is_404_via_routing(self) -> None:
-        assert self.client.get(self._url(hash="zz" * 32)).status_code == status.HTTP_404_NOT_FOUND
-        assert self.client.get(self._url(hash="abc")).status_code == status.HTTP_404_NOT_FOUND
 
     def test_other_team_is_denied(self) -> None:
         other_team = self.create_team_with_organization(organization=self.create_organization_with_features([]))

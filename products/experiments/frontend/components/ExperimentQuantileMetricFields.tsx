@@ -6,7 +6,6 @@ import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TaxonomicStringPopover } from 'lib/components/TaxonomicPopover/TaxonomicPopover'
 import { LemonField } from 'lib/lemon-ui/LemonField'
-import { metricSourcesToSeries, seriesToMetricSource } from 'scenes/experiments/metricQueryUtils'
 import { quantileToPercentile } from 'scenes/experiments/MetricsView/shared/utils'
 import { getPercentileError, MAX_PERCENTILE, MIN_PERCENTILE } from 'scenes/experiments/utils'
 import { SeriesActionFilter } from 'scenes/insights/filters/ActionFilter/ActionFilter'
@@ -16,6 +15,7 @@ import { ExperimentQuantileMetric, NodeKind } from '~/queries/schema/schema-gene
 import { ChartDisplayCategory } from '~/types'
 
 import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
+import { metricSourcesToSeries, seriesToMetricSource } from 'products/experiments/frontend/metricQueryUtils'
 
 const PRESET_PERCENTILES = [50, 75, 90, 95, 99]
 

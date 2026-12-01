@@ -19,9 +19,11 @@ from parameterized import parameterized
 from posthog.models import Team
 from posthog.test.waiting import wait_until
 
+from products.event_definitions.backend.facade.contracts import DefinitionMetadata, DefinitionMetadataChange
 from products.event_definitions.backend.logic.definition_metadata import (
     batch_definition_metadata_copies,
     copy_definition_metadata,
+    update_definition_metadata,
 )
 from products.event_definitions.backend.models import (
     EventDefinition,
@@ -37,6 +39,15 @@ _KINDS = [
     ("event", EnterpriseEventDefinition, EventDefinitionMetadata),
     ("property", EnterprisePropertyDefinition, PropertyDefinitionMetadata),
 ]
+
+_BASE_KINDS = [
+    ("event", EventDefinition, EventDefinitionMetadata),
+    ("property", PropertyDefinition, PropertyDefinitionMetadata),
+]
+
+
+def _set(**metadata: object) -> Callable[[DefinitionMetadata], DefinitionMetadataChange]:
+    return lambda _current: DefinitionMetadataChange(metadata=metadata)
 
 
 def _django_deadlock_error() -> OperationalError:
@@ -152,7 +163,18 @@ class TestDefinitionMetadataCopy(BaseTest):
 
         rerun = StringIO()
         call_command("backfill_definition_metadata", **{**options, "stdout": rerun})
-        assert "0 rows changed" in rerun.getvalue().splitlines()[-1]
+        assert "0 rows added" in rerun.getvalue().splitlines()[-1]
+
+    @parameterized.expand(_KINDS)
+    def test_a_copy_never_overwrites_an_edit_of_the_metadata(self, kind, enterprise_model, metadata_model):
+        definition = enterprise_model.objects.create(team=self.team, name="signed_up", description="From ee")
+        copy_definition_metadata(kind, [definition.pk])
+        update_definition_metadata(kind, [definition.pk], _set(description="Edited"), updated_by_id=None)
+
+        # The edit wrote only the metadata row, so the ee row still holds the old description
+        call_command("backfill_definition_metadata", kind=kind, sleep_seconds=0, stdout=StringIO())
+
+        assert metadata_model.all_teams.get(pk=definition.pk).description == "Edited"
 
     @parameterized.expand(
         [
@@ -187,6 +209,131 @@ class TestDefinitionMetadataCopy(BaseTest):
             call_command("backfill_definition_metadata", kind="event", sleep_seconds=0, stdout=StringIO())
 
         command_connection.close_if_unusable_or_obsolete.assert_called_once()
+
+
+class TestUpdateDefinitionMetadata(BaseTest):
+    def _writes_to(self, queries: CaptureQueriesContext, table: str) -> list[str]:
+        return [
+            query["sql"]
+            for query in queries.captured_queries
+            if query["sql"].lstrip().startswith(("INSERT", "UPDATE", "DELETE")) and f'"{table}"' in query["sql"]
+        ]
+
+    @parameterized.expand(_BASE_KINDS)
+    def test_a_write_creates_the_metadata_row_in_the_team_of_the_definition(self, kind, base_model, metadata_model):
+        definition = base_model.objects.create(team=self.team, name="signed_up")
+
+        written = update_definition_metadata(
+            kind,
+            [definition.pk],
+            _set(description="A user finished sign up", verified=True),
+            updated_by_id=self.user.pk,
+        )
+
+        [write] = written
+        before, after = write.before, write.after
+        assert (before.description, before.verified, before.updated_at) == ("", False, None)
+        row = metadata_model.all_teams.get(pk=definition.pk)
+        assert (row.team_id, row.description, row.verified, row.updated_by_id) == (
+            self.team.id,
+            "A user finished sign up",
+            True,
+            self.user.pk,
+        )
+        assert row.updated_at is not None and after.updated_at == row.updated_at
+
+    @parameterized.expand(_BASE_KINDS)
+    def test_a_change_of_none_leaves_the_row_alone(self, kind, base_model, metadata_model):
+        definition = base_model.objects.create(team=self.team, name="signed_up")
+        update_definition_metadata(kind, [definition.pk], _set(description="Kept"), updated_by_id=self.user.pk)
+        updated_at = metadata_model.all_teams.get(pk=definition.pk).updated_at
+
+        written = update_definition_metadata(kind, [definition.pk], lambda _current: None, updated_by_id=None)
+
+        assert written == []
+        row = metadata_model.all_teams.get(pk=definition.pk)
+        assert (row.description, row.updated_at, row.updated_by_id) == ("Kept", updated_at, self.user.pk)
+
+    @parameterized.expand(_BASE_KINDS)
+    def test_a_write_skips_a_definition_that_does_not_exist(self, kind, base_model, metadata_model):
+        definition = base_model.objects.create(team=self.team, name="signed_up")
+        missing = EventDefinition().pk
+
+        written = update_definition_metadata(
+            kind, [missing, definition.pk], _set(description="Here"), updated_by_id=None
+        )
+
+        assert [write.after.definition_id for write in written] == [definition.pk]
+        assert not metadata_model.all_teams.filter(pk=missing).exists()
+
+    @parameterized.expand(_BASE_KINDS)
+    def test_a_metadata_write_reads_the_definition_row_without_writing_it(self, kind, base_model, metadata_model):
+        definition = base_model.objects.create(team=self.team, name="signed_up")
+
+        with CaptureQueriesContext(connection) as queries:
+            update_definition_metadata(kind, [definition.pk], _set(hidden=True), updated_by_id=None)
+
+        assert self._writes_to(queries, base_model._meta.db_table) == []
+        [lock] = [query["sql"] for query in queries.captured_queries if "FOR KEY SHARE" in query["sql"]]
+        assert base_model._meta.db_table in lock
+
+    def test_a_definition_change_writes_only_the_named_columns(self):
+        definition = EventDefinition.objects.create(team=self.team, name="signed_up")
+        stopped_at = timezone.now()
+
+        with CaptureQueriesContext(connection) as queries:
+            update_definition_metadata(
+                "event",
+                [definition.pk],
+                lambda _current: DefinitionMetadataChange(
+                    metadata={"hidden": True}, definition={"scheduled_deletion_at": stopped_at}
+                ),
+                updated_by_id=None,
+                update_definitions=True,
+            )
+
+        # Ingestion writes last_seen_at on the same row, so the write must not set it from a stale copy
+        [update] = self._writes_to(queries, EventDefinition._meta.db_table)
+        assert '"scheduled_deletion_at"' in update and '"last_seen_at"' not in update
+        definition.refresh_from_db()
+        assert definition.scheduled_deletion_at == stopped_at
+
+    @parameterized.expand(
+        [
+            ("unknown metadata field", DefinitionMetadataChange(metadata={"name": "renamed"}), True),
+            ("unknown definition field", DefinitionMetadataChange(metadata={}, definition={"name": "renamed"}), True),
+            (
+                "definition field without update_definitions",
+                DefinitionMetadataChange(metadata={}, definition={"scheduled_deletion_at": None}),
+                False,
+            ),
+        ]
+    )
+    def test_a_change_outside_the_allowed_fields_is_refused(self, _name, change, update_definitions):
+        definition = EventDefinition.objects.create(team=self.team, name="signed_up")
+
+        with self.assertRaises(ValueError):
+            update_definition_metadata(
+                "event",
+                [definition.pk],
+                lambda _current: change,
+                updated_by_id=None,
+                update_definitions=update_definitions,
+            )
+
+        assert not EventDefinitionMetadata.all_teams.filter(pk=definition.pk).exists()
+
+    @parameterized.expand(_BASE_KINDS)
+    def test_a_definition_read_with_its_metadata_cannot_be_saved(self, kind, base_model, _metadata_model):
+        definition = base_model.objects.create(team=self.team, name="signed_up")
+        enterprise_model = EnterpriseEventDefinition if kind == "event" else EnterprisePropertyDefinition
+        instance = enterprise_model.from_metadata(definition, None)
+
+        with self.assertRaises(RuntimeError):
+            instance.save()
+
+        assert (instance.description, instance.verified, instance.hidden) == ("", False, False)
+        assert not enterprise_model.objects.filter(pk=definition.pk).exists()
 
 
 class TestDefinitionDeleteAPI(APIBaseTest):
@@ -299,6 +446,49 @@ class TestDefinitionDeleteWithConcurrentWrites(NonAtomicAPIBaseTest):
 
         # The save did not fail. It then inserts the rows again, as any save after a delete does.
         assert status == 204
+
+    @parameterized.expand(_BASE_KINDS)
+    def test_a_metadata_write_that_starts_during_the_delete_waits_for_it(self, kind, base_model, metadata_model):
+        definition = base_model.objects.create(team=self.team, name="signed_up")
+        update_definition_metadata(kind, [definition.pk], _set(description="Before"), updated_by_id=None)
+
+        # The cascade deletes the metadata row first. The write waits for the lock on the definition row,
+        # then finds no definition, so it neither fails nor leaves a metadata row behind.
+        status, written = self._run_during_the_delete(
+            kind,
+            definition.pk,
+            metadata_model._meta.db_table,
+            partial(update_definition_metadata, kind, [definition.pk], _set(description="After"), updated_by_id=None),
+        )
+
+        assert (status, written) == (204, [])
+        assert not metadata_model.all_teams.filter(pk=definition.pk).exists()
+
+    def test_ingestion_updates_the_definition_row_during_a_metadata_write(self):
+        definition = EventDefinition.objects.create(team=self.team, name="signed_up")
+        written, release = Event(), Event()
+
+        def write_and_hold() -> None:
+            with transaction.atomic():
+                update_definition_metadata("event", [definition.pk], _set(description="Edited"), updated_by_id=None)
+                written.set()
+                release.wait(timeout=10)
+
+        def ingest() -> int:
+            with connection.cursor() as cursor:
+                cursor.execute("SET lock_timeout = '2s'")
+                cursor.execute("UPDATE posthog_eventdefinition SET last_seen_at = now() WHERE id = %s", [definition.pk])
+                return cursor.rowcount
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            writing = executor.submit(self._in_own_connection, write_and_hold)
+            assert written.wait(timeout=10)
+            try:
+                # A metadata write holds FOR KEY SHARE on the definition row, which ingestion's update doesn't wait for
+                assert executor.submit(self._in_own_connection, ingest).result(timeout=10) == 1
+            finally:
+                release.set()
+            writing.result(timeout=15)
 
     @parameterized.expand(_KINDS)
     def test_a_delete_during_the_first_copy_leaves_no_metadata_row(self, kind, enterprise_model, metadata_model):
