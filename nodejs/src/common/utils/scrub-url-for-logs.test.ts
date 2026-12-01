@@ -315,6 +315,16 @@ describe('scrubUrlForLogs', () => {
         expect(scrubLogText(message as unknown as string)).toBe(message)
     })
 
+    test.each([
+        ['bearer_run', 'bearer+'.repeat(8000)],
+        ['letters_in_fragment', `https://example.com/#${'a'.repeat(50000)}`],
+        ['letters_in_text', 'a'.repeat(50000)],
+    ])('scrubLogText stays linear on %s', (_name, text) => {
+        const start = performance.now()
+        scrubLogText(text)
+        expect(performance.now() - start).toBeLessThan(250)
+    })
+
     test('scrubLogText keeps random text without credentials byte for byte', () => {
         const random = randomGenerator(1)
         for (let i = 0; i < 2000; i++) {

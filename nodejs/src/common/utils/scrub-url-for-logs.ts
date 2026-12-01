@@ -158,7 +158,7 @@ const redactParam = (param: string): string => {
 
 const redactParams = (params: string): string => params.split('&').map(redactParam).join('&')
 
-const NESTED_USER_INFO = /([A-Za-z][A-Za-z0-9+.-]*:[/\\]{2})[^/\\?#@]*@/g
+const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@]*@/g
 
 const redactFragment = (fragment: string): string =>
     fragment.replace(NESTED_USER_INFO, '$1').split('?').map(redactParams).join('?')
