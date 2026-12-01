@@ -2818,9 +2818,11 @@ pub async fn close_missing_keys(
     let _partition_permit = opts.limits.acquire_partition().await?;
     let probe_started = Instant::now();
     let probes = futures::stream::iter(files.into_iter().map(|f| {
-        let (store, finder, budgets) = (store.clone(), &finder, &budgets);
+        let (store, finder, budgets, retained) = (store.clone(), &finder, &budgets, &retained);
         async move {
-            let rows = finder.rows_to_close(&store, &f, budgets, opts).await?;
+            let rows = finder
+                .rows_to_close(&store, &f, budgets, retained, opts)
+                .await?;
             Ok::<_, Error>((f, rows))
         }
     }))
@@ -2828,8 +2830,6 @@ pub async fn close_missing_keys(
     futures::pin_mut!(probes);
     let mut rewrite = Vec::new();
     while let Some((f, rows)) = probes.try_next().await? {
-        // A row position held until the rewrite, counting hash-map slack.
-        retained.add(rows.len() * 2 * std::mem::size_of::<(u32, u32)>())?;
         if !rows.is_empty() {
             rewrite.push((f, opts.current_partition.clone(), CloseRows::ByRow(rows)));
         }
@@ -2912,6 +2912,7 @@ impl MissingKeys {
         store: &Arc<dyn ObjectStore>,
         f: &TargetFile,
         budgets: &Budgets,
+        retained: &Retained,
         opts: &HistoryUpsertOptions,
     ) -> Result<HashMap<u32, u32>> {
         let (builder, held_fetch) = open_builder(store, f, budgets).await?;
@@ -2932,6 +2933,7 @@ impl MissingKeys {
             let cols = key_and_order_columns(batch, &self.columns)?;
             let keys = self.key_converter.convert_columns(&cols[..k])?;
             let from = self.time_converter.convert_columns(&cols[k..])?;
+            let before = rows.len();
             for i in 0..batch.num_rows() {
                 let key = keys.row(i);
                 let other_bucket = self
@@ -2948,6 +2950,9 @@ impl MissingKeys {
                 rows.insert(row_base + i as u32, 0);
             }
             row_base += batch.num_rows() as u32;
+            // Row positions are held until the rewrite, so they are charged per batch,
+            // counting hash-map slack, to stop before a large file outgrows the guard.
+            retained.add((rows.len() - before) * 2 * std::mem::size_of::<(u32, u32)>())?;
             Ok(())
         };
 
