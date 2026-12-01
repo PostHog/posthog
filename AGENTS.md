@@ -175,6 +175,8 @@ Each guide's row below holds its full trigger. A section may still link one part
 ## Code review rules
 
 A review applies [REVIEW.md](REVIEW.md) and every `REVIEW.md` in a parent directory of a changed file.
+A change that fixes a reviewer's comment also adds the rule behind it to the nearest `REVIEW.md`, with a link to the comment.
+Skip it when the rule applies only to that PR, or a rule file already states it.
 
 ## CI / GitHub Actions
 
