@@ -6,7 +6,6 @@ import { urls } from 'scenes/urls'
 
 import { BigAction } from './BigAction'
 
-// The id of the "Welcome email sequence" template shipped in products/workflows/backend/templates.
 const WELCOME_EMAIL_TEMPLATE_ID = '019b6f44-f9a3-0000-c4a7-b8050d25d690'
 
 export function CreateWelcomeWorkflowAction({ 'data-attr': dataAttr }: { 'data-attr': string }): JSX.Element {

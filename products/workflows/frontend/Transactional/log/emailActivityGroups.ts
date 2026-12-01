@@ -5,7 +5,6 @@ import { ACTIVITY_JOIN_MINUTES, ActivityEventRow, ActivityRow, isCustomEvent } f
 
 export interface ActivityGroup {
     key: string
-    /** Null for rows outside any session, which have no replay. */
     sessionId: string | null
     rows: ActivityRow[]
     startAt: string
@@ -29,7 +28,6 @@ function toGroup(sessionId: string | null, rows: ActivityRow[]): ActivityGroup {
     }
 }
 
-/** Splits timeline rows at each session, so a session and its replay read as one thing. */
 export function groupActivityRows(rows: ActivityRow[]): ActivityGroup[] {
     const groups: ActivityGroup[] = []
     let sessionId: string | null = null
@@ -54,27 +52,22 @@ export function groupActivityRows(rows: ActivityRow[]): ActivityGroup[] {
     return groups
 }
 
-/** "21s", the time between a group's first and last row. */
 export function groupDuration(group: ActivityGroup): string {
     return humanFriendlyDuration(Math.max(1, dayjs(group.endAt).diff(dayjs(group.startAt), 'second')), { maxUnits: 2 })
 }
 
-/** "8h later", when a noticeable stretch of time separates two groups. */
 export function gapBetween(fromAt: string, toAt: string): string | null {
     const seconds = dayjs(toAt).diff(dayjs(fromAt), 'second')
     return seconds >= 60 ? `${humanFriendlyDuration(seconds, { maxUnits: 1 })} later` : null
 }
 
-/** The most rows a group shows until the reader opens it. */
 const COLLAPSED_GROUP_ROWS = 4
 
 export interface CollapsedGroup {
     rows: ActivityRow[]
-    /** How many more rows the group shows when it opens. */
     hidden: number
 }
 
-/** What a long group shows at first: its custom events and emails once each, or else its first rows. */
 export function collapseGroup(group: ActivityGroup): CollapsedGroup {
     if (group.rows.length <= COLLAPSED_GROUP_ROWS) {
         return { rows: group.rows, hidden: 0 }

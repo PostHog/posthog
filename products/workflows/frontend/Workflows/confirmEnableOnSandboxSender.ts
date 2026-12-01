@@ -11,7 +11,6 @@ export function confirmEnableOnSandboxSender(
 ): void {
     // pinned: analytics event names and property values
     posthog.capture('workflows sandbox sender enable warning shown', { workflow_id: workflowId, surface })
-    // The dialog stays clickable while it animates closed, and a second click would save twice.
     let confirmed = false
     LemonDialog.open({
         title: 'Enable on the PostHog test sender?',

@@ -183,7 +183,6 @@ const FLOWS: SendCalendarFlowApi[] = [
 function useCalendarMocks(flows: SendCalendarFlowApi[]): void {
     useStorybookMocks({
         get: {
-            // The server returns only the runs inside the requested range.
             '/api/projects/:team_id/hog_flows/send_calendar/': (info) => {
                 const params = new URL(info.request.url).searchParams
                 const [start, end] = [dayjs(params.get('start')), dayjs(params.get('end'))]
@@ -201,7 +200,6 @@ function useCalendarMocks(flows: SendCalendarFlowApi[]): void {
     })
 }
 
-// The test runner shrinks the story root to its content, and a container query root has no width of its own.
 function FullWidthCalendar(): JSX.Element {
     return (
         <div className="w-[75rem]">
@@ -225,7 +223,6 @@ export const MonthView: StoryFn = () => {
     return <FullWidthCalendar />
 }
 
-// The week with four sends on one day, which a month cell cuts to three.
 export const BusyWeek: StoryFn = () => {
     useCalendarMocks(FLOWS)
     return <CalendarAt view="week" anchor="2026-10-20" />
@@ -234,7 +231,6 @@ BusyWeek.parameters = {
     testOptions: { waitForLoadersToDisappear: true, waitForSelector: '[data-attr=send-calendar-week]' },
 }
 
-// Below 40rem the grid changes to a list of the days that have sends.
 export const NarrowWidth: StoryFn = () => {
     useCalendarMocks(FLOWS)
     return (
@@ -263,7 +259,6 @@ const detailsSend = (item: SendCalendarFlowApi): CalendarSend => {
         name: item.name ?? '',
         kind: item.origin_product === 'broadcasts' ? 'broadcast' : 'workflow',
         state: 'planned',
-        // The calendar shows each send at its next occurrence, not at the schedule's first one.
         at:
             scheduleSendTimes(itemSchedule, { start: dayjs(), end: dayjs().add(1, 'year') })[0] ??
             dayjs(itemSchedule.starts_at),
@@ -277,7 +272,6 @@ const detailsSend = (item: SendCalendarFlowApi): CalendarSend => {
     }
 }
 
-// Who a send goes to: a broadcast with a cohort audience, and a scheduled workflow that sends to one address.
 export const SendDetails: StoryFn = () => {
     useCalendarMocks(FLOWS)
     return (
@@ -298,7 +292,6 @@ function SendDayPickerFor({ sendAt }: { sendAt: string }): JSX.Element {
     const props = { id: 'new' }
     const { prefillFromLink, setScheduleMode, setSendAt } = useActions(broadcastWizardLogic(props))
     useEffect(() => {
-        // A link prefill sets the audience without the recipient count that the audience picker starts.
         prefillFromLink({ properties: [inCohort(21)] as unknown as AnyPropertyFilter[] })
         setScheduleMode('later')
         setSendAt(sendAt)
@@ -312,7 +305,6 @@ function SendDayPickerFor({ sendAt }: { sendAt: string }): JSX.Element {
     )
 }
 
-// A broadcast to a cohort that two other sends on the same day also reach, so the picker suggests another day.
 export const SendDayPickerCrowded: StoryFn = () => {
     useCalendarMocks(FLOWS)
     return <SendDayPickerFor sendAt="2026-10-20T10:00:00.000Z" />

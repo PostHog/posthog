@@ -29,8 +29,6 @@ export const DESTINATION_WORKFLOW_SUGGESTION_SEEN_KEY = 'workflows_destination_s
 // pinned: entry source value - 'workflow draft created' and 'workflow enabled' report it, so renaming breaks the funnel
 export const DESTINATION_SUGGESTION_ENTRY_SOURCE = 'destination_suggestion'
 
-// A build plans up to five workflows one after another, each with its own model calls, so it can take minutes.
-// The budget matches how long the backend holds the build lock.
 const POLL_INTERVAL_MS = 2000
 const POLL_DEADLINE_MS = 15 * 60 * 1000
 
@@ -190,7 +188,6 @@ export const destinationWorkflowSuggestionLogic = kea<destinationWorkflowSuggest
                 resetSuggestion: () => null,
             },
         ],
-        // The API refuses to build, for example in privacy mode, which the frontend cannot see in advance.
         buildUnavailable: [
             false,
             {
@@ -198,7 +195,6 @@ export const destinationWorkflowSuggestionLogic = kea<destinationWorkflowSuggest
                 resetSuggestion: () => false,
             },
         ],
-        // The saved answer only reaches `user` after a reload, so the save that follows "Continue" must not ask again.
         answered: [
             false,
             {
@@ -222,7 +218,6 @@ export const destinationWorkflowSuggestionLogic = kea<destinationWorkflowSuggest
                     isMessagingDestinationTemplate(template.id) &&
                     !getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor),
         ],
-        // Without custom events, or without AI approval, the modal only points to Workflows instead of building them.
         canBuildWorkflows: [
             (s) => [s.events, s.currentOrganization, s.buildUnavailable],
             (events: string[], currentOrganization: OrganizationType | null, buildUnavailable: boolean): boolean =>
@@ -280,7 +275,6 @@ export const destinationWorkflowSuggestionLogic = kea<destinationWorkflowSuggest
             const deadline = Date.now() + POLL_DEADLINE_MS
             try {
                 const projectId = String(values.currentProjectId)
-                // The first call retries a failed build for the same events. Later calls only read its status.
                 let result = await workflowDataSuggestionsBuildForEvents(projectId, { events, retry: true })
                 while (result.status === 'building' && Date.now() < deadline) {
                     await breakpoint(POLL_INTERVAL_MS)
@@ -295,7 +289,6 @@ export const destinationWorkflowSuggestionLogic = kea<destinationWorkflowSuggest
                     ...properties,
                     workflow_count: result.workflow_ids.length,
                 })
-                // Carries the funnel past the draft: 'workflow enabled' reads it back for each of these ids.
                 result.workflow_ids.forEach((id) => saveEntrySource(id, DESTINATION_SUGGESTION_ENTRY_SOURCE))
                 actions.rememberAnswer()
                 actions.resetSuggestion()
@@ -314,7 +307,6 @@ export const destinationWorkflowSuggestionLogic = kea<destinationWorkflowSuggest
                     status: error?.status,
                 })
                 if (error?.status === 403) {
-                    // Retrying cannot help, so the modal offers the manual workflow instead.
                     actions.setBuildState(null)
                     actions.setBuildUnavailable()
                     return

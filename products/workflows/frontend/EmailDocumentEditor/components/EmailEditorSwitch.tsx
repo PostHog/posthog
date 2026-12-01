@@ -19,12 +19,10 @@ function captureSwitch(to: 'old' | 'new', emailType: string, source: string): vo
     posthog.capture('email editor switched', { to, email_type: emailType, source })
 }
 
-/** Next to the new editor's other controls: the way back, for anyone who needs it. */
 function UseOldButton(): JSX.Element {
     const { logicProps, convertedEmailDocument } = useValues(emailTemplaterLogic)
     const { setPrefersOldEmailEditor } = useActions(emailTemplaterLogic)
     const savedInNewEditor = !!emailDocumentFromValue(logicProps.value).document
-    // A modal that only saves on Save holds its edits in the canvas, and switching drops them.
     const holdsUnsavedEdits = !logicProps.liveChanges && logicProps.layout !== 'inline'
     const switchToOld = (): void => {
         captureSwitch(
@@ -58,12 +56,10 @@ function UseOldButton(): JSX.Element {
     )
 }
 
-/** Shown on an old-editor email in the new editor, where it's converted but not yet saved. */
 function ConvertedNotice(): JSX.Element | null {
     const { logicProps, emailConversion, convertedEmailDocument } = useValues(emailTemplaterLogic)
     const [comparing, setComparing] = useState(false)
     const html = logicProps.value?.html ?? ''
-    // Both previews parse a whole email, so they're only built while the comparison is open.
     const currentPreview = useMemo(() => (comparing ? withInertLinks(html) : ''), [comparing, html])
     const convertedPreview = useMemo(
         () => (comparing && convertedEmailDocument ? withInertLinks(renderEmailHtml(convertedEmailDocument.doc)) : ''),
@@ -134,7 +130,6 @@ function ConvertedNotice(): JSX.Element | null {
     )
 }
 
-/** Above the old editor: why this email is here, and the way to the new one when it can open there. */
 function OldEditorBar(): JSX.Element | null {
     const { logicProps, prefersOldEmailEditor, emailConversion } = useValues(emailTemplaterLogic)
     const { setPrefersOldEmailEditor } = useActions(emailTemplaterLogic)

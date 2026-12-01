@@ -42,7 +42,6 @@ export function ContentStep(): JSX.Element {
                     variables={editorGlobals}
                     layout="inline"
                 />
-                {/* The picker reads the unkeyed templater logic, so it renders after the editor to mount that logic with the editor's props. */}
                 <TemplatePickerModal isOpen={templatePickerOpen} onClose={() => setTemplatePickerOpen(false)} />
             </div>
             <div

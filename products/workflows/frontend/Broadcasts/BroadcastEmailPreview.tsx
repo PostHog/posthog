@@ -19,11 +19,6 @@ function PreviewRow({ label, children }: { label: string; children: React.ReactN
     )
 }
 
-/**
- * Shows the email as one person in the audience will receive it, with their own property values
- * filled in. Anything the person has no value for stays on screen as `{{ ... }}` rather than
- * rendering blank, so a missing variable is visible before the send rather than after.
- */
 export function BroadcastEmailPreview({
     intro = 'Preview and test before this reaches the audience.',
     showTestButton = true,

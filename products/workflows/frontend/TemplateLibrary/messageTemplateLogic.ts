@@ -61,19 +61,16 @@ const TRANSACTIONAL_TEMPLATE_TABS: TransactionalTemplateTab[] = [
 
 type TemplateContent = MessageTemplate['content']
 
-// By template id. Outside the logic, because a write outlives the page it started on.
 const pendingTagWrites = new Map<string, Promise<string[] | undefined>>()
 
 function warnAboutPendingTags(event: BeforeUnloadEvent): void {
     event.preventDefault()
 }
 
-/** Content as the server stores it: without unset keys or a null design, which the form may still hold. */
 function asStored(content: TemplateContent | null): TemplateContent | null {
     return content ? JSON.parse(JSON.stringify({ ...content, email: omitNullDesign(content.email) })) : null
 }
 
-/** The form edits the draft when there is one. The draft field stays off the form value, so a publish never sends it. */
 function splitDraft(template: MessageTemplate): {
     form: MessageTemplate
     draft: TemplateContent | null
@@ -857,7 +854,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 setClickTrackingEnabledDone: () => false,
             },
         ],
-        // The draft as last saved, and the content sends use. Both come from the server.
         savedDraft: [
             null as TemplateContent | null,
             {
@@ -911,8 +907,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 setTemplatePickerOpen: (_, { open }) => open,
             },
         ],
-        // Another channel (the PostHog AI agent, the API, another tab) saved this template while the form
-        // holds unsaved edits. The banner lets the person choose which version wins.
         externallyEdited: [
             false,
             {
@@ -931,8 +925,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 setReconcilingPublish: (_, { reconciling }) => reconciling,
             },
         ],
-        // An edit event that arrived while our own save or load was in flight. Replayed once it settles.
-        // The newest stamp wins, so our own echo cannot displace an external edit that arrived before it.
         deferredExternalEdit: [
             null as ResourceEditedEvent | null,
             {
@@ -942,7 +934,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
         ],
     }),
     selectors({
-        // The saved state decides it: an unsaved template can't be transactional yet.
         transactionalHogFlowId: [
             (s) => [s.originalTemplate],
             (originalTemplate: MessageTemplate): string | null => originalTemplate.transactional_hog_flow_id ?? null,
@@ -951,18 +942,15 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             (s) => [s.transactionalHogFlowId],
             (transactionalHogFlowId: string | null): boolean => !!transactionalHogFlowId,
         ],
-        // The nav section the page was opened under. Links from the page stay in it.
         section: [
             () => [router.selectors.location],
             (location: { pathname: string }): TemplateSection => templateSectionFor(location.pathname),
         ],
-        // The list a person returns to: transactional emails live in their own section.
         listUrl: [
             (s) => [s.isTransactional, s.section],
             (isTransactional: boolean, section: TemplateSection): string =>
                 isTransactional ? urls.transactional() : templateLibraryUrl(section),
         ],
-        // Sends use a transactional template's content, so its edits save as a draft until they are published.
         draftsEnabled: [
             (s) => [s.transactionalHogFlowId],
             (transactionalHogFlowId: string | null): boolean => !!transactionalHogFlowId,
@@ -1015,20 +1003,15 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                     } as MessageTemplate
                 }
 
-                // The person can come back before the tags they left with are saved.
                 await pendingTagWrites.get(props.id)
                 const { form, draft, published } = splitDraft(await api.messaging.getTemplate(props.id))
                 actions.setDraftState(draft, published)
                 return form
             },
         },
-        // Apart from `template`, so a save neither reads as a load nor replaces what is typed while it runs.
         savedTemplate: {
             __default: null as MessageTemplate | null,
             saveTemplate: async (template: MessageTemplate) => {
-                // Saving the content publishes it, and the server clears the draft. The sensitive setting
-                // and the tags each save on their own, so a publish never sends them and can't undo a
-                // change made in another tab since this one loaded the template.
                 const payload = template.content?.email
                     ? { ...template, content: { ...template.content, email: omitNullDesign(template.content.email) } }
                     : template
@@ -1071,8 +1054,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             }
         },
         templateEditedElsewhere: async ({ event }) => {
-            // The echo of our own save can arrive before its response. Parked until the flight settles,
-            // it then compares equal to the loaded stamp and is dropped.
             const parkedOrStale = (): boolean => {
                 if (
                     values.templateLoading ||
@@ -1093,7 +1074,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             if (parkedOrStale()) {
                 return
             }
-            // The canvas hands its edits over late, so the form can look clean while it holds one.
             const templater = emailTemplaterLogic.findMounted()
             if (templater) {
                 await templater.asyncActions.flushPendingDesignEdit()
@@ -1118,9 +1098,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             cache.serverDraft = draft
         },
         syncExternalEdit: () => {
-            // A draft only holds what the person typed, so a reload that finds it gone must not take the text with it.
-            // Reload from the banner is the person choosing the other version, so it takes nothing along.
-            // The server's own copy of the draft, which it stores normalized, so a reload compares like with like.
             const serverDraft = cache.serverDraft !== undefined ? cache.serverDraft : values.savedDraft
             cache.beforeSync = values.externallyEdited ? null : { draft: serverDraft, content: values.template.content }
             actions.setSyncingExternalEdit(true)
@@ -1132,7 +1109,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
         },
         setTemplateValue: () => actions.autoSaveDraft(),
         saveTags: async ({ tags }) => {
-            // An unsaved template has no row yet, so its tags ride the create.
             if (!props.id || props.id === 'new') {
                 actions.setTemplateValue('tags', tags)
                 return
@@ -1142,20 +1118,15 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 actions.setTemplate({ ...values.template, tags: shown })
                 actions.setOriginalTemplate({ ...values.originalTemplate, tags: shown })
             }
-            // One write at a time, so an older one can't land last. Without a breakpoint, leaving the page
-            // can't cancel a tag that already looks saved.
             const writeBefore: Promise<string[] | undefined> =
                 pendingTagWrites.get(id) ?? Promise.resolve(values.originalTemplate.tags)
             const cacheState = cache as MessageTemplateCache
             let failed = false
             const write: Promise<string[] | undefined> = writeBefore.then(async (saved) => {
-                // A newer edit already holds these tags.
                 if (pendingTagWrites.get(id) !== write) {
                     return saved
                 }
                 try {
-                    // Tags are metadata: they apply live and must not publish a transactional template's draft,
-                    // which a full form save would.
                     const savedTags = (await api.messaging.updateTemplate(id, { tags })).tags
                     cacheState.tagWriteGeneration = (cacheState.tagWriteGeneration ?? 0) + 1
                     return savedTags
@@ -1169,7 +1140,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             })
             pendingTagWrites.set(id, write)
             window.addEventListener('beforeunload', warnAboutPendingTags)
-            // Shown at once, so the next tag adds to this one instead of replacing it.
             showTags(tags)
             const saved = await write
             if (pendingTagWrites.get(id) !== write) {
@@ -1192,8 +1162,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 return
             }
             await breakpoint(1500)
-            // A save in flight starts the next one when it lands, so edits made meanwhile are not lost.
-            // While the edited-elsewhere banner is up, a save would overwrite the other edit before the person chooses.
             if (
                 !values.draftOutOfDate ||
                 values.externallyEdited ||
@@ -1214,7 +1182,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             const content = values.template.content
             try {
                 const updated = await messagingTemplatesPartialUpdate(String(values.currentTeamIdStrict), props.id, {
-                    // The form type still allows the legacy 'hog' templating, which templates never use.
                     draft_content: { ...content, email: omitNullDesign(content.email) } as MessageTemplateContentApi,
                 })
                 const serverDraft = (updated.draft_content as TemplateContent | null | undefined) ?? null
@@ -1227,7 +1194,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
         },
         saveDraftDone: ({ updatedAt }) => {
             ;(cache as MessageTemplateCache).ownSettingSnapshot = null
-            // The echo of this save then matches the loaded stamp and is not read as an edit from elsewhere.
             actions.setOriginalTemplate({ ...values.originalTemplate, updated_at: updatedAt })
             actions.replayDeferredExternalEdit()
             actions.autoSaveDraft()
@@ -1248,7 +1214,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             })
         },
         confirmDiscardDraft: async (_, breakpoint) => {
-            // Wait for any in-flight draft, publish, or setting save so an older response cannot bring the draft back.
             while (
                 values.isSavingDraft ||
                 values.savedTemplateLoading ||
@@ -1324,12 +1289,10 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                     props.id,
                     {}
                 )
-                // Only these fields changed. Merging them in keeps edits made while this ran.
                 const changes = {
                     transactional_hog_flow_id: updated.transactional_hog_flow_id ?? null,
                     updated_at: updated.updated_at,
                 }
-                // Conversion stores the sender it sends from on the template, so the editor shows it.
                 const from = updated.content?.email?.from as EmailTemplate['from'] | undefined
                 const withSender = (template: MessageTemplate): MessageTemplate =>
                     from
@@ -1346,7 +1309,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                         actions.setTemplateValue('content.email.from', from)
                     }
                 } else {
-                    // Resetting moves the form's baseline too, so the form doesn't read as edited.
                     actions.resetTemplate(withSender(values.template))
                 }
                 actions.makeTransactionalDone(updated.transactional_hog_flow_id ?? null)
@@ -1359,7 +1321,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             }
         },
         setSensitive: async ({ sensitive }, breakpoint) => {
-            // Wait for an in-flight draft or publish save so the loaded snapshot matches the server before reconciling.
             while (
                 values.isSavingDraft ||
                 values.templateLoading ||
@@ -1371,7 +1332,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             try {
                 const cacheState = cache as MessageTemplateCache
                 const tagGenerationBefore = cacheState.tagWriteGeneration ?? 0
-                // Saved on its own, so it applies to sends at once and leaves any content draft untouched.
                 const updated = await messagingTemplatesPartialUpdate(String(values.currentTeamIdStrict), props.id, {
                     sensitive,
                 })
@@ -1440,7 +1400,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
             actions.autoSaveDraft()
         },
         loadTemplateFailure: () => {
-            // The form is still the stale copy. The banner keeps the conflict visible and offers the retry.
             if (values.isSyncingExternalEdit) {
                 actions.setSyncingExternalEdit(false)
                 actions.setExternallyEdited(true)
@@ -1457,8 +1416,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 const draftLostElsewhere =
                     !!beforeSync?.draft &&
                     !objectsEqual(asStored(beforeSync.draft), asStored(values.savedDraft ?? values.publishedContent))
-                // The server copy replaces the form. A Reload from the banner discards the local edits on purpose.
-                // A draft replaced or removed elsewhere held the person's typing, so it stays and the banner asks.
                 actions.resetTemplate(
                     draftLostElsewhere && beforeSync ? { ...template, content: beforeSync.content } : template
                 )
@@ -1482,8 +1439,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
         },
         saveTemplateFailure: ({ errorObject }) => {
             actions.replayDeferredExternalEdit()
-            // A 404 means the template no longer resolves for this environment - it was soft-deleted,
-            // or it belongs to a different environment than the one currently selected.
             if (errorObject?.status === 404) {
                 lemonToast.error('This template no longer exists in this environment. It may have been deleted.', {
                     button: {
@@ -1542,11 +1497,8 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
 
                 const current = values.template
                 const typedMeanwhile = computeTypedMeanwhile(current)
-                // Tags save on their own, so the answer to this save can hold older ones.
                 const tagsChanged = current.tags !== sent.tags || pendingTagWrites.has(template.id)
                 const saved = props.id !== 'new' && tagsChanged ? { ...template, tags: current.tags } : template
-                // Clear the unsaved-changes state before navigating so the beforeUnload guard
-                // does not intercept the post-save redirect.
                 const publishIsOlder = isOlderThanLoaded(saved.updated_at, values.originalTemplate.updated_at)
                 const newerIsOnlyOwnSetting =
                     publishIsOlder &&
@@ -1568,7 +1520,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 actions.resetTemplate(reconciled)
                 actions.setOriginalTemplate(reconciled)
                 if (values.transactionalHogFlowId) {
-                    // The save wrote a new workflow version, and nothing else tells the bound workflow tabs.
                     workflowLogic.findMounted({ id: values.transactionalHogFlowId })?.actions.loadWorkflow()
                 }
                 if (props.id === 'new') {
@@ -1576,7 +1527,6 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 } else if (template.id) {
                     router.actions.replace(templateUrlInSection(template.id, values.section))
                 }
-                // After the navigation, which would otherwise ask to discard them.
                 if (Object.keys(typedMeanwhile).length > 0) {
                     actions.setTemplateValues(typedMeanwhile)
                 }
@@ -1665,24 +1615,18 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
         if (props.messageId) {
             actions.loadMessage()
         } else {
-            // If we've previously loaded a message, reset the template to the default
             actions.resetTemplate(NEW_TEMPLATE)
         }
 
-        // A fresh template starts from the picker: blank, or one of the existing templates. The AI composer
-        // is its own starting point, so the picker waits for the escape hatch there.
         if (props.id === 'new' && !props.messageId && !values.aiComposerAvailable) {
             actions.setTemplatePickerOpen(true)
         }
     }),
     beforeUnload(({ values, actions }) => ({
-        // Guards both new and existing templates - a brand-new template only exists in form
-        // state until "Create" is pressed, so leaving without saving would discard it entirely.
         enabled: (newLocation) => {
             if (!values.hasUnsavedChanges) {
                 return false
             }
-            // Allow same-path changes (e.g. query params) through without warning.
             if (newLocation && newLocation.pathname === router.values.location.pathname) {
                 return false
             }

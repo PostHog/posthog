@@ -88,7 +88,6 @@ const PATH_MOTION_MS = 1100
 export interface PendingPathFocus {
     groupId: string
     shows: 'frame' | 'stack'
-    /** Where the path was before it opened or collapsed. Absent for a path opened from elsewhere, such as a link. */
     anchor: PathPlace | null
 }
 
@@ -115,7 +114,6 @@ function framePlace(layout: CanvasLayout | null, group: PathGroup, edges: Visibl
     return layout && box ? { ...box, entry: { x: frameEntryX(group, box, layout, edges), y: box.y } } : null
 }
 
-/** Where steps fly out of when a path opens: the middle of the stack's tile. */
 function stackOrigin(layout: CanvasLayout | null, sizes: Record<string, NodeSize> | null, groupId: string): Point {
     const position = layout?.positions[groupId]
     const size = sizes?.[groupId]
@@ -124,7 +122,6 @@ function stackOrigin(layout: CanvasLayout | null, sizes: Record<string, NodeSize
         : { x: 0, y: 0 }
 }
 
-/** Where steps fly back to when a path collapses: the top of its open frame, where the stack will be. */
 function frameOrigin(layout: CanvasLayout | null, group: PathGroup): Point {
     const box = layout?.frames[frameId(group)]
     return box ? { x: box.x + box.width / 2, y: box.y + 40 } : { x: 0, y: 0 }
@@ -172,7 +169,6 @@ const isPrintableKey = (event: KeyboardEvent): boolean =>
 
 const CANVAS_SELECTOR = '.TileCanvas__flow'
 
-/** Typing starts a search on the canvas, or on the page or scene around it, never on the panel, bar or tabs. */
 function isTypedOnCanvas(event: KeyboardEvent): boolean {
     const target = event.target
     return (
@@ -793,7 +789,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
             (draggedStepId: string | null, isMovingNode: boolean, movingNodeId: string | null): boolean =>
                 isMovingNode && !!draggedStepId && draggedStepId === movingNodeId,
         ],
-        /** While a step is moved or copied, only the arrows it can land on take it. */
         placeableEdgeKeys: [
             (s) => [s.isMovingNode, s.isCopyingNode, s.dropzoneNodes],
             (isMovingNode: boolean, isCopyingNode: boolean, dropzoneNodes: DropzoneNode[]): Set<string> | null =>
@@ -855,7 +850,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 actions.stopCopyingNode()
             }
         }
-        /** A step that was just added or picked elsewhere must not stay hidden inside a stack. */
         const revealContainingPaths = (actionId: string): void => {
             const isHidden = collapsedPathStacks(values.pathGroups, values.openPathIds).some((group) =>
                 group.members.has(actionId)
@@ -982,12 +976,10 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 posthog.capture('workflows tile canvas step drag started', { kind: 'move', step_type: node.data.type })
             },
             endDraggingStep: ({ dropEffect }) => {
-                // A drop that moved the step already ended the move, so only a drag let go elsewhere is still moving.
                 if (values.isMovingNode) {
                     actions.stopMovingNode()
                 }
                 const drag = cache.stepDrag as StepDrag | null | undefined
-                // The browser reports dropEffect "none" when no drop target accepted the drag.
                 if (drag && !drag.dropped) {
                     captureStepDragEnded('let_go_elsewhere', drag.stepType, { dropEffect })
                 }
@@ -1002,7 +994,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 posthog.capture('workflows tile canvas step drag started', { kind: 'add', step_type: step.type })
             },
             endDraggingNewStep: () => {
-                // A drop on a + adds the step and clears it, so a step still waiting means the drag let go elsewhere.
                 if (values.nodeToBeAdded) {
                     actions.setNodeToBeAdded(null)
                 } else {
@@ -1020,7 +1011,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 } else if (step) {
                     actions.onDrop(undefined, edge)
                     captureStepAdded('drag', 'data' in step ? step.data.type : step.type, snapped)
-                    // A drop on the + that opened the add window removes that window, so its dragend never fires.
                     if (values.isDraggingNewStep) {
                         actions.endDraggingNewStep()
                     }
@@ -1037,7 +1027,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 }
             },
             openStepMenu: ({ actionId }) => {
-                // The copy, move and delete rules read the selected step, so the step under the menu must be the selected one.
                 actions.setSelectedNodeId(actionId)
             },
             chooseStepMenuItem: ({ choice }) => {
@@ -1055,7 +1044,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 }
             },
             closeStepMenu: () => {
-                // The menu picked the step only for its own rules, so the next panel must not open scoped to it.
                 if (!values.isPanelOpen) {
                     actions.setSelectedNodeId(null)
                 }
@@ -1084,7 +1072,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
             },
             handlePaneClick: () => {
                 actions.closePanel()
-                // The editor stops copying on a pane click but keeps the copied step, which would make the next + place it.
                 actions.setNodeToBeAdded(null)
             },
             cancel: () => {
@@ -1096,7 +1083,6 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
                 await breakpoint(10)
                 const graph = values.visibleGraph
                 const input = { sizes, edges: graph.edges, frames: values.frameSpecs }
-                // Measuring again after fonts load or a re-render often finds nothing new, and a fresh layout would restart the motion.
                 if (objectsEqual(input, cache.layoutInput)) {
                     return
                 }
@@ -1146,13 +1132,11 @@ export const tileCanvasLogic = kea<tileCanvasLogicType>([
         },
     })),
     afterMount(({ actions, values, cache }) => {
-        // The step can be picked before the canvas mounts, from a link to the step.
         if (values.selectedNodeId) {
             actions.revealStep(values.selectedNodeId)
         }
         cache.disposables.add(() => {
             const onKeyDown = (event: KeyboardEvent): void => {
-                // A takeover such as the email editor covers the canvas, and Escape there must not close the panel it lives in.
                 if (values.sceneTakeoverActive || belongsToAnotherSurface(event)) {
                     return
                 }

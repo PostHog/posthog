@@ -11,7 +11,6 @@ describe('findCreatedWorkflowId', () => {
     beforeEach(() => {
         useMocks({
             get: {
-                // Ordered by update time like the real list, so the same-named older draft comes first.
                 '/api/environments/:team_id/hog_flows/': {
                     results: [
                         { id: OLDER_ID, name: NAME, created_at: '2026-09-01T00:00:00Z' },
@@ -25,7 +24,6 @@ describe('findCreatedWorkflowId', () => {
         initKeaTests()
     })
 
-    // The list is a substring search, so only the exact name counts, and the newest of those is the draft just made.
     it.each([
         { name: 'the newest exact match', input: NAME, expected: WORKFLOW_ID },
         { name: 'null for a blank name', input: '  ', expected: null },

@@ -18,7 +18,6 @@ function isObject(value: unknown): value is JsonObject {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Templates as a list, or null when they are malformed, so the request keeps them and the API rejects it. */
 function templateList(value: unknown): JsonObject[] | null {
     if (value === undefined || value === null) {
         return []
@@ -35,14 +34,12 @@ function templateList(value: unknown): JsonObject[] | null {
     return null
 }
 
-/** One automation from the Customer.io CLI (`{campaign, actions}`), or the importer's own `{campaign, actions, templates}`. */
 function toCampaign(value: unknown): CustomerioCampaignApi | null {
     if (!isObject(value) || !isObject(value.campaign) || !Array.isArray(value.actions)) {
         return null
     }
     return {
         campaign: value.campaign,
-        // Kept as is, so the API rejects a malformed step instead of the preview hiding it.
         actions: value.actions as JsonObject[],
         templates: templateList(value.templates) ?? value.templates,
     }
@@ -56,7 +53,6 @@ function isReferenced(template: JsonObject, actions: JsonObject[]): boolean {
     )
 }
 
-/** A template from `GET .../templates/{id}`, which the CLI wraps as `{template: {...}}`. */
 function toTemplate(value: unknown): JsonObject | null {
     if (isObject(value) && isObject(value.template)) {
         return value.template
@@ -64,7 +60,6 @@ function toTemplate(value: unknown): JsonObject | null {
     return isObject(value) && value.id !== undefined && ('body' in value || 'subject' in value) ? value : null
 }
 
-/** Snippets as the importer's own name to content map, or the list the CLI returns. */
 function snippetsIn(value: unknown): Record<string, string> {
     if (Array.isArray(value)) {
         return Object.fromEntries(
@@ -76,7 +71,6 @@ function snippetsIn(value: unknown): Record<string, string> {
     return isObject(value) ? (value as Record<string, string>) : {}
 }
 
-/** Layouts as the importer's own id to body map, or the CLI's `{layout}` and `{layouts: [...]}`, which templates carry too. */
 function layoutsIn(value: unknown): Record<string, string> {
     if (!isObject(value)) {
         return {}
@@ -92,7 +86,6 @@ function layoutsIn(value: unknown): Record<string, string> {
     )
 }
 
-/** The CLI's identities also hold phone numbers and senders with no fixed address, which one email can't match. */
 function identitiesIn(value: unknown): CustomerioSenderIdentityApi[] {
     if (!Array.isArray(value)) {
         return []
@@ -116,11 +109,6 @@ function segmentsIn(value: JsonObject): CustomerioSegmentApi[] {
     return []
 }
 
-/**
- * Reads the automations out of files a person saved from the Customer.io CLI or MCP. Accepts one automation, a list of
- * them, `{campaigns: [...]}`, loose template files, which attach to the automations whose steps use them, and segment
- * files, whose rules let the import turn a segment into a cohort.
- */
 export function parseCustomerioFiles(contents: string[]): ParsedCustomerioFile {
     const campaigns: CustomerioCampaignApi[] = []
     const looseTemplates: JsonObject[] = []
@@ -149,7 +137,6 @@ export function parseCustomerioFiles(contents: string[]): ParsedCustomerioFile {
         if (isObject(value)) {
             if (Array.isArray(value.campaigns)) {
                 for (const entry of value.campaigns) {
-                    // A malformed entry is kept as is, so the API rejects the request instead of dropping it.
                     campaigns.push(toCampaign(entry) ?? (entry as CustomerioCampaignApi))
                 }
             }

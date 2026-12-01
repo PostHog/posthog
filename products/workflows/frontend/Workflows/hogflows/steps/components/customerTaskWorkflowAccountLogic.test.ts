@@ -19,8 +19,6 @@ describe('customerTaskWorkflowAccountLogic', () => {
 
     beforeEach(() => {
         initKeaTests()
-        // The saved account is absent from the first page, which is what sends the loader to
-        // accountsRetrieve. Any team with more accounts than the page limit hits this on every open.
         accountsList.mockResolvedValue({ results: [] } as any)
         logic = customerTaskWorkflowAccountLogic({ id: 'test', projectId: 1 })
         logic.mount()
@@ -31,8 +29,6 @@ describe('customerTaskWorkflowAccountLogic', () => {
         jest.restoreAllMocks()
     })
 
-    // The picker only tells someone their saved account is unavailable, and to replace it, when
-    // `failed` is false. That advice is safe for a deleted account and wrong for a transient error.
     it.each([
         ['a deleted account as unavailable', new ApiError(undefined, 404), false],
         ['a server error as retryable', new ApiError(undefined, 500), true],

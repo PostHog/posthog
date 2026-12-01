@@ -79,8 +79,6 @@ export const workflowSceneLogic = kea<workflowSceneLogicType>([
                 setCurrentTab: (_, { tab }) => tab,
             },
         ],
-        // Set by workflowLogic once the workflow loads. workflowLogic imports this logic, so this logic cannot
-        // connect to it without an import cycle.
         workflowName: [
             null as string | null,
             {
@@ -114,9 +112,6 @@ export const workflowSceneLogic = kea<workflowSceneLogicType>([
                     ? { type: 'workflow', name: workflowName || 'Workflow', href: urls.workflow(id, 'workflow') }
                     : null,
         ],
-        // Drives the side panel: surfaces the Access control (and Activity) tab for a saved workflow.
-        // Must live on the scene logic — sidePanelContextLogic reads SIDE_PANEL_CONTEXT_KEY off the
-        // scene's registered logic, not workflowLogic.
         [SIDE_PANEL_CONTEXT_KEY]: [
             () => [(_, props) => props.id as WorkflowSceneLogicProps['id']],
             (id: WorkflowSceneLogicProps['id']): SidePanelSceneContext | null =>
@@ -132,14 +127,10 @@ export const workflowSceneLogic = kea<workflowSceneLogicType>([
     }),
     urlToAction(({ actions, values }) => ({
         '/workflows/:id/:tab': ({ id, tab }, searchParams) => {
-            // The invocations view used to live on the 'logs' tab. Redirect old /logs deep links
-            // (and the batch-jobs URL trigger) to /invocations so they keep resolving, preserving
-            // any query params (e.g. the metrics-page drill-down's search/level filters).
             if (tab === 'logs') {
                 router.actions.replace(urls.workflow(id ?? 'new', 'invocations'), searchParams)
                 return
             }
-            // The tab was called 'suggestions' before it was named after self-driving.
             if (tab === 'suggestions') {
                 router.actions.replace(urls.workflow(id ?? 'new', 'self-driving'), searchParams)
                 return
@@ -147,9 +138,6 @@ export const workflowSceneLogic = kea<workflowSceneLogicType>([
             if (tab !== values.currentTab) {
                 actions.setCurrentTab(tab as WorkflowTab)
             }
-            // Keep the run-metrics step drilldown in sync with ?action= so refresh, shared links, and
-            // browser back/forward restore the selected step (its date range/interval stay untouched).
-            // Batch metrics render several per-job tables, so they keep their own local selection.
             if (tab === 'metrics' && id && id !== 'new') {
                 appMetricsLogic.findMounted({ logicKey: `hog-flow-metrics-${id}` })?.actions.setParams({
                     ...metricsRangeFromSearchParams(searchParams),

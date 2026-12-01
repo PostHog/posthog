@@ -21,11 +21,6 @@ import {
 } from '../triggerVolume'
 import { triggerVolumeLogic } from '../triggerVolumeLogic'
 
-/**
- * How often an event trigger fired recently, so an author sees the workload a workflow takes on
- * before they save it. Renders nothing for a trigger whose volume cannot be counted; the logic is
- * still bound in that case, because hooks cannot be skipped.
- */
 export function TriggerVolumeEstimate({ action }: { action: HogFlowAction }): JSX.Element | null {
     const { workflow } = useValues(workflowLogic)
     const filters = eventTriggerVolumeFilters(action)

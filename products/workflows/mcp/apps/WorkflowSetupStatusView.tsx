@@ -20,7 +20,6 @@ export interface WorkflowSetupStatusData {
 
 export interface WorkflowSetupStatusViewProps {
     data: WorkflowSetupStatusData
-    /** The host's link opener. Hosts that sandbox the app without popups block a plain new-tab link. */
     openLink?: (url: string) => void
 }
 

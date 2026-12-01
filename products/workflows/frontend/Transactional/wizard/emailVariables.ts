@@ -1,11 +1,8 @@
 import type { EmailTemplate } from 'scenes/hog-functions/email-templater/types'
 
-// Any Liquid output `{{ … }}` or tag `{% … %}`. Variables can sit anywhere inside one, such as
-// `{% if variables.show_receipt %}` or `{{ variables.name | default: variables.fallback_name }}`.
 export const LIQUID_EXPRESSION = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g
 const VARIABLE_REFERENCE = /\bvariables\.([A-Za-z_][A-Za-z0-9_]*)/g
 
-/** The `message_data` keys an email reads, in the order they first appear in its sender, subject, preheader and body. */
 export function variablesInEmail(
     email: Pick<EmailTemplate, 'subject' | 'html' | 'text' | 'preheader' | 'from' | 'replyTo'>
 ): string[] {
@@ -21,12 +18,10 @@ export function variablesInEmail(
     ]
 }
 
-/** Editor globals for a transactional email: its variables feed the merge tags and Liquid autocomplete. */
 export function transactionalEditorGlobals(names: string[]): { variables: Record<string, string> } {
     return { variables: Object.fromEntries(names.map((name) => [name, ''])) }
 }
 
-/** A name a person typed, made safe to use after `variables.`. */
 export function cleanVariableName(name: string): string {
     return name
         .trim()

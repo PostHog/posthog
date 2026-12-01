@@ -1,7 +1,6 @@
 import { Dayjs, dayjs } from 'lib/dayjs'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
-// The longest a person can wait: the longest frequency cap hold, or a slow send on a low sending limit.
 const STILL_SENDING_WINDOW_DAYS = 7
 
 export const RUN_AUDIENCE_METRICS = [
@@ -21,7 +20,6 @@ export const RUN_AUDIENCE_METRICS = [
     'early_exit',
 ]
 
-/** A run with no send activity for this long has nobody left to send to. */
 export function canStillBeSending(lastActivityAt: string, now: Dayjs = dayjs()): boolean {
     return now.diff(dayjs(lastActivityAt), 'day', true) <= STILL_SENDING_WINDOW_DAYS
 }
@@ -31,7 +29,6 @@ export interface RunAudience {
     sent: number
     waitingOnCap: number
     stillToSend: number
-    /** People whose run ended without a send or another outcome listed here, or that a stale run left behind. */
     notSent: number
     optedOut: number
     suppressed: number
@@ -53,15 +50,12 @@ export function getRunAudience(
     }
     const count = (metric: string): number => totals[metric] ?? 0
     const audience = count('triggered')
-    // Every person's run ends in exactly one of these, whatever happened at the email step. A cancel carries the
-    // step it stopped at when there was one.
     const finished = count('run_succeeded') + count('run_failed') + count('run_canceled') + count('canceled')
     const sent = count('email_sent')
     const optedOut = count('email_opted_out')
     const suppressed = count('email_suppressed')
     const skippedAtCap = count('message_frequency_capped')
     const noEmail = count('email_missing_recipient') + count('email_bounce_prevented')
-    // Only step failures: `email_failed` also counts rejects that SES reports after the send.
     const failed = count('failed')
     const filteredOut = count('filtered')
     const exitedEarly = count('early_exit')

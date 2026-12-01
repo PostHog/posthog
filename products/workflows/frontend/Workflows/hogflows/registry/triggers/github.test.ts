@@ -21,8 +21,6 @@ describe('github event trigger', () => {
             { name: 'anyone except bots', mode: 'people', logins: [] },
             { name: 'specific people', mode: 'specific_people', logins: ['octocat'] },
         ])('survives a save and reload for $name', ({ mode, logins }) => {
-            // The editor reads its controls back out of the stored filters, so a mode that encodes
-            // to something decode can't recognize silently resets the control on reopen.
             const filters = {
                 repositories: ['posthog/posthog', 'posthog/posthog.com'],
                 eventTypes: ['issues', 'issue_comment'],
@@ -48,8 +46,6 @@ describe('github event trigger', () => {
         })
 
         it('excludes bots on the nullable login, not a boolean', () => {
-            // A boolean property compared against a filter's string value never matches, so the
-            // editor writes this against bot_sender instead.
             const encoded = encodeGithubFilters({
                 repositories: [],
                 eventTypes: [],
@@ -63,8 +59,6 @@ describe('github event trigger', () => {
         })
 
         it('keeps specific people selected before any login is typed', () => {
-            // The control re-derives from the stored filters on every render, so a mode that
-            // encodes to nothing snaps straight back the moment you pick it.
             const encoded = encodeGithubFilters({
                 repositories: [],
                 eventTypes: [],

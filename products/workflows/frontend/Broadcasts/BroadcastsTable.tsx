@@ -27,7 +27,6 @@ import {
 } from './broadcastsLogic'
 import { BroadcastStatusTag } from './BroadcastStatusTag'
 
-// Push has no delivery receipts or link tracking, so those columns stay empty for a push broadcast.
 const METRIC_COLUMNS: { title: string; metricName: string; pushMetricName: string | null }[] = [
     { title: 'Sent', metricName: 'email_sent', pushMetricName: 'push_sent' },
     { title: 'Delivered', metricName: 'email_delivered', pushMetricName: null },
@@ -47,7 +46,6 @@ export function BroadcastsTable(): JSX.Element {
         loadFailed,
         savingTagsFor,
     } = useValues(broadcastsLogic)
-    // Rows from other filters stay behind the loading state, and are dropped once the load for these fails.
     const hideRows = loadFailed && filtersPending
     const { setFilters, archiveBroadcast, restoreBroadcast, deleteBroadcast, saveBroadcastTags } =
         useActions(broadcastsLogic)
@@ -209,7 +207,6 @@ export function BroadcastsTable(): JSX.Element {
                     placeholder="Search broadcasts"
                     onChange={(search) => setFilters({ search })}
                     value={filters.search}
-                    // The API rejects longer search terms.
                     maxLength={200}
                     data-attr="broadcasts-search"
                 />

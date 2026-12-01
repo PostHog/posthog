@@ -39,7 +39,6 @@ export function NewWorkflowModal(): JSX.Element {
                             onChange={setTemplateFilter}
                             value={templateFilter}
                             fullWidth={true}
-                            // A focused input makes iOS pan the viewport on swipe instead of scrolling the list.
                             autoFocus={!isMobile()}
                         />
                         <WorkflowTemplateTypePicker />

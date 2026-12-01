@@ -13,9 +13,6 @@ import { StepSchemaErrors } from './components/StepSchemaErrors'
 import { HogFlowBranchCard } from './HogFlowBranchCard'
 import { cohortPercentagesAddUp, normalizeCohortPercentages, parseCohortPercentage, useNameInputs } from './utils'
 
-// Print enough precision that the two figures in the imbalance warning cannot contradict each other:
-// rounding a 99.996% total to hundredths would claim it adds up to 100% with 0% left over. Number()
-// then drops the zeros toFixed pads with, and clears float noise like 0.0040000000000048.
 const formatPercentage = (value: number): string => Number(value.toFixed(10)).toString()
 
 export function StepRandomCohortBranchConfiguration({
@@ -84,10 +81,6 @@ export function StepRandomCohortBranchConfiguration({
         setWorkflowActionEdges(action.id, [...newBranchEdges, ...nonBranchEdges])
     }
 
-    // While a percentage field is focused it displays the raw text being typed, keyed by cohort index.
-    // Feeding the parsed number straight back as the input's value would drop a trailing decimal
-    // point, so a fractional share could never be typed: "3." parses to 3 and the field re-renders
-    // without the dot, leaving "3.3" unreachable.
     const [percentageDrafts, setPercentageDrafts] = useState<Record<number, string>>({})
 
     const updateCohortPercentage = (index: number, value: string): void => {
@@ -110,8 +103,6 @@ export function StepRandomCohortBranchConfiguration({
         }
         const normalized = normalizeCohortPercentages(cohorts.length)
         setCohorts(cohorts.map((cohort, i) => ({ ...cohort, percentage: normalized[i] })))
-        // Every share is replaced, so any draft still open is stale text sitting over a new value. The
-        // button cannot be relied on to blur the field first: Safari leaves focus where it was.
         setPercentageDrafts({})
     }
 

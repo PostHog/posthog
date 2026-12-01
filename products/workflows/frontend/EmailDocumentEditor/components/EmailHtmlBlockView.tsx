@@ -12,13 +12,10 @@ import { EmailBlockStyle, emailFontUrls, resolvePageStyle } from '../emailDocume
 import { useEmailEditorContext } from '../emailEditorContext'
 import { isFullHtmlDocument, lineHeightCss, oldEditorCss } from '../renderEmailHtml'
 
-// Past the usual 600px and 640px phone breakpoints, so the desktop layout shows even in a narrow editor.
 const MIN_DESKTOP_WIDTH = 660
-// An email can ask for any width, and a frame that wide would only slow the tab down.
 const MAX_WIDTH = 4000
 const MIN_HEIGHT = 60
 
-// The email gives a fragment the page's font and no margin. A full document keeps whatever it sets.
 function previewDocument(html: string, editor: NodeViewProps['editor'], sentAsWritten: boolean): string {
     if (sentAsWritten || isFullHtmlDocument(html)) {
         return html
@@ -28,7 +25,6 @@ function previewDocument(html: string, editor: NodeViewProps['editor'], sentAsWr
         .map((url) => `<link rel="stylesheet" href="${url.replace(/"/g, '&quot;')}" />`)
         .join('')
     const oldStyles = page.oldEditorStyles ? oldEditorCss(page) : ''
-    // A row kept from the old editor lays out with the page CSS it was exported with.
     const pageCss = page.globalCss.replace(/<\/?style/gi, '')
     return `${fonts}<style>body{margin:0;font-family:${page.fontFamily};font-size:${page.fontSize}px;line-height:${lineHeightCss(page.lineHeight)};color:${page.textColor}}${oldStyles}${pageCss}</style>${html}`
 }
@@ -42,7 +38,6 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle
     const padding = style.padding
 
-    // An empty block asks for its html once someone picks it, not whenever the email loads with one.
     const isEmptyAndPicked = !node.attrs.html && selected && editor.state.selection instanceof NodeSelection
     useEffect(() => {
         if (isEmptyAndPicked) {
@@ -67,14 +62,10 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         const holder = iframe.parentElement
         const scroller = iframe.closest('.EmailDocumentEditor__scroll')
         const scrollLeft = scroller?.scrollLeft ?? 0
-        // Keeps the canvas's scroll position and scrollbar while the frame is small.
         holder?.style.setProperty('min-height', `${iframe.offsetHeight}px`)
-        // A document never reports less than the frame's own size, so it's measured in a small frame first. Otherwise the
-        // frame couldn't shrink again, and an email as tall as its window would grow with every measurement.
         iframe.style.height = `${MIN_HEIGHT}px`
         iframe.style.minWidth = ''
         if (sentAsWritten) {
-            // Both, because the app caps the width at the canvas and only the min width gets past that.
             iframe.style.width = `${MIN_DESKTOP_WIDTH}px`
             iframe.style.minWidth = `${MIN_DESKTOP_WIDTH}px`
             const fitEmail = (): void => {
@@ -82,13 +73,11 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
             }
             fitEmail()
             iframe.style.width = ''
-            // The room the canvas gives can switch the email to a wider layout.
             if (root.scrollWidth > iframe.clientWidth) {
                 fitEmail()
             }
         }
         let measured = Math.max(20, Math.ceil(root.getBoundingClientRect().height))
-        // Html and body with a height of 100% are only as tall as the frame, with the email overflowing them.
         if (sentAsWritten && root.scrollHeight > MIN_HEIGHT) {
             measured = Math.max(measured, root.scrollHeight)
         }
@@ -102,7 +91,6 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
     const measureRef = useRef(measure)
     measureRef.current = measure
 
-    // Html sent as written reflows with the editor's width, such as when the style panel opens.
     const hasHtml = !!node.attrs.html
     useEffect(() => {
         measureRef.current()
@@ -125,7 +113,6 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         <NodeViewWrapper
             className={clsx(
                 'email-canvas-html',
-                // Grows with a wide email, so its outline and buttons do too.
                 sentAsWritten && 'w-fit min-w-full',
                 selected && editor.state.selection instanceof NodeSelection && 'email-canvas-selected'
             )}
@@ -139,12 +126,10 @@ export function EmailHtmlBlockView({ node, selected, updateAttributes, editor }:
         >
             <div contentEditable={false} className="relative group" onDoubleClick={() => setEditing(true)}>
                 {hasHtml ? (
-                    // allow-same-origin only lets the height be read. Without allow-scripts nothing in it can run.
                     <iframe
                         ref={iframeRef}
                         title="Custom HTML block"
                         sandbox="allow-same-origin"
-                        // Its scrollbar would take width while the frame is measured small.
                         scrolling="no"
                         srcDoc={srcDoc}
                         onLoad={measure}

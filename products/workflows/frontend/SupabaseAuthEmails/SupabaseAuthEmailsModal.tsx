@@ -20,7 +20,6 @@ import type { SupabaseEmailTypeApi } from 'products/messaging/frontend/generated
 
 import { supabaseAuthEmailsLogic } from './supabaseAuthEmailsLogic'
 
-/** Connects a Supabase project's Send Email Hook and maps each auth email to a transactional template. */
 export function SupabaseAuthEmailsModal(): JSX.Element | null {
     const {
         isSetupOpen,

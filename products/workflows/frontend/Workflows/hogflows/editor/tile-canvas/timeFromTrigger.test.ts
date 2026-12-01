@@ -23,7 +23,6 @@ const flow = (actions: HogFlowAction[], edges: HogFlowEdge[]): Pick<HogFlow, 'ac
     edges,
 })
 
-// trigger -> 10 day delay -> wait up to 4 days for an event; a match goes to `converted`, no match to `last_day`
 const trialFlow = flow(
     [
         step('trigger', 'trigger'),
@@ -44,7 +43,6 @@ const trialFlow = flow(
     ]
 )
 
-// trigger -> split; the first path waits `first`, the other `second`, and both join at `joined`
 const splitFlow = (first: string, second: string): Pick<HogFlow, 'actions' | 'edges'> =>
     flow(
         [

@@ -3,14 +3,12 @@ import { LemonTable } from '@posthog/lemon-ui'
 import type { PushTokenImportRowFailureApi } from 'products/workflows/frontend/generated/api.schemas'
 import { PushTokenImportRowFailureReasonEnumApi } from 'products/workflows/frontend/generated/api.schemas'
 
-// The server's detail for these is written for API callers, so the table names the reason in the dialog's words.
 const REASON_LABELS: Partial<Record<PushTokenImportRowFailureApi['reason'], string>> = {
     [PushTokenImportRowFailureReasonEnumApi.UnknownPerson]: 'No person has this distinct ID',
     [PushTokenImportRowFailureReasonEnumApi.NotStored]: 'Not stored, import it again',
     [PushTokenImportRowFailureReasonEnumApi.PersonProcessingDisabled]: 'Person processing is off for this person',
 }
 
-/** Lists the lines of an import that were not stored, with the reason for each. */
 export function PushTokenFailedRowsTable({ rows }: { rows: PushTokenImportRowFailureApi[] }): JSX.Element {
     return (
         <LemonTable

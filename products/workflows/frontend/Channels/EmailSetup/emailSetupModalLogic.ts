@@ -51,13 +51,11 @@ export const parseHostname = (hostname: string, rootDomain: string): { subdomain
         return { subdomain, rootDomain: `.${rootDomain}` }
     }
 
-    // Fallback: return as subdomain if we can't parse it
     return { subdomain: hostname, rootDomain: '' }
 }
 
 const getEmailSenderFromIntegration = (integration: IntegrationType): EmailSenderFormType => {
     return {
-        // `config` is untyped, so a legacy or hand-edited row can miss keys. Keep the form defaults instead.
         email: integration.config?.email ?? '',
         name: integration.config?.name ?? '',
         provider: integration.config?.provider ?? 'ses',
@@ -220,7 +218,6 @@ export const emailSetupModalLogic = kea<emailSetupModalLogicType>([
                 }
             },
             submit: async (config) => {
-                // A new sender stays open after Continue so the user can set up DNS.
                 const isUpdate = !!values.savedIntegration
                 try {
                     let integration: IntegrationType
@@ -296,7 +293,6 @@ export const emailSetupModalLogic = kea<emailSetupModalLogicType>([
         verifyDomainSuccess: ({ verification }) => {
             if (verification?.status === 'success') {
                 actions.loadIntegrations()
-                // Verifying the first sender makes it the project default on the server.
                 teamLogic.findMounted()?.actions.loadCurrentTeam()
             }
         },

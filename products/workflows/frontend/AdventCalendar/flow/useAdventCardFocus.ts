@@ -4,7 +4,6 @@ import { AdventFlowNode } from './adventFlowLayout'
 
 const CARD = '[data-attr="advent-door-card"]'
 
-// The closing card stays mounted while it slides out, so focus on one of its links is lost when it unmounts.
 function focusIsLost(root: HTMLElement): boolean {
     const focused = document.activeElement
     return !focused || focused === document.body || !!root.querySelector(CARD)?.contains(focused)
@@ -51,8 +50,6 @@ export function useAdventCardFocus(
     const isKeyboard = useRef(false)
     const shownNodeId = cardNode?.id ?? null
     const pinnedNodeId = isPinned ? (cardNode?.id ?? null) : null
-    // An answer swaps the focused option for the shares while the card stays pinned, so a change of the door's
-    // status runs the effect again.
     const pinnedStatus = isPinned ? cardNode?.door?.status : undefined
     const hoveredDoorId = isPinned ? null : (cardNode?.door?.id ?? null)
 

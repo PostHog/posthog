@@ -88,11 +88,9 @@ Connected.args = { settings: connected }
 export const SetupOpen = Template.bind({})
 SetupOpen.args = { settings: connected, setupOpen: true }
 SetupOpen.parameters = {
-    // The modal renders in a portal outside the story root, so only a fullscreen snapshot captures it.
     layout: 'fullscreen',
     testOptions: {
         waitForSelector: '[data-attr="workflows-supabase-auth-emails-url"]',
-        // Tall enough that the modal doesn't scroll, so the snapshot shows all of it.
         viewport: { width: 1280, height: 1600 },
     },
 }

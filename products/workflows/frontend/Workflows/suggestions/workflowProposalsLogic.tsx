@@ -26,13 +26,8 @@ import { isEmailAction } from '../hogflows/steps/types'
 import type { HogFlow } from '../hogflows/types'
 import { workflowLogic } from '../workflowLogic'
 
-// Applied is terminal and each one costs an outcome request, so only the newest few load.
 const APPLIED_OUTCOME_LIMIT = 3
-// The list endpoint orders rejected suggestions by when they were filed, not when they were rejected,
-// so read well past what a workflow carries and order by rejection time here.
 const REJECTED_LIST_LIMIT = 50
-// Pending and approved both render whole, so ask for more than a workflow can realistically carry
-// rather than the server's page size — a second page nobody fetches reads as suggestions vanishing.
 const QUEUE_LIMIT = 100
 
 export interface WorkflowProposalsLogicProps {
@@ -294,8 +289,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
         setOutcome: (proposalId: string, outcome: WorkflowProposalOutcomeApi) => ({ proposalId, outcome }),
     }),
     reducers(({ props }) => ({
-        // The server's reason for refusing to turn suggestions on, held until a fresh copy of the
-        // workflow arrives. Reloading the workflow here would reset the form and drop unsaved edits.
         turnOnRefusal: [
             null as string | null,
             {
@@ -304,8 +297,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 [workflowLogic({ id: props.id }).actionTypes.saveWorkflowSuccess]: () => null,
             },
         ],
-        // The server has resolved this one. Dropping it here means a reload that fails afterwards
-        // cannot leave a resolved suggestion in the queue with live buttons.
         proposalsResponse: {
             removeResolvedProposal: (
                 response: PaginatedWorkflowProposalListApi | null,
@@ -318,8 +309,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                       }
                     : response,
         },
-        // A list that rejects leaves its response null with nothing loading, which reads the same as
-        // "not asked yet". Without this the panel waits on a request that already failed.
         listsUnreadable: [
             false,
             {
@@ -342,7 +331,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 setResolvingId: (_, { action }) => action,
             },
         ],
-        // A failed read must not read as "off".
         optimizationUnreadable: [
             false,
             {
@@ -357,17 +345,12 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 setLastSeen: (_, { version }) => version,
             },
         ],
-        // Discard and restore return an approved suggestion to the queue without moving the version,
-        // but both rewrite the draft stamp, so the queue follows that too.
         lastSeenDraftStamp: [
             null as string | null,
             {
                 setLastSeen: (_, { draftStamp }) => draftStamp,
             },
         ],
-        // Merge each finished request's entry here at reducer time, not inside the request. A request
-        // that read prior state to build the merged map would read it stale, so two near-simultaneous
-        // loads would drop each other's entry.
         outcomes: [
             {} as Record<string, WorkflowProposalOutcomeApi>,
             {
@@ -405,7 +388,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                             limit: APPLIED_OUTCOME_LIMIT,
                         })
                     } catch (error) {
-                        // Only the flag-off 404 is an empty queue; anything else rejects so the loader keeps the last list.
                         if (error instanceof ApiError && error.status === 404) {
                             return { count: 0, results: [] }
                         }
@@ -439,7 +421,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                     try {
                         return await hogFlowsOptimizationRetrieve(String(values.currentTeamIdStrict), props.id)
                     } catch (error) {
-                        // 404 is the flag being off, which the panel already reads as "nothing here".
                         if (error instanceof ApiError && error.status === 404) {
                             return null
                         }
@@ -453,13 +434,10 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                             enabled,
                         })
                     } catch (error) {
-                        // A refusal says why suggestions can't run here, so show it as written and keep the setting.
                         if (error instanceof ApiError && error.status === 400 && error.detail) {
                             lemonToast.error(error.detail)
                             return values.optimization
                         }
-                        // A 409 means the published workflow changed since this page loaded (archived, or its
-                        // email step removed), so the toggles show the server's reason until the workflow reloads.
                         if (error instanceof ApiError && error.status === 409 && error.detail) {
                             lemonToast.error(error.detail)
                             actions.setTurnOnRefusal(error.detail)
@@ -480,7 +458,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                             limit: QUEUE_LIMIT,
                         })
                     } catch (error) {
-                        // 404 is the flag being off; anything else rejects so the loader keeps the last list.
                         if (error instanceof ApiError && error.status === 404) {
                             return { count: 0, results: [] }
                         }
@@ -515,12 +492,9 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
         approveDisabledReason: [
             (s) => [s.hasUnsavedChanges, s.showDraftActions],
             (hasUnsavedChanges: boolean, showDraftActions: boolean): string | undefined => {
-                // Approving stages the suggestion server-side and reloads the workflow, which drops
-                // whatever the form still holds — the same trade discardDisabledReason guards.
                 if (hasUnsavedChanges) {
                     return 'Save your changes first'
                 }
-                // Without the publish and discard controls the staged draft would have no way out.
                 if (!showDraftActions) {
                     return 'Only a live workflow can stage a suggestion as a draft'
                 }
@@ -534,8 +508,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 optimizationEnabled: boolean,
                 turnOnRefusal: string | null
             ): string | undefined => {
-                // Only turning it on is gated: the server always accepts turning it off, so a workflow that
-                // is archived or loses its email step can still be switched off.
                 if (!originalWorkflow || optimizationEnabled) {
                     return undefined
                 }
@@ -545,7 +517,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 if (originalWorkflow.status !== 'active') {
                     return 'Suggestions need a live workflow. Enable it first.'
                 }
-                // The server judges the published steps, so an email step only in the draft does not count.
                 if (!originalWorkflow.actions.some(isEmailAction)) {
                     return 'Self-driving only works on workflows that send email for now. Add an email step and publish the workflow to turn it on.'
                 }
@@ -564,8 +535,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
             if (values.resolvingId !== null || values.approveDisabledReason) {
                 return
             }
-            // The stamp of the draft this confirmation is about. Approve sends it as a fence, so a
-            // draft staged or edited after this dialog opened returns 409 instead of being clobbered.
             const expectedDraftUpdatedAt = values.originalWorkflow?.draft_updated_at ?? null
             LemonDialog.open({
                 title: 'Approve this suggestion?',
@@ -585,7 +554,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
             if (values.resolvingId !== null) {
                 return
             }
-            // The form can go dirty while the dialog is open, so the reason is checked again here.
             if (values.approveDisabledReason) {
                 lemonToast.error(values.approveDisabledReason)
                 return
@@ -593,8 +561,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
             actions.setResolvingId(proposalId, 'approve')
             try {
                 await hogFlowsProposalsApproveCreate(String(values.currentTeamIdStrict), props.id, proposalId, {
-                    // With no stamp to fence against, overwrite would wave through a draft staged
-                    // since this dialog opened; false makes the server answer 409 instead.
                     overwrite: expectedDraftUpdatedAt !== null,
                     expected_draft_updated_at: expectedDraftUpdatedAt,
                 })
@@ -637,7 +603,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                         <LemonTextArea
                             placeholder="For example: this is the last email in the series, so clicks are not its goal"
                             maxLength={2000}
-                            // The dialog form submits on Enter, which would reject before the reason is finished.
                             onKeyDown={(e) => e.key === 'Enter' && e.stopPropagation()}
                             data-attr="workflow-suggestion-reject-reason"
                         />
@@ -663,7 +628,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 actions.loadRejected()
             } catch (error) {
                 if (error instanceof ApiError && error.code === 'proposal_already_resolved') {
-                    // Already resolved elsewhere, so "try again" would point at a button that cannot work.
                     lemonToast.info('This suggestion was already resolved.')
                     actions.removeResolvedProposal(proposalId)
                     actions.loadProposals()
@@ -675,7 +639,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 actions.setResolvingId(null)
             }
             if (retry) {
-                // Reopen with what they wrote, so a failed request does not cost them the reason.
                 actions.rejectProposal(proposalId, reason)
             }
         },
@@ -700,7 +663,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
         },
     })),
     listeners(({ actions, values, props }) => ({
-        // Publish, discard and restore happen outside this panel; the version and the draft stamp cover all three.
         [workflowLogic({ id: props.id }).actionTypes.loadWorkflowSuccess]: () => {
             const version = values.originalWorkflow?.version ?? null
             const draftStamp = values.originalWorkflow?.draft_updated_at ?? null
@@ -708,7 +670,6 @@ export const workflowProposalsLogic = kea<workflowProposalsLogicType>([
                 return
             }
             actions.setLastSeen(version, draftStamp)
-            // The reload below skips a proposal that already has an outcome, so the stale one goes first.
             actions.clearOutcomes()
             actions.loadProposals()
             actions.loadApproved()

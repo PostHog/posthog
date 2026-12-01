@@ -26,12 +26,10 @@ import { workflowLogic } from '../workflowLogic'
 export interface WorkflowOverviewLogicProps {
     id: string
     logicKey: string
-    // A batch run compares with the run before it, loaded by its own appMetricsLogic under this key.
     previousRunLogicKey?: string
 }
 
 const STEP_METRICS = ['succeeded', 'failed', 'filtered'] as const
-// Enough for every (step, metric) pair of a large workflow; the query's default limit is 100 rows.
 const STEP_TOTALS_LIMIT = 10_000
 type StepMetric = (typeof STEP_METRICS)[number]
 
@@ -71,11 +69,8 @@ function healthRate(kind: 'bounce' | 'complaint', count: number, sent: number, d
 
 export type StepReach = {
     action: HogFlowAction
-    // Runs that finished this step in the selected date range. A step records its metric when it finishes.
     reached: number
     failed: number
-    // Runs at this step now. Counted only when the date range ends now, because the queue has no history,
-    // and never for a batch run, because the queue counts every run of the workflow together.
     waiting: number
 }
 
@@ -325,7 +320,6 @@ export const workflowOverviewLogic = kea<workflowOverviewLogicType>([
         retry: true,
     }),
     reducers(({ props }) => {
-        // WorkflowOverview builds this appMetricsLogic with its full props before it builds this logic.
         const previousRun = props.previousRunLogicKey
             ? appMetricsLogic({ logicKey: props.previousRunLogicKey }).actionTypes
             : null
@@ -388,7 +382,6 @@ export const workflowOverviewLogic = kea<workflowOverviewLogicType>([
                     const dateRange = values.getDateRangeAbsolute()
                     const request: AppMetricsTotalsRequest = {
                         appSource: 'hog_flow',
-                        // A batch run records its metrics under the run's id, which the overview passes in as appSourceId.
                         appSourceId: values.params.appSourceId ?? props.id,
                         breakdownBy: ['instance_id', 'metric_name'],
                         metricName: [...STEP_METRICS],
@@ -398,7 +391,6 @@ export const workflowOverviewLogic = kea<workflowOverviewLogicType>([
                     }
                     const response = await loadAppMetricsTotals(request, values.currentTeam?.timezone ?? 'UTC')
                     await breakpoint(10)
-                    // Step ids come from the workflow author, so a key like "__proto__" must not reach the prototype.
                     const byAction: Record<string, Partial<Record<StepMetric, number>>> = Object.create(null)
                     Object.values(response).forEach(({ total, breakdowns }) => {
                         const [instanceId, metricName] = breakdowns
@@ -479,7 +471,6 @@ export const workflowOverviewLogic = kea<workflowOverviewLogicType>([
                 workflow
                     ? getOrderedActions(workflow.actions, workflow.edges)
                           .filter((a) => a.type !== 'trigger')
-                          // A branch's timeout path can reach the exit before the main path is walked.
                           .sort((a, b) => Number(a.type === 'exit') - Number(b.type === 'exit'))
                     : [],
         ],
@@ -504,8 +495,6 @@ export const workflowOverviewLogic = kea<workflowOverviewLogicType>([
                           const failed = totals.failed ?? 0
                           const isBatchRun = !!params.appSourceId && params.appSourceId !== id
                           const waiting = params.dateTo || isBatchRun ? 0 : (inFlight?.by_action?.[action.id] ?? 0)
-                          // A step that continues on error records `succeeded` as well as `failed`. The current
-                          // on_error setting is applied to the whole range, so a change to it inside the range skews this.
                           const abortedRuns = action.on_error === 'abort' ? failed : 0
                           return {
                               action,
@@ -516,7 +505,6 @@ export const workflowOverviewLogic = kea<workflowOverviewLogicType>([
                       })
                     : null,
         ],
-        // Counts every step with metrics in the range, including steps since removed from the workflow.
         retrying: [
             (s) => [
                 s.appMetricsTrendsLoading,
@@ -558,7 +546,6 @@ export const workflowOverviewLogic = kea<workflowOverviewLogicType>([
         setParams: () => {
             actions.loadStepTotals({})
             actions.loadHealthTotals({})
-            // appMetricsLogic only reloads its trends on a range change once a load has finished.
             if (!values.appMetricsTrends) {
                 actions.loadAppMetricsTrends()
                 actions.loadAppMetricsTrendsPreviousPeriod()

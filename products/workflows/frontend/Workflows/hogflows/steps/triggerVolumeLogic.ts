@@ -13,20 +13,14 @@ import { TeamPublicType, TeamType } from '~/types'
 import { EventTriggerFilters, TRIGGER_VOLUME_DAYS, eventTriggerVolumeQuery } from './triggerVolume'
 
 export type TriggerVolume = {
-    /** Events matched over the whole window. */
     total: number
-    /** One count per day, oldest first. */
     daily: number[]
-    /** One label per daily count, for the chart tooltip. */
     labels: string[]
-    /** Average matches per day over the window. */
     perDay: number
-    /** Matches on the busiest day of the window. */
     peakPerDay: number
 }
 
 export interface TriggerVolumeLogicProps {
-    /** Trigger action id, so each trigger keeps its own estimate. */
     id: string
     filters: EventTriggerFilters | null
 }
@@ -95,8 +89,6 @@ export const triggerVolumeLogic = kea<triggerVolumeLogicType>([
                     if (!props.filters) {
                         return null
                     }
-                    // Every filter edit asks for a new count, so wait out a burst of typing. The
-                    // first estimate of a trigger waits far less, since there is nothing to show yet.
                     await breakpoint(values.volume === null ? 100 : 1000)
                     const {
                         data: daily,
@@ -109,8 +101,6 @@ export const triggerVolumeLogic = kea<triggerVolumeLogicType>([
                     )
                     breakpoint()
 
-                    // Divide by the days the response actually carries, so a range that resolves to
-                    // a different number of buckets than asked for cannot skew the average.
                     const days = daily.length || TRIGGER_VOLUME_DAYS
                     return {
                         total,

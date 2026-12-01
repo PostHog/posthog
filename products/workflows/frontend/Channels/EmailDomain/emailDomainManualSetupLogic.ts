@@ -48,7 +48,6 @@ export type emailDomainManualSetupLogicType = MakeLogicType<
     emailDomainManualSetupLogicMeta
 >
 
-/** The path where the person adds the DNS records by hand: reveals them, marks them added and records that method once. */
 export const emailDomainManualSetupLogic = kea<emailDomainManualSetupLogicType>([
     path((key) => ['products', 'workflows', 'frontend', 'Channels', 'EmailDomain', 'emailDomainManualSetupLogic', key]),
     props({} as EmailDomainLogicProps),
@@ -83,7 +82,6 @@ export const emailDomainManualSetupLogic = kea<emailDomainManualSetupLogicType>(
                 markRecordsAdded: () => true,
             },
         ],
-        // Auto-configure writes `auto` on the backend, so a later manual step must be recorded again.
         manualSetupRecorded: [
             false,
             {

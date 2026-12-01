@@ -10,7 +10,6 @@ const step = (id: string, type: HogFlowAction['type'] = 'function'): HogFlowActi
 const pathEdge = (from: string, to: string, index: number, count: number): HogFlowEdge =>
     index < count - 1 ? { from, to, type: 'branch', index } : { from, to, type: 'continue' }
 
-/** A split whose paths hold two steps each, and one step for an arm in `single`, and join again at `join`. */
 function fanOut(
     split: string,
     arms: string[],
@@ -34,7 +33,6 @@ function fanOut(
 const OUTER = ['a', 'b', 'c', 'd', 'e', 'f']
 const INNER = ['x', 'y', 'z']
 
-// trigger -> split with six paths; the middle path starts with its own three-way split, and the last holds one step
 const outer = fanOut('split', OUTER, 'exit', ['f'])
 const inner = fanOut('c1', INNER, 'c2')
 const workflow = {
@@ -83,7 +81,6 @@ async function layoutWith(openIds: string[]): Promise<(group: PathGroup) => { x:
     }
 }
 
-/** The arms of a split from left to right, by the centre of each one's stack or open frame. */
 async function leftToRight(arms: PathGroup[], openIds: string[]): Promise<string[]> {
     const placeOf = await layoutWith(openIds)
     return [...arms].sort((one, other) => placeOf(one).x - placeOf(other).x).map((group) => group.memberIds[0])
@@ -114,7 +111,6 @@ const sharedTargetGroups = computePathGroups(sharedTarget)
 const splits = (from: [string, string[]][]): HogFlowEdge[] =>
     from.flatMap(([source, targets]) => targets.map((to, index) => pathEdge(source, to, index, targets.length)))
 
-// Splits that lead into each other, so opening the first path moves the targets of the splits below it
 const nestedSplits: FlowGraph = {
     actions: ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'].map((id) =>
         step(id, id === 'n0' ? 'trigger' : ['n6', 'n7'].includes(id) ? 'function' : 'conditional_branch')

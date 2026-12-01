@@ -2,15 +2,8 @@ import type { HogFlowAction, HogFlowEdge } from './types'
 
 const BRANCHING_ACTION_TYPES = ['conditional_branch', 'random_cohort_branch', 'wait_until_condition'] as const
 
-// A wait can run without a timeout, and the duration field keeps a unit-only value such as "m"
-// while its number input is empty. Neither names a window, so accept only the complete duration
-// that the step schema accepts. The alternation is the grammar the API and the worker already
-// share: it keeps each digit run owned by one quantifier, where `\d*\.?\d+` lets both claim the
-// same digits and backtracks quadratically on a long stored value that never matches.
 const COMPLETE_DURATION_PATTERN = /^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)([dhms])$/
 
-// The executor holds a wait to the ceiling of its unit, and the API stores a larger amount
-// unchanged. Use the same ceilings here so the label names the window the wait really honors.
 const MAX_WAIT_AMOUNT_FOR_UNIT: Record<string, number> = {
     d: 30,
     h: 24,
@@ -41,9 +34,6 @@ export function getWorkflowBranchLabel(action: HogFlowAction | undefined, edge: 
         if (condition?.name) {
             return condition.name
         }
-        // The editor leaves an entry behind when the last event is removed, and the runtime skips
-        // an entry that targets no event and no action. Such an entry cannot resolve the wait, so
-        // it must not name an event here.
         const waitsForEvent = events?.some(
             (eventConfig) =>
                 (eventConfig.filters?.events?.length ?? 0) > 0 || (eventConfig.filters?.actions?.length ?? 0) > 0
@@ -51,8 +41,6 @@ export function getWorkflowBranchLabel(action: HogFlowAction | undefined, edge: 
         if (!waitsForEvent) {
             return 'Condition matched'
         }
-        // The property condition and the events resolve the wait through this same edge, so a wait
-        // that sets both must not name only one of them.
         const filters = condition?.filters
         const hasConditionFilters =
             (filters?.properties?.length ?? 0) > 0 ||
@@ -61,8 +49,6 @@ export function getWorkflowBranchLabel(action: HogFlowAction | undefined, edge: 
         return hasConditionFilters ? 'Condition or event matched' : 'Event received'
     }
     if (edge.type === 'continue') {
-        // A random cohort split scales its weights to their total and always picks a cohort, so this
-        // edge carries the leftover of an unusable split rather than a share of the traffic.
         return action?.type === 'random_cohort_branch' ? 'Fallback if no cohort has traffic' : 'No match'
     }
 

@@ -31,8 +31,6 @@ function ScheduleRow({ schedule, editing }: { schedule: HogFlowSchedule; editing
     const { deleteSchedule, selectSchedule } = useActions(workflowLogic)
     const { pendingSchedule } = useValues(workflowLogic)
 
-    // Picking another row rebaselines the picker from the saved schedule, so an unsaved change to
-    // the current one would go without the author noticing.
     const pickThisRow = (): void => {
         if (editing) {
             return
@@ -107,8 +105,6 @@ function ScheduleRow({ schedule, editing }: { schedule: HogFlowSchedule; editing
     )
 }
 
-// Every surface used to read schedules[0], so a workflow that holds more than one showed a single
-// schedule and silently ran the rest. Listing them is what lets an author pick, add or remove one.
 export function ScheduleList(): JSX.Element | null {
     const { schedules, currentSchedule, logicProps, addingSchedule } = useValues(workflowLogic)
     const { addSchedule } = useActions(workflowLogic)

@@ -13,10 +13,6 @@ const MENU_CLASS = 'TileStepMenu'
 const tileOf = (actionId: string): HTMLElement | undefined =>
     [...document.querySelectorAll<HTMLElement>('.react-flow__node')].find((node) => node.dataset.id === actionId)
 
-/**
- * A menu opened from the keyboard takes focus, so its items can be reached, and hands it back to the tile when it
- * closes. Escape closes it, and so does moving focus out of it.
- */
 function useKeyboardMenuFocus(open: boolean, actionId: string, close: () => void): void {
     useEffect(() => {
         if (!open) {

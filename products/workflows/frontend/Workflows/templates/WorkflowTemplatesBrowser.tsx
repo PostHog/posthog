@@ -6,7 +6,6 @@ import { WorkflowTemplateChooser } from './WorkflowTemplateChooser'
 import { workflowTemplatesLogic } from './workflowTemplatesLogic'
 import { WorkflowTemplateTypePicker } from './WorkflowTemplateTypePicker'
 
-/** Workflow templates as a page of their own, for browsing outside the "New workflow" modal. */
 export function WorkflowTemplatesBrowser(): JSX.Element {
     const { templateFilter, tagFilter, availableTags } = useValues(workflowTemplatesLogic)
     const { setTemplateFilter, setTagFilter } = useActions(workflowTemplatesLogic)

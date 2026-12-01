@@ -127,7 +127,6 @@ export function SendDayPicker(): JSX.Element {
                                             {dayjs(sendAt).tz(effectiveTimezone).format('h:mm A')}
                                         </span>
                                     ) : null}
-                                    {/* Names need room. A narrow picker shows one dot for each send. */}
                                     <span className="flex flex-wrap gap-0.5 px-1 @min-[44rem]:hidden">
                                         {sends.slice(0, MAX_DOTS_PER_DAY).map((send) => (
                                             <span

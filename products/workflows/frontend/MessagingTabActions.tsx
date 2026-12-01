@@ -21,20 +21,17 @@ import { optOutCategoriesLogic } from './OptOuts/optOutCategoriesLogic'
 import { QuillMessagingTabActions } from './QuillMessagingTabActions'
 import { newTemplateAgentLogic } from './TemplateLibrary/newTemplateAgentLogic'
 
-/** The scene-header action for a shared messaging tab, the same on every surface that shows the tab. */
 export function MessagingTabActions({
     tab,
     channelsUrl,
 }: {
     tab: MessagingNavTabKey
-    /** Where the Slack authorization flow returns to, so it lands back on the surface it left. */
     channelsUrl: string
 }): JSX.Element | null {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     if (todayRailNav) {
         return <QuillMessagingTabActions tab={tab} channelsUrl={channelsUrl} />
     }
-    // One component per action, so a tab mounts (and loads) only the logic its own button needs.
     if (tab === 'library') {
         return (
             <>

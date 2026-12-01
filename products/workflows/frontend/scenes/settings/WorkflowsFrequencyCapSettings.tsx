@@ -31,7 +31,6 @@ export function WorkflowsFrequencyCapSettings(): JSX.Element {
         sectionId: 'workflows-frequency-cap',
         message: 'Leave without saving?\nThe frequency cap you entered will be discarded.',
     })
-    // useActions alone does not mount a logic, and the guard arms on mount.
     useMountedLogic(unsavedGuard)
     const { setHasUnsavedChanges } = useActions(unsavedGuard)
     const restrictedReason = useRestrictedArea({

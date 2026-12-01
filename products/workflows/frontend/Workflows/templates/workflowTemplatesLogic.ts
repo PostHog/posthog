@@ -156,16 +156,13 @@ export const workflowTemplatesLogic = kea<workflowTemplatesLogicType>([
             ): HogFlowTemplate[] => {
                 let filtered = workflowTemplates
 
-                // Filter by tag
                 if (tagFilter) {
                     filtered = filtered.filter((template) => template.tags.includes(tagFilter))
                 }
 
-                // Filter by search term using Fuse
                 if (templateFilter) {
                     const searchResults = workflowTemplateFuse.search(templateFilter)
                     filtered = searchResults.map((result: { item: HogFlowTemplate }) => result.item)
-                    // Apply tag filter to search results if active
                     if (tagFilter) {
                         filtered = filtered.filter((template) => template.tags.includes(tagFilter))
                     }

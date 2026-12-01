@@ -4,7 +4,6 @@ import { cleanup, render, screen } from '@testing-library/react'
 
 import { OccurrencesList } from './OccurrencesList'
 
-// Fixed dates far in the future so they're always "future" relative to now
 const DATES = {
     apr1: new Date(Date.UTC(2036, 3, 1, 9, 0, 0)),
     apr2: new Date(Date.UTC(2036, 3, 2, 9, 0, 0)),
@@ -47,14 +46,11 @@ describe('OccurrencesList', () => {
         render(<OccurrencesList occurrences={future} isFinite={true} />)
 
         expect(screen.getByText('...5 more occurrences...')).toBeInTheDocument()
-        // Head: 4 dates visible
         expect(screen.getByText('Tuesday, April 1 2036 · 9:00 AM')).toBeInTheDocument()
         expect(screen.getByText('Wednesday, April 2 2036 · 9:00 AM')).toBeInTheDocument()
         expect(screen.getByText('Thursday, April 3 2036 · 9:00 AM')).toBeInTheDocument()
         expect(screen.getByText('Friday, April 4 2036 · 9:00 AM')).toBeInTheDocument()
-        // Tail: last date visible
         expect(screen.getByText('Thursday, April 10 2036 · 9:00 AM')).toBeInTheDocument()
-        // Middle dates should not be rendered
         expect(screen.queryByText('Saturday, April 5 2036 · 9:00 AM')).not.toBeInTheDocument()
     })
 

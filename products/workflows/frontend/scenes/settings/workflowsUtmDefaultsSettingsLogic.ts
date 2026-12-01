@@ -70,7 +70,6 @@ export const workflowsUtmDefaultsSettingsLogic = kea<workflowsUtmDefaultsSetting
         saveDefaults: true,
     }),
     reducers({
-        // Null while the form shows the saved defaults, so a team that loads or changes later fills it in.
         draft: [
             null as Partial<TeamUtmDefaults> | null,
             {
@@ -109,18 +108,15 @@ export const workflowsUtmDefaultsSettingsLogic = kea<workflowsUtmDefaultsSetting
                 return
             }
             await teamLogic.asyncActions.updateCurrentTeam({
-                // The API updates only the fields sent. A copy of the cached config would overwrite newer settings.
                 workflows_config: {
                     email_utm_tags_enabled: form.enabled,
                     email_utm_params: params,
                 },
             })
-            // A failed save still resolves, so check what was saved. On failure the form keeps the edits.
             const saved = values.savedDefaults
             if (saved.enabled !== form.enabled || !matchesTeamUtmDefaults(params, saved)) {
                 return
             }
-            // Edits made while the save was in flight are not saved yet, so they stay in the form.
             if (values.form.enabled === form.enabled && matchesTeamUtmDefaults(values.form.params, saved)) {
                 actions.resetDraft()
             }

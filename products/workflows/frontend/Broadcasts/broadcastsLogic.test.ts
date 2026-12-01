@@ -40,7 +40,6 @@ describe('broadcastsLogic', () => {
     let runs: Record<string, HogFlowBatchJobApi[]>
     let schedules: Record<string, { status: string }[]>
     let sends: Record<string, Record<string, number>>
-    // Each fault fails the next request to its endpoint, then clears, so a test can wait until it was served.
     let failing: Set<'list' | 'runs' | 'schedules' | 'metrics' | 'write'>
     let held: Partial<Record<'list' | 'runs' | 'metrics', Promise<void>>>
 
@@ -77,7 +76,6 @@ describe('broadcastsLogic', () => {
         return [200, { count: matches.length, results: matches.slice(offset, offset + Number(query.limit)) }]
     }
 
-    // Stands in for the app_metrics table: counts are filed per run, and only a filter on the run narrows them.
     const queryMetrics = async ({ request }: { request: Request }): Promise<[number, any]> => {
         await pass('metrics')
         if (failing.delete('metrics')) {
@@ -278,7 +276,6 @@ describe('broadcastsLogic', () => {
             await waitFor(() => expect(held).not.toHaveProperty('list'))
         }
         releaseEarlier()
-        // Fake timers would hold the settling tick, so only the requests are awaited.
         await answerRequestsAheadOfANewOne()
 
         expect(shownNow()).toEqual({ names: row.shown, pending: true })
@@ -442,7 +439,6 @@ describe('broadcastsLogic', () => {
                     },
                 },
             })
-            // A draft's row lookup makes no request, so none outlives the test.
             flows = [DRAFT]
             await reload()
         })

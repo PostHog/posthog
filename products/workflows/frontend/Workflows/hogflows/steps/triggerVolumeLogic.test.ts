@@ -42,8 +42,6 @@ describe('triggerVolumeLogic', () => {
         )
     })
 
-    // Mode 1 still writes flag calls to events, so only mode 2 adds the flag_evaluations count.
-    // On mode 2 the trends query leaves out flag calls, so a call that both tables hold counts once.
     it.each([
         ['events', FlagEvaluationsModeEnumApi.Number0, 500, 500, false],
         ['read flag evaluations', FlagEvaluationsModeEnumApi.Number1, 500, 500, false],

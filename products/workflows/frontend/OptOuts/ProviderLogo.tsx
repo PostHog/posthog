@@ -11,7 +11,6 @@ const PROVIDER_LOGOS: Record<string, string> = {
 
 export function ProviderLogo({ providerKey }: { providerKey: string }): JSX.Element {
     const src = PROVIDER_LOGOS[providerKey]
-    // The tool's name sits next to the logo, so screen readers skip the image.
     return src ? (
         <img src={src} alt="" className="size-8 shrink-0 rounded" />
     ) : (

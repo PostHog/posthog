@@ -31,7 +31,6 @@ export const asTextList = (value: unknown): string[] =>
 export const asRecord = (value: unknown): Record<string, unknown> =>
     value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 
-/** A person or event property value as someone would type it: true, 42, or the text itself. */
 export function propertyValueText(value: unknown): string {
     if (typeof value === 'string') {
         return value
@@ -81,7 +80,6 @@ export function eventNames(events: unknown): string[] {
     })
 }
 
-/** The filters of a flat property list, or of a branch condition's AND/OR groups. */
 export function propertyFilters(properties: unknown): unknown[] {
     if (Array.isArray(properties)) {
         return properties
@@ -93,7 +91,6 @@ export function propertyFilters(properties: unknown): unknown[] {
         : []
 }
 
-/** Empty groups are left out, as the compiler skips them. */
 function propertyGroupText(group: unknown, nested: boolean): string {
     const { type, values } = asRecord(group)
     const parts = (values as unknown[])
@@ -126,7 +123,6 @@ export interface EmailContent {
     to: string
     html?: string
     text?: string
-    /** Hog templates use their own syntax, so only Liquid ones can render as a person. */
     liquid: boolean
 }
 
@@ -142,7 +138,6 @@ export function emailContent(action: HogFlowAction): EmailContent | undefined {
         to: /person\.properties\.email/.test(toEmail) ? 'Their email address' : toEmail || 'Not set',
         html: asText(email.html),
         text: asText(email.text),
-        // The worker treats an input without a templating engine as Hog.
         liquid: asRecord(asRecord(asRecord(action.config).inputs).email).templating === 'liquid',
     }
 }

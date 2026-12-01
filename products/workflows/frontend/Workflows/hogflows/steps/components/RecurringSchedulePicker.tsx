@@ -293,7 +293,6 @@ function NaturalLanguageScheduleInput({
         [onStateChange]
     )
 
-    // Sync text from picker changes when not focused
     const displayText = isFocused ? text : currentText
 
     return (
@@ -325,13 +324,10 @@ export interface RecurringSchedulePickerProps {
     timezone: string
     repeating: boolean
     onStateChange: (state: ScheduleState, source?: 'picker' | 'natural_language') => void
-    /** Receives the picker's browser-local ISO datetime (or null when cleared). */
     onStartsAtChange: (pickerDate: string | null) => void
     onTimezoneChange: (timezone: string, previousTimezone: string) => void
     onRepeatingChange: (repeating: boolean) => void
-    /** Off where the caller already means repeating, such as a broadcast's Recurring option. */
     showRepeatToggle?: boolean
-    /** Shows the timezone before a start date is picked. */
     alwaysShowTimezone?: boolean
 }
 
@@ -393,8 +389,6 @@ export function RecurringSchedulePicker({
                             setScheduleStartsAtFromPicker(date ? date.toISOString() : null)
                         }}
                         granularity="minute"
-                        // Recurring schedules use the start date as an anchor for rrule computation,
-                        // so past dates are valid. One-time schedules must be in the future.
                         selectionPeriod={isScheduleRepeating ? undefined : 'upcoming'}
                         showTimeToggle={false}
                     />

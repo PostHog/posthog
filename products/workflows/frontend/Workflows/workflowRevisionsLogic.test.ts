@@ -54,8 +54,6 @@ describe('workflowRevisionsLogic', () => {
         expect(logic.values.revisions.map((revision) => revision.version)).toEqual([3, 2])
     })
 
-    // Restore must send overwrite (the confirm dialog already warned about replacing a staged
-    // draft), rebase the open canvas on the restored draft, and land the user back on it.
     it('confirmRestoreRevision restores with overwrite, reloads the workflow, and navigates to the canvas', async () => {
         const flowLogic = workflowLogic({ id: WORKFLOW_ID })
         flowLogic.mount()
@@ -66,7 +64,6 @@ describe('workflowRevisionsLogic', () => {
         }).toDispatchActions([flowLogic.actionTypes.loadWorkflow])
 
         expect(restoreBodies).toEqual([{ overwrite: true, expected_draft_updated_at: null }])
-        // The router projects the path under /project/:id.
         expect(router.values.location.pathname).toContain(urls.workflow(WORKFLOW_ID, 'workflow'))
         expect(logic.values.restoringVersion).toBeNull()
     })

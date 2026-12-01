@@ -15,7 +15,6 @@ interface EmailSenderFields {
 
 const fieldsOf = (integration: IntegrationType): EmailSenderFields => (integration.config ?? {}) as EmailSenderFields
 
-// Same specials as Python's email.utils.formataddr, which the send API parses the address with.
 const NEEDS_QUOTES = /[\][\\()<>@,:;".]/
 
 export function senderAddress(name: string | undefined, email: string): string {

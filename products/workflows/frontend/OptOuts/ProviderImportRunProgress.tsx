@@ -91,7 +91,6 @@ function ItemRow({ item, onOpenLink }: { item: ImportStepItemApi; onOpenLink?: (
     )
 }
 
-// The window scrolls as a whole, so a long list shows its first rows until the person asks for the rest.
 const COLLAPSED_ITEM_COUNT = 5
 
 function StepItems({ step, onOpenLink }: { step: ImportStepProgressApi; onOpenLink?: () => void }): JSX.Element {
@@ -123,7 +122,6 @@ function StepItems({ step, onOpenLink }: { step: ImportStepProgressApi; onOpenLi
     )
 }
 
-// A skipped step's first warning says why. Steps skipped for the same reason share one line.
 function SkippedStepsBanner({ steps }: { steps: ImportStepProgressApi[] }): JSX.Element | null {
     const byReason = new Map<string, string[]>()
     for (const step of steps.filter(isSkipped)) {
@@ -173,7 +171,6 @@ function ProviderImportStep({
     onOpenLink?: () => void
 }): JSX.Element {
     const skipped = isSkipped(step)
-    // The banner above the steps already shows why a step was skipped.
     const warnings = skipped ? step.warnings.slice(1) : step.warnings
     return (
         <li className="flex flex-col gap-1">

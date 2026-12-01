@@ -11,7 +11,6 @@ export interface TemplateStartingPointCardProps {
     onClick: () => void
 }
 
-/** A saved template as a starting point for the AI composer: a scaled preview and the name, one pick at a time. */
 export function TemplateStartingPointCard({ template, picked, onClick }: TemplateStartingPointCardProps): JSX.Element {
     const name = template.name || 'Unnamed template'
     const html = template.content?.email?.html

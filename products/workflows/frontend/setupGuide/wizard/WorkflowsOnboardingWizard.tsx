@@ -22,7 +22,6 @@ import { WizardSendingRulesStep } from './WizardSendingRulesStep'
 import { WizardTemplateStep } from './WizardTemplateStep'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
 
-// Without suggestions the step falls back to the templates, so this copy fits both.
 const SUGGESTIONS_DESCRIPTION =
     'Start from a suggestion made from the events your project sends, a template, or scratch. It opens in the editor as a draft, so nothing sends until you launch it.'
 
@@ -32,7 +31,6 @@ const PATH_LABELS: Record<WorkflowsOnboardingPath, string> = {
     broadcast: 'Send a broadcast',
 }
 
-/** The first-run setup for one path, one step at a time, ending in the workflow or broadcast editor. */
 export function WorkflowsOnboardingWizard(): JSX.Element {
     const {
         wizardPath,
@@ -151,7 +149,6 @@ export function WorkflowsOnboardingWizard(): JSX.Element {
     )
 }
 
-// Mounted only while suggestions lead the step, because mounting the suggestions logic starts an AI run.
 function HiddenWhileSuggesting({ children }: { children: JSX.Element }): JSX.Element | null {
     const { cards, generating } = useValues(workflowDataSuggestionsLogic({ surface: 'onboarding_wizard' }))
     return generating || cards.length > 0 ? null : children

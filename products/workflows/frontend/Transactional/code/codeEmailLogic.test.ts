@@ -14,7 +14,6 @@ import type {
 
 import { codeEmailLogic } from './codeEmailLogic'
 
-// The code email endpoints are scoped by team, so the mocks answer only under the team's id.
 const TEAM_ID = 42
 const PROJECT_ID = 7
 const EMAIL_URL = `/api/projects/${TEAM_ID}/transactional_code_emails/:id/`

@@ -35,7 +35,6 @@ import { ManagedBy, TransactionalEmailRow } from './transactionalEmailRows'
 import { transactionalEmailsLogic } from './transactionalEmailsLogic'
 import { TransactionalTemplatesLoadError } from './TransactionalTemplatesLoadError'
 
-// Below this width the table keeps only the name and the sparkline, so it fits beside an open side panel.
 const COLUMN_BREAKPOINTS = { 0: 'narrow', 760: 'wide' } as const
 
 const SENDING_ALLOWANCE_DOCS_URL =
@@ -60,7 +59,6 @@ export function TransactionalEmailsTable(): JSX.Element {
     useSendFromCodeGuideLink(() => setGuideOpen(true))
     const { ref: widthRef, size } = useResizeBreakpoints(COLUMN_BREAKPOINTS, { initialSize: 'wide' })
     const wide = size === 'wide'
-    // Same check as the "New transactional email" button: changing a template needs Editor access.
     const editDisabledReason = getAccessControlDisabledReason(
         AccessControlResourceType.Workflow,
         AccessControlLevel.Editor
@@ -90,7 +88,6 @@ export function TransactionalEmailsTable(): JSX.Element {
 
     return (
         <div ref={widthRef} className="flex flex-col gap-2">
-            {/* The sparklines read '-7d', which starts at midnight 7 days ago in the project's timezone. */}
             <EmailMetricsIncidentBanner
                 dateFrom={dayjs()
                     .tz(currentTeam?.timezone ?? 'UTC')
@@ -168,8 +165,6 @@ export function TransactionalEmailsTable(): JSX.Element {
                                 </LemonTag>
                             )
                             if (row.source === 'code') {
-                                // The Code tag can link to the source file, so only the key links to the email:
-                                // a link can't hold another link.
                                 return (
                                     <div className="flex flex-col py-1">
                                         <div className="flex flex-wrap items-center gap-1 font-semibold text-sm">
@@ -226,7 +221,6 @@ export function TransactionalEmailsTable(): JSX.Element {
                                 maxVisibleTags: 2,
                                 'data-attr': 'transactional-email-tags',
                             }
-                            // An email sent from code follows the reader's access to its own workflow.
                             const tagsDisabledReason =
                                 row.source === 'code'
                                     ? getAccessControlDisabledReason(
@@ -258,7 +252,6 @@ export function TransactionalEmailsTable(): JSX.Element {
                             const sparkline = (
                                 <AppMetricsSparkline
                                     logicKey={`transactional-${row.id}`}
-                                    // Lines, not stacked bars: a delivered or failed email was also counted as sent.
                                     type="line"
                                     metricLabels={{
                                         email_sent: 'Sent',

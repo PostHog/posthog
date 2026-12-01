@@ -34,7 +34,6 @@ const SUGGESTED_WORKFLOW: DataSuggestionApi = {
 const SENDER_ID = 42
 const POLL_MS = 10_000
 
-/** Renders the scene for whichever sender the URL names, the way the scene router does in the app. */
 function RoutedScene(): JSX.Element {
     const { location } = useValues(router)
     const id = location.pathname.match(/\/workflows\/channels\/email\/([^/]+)/)?.[1] ?? 'new'
@@ -129,7 +128,6 @@ describe('EmailDomainScene', () => {
         typeInto('email-domain-local-part', 'support')
         expect(screen.getByText('support@mail.acme.com')).toBeInTheDocument()
 
-        // Tests run as a local stack, which starts on Maildev.
         click('email-domain-local-provider-ses')
         click('email-domain-continue')
         await flush()

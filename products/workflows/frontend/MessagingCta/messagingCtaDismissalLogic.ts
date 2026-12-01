@@ -17,7 +17,6 @@ function storageKey({ viewerId, placement }: MessagingCtaDismissalLogicProps): s
     return `messaging-cta-dismissed:${viewerId}:${placement}`
 }
 
-// Storage can be full or blocked, so a dismissal also lives here and holds until the page reloads.
 const dismissedOnThisPage = new Map<string, string>()
 
 function readStoredDismissedAt(props: MessagingCtaDismissalLogicProps): string | null {
@@ -31,7 +30,6 @@ function readStoredDismissedAt(props: MessagingCtaDismissalLogicProps): string |
 function readDismissedAt(props: MessagingCtaDismissalLogicProps): string | null {
     const onThisPage = dismissedOnThisPage.get(storageKey(props)) ?? null
     const stored = readStoredDismissedAt(props)
-    // Another tab may have saved a newer dismissal. ISO timestamps sort as strings.
     return onThisPage && stored ? (onThisPage > stored ? onThisPage : stored) : (onThisPage ?? stored)
 }
 

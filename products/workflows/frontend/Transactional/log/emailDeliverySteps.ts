@@ -57,13 +57,11 @@ function engagementStep(
     return tracked || event ? engagement : { ...engagement, state: 'untracked' }
 }
 
-/** The steps an email went through, ending where it stopped. */
 export function buildDeliverySteps(email: TransactionalEmailLogDetailApi): DeliveryStep[] {
     const { timeline } = email
     const sent = firstOf(timeline, 'sent')
     const delivered = firstOf(timeline, 'delivered')
     const opened = firstOf(timeline, 'opened')
-    // A rerun can fail and then bounce, so the last step reads from the row behind the final status.
     const failure = firstOf(timeline, email.status)
     const queuedAt = firstOf(timeline, 'queued')?.at ?? email.created_at
     const stopped = (
@@ -82,18 +80,15 @@ export function buildDeliverySteps(email: TransactionalEmailLogDetailApi): Deliv
     const queuedStep = step('queued', 'Queued', { at: queuedAt }, null)
 
     if (email.status === 'failed') {
-        // The provider can reject an email after it accepted the send.
         return sent
             ? [step('sent', 'Sent', sent, null), stopped('failed', sent.at, reason)]
             : [queuedStep, stopped('failed', queuedAt, reason)]
     }
-    // A send that went out shows Sent as its first step. Queued only matters while it waits.
     const lead = sent ? [] : [queuedStep]
     const sentStep = step('sent', 'Sent', sent, lead.length ? queuedAt : null)
     if (email.status === 'bounced') {
         return [...lead, sentStep, stopped('bounced', sent?.at ?? null, reason)]
     }
-    // A spam report proves the email arrived, even when the delivery update has not.
     const deliveredStep = step('delivered', 'Delivered', delivered, sent?.at ?? null)
     if (email.status === 'complained') {
         return [
@@ -112,7 +107,6 @@ export function buildDeliverySteps(email: TransactionalEmailLogDetailApi): Deliv
     ]
 }
 
-/** "3s later", for the time between a step and the one before it. */
 export function gapLabel(at: string, previousAt: string | null): string | null {
     if (!previousAt) {
         return null

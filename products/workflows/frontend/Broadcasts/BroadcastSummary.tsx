@@ -54,10 +54,6 @@ import { broadcastWizardLogic } from './broadcastWizardLogic'
 import { ComposerDraftFeedback } from './ComposerDraftFeedback'
 import { QuillBroadcastActionsMenu } from './QuillBroadcastActionsMenu'
 
-/**
- * The recipients of one run, sent and not sent. Each run binds its own broadcastSentLogic (keyed on the run id), so
- * expanding a second run loads that run's sends instead of replacing the first one's.
- */
 function RunRecipients({
     workflowId,
     runId,
@@ -90,7 +86,6 @@ function RunRecipients({
     )
 }
 
-/** Switches one run between who it sent to and who it missed. Reads the bound broadcastSentLogic. */
 function RunRecipientsViews({
     workflowId,
     runFinished,
@@ -192,8 +187,6 @@ function RunRecipientsTable({
         {
             title: 'Recipient',
             key: 'recipient',
-            // An address has no break points, so without break-all its full length would widen the
-            // table past the panel and push the View email button out of sight.
             render: (_, row) => <span className="font-mono text-xs break-all">{row.recipient}</span>,
         },
         {
@@ -249,8 +242,6 @@ function RunRecipientsTable({
                     data-attr="broadcast-sent-search"
                 />
             </div>
-            {/* Each day of sends expires separately. A run that sent over several days still lists its later
-                days after its first day expires, so a non-empty list can be incomplete. */}
             {runPastRetention && !sendsFailed ? (
                 <span className="text-xs text-muted">
                     Recipient details are kept for 30 days after sending, so this list may not include everyone this run
@@ -258,7 +249,6 @@ function RunRecipientsTable({
                 </span>
             ) : null}
             <LemonTable
-                // The loader keeps the previous rows on failure, and they no longer match the search.
                 dataSource={sendsFailed ? [] : sends}
                 loading={sendsLoading}
                 rowKey="invocation_id"
@@ -334,8 +324,6 @@ function RunsTable({
                     />
                 ),
                 rowExpandable: (job) => !!job.id,
-                // A table inside a table runs out of room first. Dropping the indent cell gives the
-                // recipients back the width the toggle column would otherwise take.
                 noIndent: true,
                 isRowExpanded: (job) => (expandedRunIds.includes(job.id) ? 1 : 0),
                 onRowExpand: (job) => expandRun(job.id),
@@ -346,7 +334,6 @@ function RunsTable({
     )
 }
 
-/** A completed run only queued its audience, so people can still be waiting to be sent to. */
 function RunStatusTag({
     job,
     channel,
@@ -357,7 +344,6 @@ function RunStatusTag({
     isLatest: boolean
 }): JSX.Element {
     const status = getRunStatus(job.status)
-    // Older runs skip their metrics queries, but the latest one can still be pacing its sends.
     return status === 'sent' && channel === 'email' && (isLatest || canStillBeSending(job.created_at)) ? (
         <SentBroadcastStatusTag job={job} />
     ) : (

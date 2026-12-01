@@ -1,14 +1,9 @@
 import { MouseEvent, useEffect, useRef, useState } from 'react'
 
-/**
- * The browser also reports the pointer entering a tile when the tile moves under a pointer at rest, as when a path
- * opens or collapses in place. Only a pointer that moved means someone is pointing at the tile.
- */
 export function isPointerMove(event: MouseEvent): boolean {
     return event.movementX !== 0 || event.movementY !== 0
 }
 
-/** `open` turns on a frame after `mounted`, so the card's CSS transition runs from its closed state. */
 export function useHoverIntent(
     enabled: boolean,
     openDelayMs: number,

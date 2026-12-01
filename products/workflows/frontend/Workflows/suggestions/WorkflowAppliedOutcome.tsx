@@ -20,7 +20,6 @@ const ROW_LABELS: Record<string, string> = {
     'unsubscribe rate': 'Unsubscribed',
 }
 
-// Roughly 6rem a bar, so a workflow with three versions does not get three bars the width of the card.
 function percent(reading: WorkflowProposalMetricApi | undefined): number {
     return reading?.value ? Math.round(reading.value * 1000) / 10 : 0
 }
@@ -37,9 +36,7 @@ function Reading({ label, reading }: { label: string; reading: WorkflowProposalM
     )
 }
 
-// Opens and clicks read against tracked sends, not the Sends column, and each version has its own.
 function Denominator({ reading }: { reading: WorkflowProposalMetricApi }): JSX.Element | null {
-    // Nothing was sent, so there is no sample to warn about and "No data" already says it.
     if (!reading.n) {
         return null
     }
@@ -66,10 +63,7 @@ export function WorkflowAppliedOutcome({
 }): JSX.Element {
     const published = outcome.versions
     const aimsAtConversion = published[0]?.target.metric === CONVERSION_RATE_LABEL
-    // Only versions that sent something can carry a rate, and a zero bar for one that never ran reads as a drop.
     const charted = published.filter((version) => version.guardrails[0]?.n || version.target.n)
-    // The live version and what each version changed come from every published version, not only the
-    // ones with sends: a newer version that has not sent yet still shipped its edits.
     const latest: WorkflowProposalVersionOutcomeApi | undefined = published[published.length - 1]
 
     return (
@@ -155,7 +149,6 @@ export function WorkflowAppliedOutcome({
                                         <span className="h-1 w-4/5 rounded bg-fill-primary overflow-hidden">
                                             <span
                                                 className="block h-full rounded bg-accent"
-                                                // The width is the rate against the best version, so it cannot be a class.
                                                 style={{
                                                     width: `${Math.max(2, (percent(version.target) / Math.max(...charted.map((other) => percent(other.target)), 1)) * 100)}%`,
                                                 }}
@@ -198,7 +191,6 @@ export function WorkflowAppliedOutcome({
                         dataSource={charted}
                         rowKey={(version) => String(version.version)}
                         expandable={{
-                            // A version that lifts opens and complaints together only shows on its own row.
                             rowExpandable: (version) => version.guardrails.length > 0,
                             expandedRowRender: (version) => (
                                 <div className="flex items-center gap-4 flex-wrap text-sm py-2">
@@ -266,7 +258,6 @@ export function WorkflowAppliedOutcome({
                                                         {
                                                             title: 'Field',
                                                             key: 'field',
-                                                            // Same split as the suggestion card's table, so the two read alike.
                                                             width: '20%',
                                                             render: (_, change) => (
                                                                 <span className="flex items-center gap-1 flex-wrap">

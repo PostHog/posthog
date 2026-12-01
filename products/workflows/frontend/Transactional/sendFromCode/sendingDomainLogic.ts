@@ -40,7 +40,6 @@ export const sendingDomainLogic = kea<sendingDomainLogicType>([
         values: [integrationsLogic, ['integrations', 'integrationsLoading'], teamLogic, ['currentTeam']],
     })),
     selectors({
-        // integrationsLogic loads as it mounts, so no list and no request in flight means that load failed.
         integrationsFailed: [
             (s) => [s.integrations, s.integrationsLoading],
             (integrations: IntegrationType[] | null, integrationsLoading: boolean): boolean =>

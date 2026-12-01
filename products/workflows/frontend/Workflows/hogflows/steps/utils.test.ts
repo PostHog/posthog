@@ -153,13 +153,10 @@ describe('utils', () => {
             const branchEdges = [branchEdge1, branchEdge2]
             const edgesByActionId = buildEdgesByActionId([branchEdge1, branchEdge2, otherEdgeToExit])
 
-            // Index 0 has no branch edge
             expect(getBranchRemovalDisabledReason(branchEdges, 0, edgesByActionId)).toBeUndefined()
-            // Index 1 points to webhook (only incoming edge) — blocked
             expect(getBranchRemovalDisabledReason(branchEdges, 1, edgesByActionId)).toBe(
                 'Clean up branching steps first'
             )
-            // Index 2 points to exit (has other incoming edge from webhook) — allowed
             expect(getBranchRemovalDisabledReason(branchEdges, 2, edgesByActionId)).toBeUndefined()
         })
 
@@ -169,7 +166,6 @@ describe('utils', () => {
             const branchEdges = [branchEdge0, branchEdge1]
             const edgesByActionId = buildEdgesByActionId([branchEdge0, branchEdge1])
 
-            // Each branch has the other as an additional incoming edge to the target
             expect(getBranchRemovalDisabledReason(branchEdges, 0, edgesByActionId)).toBeUndefined()
             expect(getBranchRemovalDisabledReason(branchEdges, 1, edgesByActionId)).toBeUndefined()
         })
@@ -238,9 +234,6 @@ describe('utils', () => {
             expect(normalizeCohortPercentages(count)).toEqual(expected)
         })
 
-        // Allocating in whole percents summed to 100 too, but unevenly: 30 cohorts came out as ten
-        // shares of 4% and twenty of 3%, so a third of the branches took 33% more traffic than the
-        // rest. Asserting the total alone would not have caught that, hence the per-share bound.
         it.each([2, 3, 7, 8, 30, 99])('gives %i cohorts an equal share totalling 100', (count) => {
             const percentages = normalizeCohortPercentages(count)
             const total = percentages.reduce((sum, percentage) => sum + percentage, 0)
@@ -254,9 +247,6 @@ describe('utils', () => {
     })
 
     describe('cohortPercentagesAddUp', () => {
-        // Both directions of this have bitten: comparing against 100 exactly reports the balance
-        // button's own output as unbalanced, while a tolerance wide enough to cover a hundredth of a
-        // percent hides totals that really do miss 100.
         it.each([2, 3, 7, 8, 30, 99])('accepts the even split produced for %i cohorts', (count) => {
             expect(cohortPercentagesAddUp(normalizeCohortPercentages(count))).toBe(true)
         })
@@ -277,9 +267,6 @@ describe('utils', () => {
     })
 
     describe('parseCohortPercentage', () => {
-        // A number field accepts more than plain decimals, and its max attribute only gates form
-        // validation, which this input is not wired to. Without the clamp, "1e5" stores 100000 and
-        // every cohort after the first becomes unreachable.
         it.each([
             { name: 'keeps a fractional share', value: '3.3', expected: 3.3 },
             { name: 'keeps a whole share', value: '50', expected: 50 },
@@ -372,7 +359,7 @@ describe('utils', () => {
             const result = updateItemWithOptionalName(items, 0, 'First')
 
             expect(result).not.toBe(items)
-            expect(items[0]).toEqual({ id: '1', filters: {} }) // Original unchanged
+            expect(items[0]).toEqual({ id: '1', filters: {} })
         })
 
         it('should return new objects for modified items (deep immutability)', () => {
@@ -382,8 +369,8 @@ describe('utils', () => {
             ]
             const result = updateItemWithOptionalName(items, 0, 'First')
 
-            expect(result[0]).not.toBe(items[0]) // Modified item is new
-            expect(result[1]).toBe(items[1]) // Unmodified item is same reference
+            expect(result[0]).not.toBe(items[0])
+            expect(result[1]).toBe(items[1])
         })
 
         it('should handle empty array', () => {
@@ -410,8 +397,6 @@ describe('utils', () => {
                 ],
                 expected: true,
             },
-            // An event property is evaluated against the triggering event, so counting persons would
-            // report a percentage that answers a different question than the one asked.
             { case: 'an event property', properties: [{ type: 'event', key: '$current_url' }], expected: false },
             {
                 case: 'a person property alongside an event property',

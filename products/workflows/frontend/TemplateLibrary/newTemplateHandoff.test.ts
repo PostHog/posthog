@@ -13,7 +13,6 @@ describe('findCreatedTemplateId', () => {
             get: {
                 '/api/environments/:team_id/messaging_templates/': ({ request }) => {
                     const search = new URL(request.url).searchParams.get('search')
-                    // Without a search, the first page holds only newer templates with other names.
                     const results = search
                         ? [
                               { id: 'other', name: `${NAME} v2`, created_at: '2026-09-16T00:00:00Z' },
@@ -28,7 +27,6 @@ describe('findCreatedTemplateId', () => {
         initKeaTests()
     })
 
-    // The search matches any name that contains it, so only the exact name counts, and the newest of those is the template just made.
     it.each([
         { name: 'the newest exact match', input: NAME, expected: TEMPLATE_ID },
         { name: 'null for a blank name', input: '  ', expected: null },

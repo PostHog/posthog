@@ -139,20 +139,16 @@ export const newCategoryLogic = kea<newCategoryLogicType>([
             submit: async (formValues: CategoryForm) => {
                 const teamId = String(ApiConfig.getCurrentTeamId())
                 if (props.category) {
-                    // Update existing category
                     await messagingCategoriesPartialUpdate(teamId, props.category.id, formValues)
                     lemonToast.success('Category updated successfully')
                 } else {
-                    // Create new category
                     await messagingCategoriesCreate(teamId, formValues)
                     lemonToast.success('Category created successfully')
                 }
-                // Reload categories in the parent logic
                 optOutCategoriesLogic.actions.loadCategories()
 
                 actions.resetForm()
 
-                // Trigger success callback if available
                 if (props.onSuccess) {
                     props.onSuccess()
                 }

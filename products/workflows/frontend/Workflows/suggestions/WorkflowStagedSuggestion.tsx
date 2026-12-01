@@ -49,7 +49,6 @@ export function WorkflowStagedSuggestion({ id, proposal }: { id: string; proposa
                         data-attr="workflow-suggestion-publish"
                         loading={draftActionPending === 'publish'}
                         disabledReason={disabledReason ?? publishDisabledReason}
-                        // The same publish the header runs, preview and confirm included.
                         onClick={() => publishDraft()}
                     >
                         Publish

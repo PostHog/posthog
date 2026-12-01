@@ -7,7 +7,6 @@ import { MessageDraft, parseMessageDraftPrefill } from './messageDrafts'
 // pinned: URL search param, entry points link to /broadcasts/new and /workflows/new with it
 export const DRAFT_SOURCE_PARAM = 'draft_source'
 
-// The endpoint bounds the model call itself. This only stops the loading state hanging on a stuck request.
 const REQUEST_TIMEOUT_MS = 20000
 
 export type AiEmailDraftSurface = 'broadcast' | 'workflow'
@@ -15,7 +14,6 @@ export type AiEmailDraftSurface = 'broadcast' | 'workflow'
 export interface AiEmailDraftResult {
     draft: MessageDraft | null
     generatedBy: EmailDraftApi['generated_by']
-    /** The endpoint's `template_reason`, or `request_failed` when the request itself failed. */
     templateReason: string | null
 }
 
@@ -72,7 +70,6 @@ export async function requestAiEmailDraft(
     }
 }
 
-/** What to tell the person when they waited for an AI draft and got none, or null when there is nothing to say. */
 export function aiEmailDraftFailureMessage(result: AiEmailDraftResult | null): string | null {
     if (!result || result.draft) {
         return null
@@ -87,7 +84,6 @@ export function aiEmailDraftFailureMessage(result: AiEmailDraftResult | null): s
         case 'request_failed':
             return "AI couldn't write a draft this time, so the email wasn't changed."
         default:
-            // The project or organization turned AI off, which the person already knows about.
             return null
     }
 }

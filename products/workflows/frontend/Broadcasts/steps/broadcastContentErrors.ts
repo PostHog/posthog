@@ -4,7 +4,6 @@ export function isMissingContentError(error: string): boolean {
     return MISSING_CONTENT_ERRORS.includes(error)
 }
 
-/** "Choose an email sender and add a subject line": the steps still to do, as one sentence. */
 export function missingContentReason(errors: string[]): string | undefined {
     const missing = errors.filter(isMissingContentError)
     if (!missing.length || missing.length !== errors.length) {

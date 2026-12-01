@@ -14,35 +14,24 @@ import { captureSurveyResponse } from './surveyResponseCapture'
 
 type Rating = 'useful' | 'needs improvement'
 
-/** The choice labels the survey's first question stores, so a response is readable in the results. */
 const SURVEY_RESPONSES: Record<Rating, string> = {
     useful: 'Useful',
     'needs improvement': 'Needs improvement',
 }
 
 export interface FeaturePreviewFeedbackBannerProps {
-    /** An `api`-type survey with a single-choice question then an open one. */
     surveyId: string
     ratingQuestionId: string
     feedbackQuestionId: string
-    /** Distinguishes responses when several surfaces report to one survey. */
     surface: string
-    /** Remembers a dismissal per person, so the banner does not come back on every visit. */
     dismissKey: string
     prompt: string
     feedbackTitle: string
     feedbackPlaceholder: string
-    /** Spacing around the banner, for surfaces whose content isn't inset. */
     className?: string
     'data-attr'?: string
 }
 
-/**
- * The thumbs-up/thumbs-down strip a feature preview carries while we are still deciding whether to
- * keep it. The rating is recorded on click, so a rating survives someone who never writes a note,
- * and the written note lands on the same submission id rather than a second response. The note box
- * opens inside the banner, so the page stays visible while someone describes it.
- */
 export function FeaturePreviewFeedbackBanner({
     surveyId,
     ratingQuestionId,
@@ -60,8 +49,6 @@ export function FeaturePreviewFeedbackBanner({
     const [feedbackText, setFeedbackText] = useState('')
     const [feedbackOpen, setFeedbackOpen] = useState(false)
     const [feedbackSent, setFeedbackSent] = useState(false)
-    // LemonBanner renders nothing once the dismissal is persisted, so without this the impression
-    // is recorded on every visit for a banner nobody sees, and the response rate reads far too low.
     const { isDismissed } = useValues(lemonBannerLogic({ dismissKey }))
 
     useEffect(() => {

@@ -2,7 +2,6 @@ import { MakeLogicType, actions, kea, key, path, props, reducers } from 'kea'
 import { beforeUnload, router } from 'kea-router'
 
 export interface UnsavedSettingsLogicProps {
-    /** Identifies the settings section, so two sections on one page track their edits apart. */
     sectionId: string
     message: string
 }
@@ -31,8 +30,6 @@ export type unsavedSettingsLogicType = MakeLogicType<
     unsavedSettingsLogicMeta
 >
 
-// Switches and selects on this settings page save themselves on change, so a typed value in a
-// Save-button section reads as saved and is lost on navigation unless something asks first.
 export const unsavedSettingsLogic = kea<unsavedSettingsLogicType>([
     props({} as UnsavedSettingsLogicProps),
     key((props) => props.sectionId),
@@ -53,8 +50,6 @@ export const unsavedSettingsLogic = kea<unsavedSettingsLogicType>([
             if (!values.hasUnsavedChanges) {
                 return false
             }
-            // A heading's link icon only sets the hash. The section stays mounted and still
-            // dirty, so prompting there would clear the flag while the edits are still at risk.
             return !newLocation || newLocation.pathname !== router.values.location.pathname
         },
         message: props.message,

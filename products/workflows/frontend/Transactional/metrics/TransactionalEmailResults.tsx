@@ -55,7 +55,6 @@ export function TransactionalEmailResults(): JSX.Element {
                     max={30}
                     value={resultsQuery.windowDays}
                     onChange={(windowDays) => {
-                        // Clearing the field gives NaN, which the API rejects.
                         if (windowDays !== undefined && Number.isFinite(windowDays)) {
                             setResultsQuery({ windowDays: Math.min(Math.max(Math.round(windowDays), 1), 30) })
                         }

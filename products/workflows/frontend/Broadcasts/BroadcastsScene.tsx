@@ -44,7 +44,6 @@ export const scene: SceneExport = {
 export function BroadcastsScene(): JSX.Element {
     const { location } = useValues(router)
     const { startNewBroadcast } = useActions(newBroadcastAgentLogic)
-    // The tab routes are literal paths, so the tab is the last path segment rather than a route param.
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const lastSegment = location.pathname.split('/').pop() as MessagingNavTabKey | 'calendar'
     const currentTab: MessagingNavTabKey | 'broadcasts' | 'calendar' =
@@ -143,7 +142,6 @@ export function BroadcastsScene(): JSX.Element {
                 sceneInset
             />
             <ProviderImportModal />
-            {/* The calendar can start a workflow, and its template picker lives in this modal. */}
             <NewWorkflowModal />
         </SceneContent>
     )

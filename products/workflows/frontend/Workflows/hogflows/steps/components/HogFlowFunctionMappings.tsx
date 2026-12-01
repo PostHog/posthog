@@ -34,7 +34,6 @@ export function HogFlowFunctionMappings({
 }): JSX.Element | null {
     const [activeKeys, setActiveKeys] = useState<number[]>([])
 
-    // If there is only one mapping template, then we start it expanded
     useEffect(() => {
         if (mappings?.length === 1) {
             setActiveKeys([0])
@@ -45,8 +44,6 @@ export function HogFlowFunctionMappings({
         return null
     }
 
-    // Default to empty array if mappings is undefined
-    // This ensures the UI renders even when no mappings exist
     const mappingsValue = mappings ?? []
 
     const addMapping = (template: string): void => {

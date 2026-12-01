@@ -17,13 +17,10 @@ import { groupActivityRows } from './emailActivityGroups'
 import { gapLabel } from './emailDeliverySteps'
 import { TransactionalEmailActivityRail } from './TransactionalEmailActivityRail'
 
-/** The parts of a send the rail reads. Workflow emails pass their send time as `created_at` and the step name as `template_name`. */
 export type ActivityEmail = Pick<TransactionalEmailLogDetailApi, 'status' | 'timeline' | 'created_at' | 'template_name'>
 
-/** How many events before the send show until the reader asks for more. */
 const BEFORE_PREVIEW = 5
 
-/** How many sessions or runs of events after the send show until the reader asks for more. */
 const AFTER_GROUPS_PREVIEW = 5
 
 function sendLabel(email: ActivityEmail, sentAt: string): string {
@@ -65,7 +62,6 @@ export interface EmailActivityTimelineProps {
     otherEmails?: TransactionalEmailLogEntryApi[]
 }
 
-/** The person's loaded activity on one rail, with the email pinned where it went out. */
 export function EmailActivityTimeline({
     email,
     activity,
@@ -77,7 +73,6 @@ export function EmailActivityTimeline({
 }: EmailActivityTimelineProps): JSX.Element {
     const before = beforeExpanded ? activity.before : activity.before.slice(-BEFORE_PREVIEW)
     const hiddenBefore = activity.before.length - before.length
-    // Other emails before the send only show alongside the events the reader chose to show.
     const earliestShown = before[0]?.timestamp ?? email.created_at
     const shownOtherEmails = otherEmails.filter((entry) => !dayjs(entry.created_at).isBefore(earliestShown))
     const sentAt = emailSentAt(email)

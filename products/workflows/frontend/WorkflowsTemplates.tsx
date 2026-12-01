@@ -10,7 +10,6 @@ import { WorkflowTemplatesBrowser } from './Workflows/templates/WorkflowTemplate
 // pinned: URL path segments under /workflows. `library` keeps the email templates it always showed.
 export type WorkflowsTemplatesTab = 'templates' | 'library'
 
-/** Everything a person reuses: the email templates that steps start from, and whole workflow templates. */
 export function WorkflowsTemplates({ tab }: { tab: WorkflowsTemplatesTab }): JSX.Element {
     return (
         <div className="flex flex-col gap-4">

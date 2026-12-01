@@ -13,8 +13,6 @@ describe('workflowSceneLogic', () => {
         initKeaTests()
     })
 
-    // Guards the side panel wiring: the access control (and activity) tab only appears when the scene logic
-    // — the one sidePanelContextLogic reads SIDE_PANEL_CONTEXT_KEY from — exposes the hog_flow resource.
     it('exposes the hog_flow access control context for a saved workflow', () => {
         const logic = workflowSceneLogic({ id: '0190abcd-1234-7000-8000-000000000000' })
         logic.mount()

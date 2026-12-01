@@ -9,7 +9,6 @@ function counted(count: number, one: string, many: string): string {
     return `${count.toLocaleString()} ${pluralize(count, one, many, false)}`
 }
 
-/** Says how a finished import ended and how many devices it stored. */
 export function PushTokenImportOutcomeBanner({ job }: { job: PushTokenImportApi }): JSX.Element {
     const imported = `${counted(job.imported_devices, 'device', 'devices')} imported.`
     if (job.status === PushTokenImportStatusEnumApi.Failed) {

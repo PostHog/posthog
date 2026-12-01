@@ -4,8 +4,6 @@ import { AttachedContextItem } from '~/layout/ai/attachedContext'
 
 import { MessageTemplate } from './types'
 
-// Own dismiss groups: a dismissal is global and never resets, so a chip closed on a workflow must not strip this page.
-// The picked template has its own group so removing its attachment clears the pick and nothing else.
 const NEW_TEMPLATE_DISMISS_GROUP = 'new-email-template-composer'
 export const PICKED_TEMPLATE_DISMISS_GROUP = 'new-email-template-picked'
 
@@ -13,7 +11,6 @@ const DESIGNING_EMAIL_TEMPLATES_SKILL = 'designing-email-templates'
 
 export const NEW_TEMPLATE_AGENT_HEADLINES: string[] = ['What email would you like to create today?']
 
-/** Prefills the composer when a saved template is picked. The person finishes the sentence. */
 export const PICKED_TEMPLATE_PROMPT = 'Using this template, create a new email template that '
 
 export const NEW_TEMPLATE_SUGGESTIONS: AiFirstSuggestion[] = [
@@ -49,9 +46,6 @@ export const NEW_TEMPLATE_SUGGESTIONS: AiFirstSuggestion[] = [
     },
 ]
 
-// All static strings below are our own build-time constants, which is what makes them safe to attach
-// as trusted `instructions` items. The picked template rides an untrusted item, and the instruction
-// refers to it by type only, so no user-entered name reaches trusted context.
 const TOOLING_CONTEXT_ITEM: AttachedContextItem = {
     type: 'instructions',
     hidden: true,
@@ -65,7 +59,6 @@ const TOOLING_CONTEXT_ITEM: AttachedContextItem = {
         'need a full input schema.',
 }
 
-// The fastest useful outcome from nothing is a saved template in the editor, refined with the agent alongside.
 const DRAFT_FIRST_CONTEXT_ITEM: AttachedContextItem = {
     type: 'instructions',
     hidden: true,
@@ -84,11 +77,9 @@ const SKILL_CHIP_CONTEXT_ITEM: AttachedContextItem = {
     key: DESIGNING_EMAIL_TEMPLATES_SKILL,
     label: 'Designing email templates skill',
     dismissGroup: NEW_TEMPLATE_DISMISS_GROUP,
-    // Not dismissible: the page only advances once the template exists.
     dismissible: false,
 }
 
-/** The picked template as untrusted context: a ref the agent fetches, plus the html the composer shows as a thumbnail. */
 export function pickedTemplateContextItem(template: MessageTemplate): AttachedContextItem {
     return {
         type: 'email_template',
@@ -99,7 +90,6 @@ export function pickedTemplateContextItem(template: MessageTemplate): AttachedCo
     }
 }
 
-/** Skill pointer plus the draft-first instruction, and the picked template when there is one. */
 export function buildNewTemplateComposerContext(pickedTemplate: MessageTemplate | null): AttachedContextItem[] {
     const items = [TOOLING_CONTEXT_ITEM, SKILL_CHIP_CONTEXT_ITEM, DRAFT_FIRST_CONTEXT_ITEM]
     return pickedTemplate ? [...items, pickedTemplateContextItem(pickedTemplate)] : items

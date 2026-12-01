@@ -18,16 +18,12 @@ export interface AiTaskInstructionsCompareLogicProps {
     actionId: string
 }
 
-/** The step's instructions in a list of actions, or null when the step is not an AI task there. */
 export function findAiTaskPrompt(actions: HogFlowAction[] | undefined, actionId: string): string | null {
-    // Version snapshots are stored as loose JSON, so every level is checked before use.
     const action = Array.isArray(actions) ? actions.find((candidate) => candidate?.id === actionId) : undefined
     if (action?.type !== 'function' || action.config?.template_id !== 'template-posthog-create-task') {
         return null
     }
     const value = action.config.inputs?.prompt?.value
-    // A prompt written through the API can use CRLF line endings, and the editor saves LF. The diff
-    // cannot show that difference, so it must not count as a change.
     return typeof value === 'string' ? value.replace(/\r\n?/g, '\n') : ''
 }
 
@@ -153,9 +149,7 @@ export const aiTaskInstructionsCompareLogic = kea<aiTaskInstructionsCompareLogic
         values: [teamLogic, ['currentTeamIdStrict']],
     })),
     actions({
-        // With newestPastBelow set, the panel opens on the newest version below it once the list loads.
         setOpen: (open: boolean, newestPastBelow: number | null = null) => ({ open, newestPastBelow }),
-        // null compares with the live version, which the editor already holds.
         selectVersion: (version: number | null, trigger: CompareTrigger = 'select_version') => ({ version, trigger }),
     }),
     reducers({
@@ -181,7 +175,6 @@ export const aiTaskInstructionsCompareLogic = kea<aiTaskInstructionsCompareLogic
         revisionsResponse: [
             null as PaginatedHogFlowRevisionBasicListApi | null,
             {
-                // 500 is the endpoint's page limit.
                 loadRevisions: async () =>
                     await hogFlowsRevisionsList(String(values.currentTeamIdStrict), props.workflowId, { limit: 500 }),
             },
@@ -190,8 +183,6 @@ export const aiTaskInstructionsCompareLogic = kea<aiTaskInstructionsCompareLogic
             null as HogFlowRevisionApi | null,
             {
                 loadRevision: async (version: number, breakpoint) => {
-                    // A response for a version the user has since moved away from must not land, whether it
-                    // succeeded or failed, so each call checks the breakpoint once its request settles.
                     try {
                         const revision = await hogFlowsRevisionsRetrieve(
                             String(values.currentTeamIdStrict),
@@ -223,7 +214,6 @@ export const aiTaskInstructionsCompareLogic = kea<aiTaskInstructionsCompareLogic
                     labelInMenu: `v${revision.version} · ${dayjs(revision.created_at).format('MMM D, YYYY, h:mm A')}`,
                 })),
         ],
-        // undefined while the chosen version loads, and null when the step is not an AI task in it.
         selectedRevisionPrompt: [
             (s) => [s.selectedVersion, s.revision, (_, props) => props.actionId],
             (
@@ -242,7 +232,6 @@ export const aiTaskInstructionsCompareLogic = kea<aiTaskInstructionsCompareLogic
                 cache.newestPastBelow = null
                 return
             }
-            // Reload on every open, because a publish since the last open adds a version.
             if (!values.revisionsResponseLoading) {
                 actions.loadRevisions()
             }
@@ -258,7 +247,6 @@ export const aiTaskInstructionsCompareLogic = kea<aiTaskInstructionsCompareLogic
                 return
             }
             cache.newestPastBelow = null
-            // The list comes newest first.
             const newestPast = values.revisions.find((revision) => revision.version < below)
             if (newestPast && values.selectedVersion === null) {
                 actions.selectVersion(newestPast.version, 'open')
@@ -273,7 +261,6 @@ export const aiTaskInstructionsCompareLogic = kea<aiTaskInstructionsCompareLogic
             }
         },
         selectVersion: ({ version, trigger }) => {
-            // A version the user picks wins over the default that waits for the list.
             if (trigger === 'select_version') {
                 cache.newestPastBelow = null
             }

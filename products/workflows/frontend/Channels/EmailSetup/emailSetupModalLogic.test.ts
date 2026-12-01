@@ -17,9 +17,6 @@ describe('emailSetupModalLogic', () => {
         initKeaTests()
     })
 
-    // A legacy or hand-edited integration row can hold a config without an `email` key. An unguarded
-    // read of it threw, and the error escaped to the app error boundary, so the whole scene went
-    // blank instead of the modal opening.
     it('keeps the form defaults when the integration config has no email', async () => {
         const logic = emailSetupModalLogic({
             integration: { id: 1, kind: 'email', config: {} } as IntegrationType,

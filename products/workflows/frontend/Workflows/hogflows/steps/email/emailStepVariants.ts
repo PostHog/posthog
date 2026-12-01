@@ -51,7 +51,6 @@ export function needsSandboxSender(
     )
 }
 
-/** A sensitive step stays on an own sender: the sandbox step has no `sensitive` setting, so its email would be stored. */
 export function sandboxCanTake(action: HogFlowAction): boolean {
     return SANDBOX_STEP_ID.test(action.id) && !(action.type === 'function_email' && action.config.sensitive)
 }
@@ -148,7 +147,6 @@ function categoryOf(config: EmailValue): EmailValue {
     }
 }
 
-// A saved email input without templating runs as Hog, so the step it turns into keeps Hog.
 function templatingOf(email: EmailValue): Templating {
     return email.templating === 'liquid' ? 'liquid' : 'hog'
 }

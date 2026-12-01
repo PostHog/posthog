@@ -42,13 +42,9 @@ function StepTriggerConfigurationDataWarehouseTable({ node }: { node: any }): JS
     const { loadDatabase, ensureAllTableFields } = useActions(databaseTableListLogic)
 
     useEffect(() => {
-        // The list isn't loaded automatically on mount, so kick it off when the panel opens.
-        // Guard on the full table list, not the source-filtered subset, so a project with only
-        // self-managed tables (which have no source) doesn't refetch on every mount.
         if (!dataWarehouseTables.length) {
             loadDatabase()
         } else {
-            // The store may hold a shallow (fields-less) schema left by the SQL editor.
             ensureAllTableFields()
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -74,7 +70,6 @@ function StepTriggerConfigurationDataWarehouseTable({ node }: { node: any }): JS
             type: 'data-warehouse-table',
             table_name: tableName ?? '',
             filters: { properties: newProperties },
-            // Preserve any existing masking/dedup key set via the API or a future UI
             ...(config.key_property ? { key_property: config.key_property } : {}),
         })
     }

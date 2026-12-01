@@ -9,7 +9,6 @@ import {
 } from './surveys'
 import { getRegisteredTriggerTypes } from './triggerTypeRegistry'
 
-// Partial mock — getSurveyResponsePropertyKeys only accesses survey.questions
 const makeSurvey = (questions: { question: string; type: SurveyQuestionType }[]): Survey =>
     ({ questions: questions.map((q) => ({ ...q, id: 'q-id' })) }) as unknown as Survey
 

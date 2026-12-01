@@ -436,7 +436,6 @@ export const customerIOImportLogic = kea<customerIOImportLogicType>([
             actions.setTrackRegion(values.preflight?.region ?? 'US')
         },
         startImportSuccess: () => {
-            // The first start stores the API key, which the stored-key view reads from the sync config.
             actions.loadSyncConfig()
         },
         removeAppConfig: async () => {
@@ -458,7 +457,7 @@ export const customerIOImportLogic = kea<customerIOImportLogicType>([
             }
 
             actions.setIsUploadingCSV(true)
-            actions.setCSVProgress(null) // Clear any previous progress
+            actions.setCSVProgress(null)
 
             const formData = new FormData()
             formData.append('csv_file', file)

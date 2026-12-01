@@ -63,7 +63,6 @@ describe('TileStepMenu', () => {
             <Provider>
                 <BindLogic logic={workflowLogic} props={{ id: WORKFLOW_ID }}>
                     <BindLogic logic={tileCanvasLogic} props={{ id: WORKFLOW_ID }}>
-                        {/* React Flow puts keyboard focus on the node wrapper, which carries the node id. */}
                         <div className="react-flow__node" data-id="sync" tabIndex={0}>
                             <TileStepMenu action={SYNC}>
                                 <div>Wait</div>

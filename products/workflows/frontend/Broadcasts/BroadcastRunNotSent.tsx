@@ -16,7 +16,6 @@ const KIND_TAG: Record<NotSentKind, { label: string; type: LemonTagType }> = {
     canceled: { label: 'Canceled', type: 'muted' },
 }
 
-/** People in a run who got no message, with the reason. Reads the bound broadcastSentLogic. */
 export function BroadcastRunNotSent(): JSX.Element | null {
     const { notSent, notSentLoading, notSentFailed, notSentSearch } = useValues(broadcastSentLogic)
     const { loadNotSent, setNotSentSearch } = useActions(broadcastSentLogic)

@@ -96,7 +96,6 @@ export function BroadcastReviewStep(): JSX.Element {
     const { integrationsLoading } = useValues(integrationsLogic)
     const { loadIntegrations } = useActions(integrationsLogic)
 
-    // Errors a step owns show in that step's row, with a way to fix them.
     const stepErrors = new Set([
         ...stepValidationErrors.recipients,
         ...stepValidationErrors.goal,

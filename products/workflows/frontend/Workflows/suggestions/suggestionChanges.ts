@@ -29,10 +29,8 @@ export type SuggestedFieldView =
     | { kind: 'inline' }
     | { kind: 'diff'; language: 'html' | 'json' | 'plaintext'; original: string; modified: string }
 
-// Every step input sits at `config.inputs.<name>.value`, so those segments say nothing to a reader.
 const SILENT_SEGMENTS = new Set(['config', 'inputs', 'value'])
 
-// A value longer than this does not fit on one line next to its replacement, so it gets a diff.
 const INLINE_MAX_LENGTH = 80
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -64,8 +62,6 @@ function leafChanges(patch: Record<string, unknown>, live: unknown, prefix: stri
             continue
         }
         const before = readPath(live, segments)
-        // Approving reduces the patch to what differs, so a step sent whole must not read here as if
-        // every field were an edit. A null leaf removes the key, which is nothing when it is absent.
         if (sameLeaf(before, value)) {
             continue
         }
@@ -103,13 +99,10 @@ function looksLikeHtml(change: SuggestedFieldChange): boolean {
     return [change.before, change.after].some((value) => typeof value === 'string' && /^\s*</.test(value))
 }
 
-// Minified email HTML can be one long line. A line break between adjacent tags lets the diff
-// point at the changed tag, and it keeps HTML that already has line breaks as it is.
 function splitAdjacentTags(html: string): string {
     return html.replace(/>(?=<)/g, '>\n')
 }
 
-// FNV-1a, enough to tell two payloads apart in a label.
 function shortDigest(text: string): string {
     let hash = 0x811c9dc5
     for (let index = 0; index < text.length; index++) {
@@ -118,9 +111,6 @@ function shortDigest(text: string): string {
     return (hash >>> 0).toString(16).padStart(8, '0')
 }
 
-// Inline images can be megabytes of base64 that hide the change and stall the diff. Their bytes
-// say nothing a reader can judge, so the diff shows their size, plus a digest so a swapped image
-// still shows as a change. Compare emails renders them.
 function shortenDataUris(html: string): string {
     return html.replace(/data:([\w/+.-]+);base64,[A-Za-z0-9+/=\s]{200,}/g, (match, type: string) => {
         const kilobytes = Math.round((match.length * 3) / 4 / 1024)
@@ -177,9 +167,7 @@ export function describeSuggestedChanges(content: Record<string, unknown>, live:
 }
 
 const EMAIL_HTML_PATH = /(^|\.)email\.value\.html$/
-// The visual editor's layout state. The rendered emails show what it changes.
 const EMAIL_DESIGN_PATH = /(^|\.)email\.value\.design(\.|$)/
-// What a reader needs to judge a new step. Its other settings are mostly defaults.
 const NEW_STEP_KEY_PATHS = new Set([
     'name',
     'config.inputs.email.value.subject',

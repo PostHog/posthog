@@ -9,16 +9,12 @@ import { LemonMenuOverlay } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 export interface WorkflowTemplateCardProps {
     name: string
     description?: string | null
-    /** Icons that show what the template does, drawn above the name. */
     preview: JSX.Element
-    /** Marker next to the name, such as the AI badge. */
     badge?: JSX.Element | null
-    /** Short line under the description, such as how the workflow starts. */
     footer?: JSX.Element | null
     onClick: () => void
     onEdit?: (e: React.MouseEvent) => void
     onDelete?: (e: React.MouseEvent) => void
-    /** Marks the card as the current choice, for pickers that select a template before they create anything. */
     selected?: boolean
     'data-attr': string
 }
@@ -56,7 +52,6 @@ export function WorkflowTemplateCard({
                         <span className="font-semibold">{name}</span>
                         {badge}
                     </div>
-                    {/* Descriptions are authored with paragraphs and lists, so keep the line breaks */}
                     {description && <p className="mb-0 text-sm text-secondary whitespace-pre-line">{description}</p>}
                 </div>
                 {footer}

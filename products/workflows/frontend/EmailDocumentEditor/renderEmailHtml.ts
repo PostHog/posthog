@@ -41,7 +41,6 @@ export function isFullHtmlDocument(html: string): boolean {
     return FULL_HTML_DOCUMENT.test(html)
 }
 
-/** Text between table rows gets moved out of the table by a browser, so a preview leaves out what Liquid would remove. */
 export function withoutLiquidBetweenRows(html: string): string {
     return html.replace(LIQUID_TAGS_BETWEEN_ROWS, '$1')
 }
@@ -60,7 +59,6 @@ function escapeText(text: string): string {
 }
 
 function escapeAttribute(text: string): string {
-    // A double quote ends the attribute even inside a Liquid tag. The send path decodes entities in Liquid tags.
     return escapeOutsideLiquid(text, (segment) =>
         segment.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     ).replace(/"/g, '&quot;')
@@ -74,7 +72,6 @@ export function safeEmailLink(url: unknown): string {
     if (STARTS_WITH_LIQUID.test(trimmed) || SAFE_LINK.test(trimmed)) {
         return trimmed
     }
-    // A bare domain is what people type. Anything with its own scheme (javascript:, data:) isn't allowed.
     return /^[^\s:/]+\.[^\s:]+/.test(trimmed) ? `https://${trimmed}` : ''
 }
 
@@ -111,12 +108,10 @@ function px(value: unknown, fallback = 0): number {
     return Number.isFinite(number) ? Math.max(0, Math.round(number * 100) / 100) : fallback
 }
 
-/** A multiple rather than a percentage, which larger text inside the block would inherit as a fixed height and overlap. */
 export function lineHeightCss(percent: unknown, fallback = 0): string {
     return String(Math.round(px(percent, fallback) * 100) / 10000)
 }
 
-/** Letter spacing is the one length that can tighten text, so it keeps its sign. */
 function signedPx(value: unknown): number {
     const number = Number(value)
     return Number.isFinite(number) ? Math.round(number * 100) / 100 : 0
@@ -181,10 +176,6 @@ function safeSides(value: unknown): EmailSides | undefined {
     return { top: px(sides.top), right: px(sides.right), bottom: px(sides.bottom), left: px(sides.left) }
 }
 
-/**
- * Keeps only the block style values the editor itself can write. A style can arrive from a paste or another writer,
- * and the canvas puts it straight into the app page, so nothing else may get through.
- */
 export function safeEmailStyle(value: unknown): EmailBlockStyle | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         return null
@@ -258,7 +249,6 @@ function safeTextStyleMark(attrs: Record<string, any>): Record<string, any> {
     return clean
 }
 
-/** Who sees a block, with anything else dropped. The condition goes into the email as written, never into the app page. */
 export function safeEmailVisibility(value: unknown): EmailVisibility | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         return null
@@ -282,10 +272,6 @@ export function safeEmailVisibility(value: unknown): EmailVisibility | null {
     return Object.keys(visibility).length ? visibility : null
 }
 
-/**
- * A saved document with every style value checked, so one written by the API or another person can't put its own
- * CSS into the app page once the editor shows it.
- */
 export function safeEmailDoc(node: JSONContent): JSONContent {
     const attrs = node.attrs ? { ...node.attrs } : undefined
     if (attrs && 'emailStyle' in attrs) {
@@ -326,7 +312,6 @@ interface RenderContext {
     page: EmailPageStyle
     contentWidth: number
     linkUnderline?: boolean
-    /** Hover rules for the email's head, one per button that changes color under the pointer. */
     hoverRules?: string[]
     phoneRules?: string[]
 }
@@ -353,7 +338,6 @@ function wrapMarks(html: string, node: JSONContent, ctx: RenderContext): string 
     return (node.marks ?? []).reduceRight((inner, mark) => {
         switch (mark.type) {
             case 'bold':
-                // Text at its own weight is bold already, and a <strong> around it would make it 700.
                 return (node.marks ?? []).some((other) => other.type === 'textStyle' && other.attrs?.fontWeight)
                     ? inner
                     : `<strong>${inner}</strong>`
@@ -423,7 +407,6 @@ function textProperties(style: EmailBlockStyle, ctx: RenderContext, fontSize: nu
         color: safeColor(style.color, ctx.page.textColor),
         'letter-spacing': style.letterSpacing ? `${signedPx(style.letterSpacing)}px` : undefined,
         'text-transform': style.uppercase ? 'uppercase' : undefined,
-        // A table grows to fit its longest word, so a long link would otherwise widen the whole email.
         'overflow-wrap': 'anywhere',
         'word-break': 'break-word',
     }
@@ -531,7 +514,6 @@ function renderList(node: JSONContent, ctx: RenderContext): string {
             return `<li style="margin:0 0 ${px(style.listItemGap, 4)}px 0">${parts.join('')}</li>`
         })
         .join('')
-    // Outlook on Windows ignores list padding and then has no room left to draw the bullets or numbers.
     const listCss = css({
         margin: `0 0 0 ${px(style.listIndent, 24)}px`,
         padding: 0,
@@ -545,10 +527,6 @@ export function headingSize(level: number, page: EmailPageStyle): number {
     return level === 1 ? page.h1Size : level === 2 ? page.h2Size : page.h3Size
 }
 
-/**
- * A resized image keeps its share of the width on a phone, as in the old editor, and one at its own size fills it.
- * The height is for Outlook on Windows, which ignores height:auto and squashes an image that has no height of its own.
- */
 function imageSizing(
     node: JSONContent,
     width: number,
@@ -631,7 +609,6 @@ function renderButton(node: JSONContent, ctx: RenderContext): string {
               ])
           )
         : {}
-    // Word draws one stroke around its rounded shape, so a button with uneven sides gets the thinnest of them.
     const strokeWidth = borderSides
         ? Math.min(
               ...Object.values(borderSides)
@@ -656,7 +633,6 @@ function renderButton(node: JSONContent, ctx: RenderContext): string {
         'text-decoration': 'none',
         'border-radius': `${radius}px`,
     })
-    // The cell carries the color and padding for Outlook, which ignores padding on a link and any corner radius.
     const cellCss = css({
         'background-color': background,
         'border-radius': `${radius}px`,
@@ -669,8 +645,6 @@ function renderButton(node: JSONContent, ctx: RenderContext): string {
         : `<span style="${linkCss}">${label}</span>`
     const buttonFontSize = px(style.fontSize, ctx.page.fontSize)
     const labelText = textFromNodes(node.content)
-    // Word ignores border-radius, and only a VML shape gets rounded corners there. A shape can't size itself to its
-    // label, so a label that depends on a variable stays square rather than risk being cut off.
     const hasVariable = (node.content ?? []).some((child) => child.type === 'variable') || labelText.includes('{')
     const outlookButton =
         radius > 0 && href && !hasVariable
@@ -700,8 +674,6 @@ function renderColumns(node: JSONContent, ctx: RenderContext): string {
     const totalRatio = columns.reduce((total, column) => total + (px(column.attrs?.ratio, 1) || 1), 0) || 1
     const gap = columns.length > 1 ? px(style.columnGap, COLUMN_GAP) : 0
     const widths = columns.map((column) => Math.floor((available * (px(column.attrs?.ratio, 1) || 1)) / totalRatio))
-    // Each column is an inline-block capped at its width, so columns wrap into a stack on a narrow screen without
-    // needing a media query (Gmail apps drop those). Outlook ignores inline-block, so it gets a real table instead.
     const cells = columns
         .map((column, index) => {
             const columnStyle = styleOf(column)
@@ -716,11 +688,9 @@ function renderColumns(node: JSONContent, ctx: RenderContext): string {
             const background = safeColor(columnStyle.backgroundColor)
             const divCss = css({
                 display: 'inline-block',
-                // Columns that stay side by side on a phone keep their share of the width instead of a fixed size.
                 width: style.noStack ? `${Math.floor((width / available) * 10000) / 100}%` : '100%',
                 'max-width': style.noStack ? undefined : `${width}px`,
                 'vertical-align': 'top',
-                // The cell around the columns zeroes these to close the gaps between inline blocks.
                 'font-size': `${ctx.page.fontSize}px`,
                 'line-height': ctx.page.oldEditorStyles ? 'normal' : lineHeightCss(ctx.page.lineHeight),
                 'background-color': background,
@@ -731,7 +701,6 @@ function renderColumns(node: JSONContent, ctx: RenderContext): string {
                     : undefined,
                 'border-radius': columnStyle.borderRadius ? `${px(columnStyle.borderRadius)}px` : undefined,
             })
-            // Outlook ignores a div's background and padding, so its cell carries them.
             const msoCell = `<td width="${width}" valign="top"${background ? ` bgcolor="${background}"` : ''} style="padding:${sides(columnPadding)}">`
             const before =
                 index === 0
@@ -763,7 +732,6 @@ function renderColumns(node: JSONContent, ctx: RenderContext): string {
     return blockCell({ ...style, padding }, outer, NO_SIDES)
 }
 
-/** One box behind several blocks. Outlook draws a cell's color and padding, so the cell carries them. */
 function renderSection(node: JSONContent, ctx: RenderContext): string {
     const style = styleOf(node)
     const padding = style.padding ?? SECTION_PADDING
@@ -772,11 +740,9 @@ function renderSection(node: JSONContent, ctx: RenderContext): string {
         ctx.contentWidth - px(padding.left) - px(padding.right) - px(style.borderWidth) * 2
     )
     const cell = blockCell(style, renderBlockTable(node.content, { ...ctx, contentWidth }), SECTION_PADDING)
-    // A cell only rounds its corners in a table with separate borders, and the old editor's page styles collapse them.
     return `<tr><td><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate">${cell}</table></td></tr>`
 }
 
-/** A whole document can't sit inside the email's table, so next to other blocks only its styles and body are used. */
 function htmlBlockFragment(html: string): string {
     if (!FULL_HTML_DOCUMENT.test(html)) {
         return html
@@ -789,7 +755,6 @@ function htmlBlockFragment(html: string): string {
     return styles + doc.body.innerHTML
 }
 
-/** The element inside a text block's cell, which the old editor's text blocks hold as they are. */
 function textBlockElement(node: JSONContent, ctx: RenderContext): string | null {
     const style = styleOf(node)
     switch (node.type) {
@@ -831,8 +796,6 @@ function renderBlock(node: JSONContent, parentCtx: RenderContext): string {
     switch (node.type) {
         case 'paragraph': {
             const text = textFromNodes(node.content)
-            // A Liquid tag alone on its line (`{% for %}`, `{% endif %}`) is structure, and it must not leave a gap.
-            // Only plain text counts: a variable between the tags is content and has to be sent.
             if ((node.content ?? []).every((child) => child.type === 'text') && isOnlyLiquidTags(text)) {
                 return text.trim()
             }
@@ -865,8 +828,6 @@ function renderBlock(node: JSONContent, parentCtx: RenderContext): string {
         case 'emailSection':
             return renderSection(node, ctx)
         case 'emailHtml':
-            // Its own markup may not set a font, so it starts from the page's rather than from the email app's. The old
-            // editor left the size to the email app, which is 16px.
             return blockCell(
                 style,
                 `<div style="${style.inheritText ? `font-family:${safeFont(ctx.page.fontFamily)};${ctx.page.oldEditorStyles ? 'font-size:16px;' : ''}overflow-wrap:break-word;word-break:break-word` : css(textProperties({}, ctx, ctx.page.fontSize))}">${htmlBlockFragment(String(node.attrs?.html ?? ''))}</div>`,
@@ -877,7 +838,6 @@ function renderBlock(node: JSONContent, parentCtx: RenderContext): string {
     }
 }
 
-/** A block that only some people see. A Liquid condition removes it before sending, and the classes on a phone or a desktop. */
 function withVisibility(node: JSONContent, html: string): string {
     const visibility = safeEmailVisibility(node.attrs?.emailVisibility)
     if (!visibility || !html) {
@@ -890,7 +850,6 @@ function withVisibility(node: JSONContent, html: string): string {
     if (classes && wrapped.startsWith('<tr>')) {
         wrapped = `<tr class="${classes}">${wrapped.slice(4)}`
     }
-    // Outlook on Windows only runs on desktops and ignores the screen-size rules.
     if (visibility.hideDesktop) {
         wrapped = `<!--[if !mso]><!-->${wrapped}<!--<![endif]-->`
     }
@@ -900,7 +859,6 @@ function withVisibility(node: JSONContent, html: string): string {
     return wrapped
 }
 
-/** A condition someone started but hasn't written yet. Sent as is, Liquid would refuse the whole email. */
 export function isEmptyCondition(before: string): boolean {
     return /^\{%-?\s*(if|unless)?\s*-?%\}$/.test(before.trim()) || !before.trim()
 }
@@ -916,7 +874,6 @@ function usesScreenSizes(nodes: JSONContent[] | undefined): boolean {
     })
 }
 
-// The old editor's own rules, so a converted email hides the same blocks at the same widths.
 const SCREEN_SIZE_CSS = `@media (min-width: 481px) { .ph-hide-desktop { max-height: 0px; overflow: hidden; display: none !important; } }
 @media (max-width: 480px) { .ph-hide-mobile { max-height: 0px; overflow: hidden; display: none !important; } }`
 
@@ -936,7 +893,6 @@ function renderBlockTable(nodes: JSONContent[] | undefined, ctx: RenderContext):
     return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${renderBlockRows(nodes, ctx)}</table>`
 }
 
-/** The editor keeps an empty paragraph at the end so there's always somewhere to type. It isn't part of the email. */
 export function withoutTrailingEmptyParagraphs(nodes: JSONContent[]): JSONContent[] {
     let end = nodes.length
     while (end > 0 && nodes[end - 1].type === 'paragraph' && !nodes[end - 1].content?.length) {
@@ -945,7 +901,6 @@ export function withoutTrailingEmptyParagraphs(nodes: JSONContent[]): JSONConten
     return nodes.slice(0, end)
 }
 
-/** The page-wide rules every old-editor email carries, so its custom HTML lays out the way it did. */
 export function oldEditorCss(page: EmailPageStyle): string {
     return `table, td, tr { border-collapse: collapse; vertical-align: top; }
 p { margin: 0; }
@@ -984,16 +939,11 @@ function oldEditorContext(page: EmailPageStyle, contentWidth: number, style: Ema
     return withLinkStyle({ page, contentWidth }, style)
 }
 
-/**
- * A block as the old editor shows it: a text block's element goes in one of its text blocks, and anything else is
- * markup for one of its HTML blocks. A Liquid tag alone on its line stays bare, as it is when sent.
- */
 export function oldEditorBlockHtml(
     node: JSONContent,
     page: EmailPageStyle,
     contentWidth: number
 ): { kind: 'text' | 'html'; html: string } {
-    // The old editor keeps who sees a block in its own settings, so the markup leaves it out.
     node = node.attrs?.emailVisibility ? { ...node, attrs: { ...node.attrs, emailVisibility: null } } : node
     const ctx = oldEditorContext(page, contentWidth, styleOf(node))
     if (node.type === 'paragraph' && isOnlyLiquidTags(textFromNodes(node.content))) {
@@ -1003,7 +953,6 @@ export function oldEditorBlockHtml(
     if (text !== null) {
         return { kind: 'text', html: text }
     }
-    // The old editor's export has no rules for the classes in this markup that hide a block or stack columns.
     const rules = [
         node.type === 'emailColumns'
             ? `@media only screen and (max-width: ${columnBreakpoint(page)}px) {\n${COLUMN_STACK_CSS}\n}`
@@ -1014,12 +963,10 @@ export function oldEditorBlockHtml(
     return { kind: 'html', html: css + renderBlockTable([node], ctx) }
 }
 
-/** A button's label as markup, with its variables written out. */
 export function oldEditorInlineHtml(nodes: JSONContent[] | undefined, page: EmailPageStyle): string {
     return renderInline(nodes, { page, contentWidth: page.bodyWidth })
 }
 
-/** The html of an email that goes out exactly as written, so no page style applies. Null for every other email. */
 export function htmlSentAsWritten(doc: JSONContent): string | null {
     const nodes = withoutTrailingEmptyParagraphs(doc.content ?? [])
     const html = String(nodes[0]?.attrs?.html ?? '')
@@ -1032,11 +979,9 @@ export function htmlSentAsWritten(doc: JSONContent): string | null {
     ) {
         return null
     }
-    // The API trims html when it's saved, and the stored copy in the design has to keep matching it.
     return html.trim()
 }
 
-/** The email as it is sent. An empty document renders to nothing, so "no content" checks keep working. */
 export function renderEmailHtml(doc: JSONContent): string {
     if (isEmailDocEmpty(doc)) {
         return ''
@@ -1052,7 +997,6 @@ export function renderEmailHtml(doc: JSONContent): string {
     const bodyWidth = px(page.bodyWidth, 600) || 600
     const ctx: RenderContext = {
         page,
-        // A border is drawn inside the body's width, so it takes room from the content too.
         contentWidth: Math.max(1, bodyWidth - px(padding.left) - px(padding.right) - px(page.bodyBorderWidth) * 2),
         hoverRules: [],
         phoneRules: [],
@@ -1066,7 +1010,6 @@ export function renderEmailHtml(doc: JSONContent): string {
     const bodyCss = css({
         width: '100%',
         'max-width': `${bodyWidth}px`,
-        // The old editor's body kept its width, so content wider than it overflowed instead of widening the email.
         'table-layout': page.oldEditorStyles ? 'fixed' : undefined,
         'background-color': bodyBackground,
         'border-radius': page.bodyBorderRadius ? `${px(page.bodyBorderRadius)}px` : undefined,
@@ -1079,12 +1022,9 @@ export function renderEmailHtml(doc: JSONContent): string {
         ...(ctx.hoverRules ?? []),
         ctx.phoneRules?.length ? `@media (max-width: ${PHONE_WIDTH}px) {\n${ctx.phoneRules.join('\n')}\n}` : '',
     ]
-    // Declaring light keeps a mail app from recoloring the email in dark mode. Old-editor emails never declared it, so
-    // on a converted one that would be a change people notice.
     const colorSchemeMeta = page.oldEditorStyles
         ? ''
         : '<meta name="color-scheme" content="light" />\n<meta name="supported-color-schemes" content="light" />\n'
-    // Outlook on Windows falls back to Times New Roman for a font it has to download, instead of the next one listed.
     const fontUrls = emailFontUrls(doc)
     const fontLinks = fontUrls.length
         ? `<!--[if !mso]><!-->\n${fontUrls.map((url) => `<link rel="stylesheet" href="${escapeAttribute(url)}" />\n`).join('')}<!--<![endif]-->\n`
@@ -1115,7 +1055,6 @@ ${blocks}
 </html>`
 }
 
-/** What a save stores and a send uses. An email nobody has edited keeps its stored html, not a new render. */
 export function sentEmailHtml(
     doc: JSONContent,
     saved: { html: string | null | undefined; doc: JSONContent | null | undefined }
@@ -1150,7 +1089,6 @@ function inlineText(nodes: JSONContent[] | undefined): string {
     let label = ''
     let href = ''
     for (const node of nodes ?? []) {
-        // A link's text is split wherever its formatting changes, and its address belongs after the whole of it.
         const nodeHref = linkHref(node)
         if (nodeHref !== href) {
             text += withLinkAddress(label, href)
@@ -1162,7 +1100,6 @@ function inlineText(nodes: JSONContent[] | undefined): string {
     return text + withLinkAddress(label, href)
 }
 
-/** The plain-text part goes out too, so a block's condition has to gate its text as well. */
 function visibleText(node: JSONContent): string {
     const text = blockText(node)
     const condition = safeEmailVisibility(node.attrs?.emailVisibility)?.condition

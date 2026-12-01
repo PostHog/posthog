@@ -6,7 +6,6 @@ import { LemonButton, LemonDropdown } from '@posthog/lemon-ui'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 import { PersonSearch } from 'scenes/hog-functions/email-templater/preview/PersonSearch'
 
-/** Picks whose properties fill the editor's preview. No one is picked until the viewer chooses. */
 export function EmailPreviewPersonPicker({
     person,
     onChange,

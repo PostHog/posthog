@@ -1,5 +1,4 @@
 // pinned: the subscription matcher builds this event from realtime cohort membership changes.
-// Renaming it breaks every saved conversion goal and wait step that uses a cohort.
 export const COHORT_MEMBERSHIP_CHANGED_EVENT = '$cohort_membership_changed'
 
 export type CohortTransition = 'entered' | 'left'
@@ -33,11 +32,6 @@ export function cohortMembershipEventEntry({ cohortId, transition }: CohortMembe
     }
 }
 
-/**
- * Reads an entry only when it has exactly the shape the picker writes. Any other entry, for example one
- * written through the API with a second event or an extra filter, stays with the event filters, so that
- * saving from the picker cannot drop what it does not show.
- */
 export function readCohortMembershipEventEntry(entry: EventEntry | undefined): CohortMembershipEventValue | null {
     const filters = entry?.filters
     const events = filters?.events ?? []
@@ -49,7 +43,6 @@ export function readCohortMembershipEventEntry(entry: EventEntry | undefined): C
     if (event?.id !== COHORT_MEMBERSHIP_CHANGED_EVENT || properties.length !== 2) {
         return null
     }
-    // Rewriting a negated or person-scoped filter as an exact event match would change what the goal matches.
     if (properties.some((property) => property.operator !== 'exact' || property.type !== 'event')) {
         return null
     }
@@ -62,7 +55,6 @@ export function readCohortMembershipEventEntry(entry: EventEntry | undefined): C
     return { cohortId, transition: status }
 }
 
-/** Separates the cohort entry from the ordinary event entries, so each editor section changes only its own. */
 export function splitCohortMembershipEntry(entries: EventEntry[] | null | undefined): {
     eventEntries: EventEntry[]
     cohort: CohortMembershipEventValue | null

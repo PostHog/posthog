@@ -31,7 +31,6 @@ function total(series: AppMetricsTimeSeriesResponse | null): number {
     return series?.series.reduce((acc, s) => acc + s.values.reduce((a, v) => a + v, 0), 0) ?? 0
 }
 
-// One response with a line per channel, so the tile totals both and the sparkline splits them.
 function byChannel(
     email: AppMetricsTimeSeriesResponse | null,
     push: AppMetricsTimeSeriesResponse | null,
@@ -59,7 +58,6 @@ function shareOf(part: number, whole: number, noun: string): JSX.Element | null 
     return whole > 0 ? <span className="text-muted">{`${percentage(part / whole, 1)} of ${noun}`}</span> : null
 }
 
-// A run keeps recording for as long as its people wait at delays, so the range stays open to now.
 function runParams(run: HogFlowBatchJob): { dateFrom: string; interval: 'hour' | 'day' } {
     const start = dayjs(run.created_at)
     return {
@@ -89,7 +87,6 @@ export function WorkflowOverview({ id, run, previousRun, controls }: WorkflowOve
             logicKey,
             loadOnChanges: true,
             loadOnMount: true,
-            // A date-shifted previous period holds no data for a run, so a run compares with the run before it.
             loadPreviousPeriod: !run,
             defaultParams: run ? runParams(run) : { dateFrom: '-30d', interval: 'day' },
             forceParams: { appSource: 'hog_flow', appSourceId: appSourceId ?? id, breakdownBy: 'metric_name' },
@@ -123,7 +120,6 @@ export function WorkflowOverview({ id, run, previousRun, controls }: WorkflowOve
     const overviewLogic = workflowOverviewLogic({ id, logicKey, previousRunLogicKey })
     const { trendsFailed, previousPeriodFailed, previousRunFailed, retrying } = useValues(overviewLogic)
     const comparisonFailed = run ? previousRunFailed : previousPeriodFailed
-    // A failed comparison read leaves the old baseline in place, so the comparison is hidden instead.
     const getSingleTrendSeries = (name: string, previous?: boolean): AppMetricsTimeSeriesResponse | null =>
         previous && comparisonFailed
             ? null

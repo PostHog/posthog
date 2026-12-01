@@ -10,7 +10,6 @@ import { SETUP_GUIDE_STEP_LABELS, SETUP_GUIDE_STEP_TABS } from './setupGuideStep
 import { onboardingWizardUrl } from './wizard/onboardingWizardSteps'
 import { workflowsSetupGuideLogic } from './workflowsSetupGuideLogic'
 
-/** The messaging setup checklist. Each step opens the real setup page, so people learn where things live. */
 export function MessagingSetupGuide({ linkFor }: { linkFor: (tab: MessagingNavTabKey) => string }): JSX.Element | null {
     const { steps, showGuide, completedCount, nextStep } = useValues(workflowsSetupGuideLogic)
     const { hideGuide, stepClicked } = useActions(workflowsSetupGuideLogic)

@@ -112,7 +112,6 @@ function Actions(): JSX.Element {
             </div>
         )
     }
-    // A check can adopt the provider's current settings, which polling never does, so a stopped sender gets it at once.
     if (pollingStopped || sendingStopped) {
         return (
             <div className="flex flex-col items-center gap-2">

@@ -32,7 +32,6 @@ export function TransactionalEmailRendered({ email }: { email: TransactionalEmai
                 <dt className="text-secondary">Subject</dt>
                 <dd className="m-0 font-semibold truncate">{email.subject || '(no subject)'}</dd>
             </dl>
-            {/* sandbox="" disables scripts so the captured email HTML can't run anything. */}
             <iframe
                 title="Rendered email"
                 sandbox=""

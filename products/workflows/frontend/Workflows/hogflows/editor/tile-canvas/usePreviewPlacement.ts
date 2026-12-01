@@ -10,7 +10,6 @@ export interface PreviewPlacement {
     above: boolean
 }
 
-/** Once above the step a card stays there, so one that grows as its preview opens does not flip back and forth. */
 export function usePreviewPlacement(ref: RefObject<HTMLElement>, stepHeight: number): PreviewPlacement {
     const [placement, setPlacement] = useState<PreviewPlacement>({ x: 0, above: false })
     const viewport = useStore((state) => state.transform)
@@ -25,7 +24,6 @@ export function usePreviewPlacement(ref: RefObject<HTMLElement>, stepHeight: num
             if (!canvas || !card.offsetWidth) {
                 return
             }
-            // The canvas may be zoomed, so the card's screen size differs from its layout size.
             const scale = box.width / card.offsetWidth
             setPlacement((current) => {
                 const left = box.left - current.x * scale

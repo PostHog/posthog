@@ -83,7 +83,6 @@ const SANDBOX_EMAIL = {
         },
     },
 } as HogFlow['actions'][number]
-// A step id ending in ":own" stays on the team's own sender; the sender control keeps the id when it switches.
 const withSandboxEmail = (
     actions: HogFlow['actions'],
     stepIds: string[] = [SANDBOX_EMAIL.id]
@@ -246,7 +245,6 @@ describe('workflowLogic auto-save', () => {
             await expectLogic(logic, () => {
                 logic.actions.markAutoSave(true)
                 logic.actions.saveWorkflow(logic.values.workflow)
-                // Typed while the request is still in flight: the response won't carry it.
                 logic.actions.setWorkflowValue('name', 'Edit 1 and more')
             }).toDispatchActions(['saveWorkflowSuccess'])
             expect(updateCalls).toBe(1)
@@ -267,8 +265,6 @@ describe('workflowLogic auto-save', () => {
                 timezone: 'UTC',
             }
             logic.actions.setSchedules([saved])
-            // Move the run from Monday to Wednesday. Only a manual save writes the schedule, so
-            // an auto-save landing in between must leave this edit staged and saveable.
             logic.actions.setScheduleState({ ...logic.values.scheduleState, weekdays: [2] })
             expect(logic.values.hasUnsavedChanges).toBe(true)
 
@@ -297,7 +293,6 @@ describe('workflowLogic auto-save', () => {
                 logic.actions.saveWorkflow(logic.values.workflow)
             }).toDispatchActions(['saveWorkflowSuccess', 'setSchedules'])
 
-            // Without this the next save sees no schedule and creates a second one.
             expect(logic.values.currentSchedule?.id).toBe('schedule-created')
         })
 
@@ -414,7 +409,6 @@ describe('workflowLogic auto-save', () => {
 
             jest.useFakeTimers()
 
-            // Dispatch auto-save without actual changes — guard will skip
             logic.actions.autoSaveWorkflow()
             expect(logic.values.isAutoSavePending).toBe(true)
 
@@ -425,8 +419,6 @@ describe('workflowLogic auto-save', () => {
     })
 
     describe('active workflows stage drafts', () => {
-        // Active-status validation requires the trigger to have at least one event, or every save
-        // (auto-save included) is refused.
         const activeWorkflow = makeWorkflow({
             status: 'active',
             actions: makeWorkflow().actions.map((action) =>
@@ -446,8 +438,6 @@ describe('workflowLogic auto-save', () => {
         const renameExit = (actions: HogFlow['actions'], name: string): HogFlow['actions'] =>
             actions.map((action) => (action.id === 'exit_node' ? { ...action, name } : action))
 
-        // Passed to useMocks inside each test: a helper that calls useMocks itself trips the
-        // rules-of-hooks lint (the "use" prefix reads as a React hook).
         const activeMocks = (getResponse: HogFlow): Parameters<typeof useMocks>[0] => ({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': getResponse,
@@ -458,9 +448,6 @@ describe('workflowLogic auto-save', () => {
                     updateCalls += 1
                     const body = (await request.json()) as Record<string, any>
                     patchBodies.push(body)
-                    // Server-faithful echo: a staged save keeps the live content and returns the
-                    // new draft blob; a live save applies the payload, and clears the draft only
-                    // when the save says it carries it.
                     return [
                         200,
                         body.stage_draft
@@ -491,23 +478,17 @@ describe('workflowLogic auto-save', () => {
 
             jest.useFakeTimers()
             logic.actions.setWorkflowValue('actions', renameExit(activeWorkflow.actions, 'Renamed exit'))
-            // Fire the debounce under fake timers, then let the request itself run on real timers:
-            // reading the mock request body (`request.json()`) parks on a macrotask fake timers never run.
             await jest.advanceTimersByTimeAsync(3100)
             jest.useRealTimers()
             await expectLogic(logic).toDispatchActions(['saveWorkflowSuccess'])
 
             expect(updateCalls).toBe(1)
             expect(patchBodies[0].stage_draft).toBe(true)
-            // The staged-save echo carries the old live content plus the draft; rebaselining the form
-            // must not wipe the just-saved edits off the canvas.
             expect(logic.values.workflow.actions.find((a) => a.id === 'exit_node')?.name).toBe('Renamed exit')
             expect(logic.values.hasStagedDraft).toBe(true)
         })
 
         it('auto-saves despite action validation errors: incomplete steps stage safely into the draft', async () => {
-            // The user's iterating case: an email step exists but has no content/sender yet. Pausing
-            // auto-save here strands their edits unsaved while an agent keeps writing to the server.
             const withInvalidEmail = {
                 ...activeWorkflow,
                 actions: [
@@ -558,7 +539,6 @@ describe('workflowLogic auto-save', () => {
 
             expect(logic.values.workflow.actions.find((a) => a.id === 'exit_node')?.name).toBe('Staged exit')
             expect(logic.values.hasStagedDraft).toBe(true)
-            // The merged draft is the clean baseline, not an unsaved change.
             expect(logic.values.workflowChanged).toBe(false)
         })
 
@@ -575,8 +555,6 @@ describe('workflowLogic auto-save', () => {
             jest.useRealTimers()
             await expectLogic(logic).toDispatchActions(['saveWorkflowSuccess'])
 
-            // Renaming must not route unchanged content into the draft slot: the body carries
-            // neither content fields nor the staging flag.
             expect(patchBodies[0].stage_draft).toBeUndefined()
             expect(patchBodies[0].actions).toBeUndefined()
             expect(patchBodies[0].name).toBe('Renamed active')
@@ -625,7 +603,6 @@ describe('workflowLogic auto-save', () => {
                     ...(staged ? { draft: staged, draft_updated_at: '2026-05-02T00:00:00.000Z' } : {}),
                 } as HogFlow
             }
-            // A change from another tab advances the stored revision, as the server does.
             const serverCopy = (loaded: HogFlow, server: 'sandbox' | 'own' | null): HogFlow =>
                 server
                     ? {
@@ -634,11 +611,9 @@ describe('workflowLogic auto-save', () => {
                           updated_at: '2026-05-01T00:10:00.000Z',
                       }
                     : loaded
-            // Registered after the load, so only requests made after the page loaded see the server's copy.
             const serverMocks = (stored: HogFlow): Parameters<typeof useMocks>[0] => ({
                 get: { '/api/projects/:team_id/hog_flows/:id/': stored },
                 patch: {
-                    // The server's revision check: a write based on an older copy is refused.
                     '/api/environments/:team_id/hog_flows/:id/': async ({ request }) => {
                         const body = (await request.json()) as Record<string, any>
                         patchBodies.push(body)
@@ -662,7 +637,6 @@ describe('workflowLogic auto-save', () => {
 
             afterEach(() => {
                 cleanup()
-                // LemonDialog.open mounts its own root on the body, which cleanup() does not remove.
                 document.body.innerHTML = ''
             })
 
@@ -684,7 +658,6 @@ describe('workflowLogic auto-save', () => {
                 await expectLogic(logic).toDispatchActions([server ? 'saveWorkflowFailure' : 'saveWorkflowSuccess'])
 
                 expect(patchBodies).toMatchObject([{ status: 'active', sandbox_sender_warned: true }])
-                // The editor saves against the copy it loaded, so a newer server copy gets the conflict banner.
                 expect(logic.values.externallyEdited).toBe(!!server)
                 expect(logic.values.originalWorkflow?.status).toBe(server ? 'draft' : 'active')
             })
@@ -724,7 +697,6 @@ describe('workflowLogic auto-save', () => {
                 useMocks(serverMocks(archived(loaded)))
                 useMocks({
                     get: {
-                        // The check's read is held and sees the copy before the archive; the editor's reload sees it after.
                         '/api/projects/:team_id/hog_flows/:id/': async () => {
                             reads += 1
                             if (reads > 1) {
@@ -774,7 +746,6 @@ describe('workflowLogic auto-save', () => {
             })
 
             it.each([
-                // Enabling resumes the stored live config, so a staged test sender step goes live only on publish.
                 ['staging a test sender step only', 'staged', null],
                 ['moved off the test sender since the page loaded', 'live', 'own'],
             ] as const)('enables a workflow %s (%s, server %s) without asking', async (_, layout, server) => {
@@ -785,7 +756,6 @@ describe('workflowLogic auto-save', () => {
                 await enableFromEditor()
 
                 expect(screen.queryByText(ENABLE_DIALOG)).toBeNull()
-                // Without the warning, the server refuses the enable if the steps moved after this check.
                 expect(patchBodies).toMatchObject([{ status: 'active', sandbox_sender_warned: false }])
                 expect(logic.values.externallyEdited).toBe(!!server)
                 expect(logic.values.originalWorkflow?.status).toBe(server ? 'draft' : 'active')
@@ -809,8 +779,6 @@ describe('workflowLogic auto-save', () => {
             it('opens one dialog when Enable is clicked again while the check runs', async () => {
                 useMocks(activeMocks(loadedWith('live')))
                 await mountEditor()
-                // Calls through, so the dialog still renders. Each dialog renders on its own root outside
-                // act(), so counting the rendered copies can miss the second one.
                 const opened = jest.spyOn(LemonDialog, 'open')
                 await expectLogic(logic, () => {
                     logic.actions.saveWorkflowPartial({ status: 'active' })
@@ -919,7 +887,6 @@ describe('workflowLogic auto-save', () => {
 
                 logic.actions.saveWorkflowPartial({ status: 'active' })
                 await checking
-                // The button shows the read as loading while it runs.
                 expect(logic.values.checkingSandboxSender).toBe(true)
                 logic.actions.setWorkflowValue(
                     'actions',
@@ -928,7 +895,6 @@ describe('workflowLogic auto-save', () => {
                 release()
                 await expectLogic(logic).toDispatchActions(['saveWorkflowSuccess']).toFinishAllListeners()
 
-                // The status write comes first; the kept rename saves after it.
                 expect(logic.values.checkingSandboxSender).toBe(false)
                 expect(patchBodies[0]).toMatchObject({ status: 'active' })
                 expect(logic.values.workflow.actions.find((action) => action.id === 'exit_node')?.name).toBe(
@@ -957,7 +923,6 @@ describe('workflowLogic auto-save', () => {
                 logic.actions.saveWorkflowPartial({ status: 'draft' })
             }).toDispatchActions(['saveWorkflowSuccess'])
 
-            // Disabling must not deploy the staged draft the form is showing.
             expect(patchBodies[0].stage_draft).toBeUndefined()
             expect(patchBodies[0].actions).toBeUndefined()
             expect(patchBodies[0].status).toBe('draft')
@@ -1112,13 +1077,9 @@ describe('workflowLogic auto-save', () => {
                     },
                 },
                 patch: {
-                    // Stands in for perform_update, which rejects a write whose base_updated_at is
-                    // older than the stored stamp with a 409.
                     '/api/environments/:team_id/hog_flows/:id/': async ({ request }) => {
                         const body = (await request.json()) as Record<string, any>
                         patches += 1
-                        // Hold the first save open so the second one overlaps it, the way a slow
-                        // save on a large workflow does.
                         if (patches === 1) {
                             await new Promise<void>((resolve) => {
                                 releaseFirstPatch = resolve
@@ -1147,7 +1108,6 @@ describe('workflowLogic auto-save', () => {
             await expectLogic(logic).toDispatchActions(['saveWorkflow'])
             await firstPatchSeen
 
-            // The user clicks "Save draft" while the auto-save is still in flight.
             logic.actions.submitWorkflow()
             await new Promise((resolve) => setTimeout(resolve, 50))
 
@@ -1158,8 +1118,6 @@ describe('workflowLogic auto-save', () => {
         })
 
         it('runs the manual-only save work once when a manual save queues behind an auto-save', async () => {
-            // Both saves now land, where the second used to 409. The auto-save must not pick up the
-            // manual save's label and repeat its side effects, which include creating a schedule.
             logic.actions.setScheduleStartsAt('2026-07-01T00:00:00.000Z')
 
             logic.actions.setWorkflowValue('name', 'Renamed by me')
@@ -1172,18 +1130,12 @@ describe('workflowLogic auto-save', () => {
             releaseFirstPatch?.()
             await new Promise((resolve) => setTimeout(resolve, 300))
 
-            // The schedule belongs to the manual save, so it is written once and only after that
-            // save lands. Attributing it to the auto-save puts it between the two patches.
             expect(events).toEqual(['patch', 'patch', 'schedule'])
             expect(scheduleWrites).toBe(1)
         })
 
         it("ignores the second queued save's own edit event", async () => {
-            // The loader's loading flag is one boolean, so the first save clears it while the
-            // second still runs. An echo of the second save arriving in that window used to read
-            // as somebody else's edit, which is the false banner this whole change removes.
             resourceEditedLogic.mount()
-            // Both saves are held, so the second is provably still open when the echo arrives.
             const release: (() => void)[] = []
             let held = 0
             let sawSecond = (): void => {}
@@ -1221,7 +1173,6 @@ describe('workflowLogic auto-save', () => {
             await expectLogic(logic).toDispatchActions(['saveWorkflowSuccess'])
             await secondPatchSeen
 
-            // The first save has landed and the second is still open. Its own emit arrives now.
             resourceEditedLogic.actions.resourceEdited({
                 notification_type: 'resource_edited',
                 team_id: 1,
@@ -1232,8 +1183,6 @@ describe('workflowLogic auto-save', () => {
             })
             await new Promise((resolve) => setTimeout(resolve, 200))
 
-            // Reacting here means treating this editor's own in-flight save as somebody else's:
-            // a reload that resets the form under the person, or the banner.
             expect({ reloads: loads, banner: logic.values.externallyEdited }).toEqual({
                 reloads: 0,
                 banner: false,
@@ -1256,11 +1205,8 @@ describe('workflowLogic auto-save', () => {
             releaseFirstPatch?.()
             await expectLogic(logic).toDispatchActions(['saveWorkflowSuccess'])
 
-            // The first response carries "Edit 1" only. Resetting the form to it puts that stale
-            // copy back on the canvas, which the live email editor then reloads.
             expect(logic.values.workflow.name).toBe(`Edit ${saves}`)
 
-            // Once the queue drains, the form matches what was saved, so no further save starts.
             await new Promise((resolve) => setTimeout(resolve, 300))
             expect({
                 name: logic.values.workflow.name,
@@ -1278,7 +1224,6 @@ describe('workflowLogic auto-save', () => {
             logic.actions.submitWorkflow()
             await new Promise((resolve) => setTimeout(resolve, 50))
 
-            // The save button reads this. While it stays true the button cannot fire a second save.
             expect(logic.values.isWorkflowSubmitting).toBe(true)
 
             releaseFirstPatch?.()
@@ -1482,7 +1427,6 @@ describe('workflowLogic auto-save', () => {
 
             afterEach(() => {
                 cleanup()
-                // LemonDialog.open mounts its own root on the body, which cleanup() does not remove.
                 document.body.innerHTML = ''
                 jest.restoreAllMocks()
             })
@@ -1499,7 +1443,6 @@ describe('workflowLogic auto-save', () => {
                     },
                     post: {
                         [PUBLISH_URL]: recordPublish((body) => {
-                            // The server publishes only with the token its preview issued.
                             if (body.confirm && body.confirm_token !== preview.confirm_token) {
                                 return [409, { detail: 'stale' }]
                             }
@@ -1523,13 +1466,10 @@ describe('workflowLogic auto-save', () => {
                 expect(logic.values.hasStagedDraft).toBe(false)
             })
 
-            // The server judges whether the publish moves steps onto the test sender; the dialog shows its answer
-            // and sends back what it showed, so the server can refuse a move it didn't warn about.
             const stagedAddingSandbox = {
                 ...staged,
                 draft: { name: 'Autosave test', ...withSandboxEmail([VALID_TRIGGER, EXIT]) },
             } as HogFlow
-            // The editor's copy shows the step live already, while the API may have moved the live step off it.
             const stagedKeepingSandbox = {
                 ...stagedAddingSandbox,
                 ...withSandboxEmail([VALID_TRIGGER, EXIT]),
@@ -1537,7 +1477,6 @@ describe('workflowLogic auto-save', () => {
             it.each([
                 ['the preview warns', true, staged, true],
                 ['the preview does not warn', false, staged, false],
-                // A worker from before the field existed answers without it while the deploy rolls out.
                 [
                     'an older preview omits the field and the draft adds a test sender step',
                     undefined,
@@ -1550,7 +1489,6 @@ describe('workflowLogic auto-save', () => {
                     stagedKeepingSandbox,
                     true,
                 ],
-                // Another tab can enable the workflow while the preview runs, and the editor's copy still says draft.
                 [
                     'an older preview omits the field and the editor still shows the workflow disabled',
                     undefined,
@@ -1581,7 +1519,6 @@ describe('workflowLogic auto-save', () => {
                     expect(await screen.findByText('Publish staged changes?')).toBeTruthy()
                     expect(!!screen.queryByText(/These changes put email steps on the PostHog test sender/)).toBe(warns)
 
-                    // The dialog stays clickable while it animates closed, so a double click lands twice.
                     await userEvent.dblClick(screen.getByText('Publish'))
                     await waitFor(() => expect(screen.queryByText('Publish staged changes?')).toBeNull())
                     await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess']).toFinishAllListeners()
@@ -1598,10 +1535,8 @@ describe('workflowLogic auto-save', () => {
 
             const NEWER_DRAFT = '2026-05-01T00:05:00.000Z'
 
-            // The token then covers the newer draft, while the editor still shows the one it loaded.
             it.each([
                 ['minutes later', NEWER_DRAFT],
-                // The server stores microseconds, which a millisecond date compare reads as the same draft.
                 ['within the same millisecond', '2026-05-01T00:01:00.000400Z'],
             ])('shows the newer draft instead of publishing when it was edited somewhere else %s', async (_, newer) => {
                 jest.mocked(LemonDialog.open).mockRestore()
@@ -1630,7 +1565,6 @@ describe('workflowLogic auto-save', () => {
             })
 
             it.each([
-                // The conflict banner then asks which version to keep.
                 [
                     'the draft moved',
                     NEWER_DRAFT,
@@ -1671,8 +1605,6 @@ describe('workflowLogic auto-save', () => {
                 expect(logic.values.workflow.name).toBe('Renamed while publishing')
             })
 
-            // A conflict means the server's draft changed, so the edits wait behind the conflict banner. A
-            // validation error changed nothing, so they stay without it.
             it.each([
                 ['a conflict', 409, 'Publishing failed. Review the staged changes and try again.', true],
                 ['a validation error', 400, 'Fix the email step first.', false],
@@ -1744,7 +1676,6 @@ describe('workflowLogic auto-save', () => {
                 await expectLogic(logic, () => logic.actions.publishDraft()).toFinishAllListeners()
                 await userEvent.click(await screen.findByText('Publish'))
                 await confirming
-                // An unsaved edit keeps the refused confirm from reloading, so only the replay can load the copy.
                 logic.actions.setWorkflowValues({ description: 'Edited while publishing' })
                 served = { ...staged, draft: { ...staged.draft!, name: 'Renamed elsewhere' } }
                 resourceEditedLogic.actions.resourceEdited({
@@ -1759,7 +1690,6 @@ describe('workflowLogic auto-save', () => {
                 release()
                 await expectLogic(logic).toFinishAllListeners()
 
-                // The edit from elsewhere waits for the save of the typed edits, so it can't drop them.
                 expect({
                     reloads: reloads - reloadsBefore,
                     description: logic.values.workflow.description,
@@ -1865,7 +1795,6 @@ describe('workflowLogic auto-save', () => {
             })
 
             it.each([
-                // A refused confirm is usually a stale token: the draft moved after the preview.
                 ['a stale token', 409, 'stale', 'Publishing failed. Review the staged changes and try again.'],
                 [
                     'an invalid draft',
@@ -1949,7 +1878,6 @@ describe('workflowLogic auto-save', () => {
                     inFlight: { resumeEmailSendingPending: true },
                 },
                 {
-                    // Another editor may have resumed it already, so the banner state is re-read.
                     action: 'resumeEmailSending' as const,
                     title: 'Resume email sending?',
                     url: '/api/projects/:team_id/hog_flows/:id/resume_email_sending/',
@@ -1977,8 +1905,6 @@ describe('workflowLogic auto-save', () => {
                     await expectLogic(logic).toFinishAllListeners()
                     expect(posts).toBe(0)
 
-                    // A double-click lands during the dialog's close animation, and a third click
-                    // on the action button while the request runs must not open another dialog.
                     clickConfirm(title)
                     clickConfirm(title)
                     expect(logic.values).toMatchObject(inFlight)
@@ -1999,12 +1925,8 @@ describe('workflowLogic auto-save', () => {
             logic.actions.setWorkflowValue('name', 'Still typing')
 
             expect(logic.values.hasUnsavedChanges).toBe(true)
-            // Hiding these on a dirty form moved a different action under the pointer every time
-            // auto-save landed.
             expect(logic.values.showDraftActions).toBe(true)
-            // Publish promotes the staged draft, not what is on screen.
             expect(logic.values.publishDisabledReason).toBe('Save your changes first')
-            // Discarding reloads the workflow, which would drop the edits still in the form.
             expect(logic.values.discardDisabledReason).toBe('Save or clear your changes first')
         })
 
@@ -2125,9 +2047,6 @@ describe('workflowLogic auto-save', () => {
         })
 
         it('still stages content when a queued save undoes the edit the previous save wrote', async () => {
-            // Comparing against kea's copy would compare this edit with the state from two saves
-            // ago. The undo then looks like no change at all, so its payload carries no content and
-            // the draft keeps the step the user just deleted, which publishing would deploy.
             const patched: Record<string, any>[] = []
             let releaseFirst: () => void = () => {}
             let seen = 0
@@ -2144,7 +2063,6 @@ describe('workflowLogic auto-save', () => {
                     config: { delay_duration: '5m' },
                 },
             ] as HogFlow['actions']
-            // Start from a draft that holds the live steps, so reverting lands exactly back on it.
             const loaded = makeWorkflow({
                 ...staged,
                 draft: { ...(staged.draft as any), actions: base, edges: staged.edges },
@@ -2161,7 +2079,6 @@ describe('workflowLogic auto-save', () => {
                                 releaseFirst = resolve
                             })
                         }
-                        // A staged save answers with the live row plus the new draft blob.
                         return [
                             200,
                             makeWorkflow({
@@ -2177,7 +2094,6 @@ describe('workflowLogic auto-save', () => {
             logic.actions.loadWorkflow()
             await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
 
-            // Add a step, let that save start, then take it back out while it is still open.
             logic.actions.setWorkflowValues({ actions: withStep })
             logic.actions.markAutoSave(true)
             logic.actions.saveWorkflow(logic.values.workflow)
@@ -2191,14 +2107,11 @@ describe('workflowLogic auto-save', () => {
             releaseFirst()
             await new Promise((resolve) => setTimeout(resolve, 400))
 
-            // The undo must reach the draft, not be dropped as "nothing changed".
             expect(patched[1]?.actions?.map((a: any) => a.id)).toEqual(base.map((a) => a.id))
             expect(patched[1]?.stage_draft).toBe(true)
         })
 
         it('does not re-enable a workflow when a save is queued behind a disable', async () => {
-            // The disable request is held open, so the save below queues behind it and carries the
-            // form's stale status. Landing that would put a stopped workflow back into sending.
             const patched: Record<string, any>[] = []
             let releaseDisable: () => void = () => {}
             let seen = 0
@@ -2228,7 +2141,6 @@ describe('workflowLogic auto-save', () => {
             await new Promise((resolve) => setTimeout(resolve, 300))
 
             expect(patched[0].status).toBe('draft')
-            // The queued form save must not speak about status at all.
             expect(patched[1]).not.toHaveProperty('status')
         })
     })
@@ -2497,8 +2409,6 @@ describe('workflowLogic auto-save', () => {
         })
 
         it('does not warn on navigation for new workflows', async () => {
-            // The beforeUnload guard skips when id is 'new', even if
-            // the form has unsaved changes (e.g. freshly created draft).
             initKeaTests()
             logic = workflowLogic({ id: 'new' })
             logic.mount()
@@ -2506,7 +2416,6 @@ describe('workflowLogic auto-save', () => {
 
             logic.actions.setWorkflowValue('name', 'My new workflow')
             expect(logic.values.hasUnsavedChanges).toBe(true)
-            // Guard condition: props.id === 'new' → skip
             expect(logic.props.id).toBe('new')
         })
     })

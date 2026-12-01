@@ -7,7 +7,6 @@ import { CohortCsvDropzone } from 'scenes/cohorts/CohortCsvDropzone'
 import { broadcastWizardLogic } from '../broadcastWizardLogic'
 import { broadcastAudienceListLogic } from './broadcastAudienceListLogic'
 
-/** Turns an uploaded CSV of people into a static cohort and adds it to the broadcast's audience. */
 export function BroadcastAudienceListModal(): JSX.Element {
     const { props } = useMountedLogic(broadcastWizardLogic)
     const logic = broadcastAudienceListLogic(props)

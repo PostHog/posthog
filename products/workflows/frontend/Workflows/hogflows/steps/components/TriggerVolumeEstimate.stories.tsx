@@ -77,7 +77,6 @@ const Template: StoryFn<{ id: string; width: number }> = ({ id, width }) => {
 
     return (
         <BindLogic logic={workflowLogic} props={logicProps}>
-            {/* Pinned to the panel's width, minus its own px-2, so the chart is as wide as it is in the app */}
             <div className="px-2" style={{ width }}>
                 <TriggerVolumeEstimate action={TRIGGER_ACTION} />
             </div>

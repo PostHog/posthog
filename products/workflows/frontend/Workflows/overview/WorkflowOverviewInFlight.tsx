@@ -22,7 +22,6 @@ export function WorkflowOverviewInFlight({
     const logic = workflowOverviewLogic({ id, logicKey })
     const { inFlight, inFlightLoading, inFlightSteps } = useValues(logic)
     const { loadInFlight } = useActions(logic)
-    // The editor shows the staged draft, so a live step the draft removes has nothing to open there.
     const { workflow } = useValues(workflowLogic)
     const count = inFlight?.count ?? null
     const positionUnknown = inFlight?.position_unknown ?? 0

@@ -24,7 +24,6 @@ import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/mes
 import { joinWithAnd, providerImportLogic } from './providerImportLogic'
 import { ProviderImportRunProgress } from './ProviderImportRunProgress'
 
-// The first sentence fits on a line or two, so the key field and Start button stay in view. The rest goes in a tooltip.
 function splitDescription(description: string): { summary: string; detail: string } {
     const end = description.search(/\.\s/)
     if (end === -1) {
@@ -165,13 +164,10 @@ function ImportRunResult({
     )
 }
 
-// Some tools call their key a token, so the field's prompts use the tool's own word.
 function keyNoun(provider: ImportProviderOptionApi): 'token' | 'API key' {
     return /token/i.test(provider.api_key_label) ? 'token' : 'API key'
 }
 
-// Catches a value copied with extra characters before Start sends it to the tool.
-// The hint waits for `length` characters, because a shorter value is usually still being typed.
 const API_KEY_FORMATS: Record<string, { pattern: RegExp; length: number; hint: string }> = {
     postmark: {
         length: 36,
@@ -252,7 +248,6 @@ function ImportStartButton({
     )
 }
 
-// The negative offsets cancel the window's padding, so the pinned bar meets the window's edges.
 const PINNED_BAR_CLASSES = 'sticky -bottom-4 -mx-4 -mb-4 border-t bg-surface-primary px-4 pt-3 pb-4'
 
 function ImportForm({
@@ -335,11 +330,9 @@ export function ProviderImportPanel({
     pinActions = false,
 }: {
     provider: ImportProviderOptionApi
-    /** Shown instead of the key field when the provider already has a stored key. */
     storedKeyField?: ReactNode
     beforeForm?: ReactNode
     apiKeyPlaceholder?: string
-    /** Keeps the key field and Start button in view while the window scrolls. Only for a panel that fills the window. */
     pinActions?: boolean
 }): JSX.Element {
     const { importRuns, importRunsLoading, latestImportRun, isImportRunActive, showImportAgainForm } =
@@ -354,7 +347,6 @@ export function ProviderImportPanel({
         )
     }
 
-    // Without the history, the form could hide a running import and start a second one.
     if (importRuns === null) {
         return (
             <LemonBanner type="error" action={{ children: 'Try again', onClick: loadImportRuns }}>
@@ -374,7 +366,6 @@ export function ProviderImportPanel({
         )
     }
 
-    // A provider without a stored key needs the key typed again, so the result gets the whole window first.
     if (latestImportRun && !provider.retains_credentials && !showImportAgainForm) {
         return (
             <div className="space-y-4">

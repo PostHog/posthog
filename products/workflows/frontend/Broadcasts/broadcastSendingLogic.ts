@@ -72,7 +72,6 @@ export type broadcastSendingLogicType = MakeLogicType<
     broadcastSendingLogicMeta
 >
 
-/** The live send state on a broadcast's summary: what is still queued, and an email pause. */
 export const broadcastSendingLogic = kea<broadcastSendingLogicType>([
     path((id) => ['products', 'workflows', 'frontend', 'Broadcasts', 'broadcastSendingLogic', id]),
     props({} as BroadcastWizardLogicProps),
@@ -126,7 +125,6 @@ export const broadcastSendingLogic = kea<broadcastSendingLogicType>([
             openResumeEmailSendingDialog('broadcast', () => actions.confirmResumeEmailSending())
         },
         confirmResumeEmailSending: async () => {
-            // Also guards the dialog's close animation, where a fast double-click dispatches twice.
             if (values.resumingEmailSending || !values.currentProjectId) {
                 return
             }
@@ -135,7 +133,6 @@ export const broadcastSendingLogic = kea<broadcastSendingLogicType>([
                 await requestResumeEmailSending(String(values.currentProjectId), props.id)
             } finally {
                 actions.setResumingEmailSending(false)
-                // Reload either way: on success to clear the banner, on failure because someone else may have resumed it.
                 actions.loadBroadcast()
             }
         },
@@ -143,7 +140,6 @@ export const broadcastSendingLogic = kea<broadcastSendingLogicType>([
 
     afterMount(({ actions, values, cache }) => {
         actions.loadInFlight()
-        // A send in progress drains the queue and can be paused for bounces, so both are re-read while it runs.
         cache.disposables.add(() => {
             const id = window.setInterval(() => {
                 if (values.stillToSend === 0) {

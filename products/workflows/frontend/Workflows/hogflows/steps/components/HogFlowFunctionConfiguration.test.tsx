@@ -18,8 +18,6 @@ import {
     filterInputsSchemaForTrigger,
 } from './HogFlowFunctionConfiguration'
 
-// The stored shape a Slack message workflow carries. The trigger type alone no longer identifies
-// it, so every case below passes the whole config.
 const slackTrigger = {
     type: 'internal-event',
     filters: { source: 'internal-events', events: [{ id: '$slack_message_received', type: 'events' }] },
@@ -60,7 +58,6 @@ describe('HogFlowFunctionConfiguration', () => {
             expect(globals.person.properties).toEqual({ company: 'Acme' })
         })
 
-        // Mirrors createExampleEvent, which hogFlowEditorTestLogic supplies for every non-event trigger.
         const exampleSampleGlobals: CyclotronJobInvocationGlobals = {
             project: { id: 2, name: 'Default project', url: 'https://app.example.com/project/2' },
             source: { name: 'Unnamed', url: 'https://app.example.com/project/2/workflows/1' },
@@ -86,8 +83,6 @@ describe('HogFlowFunctionConfiguration', () => {
             groups: {},
         }
 
-        // Only event triggers query a real event; every other trigger gets a synthesized $pageview that
-        // must not overwrite the event the worker really backfills for a batch run.
         it('ignores the synthesized example event for a batch trigger', () => {
             const globals = buildSampleGlobals({ type: 'batch' }, undefined, exampleSampleGlobals)
 
@@ -95,8 +90,6 @@ describe('HogFlowFunctionConfiguration', () => {
             expect(globals.event.properties).toEqual({})
         })
 
-        // createGlobalsFromResponse leaves person undefined for an event with no person, so an overlay
-        // that spreads the sample would drop person out of the autocomplete for anonymous events.
         it('keeps the placeholder for a global the real sample leaves undefined', () => {
             const globals = buildSampleGlobals({ type: 'event' }, undefined, {
                 ...realSampleGlobals,
@@ -132,9 +125,7 @@ describe('HogFlowFunctionConfiguration', () => {
             ['event', { type: 'event' }, { event: true, person: true, groups: true, request: false }],
             ['batch', { type: 'batch' }, { event: true, person: true, groups: false, request: false }],
             ['webhook', { type: 'webhook' }, { event: false, person: false, groups: false, request: true }],
-            // Slack-triggered runs are person-less.
             ['slack message', slackTrigger, { event: true, person: false, groups: false, request: false }],
-            // GitHub-triggered runs are person-less too.
             ['github event', githubTrigger, { event: true, person: false, groups: false, request: false }],
         ])('exposes the right globals for a %s trigger', (_name, trigger, present) => {
             const globals = buildSampleGlobals(trigger, undefined, exampleSampleGlobals)
@@ -145,14 +136,10 @@ describe('HogFlowFunctionConfiguration', () => {
             })
         })
 
-        // Batch runs have no external event, but the worker backfills event.distinct_id at dequeue, so the
-        // editor must expose event.distinct_id for batch or {event.distinct_id} wrongly warns as unknown.
         it.each(['event', 'batch'])('exposes event.distinct_id for a %s trigger', (triggerType) => {
             expect(buildSampleGlobals({ type: triggerType }, undefined).event).toHaveProperty('distinct_id')
         })
 
-        // Locks the sample property names to what the Slack trigger emits, so hand-typed
-        // expressions like {event.properties.text} autocomplete instead of warning as unknown.
         it('exposes the Slack message properties for a Slack message trigger', () => {
             const properties = buildSampleGlobals(slackTrigger, undefined).event.properties
             expect(properties).toMatchObject({
@@ -166,8 +153,6 @@ describe('HogFlowFunctionConfiguration', () => {
             expect('thread_ts' in properties).toBe(true)
         })
 
-        // Locks the sample property names to what the GitHub trigger emits, so hand-typed
-        // expressions like {event.properties.actor_access} autocomplete instead of warning as unknown.
         it('exposes the GitHub event properties for a GitHub trigger', () => {
             const properties = buildSampleGlobals(githubTrigger, undefined).event.properties
             expect(properties).toMatchObject({
@@ -200,13 +185,11 @@ describe('HogFlowFunctionConfiguration', () => {
             ['slack message', slackTrigger, ['prompt', 'reply_in_slack_thread']],
             ['event', { type: 'event' }, ['prompt']],
             ['undefined', undefined, ['prompt']],
-            // An internal-event trigger for some other event is not a Slack trigger.
             [
                 'other internal event',
                 { type: 'internal-event', filters: { source: 'internal-events', events: [{ id: '$other' }] } },
                 ['prompt'],
             ],
-            // A stored trigger from before the rename must not resolve as a Slack trigger.
             ['legacy slack-message', { type: 'slack-message', filters: {} }, ['prompt']],
         ])('for the AI task step on a %s trigger shows %j', (_name, trigger, expectedKeys) => {
             const filtered = filterInputsSchemaForTrigger('template-posthog-create-task', trigger, aiTaskSchema)

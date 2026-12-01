@@ -166,12 +166,10 @@ describe('broadcastWizardLogic', () => {
     it('remembers a delivered test, for the address it went to, until the email changes', async () => {
         const testSend = broadcastTestSendLogic({ id: 'new' })
         testSend.mount()
-        // Let the wizard fill its default sender first, which is an email change of its own.
         await expectLogic(logic).toFinishAllListeners()
         const sendTest = async (): Promise<void> => {
             testSend.actions.setRecipientEmail('reviewer@example.com')
             testSend.actions.sendTestEmail()
-            // Edited while the send runs, which must not change who the card says got it.
             testSend.actions.setRecipientEmail('typo@example.com')
             await expectLogic(testSend).toDispatchActions(['sendTestEmailSuccess']).toFinishAllListeners()
         }
@@ -206,7 +204,6 @@ describe('broadcastWizardLogic', () => {
         expect(logic.values.name).toEqual('Fix shipped')
         expect(logic.values.entrySource).toEqual('cohort')
 
-        // A reload remounts the wizard from the same URL, and nothing was saved yet.
         logic.unmount()
         logic = broadcastWizardLogic({ id: 'new' })
         logic.mount()
@@ -294,7 +291,6 @@ describe('broadcastWizardLogic', () => {
                 integrationsLogic.actions.loadIntegrations()
             }).toDispatchActions([editsAudience ? 'loadAiEmailDraftSuccess' : 'landOnStep'])
             if (aiDraftBy === 'ai') {
-                // The applied draft starts a brand lookup, which must not outlive this test.
                 await expectLogic(logic).toDispatchActions(['loadEmailBrandSuccess'])
             }
 
@@ -363,7 +359,6 @@ describe('broadcastWizardLogic', () => {
             expect(logic.values.email.text).toEqual(
                 applied ? 'Hi there,\n\nSecond paragraph.' : template.paragraphs.join('\n\n')
             )
-            // The name was the link's, so it follows the AI subject and stays put otherwise.
             expect(logic.values.name).toEqual(applied ? 'Written by the model' : 'We fixed it')
         }
     )
@@ -1054,8 +1049,6 @@ describe('broadcastWizardLogic', () => {
         useMocks({
             post: {
                 '/api/projects/:team_id/hog_flows/user_blast_radius/': async ({ request }) => {
-                    // The recipient email check and the channel reach counts post here too. Only the
-                    // audience size asks for the email dedupe, so only it reads the next state.
                     const { sends_email } = (await request.json()) as { sends_email?: boolean }
                     if (!sends_email) {
                         return [200, { affected: 0, total: 0 }]
@@ -1361,7 +1354,6 @@ describe('broadcastWizardLogic', () => {
         { field: 'link in the body', email: { html: '<a href="https://example.com/?n={{%20person.name%20}">Hi</a>' } },
         { field: 'subject', email: { subject: 'Hi {{ person.name }' } },
     ])('blocks the content step on Liquid that cannot parse in the $field', ({ email }) => {
-        // The email editor saves a link's spaces as %20, inside the tag too.
         const valid = {
             ...DEFAULT_BROADCAST_EMAIL,
             from: { integrationId: 1 },
@@ -1413,7 +1405,6 @@ describe('broadcastWizardLogic', () => {
         },
         { case: 'an audience too large for any sending rate', affected: 10417, rateLimit: null, expected: null },
     ])('asks for a sending rate limit for $case', ({ affected, rateLimit, expected }) => {
-        // The slowest rate has to reach everyone in max_days, or the server keeps the normal limit.
         const blastRadius: BlastRadiusApi = {
             affected,
             total: affected,

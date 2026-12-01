@@ -30,9 +30,7 @@ export function QuickAddButton({
 }: {
     edge: HogFlowEdge
     at: Point
-    /** The pointer is on the arrow, so its button shows. */
     revealed?: boolean
-    /** A dragged step is nearest to this button, so a drop lands here. */
     isDropTarget?: boolean
 }): JSX.Element | null {
     const buttonRef = useRef<HTMLButtonElement>(null)
@@ -57,8 +55,6 @@ export function QuickAddButton({
                 visible={isOpen}
                 className={isDraggingNewStep ? 'invisible' : undefined}
                 placement="right-start"
-                // Side placements only. The popover puts its gap on the side that faces the +, so a top or bottom
-                // placement changes the window's size, and near an edge flip then swaps placements on every frame.
                 fallbackPlacements={['left-start', 'left', 'left-end']}
                 overlay={
                     <StepPalette

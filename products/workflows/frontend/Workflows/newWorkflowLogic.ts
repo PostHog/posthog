@@ -18,12 +18,10 @@ import { urls } from 'scenes/urls'
 import type { HogFlowTemplate } from './hogflows/types'
 import { TRIGGER_PREFILL_PARAM } from './workflowTriggerPrefill'
 
-/** The new-workflow URL for an entry that means "start from nothing", the only kind the composer answers. */
 export function urlForNewWorkflowComposer(): string {
     return combineUrl(urls.workflowNew(), { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE }).url
 }
 
-// The editor scene is `/workflows/:id/:tab`, and only the `new` id can show the composer.
 function isNewWorkflowRoute(pathname: string): boolean {
     const [, section, id] = removeProjectIdIfPresent(pathname).split('/')
     return section === 'workflows' && id === 'new'
@@ -120,13 +118,11 @@ export const newWorkflowLogic = kea<newWorkflowLogicType>([
         ],
     }),
     selectors({
-        // Same gate as the scene integration. Only the `test` variant, or a plain boolean rollout, qualifies.
         aiFirstNewEnabled: [
             (s) => [s.featureFlags, s.sceneIntegrationEnabled],
             (featureFlags: FeatureFlagsSet, sceneIntegrationEnabled: boolean): boolean =>
                 sceneIntegrationEnabled && isAiFirstVariant(FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW, featureFlags),
         ],
-        // Deep links with a starting point stay on the editor. Checked here so the scene never reads the flag early.
         aiComposerAvailable: [
             (s) => [s.featureFlags, s.sceneIntegrationEnabled, s.searchParams, s.location],
             (
@@ -149,7 +145,6 @@ export const newWorkflowLogic = kea<newWorkflowLogicType>([
     }),
     listeners(({ actions, values }) => ({
         startNewWorkflow: () => {
-            // Exposure is recorded at the click, and only when the composer could answer it.
             if (values.sceneIntegrationEnabled) {
                 posthog.getFeatureFlag(FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW)
             }

@@ -32,12 +32,9 @@ import type { DataSuggestionsResponseApi } from '../../generated/api.schemas'
 import { workflowsOnboardingWizardLogic } from '../wizard/workflowsOnboardingWizardLogic'
 import { SuggestionCard, cardFromSuggestion } from './suggestionCards'
 
-// A background run or build usually takes 10 to 30 seconds. Past the deadline it counts as failed.
 const POLL_INTERVAL_MS = 2000
-// Covers the worst case of the run's stages one after another: counts, Jev and one Claude call.
 const POLL_DEADLINE_MS = 5 * 60 * 1000
 const SAVE_REQUEST_TIMEOUT_MS = 30 * 1000
-// A stalled request would otherwise keep the skeletons up past the deadline.
 const POLL_REQUEST_TIMEOUT_MS = 10_000
 const BUILD_FAILED_MESSAGE = "We couldn't build this workflow. Try again, or start from a template."
 
@@ -142,7 +139,6 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
     })),
     actions({
         giveUpPolling: true,
-        // Without ids every loaded suggestion counts as shown.
         reportCardsShown: (shownSuggestionIds?: string[]) => ({ shownSuggestionIds }),
         startSuggestion: (card: SuggestionCard) => ({ card }),
         setBuildingKey: (key: string | null) => ({ key }),
@@ -165,7 +161,6 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
         aiResult: [
             null as DataSuggestionsResponseApi | null,
             {
-                // Returns the cached cards, or starts a background run and answers with status generating.
                 loadAiResult: async (): Promise<DataSuggestionsResponseApi | null> => {
                     try {
                         return await workflowDataSuggestionsGenerate(
@@ -174,7 +169,6 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
                             { signal: AbortSignal.timeout(POLL_REQUEST_TIMEOUT_MS) }
                         )
                     } catch {
-                        // Suggestions are optional, so a failed call shows nothing rather than an error.
                         return null
                     }
                 },
@@ -184,7 +178,6 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
                             signal: AbortSignal.timeout(POLL_REQUEST_TIMEOUT_MS),
                         })
                     } catch {
-                        // One failed read keeps the last answer, so polling goes on until the deadline.
                         return values.aiResult
                     }
                 },
@@ -207,9 +200,7 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
         ],
     }),
     listeners(({ actions, values, props, cache }) => {
-        // Both the first call and every poll land here: keep polling while the background run goes on.
         const handleResult = (aiResult: DataSuggestionsResponseApi | null): void => {
-            // The manager reruns a registered timer when the tab becomes visible, so only a running generation keeps one.
             cache.disposables.dispose('poll')
             if (aiResult?.status === 'generating') {
                 if (Date.now() > cache.pollDeadline) {
@@ -224,7 +215,6 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
             }
         }
         return {
-            // The logic can load before its cards are on screen, so the component that renders them reports the view.
             reportCardsShown: ({ shownSuggestionIds }) => {
                 const aiResult = values.aiResult
                 const shown =
@@ -263,16 +253,12 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
                 actions.setBuildingKey(card.key)
                 const projectId = String(values.currentProjectId)
                 const deadline = Date.now() + POLL_DEADLINE_MS
-                // The timeout ends a stalled request at the deadline, so the buttons do not stay disabled.
-                // Only the click retries a failed build. Polls read the failure, like every other tab does.
                 const requestBuild = (retry: boolean): ReturnType<typeof workflowDataSuggestionsBuild> =>
                     workflowDataSuggestionsBuild(
                         projectId,
                         { suggestion_id: card.suggestionId, retry },
                         { signal: AbortSignal.timeout(Math.max(deadline - Date.now(), 0)) }
                     )
-                // A premade card is saved and linked to its idea in one request, so a failure cannot leave an
-                // unlinked draft behind for the next click to duplicate.
                 const saveDraft = async (): Promise<{ workflowId: string; usesSavedTemplate: boolean }> => {
                     const saved = await workflowDataSuggestionsBuild(
                         projectId,
@@ -285,8 +271,6 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
                     return { workflowId: saved.workflow_id, usesSavedTemplate: saved.uses_saved_template }
                 }
                 const buildAndSave = async (): Promise<{ workflowId: string; usesSavedTemplate: boolean }> => {
-                    // The build runs in the background. Asking again is free while it runs, and breakpoint stops
-                    // the loop, the save and the redirect once the person leaves the page.
                     let built = await requestBuild(true)
                     breakpoint()
                     while (built.status === 'building') {
@@ -297,8 +281,6 @@ export const workflowDataSuggestionsLogic = kea<workflowDataSuggestionsLogicType
                         try {
                             built = await requestBuild(false)
                         } catch (error: any) {
-                            // The build keeps running through a network failure or a server error, so the loop asks again until
-                            // the deadline. A 403 or 404 does not change, so it ends the loop.
                             if (isBreakpoint(error) || (error?.status !== undefined && error.status < 500)) {
                                 throw error
                             }

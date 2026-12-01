@@ -70,8 +70,6 @@ const captureTestEmailResult = (testSendResult: HogflowTestResult): void => {
 const configOf = (sender: IntegrationConfigApi | null): EmailSenderConfig | null =>
     (sender?.config as EmailSenderConfig | undefined) ?? null
 
-// The server keeps each field an update leaves out. A save that resent the loaded MAIL FROM subdomain would undo one
-// that a verification adopted from the provider after the page loaded.
 const senderUpdate = (
     config: EmailSenderConfig,
     changes: Partial<Pick<EmailSenderConfig, 'name' | 'setup_method'>>
@@ -197,7 +195,6 @@ export type emailDomainSenderLogicType = MakeLogicType<
     emailDomainSenderLogicMeta
 >
 
-/** The email sender behind the page: loads it, edits its name, records how its DNS was set up, and sends a test email. */
 export const emailDomainSenderLogic = kea<emailDomainSenderLogicType>([
     path((key) => ['products', 'workflows', 'frontend', 'Channels', 'EmailDomain', 'emailDomainSenderLogic', key]),
     props({} as EmailDomainLogicProps),
@@ -377,7 +374,6 @@ export const emailDomainSenderLogic = kea<emailDomainSenderLogicType>([
             }
         },
         senderNotFound: () => {
-            // The Channels list that opened this sender is stale, so refresh it to drop the deleted row.
             actions.loadIntegrations()
         },
         senderSaved: () => {

@@ -3,8 +3,6 @@ import { cloneElement, type ReactElement } from 'react'
 
 import { type EmailTemplateData, EmailTemplateView } from './EmailTemplateView'
 
-// quill is a workspace package that isn't transformed under the frontend jest harness — stub it
-// so this stays a unit test of EmailTemplateView's own logic (preview iframe + conditional rendering).
 jest.mock(
     '@posthog/quill',
     () => ({
@@ -43,7 +41,6 @@ describe('EmailTemplateView', () => {
         const iframe = container.querySelector('iframe')
         expect(iframe).not.toBeNull()
         expect(iframe!.getAttribute('srcdoc')).toBe(baseTemplate.content!.email!.html)
-        // AI-generated html must not be able to run scripts.
         expect(iframe!.getAttribute('sandbox') ?? '').not.toContain('allow-scripts')
     })
 

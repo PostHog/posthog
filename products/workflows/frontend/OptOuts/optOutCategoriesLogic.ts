@@ -67,7 +67,6 @@ export const optOutCategoriesLogic = kea<optOutCategoriesLogicType>([
             loadCategories: async (): Promise<MessageCategory[]> => {
                 const projectId = String(ApiConfig.getCurrentTeamId())
                 const categories: MessageCategory[] = []
-                // The endpoint pages at 100, so a project with more categories needs every page.
                 for (let page = await messagingCategoriesList(projectId); ; ) {
                     categories.push(...page.results)
                     if (!page.next || page.results.length === 0) {

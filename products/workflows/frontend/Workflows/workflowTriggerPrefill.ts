@@ -30,7 +30,6 @@ export function urlForNewWorkflowWithTrigger(
     }).url
 }
 
-// kea-router hands over JSON-looking search params already parsed, so accept an object too.
 export function parseWorkflowTriggerPrefill(raw: unknown): WorkflowTriggerConfig | null {
     if (!raw) {
         return null
@@ -44,7 +43,6 @@ export function parseWorkflowTriggerPrefill(raw: unknown): WorkflowTriggerConfig
         if (config.type !== 'batch' || !config.filters.properties?.length) {
             return config
         }
-        // A batch audience gets the same check as a broadcast link, so a filter the backend drops can't widen it.
         const properties = parseBroadcastAudiencePrefill(config.filters.properties)
         return properties ? { ...config, filters: { ...config.filters, properties } } : null
     } catch {

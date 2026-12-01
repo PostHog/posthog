@@ -197,7 +197,6 @@ export type emailDomainWizardLogicType = MakeLogicType<
     emailDomainWizardLogicMeta
 >
 
-/** The domain step: picks or types the domain, shapes the sender address and creates the sender. */
 export const emailDomainWizardLogic = kea<emailDomainWizardLogicType>([
     path((key) => ['products', 'workflows', 'frontend', 'Channels', 'EmailDomain', 'emailDomainWizardLogic', key]),
     props({} as EmailDomainWizardLogicProps),
@@ -271,7 +270,6 @@ export const emailDomainWizardLogic = kea<emailDomainWizardLogicType>([
                                 name: values.senderName.trim() || values.suggestedSenderName,
                                 ...(values.replyTo.trim() ? { reply_to: values.replyTo.trim() } : {}),
                                 provider: values.senderProvider,
-                                // The provider keeps one bounce subdomain per domain, so a new address reuses the existing one.
                                 mail_from_subdomain:
                                     domainSender?.config?.mail_from_subdomain || bouncePrefix || DEFAULT_BOUNCE_PREFIX,
                             },
@@ -300,7 +298,6 @@ export const emailDomainWizardLogic = kea<emailDomainWizardLogicType>([
                 selectDomain: () => '',
             },
         ],
-        // null until the person types a name, so the suggestion keeps following the picked domain.
         senderNameInput: [
             null as string | null,
             {
@@ -360,7 +357,6 @@ export const emailDomainWizardLogic = kea<emailDomainWizardLogicType>([
     }),
     selectors({
         isLocalStack: [(s) => [s.preflight], (preflight: PreflightStatus | null): boolean => !!preflight?.is_debug],
-        // A local stack has no SES by default, so it starts on Maildev. Elsewhere Maildev does not exist.
         senderProvider: [
             (s) => [s.isLocalStack, s.localProvider],
             (isLocalStack: boolean, localProvider: EmailSenderProvider): EmailSenderProvider =>
@@ -429,7 +425,6 @@ export const emailDomainWizardLogic = kea<emailDomainWizardLogicType>([
                 actions.setLocalPart(localPart)
             }
             actions.selectDomain(domain)
-            // A full address on a domain that already sends is meant exactly as typed, without the recommended subdomain.
             if (localPart && values.integrations?.some((integration) => isEmailSenderOn(integration, domain))) {
                 actions.setSendPrefix('')
             }

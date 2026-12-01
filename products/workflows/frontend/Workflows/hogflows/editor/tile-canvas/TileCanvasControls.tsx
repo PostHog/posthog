@@ -5,7 +5,6 @@ import { IconExpand45, IconMinus, IconPlus } from '@posthog/icons'
 
 import { tileCanvasLogic } from './tileCanvasLogic'
 
-/** React Flow's own buttons take no data attributes, so the canvas draws its own to keep their use measurable. */
 export function TileCanvasControls(): JSX.Element {
     const { zoomIn, zoomOut } = useReactFlow()
     const { requestFit } = useActions(tileCanvasLogic)

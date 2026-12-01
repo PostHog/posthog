@@ -16,7 +16,6 @@ export function Workflow(props: WorkflowLogicProps): JSX.Element {
     return (
         <div className="relative flex min-h-[25rem] flex-1 flex-col overflow-hidden rounded-md border">
             <WorkflowStatusBar {...props} commands={<CanvasCommandGroup {...logicProps} />} />
-            {/* Brief working/disabled overlay while we reconcile to an edit made elsewhere (clean state). */}
             {isSyncingExternalEdit && <SpinnerOverlay />}
             {externallyEdited && (
                 <LemonBanner type="warning" className="m-2">

@@ -11,7 +11,6 @@ import { FindInGitHubButton } from './FindInGitHubButton'
 import { SourceEditor } from './SourceEditor'
 import { parseSourceFile, repoUrl } from './sourceFile'
 
-/** The file in your repository that sends this email, or a way to link it. */
 export function SourceRow(): JSX.Element | null {
     const { codeEmail, sourceFormOpen, editDisabledReason } = useValues(codeEmailLogic)
     const { setSourceFormOpen } = useActions(codeEmailLogic)

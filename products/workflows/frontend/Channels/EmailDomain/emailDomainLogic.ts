@@ -72,7 +72,6 @@ const phaseOf = ({
     if (domainVerified) {
         return 'ready'
     }
-    // Only a stopped sender is verified but not ready, and its repair lives on the verifying step.
     const inProgress =
         status.verified || recordsAdded || returnedFromAutoConfigure || STATUSES_IN_PROGRESS.includes(status.status)
     return inProgress || setupEvidenceFound ? 'verifying' : 'settings'
@@ -231,7 +230,6 @@ export type emailDomainLogicType = MakeLogicType<
     emailDomainLogicMeta
 >
 
-/** The sending domain page: composes the step to show from the sender, its status and the setup path the person took. */
 export const emailDomainLogic = kea<emailDomainLogicType>([
     path((key) => ['products', 'workflows', 'frontend', 'Channels', 'EmailDomain', 'emailDomainLogic', key]),
     props({} as EmailDomainLogicProps),
@@ -324,13 +322,11 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
             ): VerificationStep[] =>
                 verificationStepsOf({ status, phase, domain, records, foundCount, allRecordsFound, pollingStopped }),
         ],
-        // The suggestions are written by an LLM, so they follow the organization's AI data processing approval.
         offersDataSuggestions: [
             (s) => [s.currentOrganization],
             (currentOrganization: OrganizationType | null): boolean =>
                 currentOrganization?.is_ai_data_processing_approved === true,
         ],
-        // Suggestions take up to a minute to write, so they start once the domain is picked and are ready by the last step.
         preloadsDataSuggestions: [
             (s) => [s.offersDataSuggestions, s.integrationId],
             (offersDataSuggestions: boolean, integrationId: number | null): boolean =>
@@ -368,7 +364,6 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
                 return
             }
             cache.dataSuggestionsPreloaded = true
-            // The person often leaves the tab to edit DNS, and a remount on return would start the run again.
             cache.disposables.add(
                 () => workflowDataSuggestionsLogic({ surface: 'email_domain_wizard' }).mount(),
                 'dataSuggestions',

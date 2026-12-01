@@ -25,7 +25,6 @@ export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.E
     const sendLinks = useFeatureFlag('WORKFLOWS_EMAIL_SEND_LINKS')
     const impact = useFeatureFlag('WORKFLOWS_EMAIL_IMPACT')
 
-    // Metrics and sends name each step from the workflow, so without it they would show an empty workflow.
     const workflowFailed = !originalWorkflow && !workflowLoading
     const failedBanner = (
         <LemonBanner
@@ -39,7 +38,6 @@ export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.E
     )
 
     return (
-        // The reused workflow tabs read workflowLogic without props, so bind it to this email's workflow.
         <BindLogic logic={workflowLogic} props={workflowProps}>
             <LemonTabs
                 activeKey={!sendLinks && tab === 'sends' ? 'runs' : !impact && tab === 'impact' ? 'metrics' : tab}
@@ -79,7 +77,6 @@ export function CodeEmailTabs({ codeEmail }: { codeEmail: CodeEmailApi }): JSX.E
                             <WorkflowInvocations
                                 id={codeEmail.hog_flow_id}
                                 linkSteps={false}
-                                // A sensitive email's sends keep no content, so a re-run would send nothing.
                                 rerunDisabledReason={
                                     codeEmail.sensitive
                                         ? "This email is sensitive, so its content isn't stored and can't be sent again"

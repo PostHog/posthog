@@ -31,7 +31,6 @@ function sizeOf(node: HTMLElement): NodeSize {
 
 const HIDDEN = { display: 'none' }
 
-/** Copies stay hidden, so they cost no layout, and only the ones measured now are shown for that moment. */
 function measure(container: HTMLElement, ids: ReadonlySet<string>): Record<string, NodeSize> {
     const wrappers = [...container.querySelectorAll<HTMLElement>('[data-measure-id]')].filter((wrapper) =>
         ids.has(wrapper.dataset.measureId ?? '')
@@ -48,10 +47,6 @@ function measure(container: HTMLElement, ids: ReadonlySet<string>): Record<strin
     return sizes
 }
 
-/**
- * Everything that can change a node's size. A node whose inputs match its last measure keeps that size. Counts
- * sit in a badge over the tile, so they never change it.
- */
 function sizeInputs(
     node: VisibleNode,
     workflow: HogFlow,
@@ -76,7 +71,6 @@ function sizeInputs(
 const sameInputs = (a: unknown[] | undefined, b: unknown[]): boolean =>
     !!a && a.length === b.length && a.every((value, index) => value === b[index])
 
-/** Captions wrap differently once the web font loads, so every node is measured again then. */
 function useFontsLoaded(): boolean {
     const [loaded, setLoaded] = useState(() => document.fonts?.status === 'loaded')
     useEffect(() => {
@@ -91,7 +85,6 @@ function useFontsLoaded(): boolean {
 
 const noCount = (): undefined => undefined
 
-/** Re-renders only when the node's size inputs change, so a measured tile stays mounted untouched. */
 const MeasureCopy = memo(
     function MeasureCopy({
         node,
@@ -134,7 +127,6 @@ export function TileCanvasMeasureLayer(): JSX.Element {
     const { hogFunctionTemplatesById } = useValues(workflowLogic)
     const { setMeasuredSizes } = useActions(tileCanvasLogic)
     const fontsLoaded = useFontsLoaded()
-    // Email captions render as this person, so their length changes with them.
     const previewPerson = useContext(CanvasPreviewPersonContext)
 
     const nodes = visibleGraph.nodes.map((node) => ({
@@ -162,7 +154,6 @@ export function TileCanvasMeasureLayer(): JSX.Element {
                 })
             )
         )
-        // `changed` and `nodes` derive from these inputs on every render.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visibleGraph, workflow, hogFunctionTemplatesById, fontsLoaded, previewPerson, setMeasuredSizes])
 

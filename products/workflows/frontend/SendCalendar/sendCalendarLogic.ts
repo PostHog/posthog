@@ -46,7 +46,6 @@ import {
 
 const SCHEDULE_CHANGED = 'Its schedule changed after the calendar loaded. Check the reloaded calendar and try again.'
 
-/** False when the schedule changed after the calendar loaded it. A move saves the whole rule, so it would undo that change. */
 async function scheduleIsCurrent(projectId: string, flowId: string, schedule: HogFlowScheduleApi): Promise<boolean> {
     const current = (await hogFlowsSchedulesList(projectId, flowId)).find((item) => item.id === schedule.id)
     return (
@@ -248,7 +247,6 @@ export const sendCalendarLogic = kea<sendCalendarLogicType>([
             null as SendCalendarFlowApi[] | null,
             {
                 loadScheduledFlows: async (_: void, breakpoint) => {
-                    // The server returns only the runs inside the shown range, so each new range loads again.
                     let flows: SendCalendarFlowApi[]
                     try {
                         flows = await hogFlowsSendCalendarRetrieve(String(values.currentProjectId), {
@@ -256,7 +254,6 @@ export const sendCalendarLogic = kea<sendCalendarLogicType>([
                             end: values.range.end.toISOString(),
                         })
                     } catch (error) {
-                        // A failed request for a period the person already left must not show the error.
                         breakpoint()
                         throw error
                     }
@@ -269,7 +266,6 @@ export const sendCalendarLogic = kea<sendCalendarLogicType>([
     reducers({
         view: ['month' as CalendarView, { setView: (_, { view }) => view }],
         typeFilter: ['all' as CalendarTypeFilter, { setTypeFilter: (_, { typeFilter }) => typeFilter }],
-        // Null follows today. A date pins the period that the person moved to.
         anchor: [
             null as string | null,
             {
@@ -364,8 +360,6 @@ export const sendCalendarLogic = kea<sendCalendarLogicType>([
             if (!previous) {
                 return
             }
-            // The calendar loads once, so a send can look planned after it went out. Saving a move then would
-            // send it again, so check now and reload to show what really happened.
             const blockedReason = moveBlockedReason(send, dayjs())
             if (blockedReason) {
                 lemonToast.error(`Couldn't move ${send.name}. ${blockedReason}`)
@@ -380,7 +374,6 @@ export const sendCalendarLogic = kea<sendCalendarLogicType>([
                     return
                 }
                 const fields = movedScheduleFields(previous, days, dayjs())
-                // Show the move at once, and put the schedule back if the server rejects it.
                 actions.scheduleChanged(send.flowId, { ...previous, ...fields, next_run_at: null })
                 const saved = await hogFlowsSchedulesPartialUpdate(
                     String(values.currentProjectId),
@@ -442,14 +435,12 @@ export const sendCalendarLogic = kea<sendCalendarLogicType>([
         goForward: () => actions.setAnchor(shiftAnchor(values.view, values.anchorDate, 1)),
         goBackward: () => actions.setAnchor(shiftAnchor(values.view, values.anchorDate, -1)),
         loadScheduledFlowsSuccess: ({ scheduledFlows }) => {
-            // The shared cohort list can miss a cohort that an audience uses, so ask for the missing ones by id.
             const cohortIds = [...new Set(scheduledFlows.flatMap((flow) => sendAudience(flow).cohortIds))].filter(
                 (id) => !values.cohortsById[id]
             )
             if (cohortIds.length) {
                 actions.loadCohortsByIds({ ids: cohortIds })
             }
-            // Report the first load and each change of view, after the sends of that view loaded.
             if (cache.reportView) {
                 // pinned: analytics event name
                 posthog.capture('send calendar viewed', {

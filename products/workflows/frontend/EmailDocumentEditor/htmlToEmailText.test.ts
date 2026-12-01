@@ -71,7 +71,6 @@ describe('htmlToEmailText', () => {
         expect(text).toMatch(/upcase }}$/)
     })
 
-    // Liquid fails a whole send over one bad tag, so each of these has to render wherever its html does.
     it.each([
         [
             'a raw block between table rows',

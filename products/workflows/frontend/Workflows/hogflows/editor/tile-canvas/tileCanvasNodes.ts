@@ -51,7 +51,6 @@ export type TileCanvasNode = TileFlowNodeType | PathFrameNodeType | PathChipNode
 
 export type TileEdgeType = Edge<{ edge: VisibleEdge; routed?: RoutedEdge }, 'tile'>
 
-/** What every node shows besides its place: the parts of the canvas state a node needs to draw itself. */
 export interface CanvasNodeState {
     workflow: HogFlow
     groups: PathGroup[]
@@ -79,7 +78,6 @@ function frameNode(frame: PathFrameSpec, box: Box, motion: NodeMotion | undefine
     }
 }
 
-/** The chip sits where the arrow into the path crosses the frame's top edge, kept inside the frame. */
 function chipNode(
     frame: PathFrameSpec,
     box: Box,
@@ -116,7 +114,6 @@ function tileNode(node: VisibleNode, layout: CanvasLayout, state: CanvasNodeStat
         countOf: state.countOf,
         templateNameOf: state.templateNameOf,
     }
-    // React Flow hides a replaced node until it measures it again, unless the node says its size.
     const measured = size && { width: size.width, height: size.height }
     return [{ id: node.id, type: 'tile', position, data, measured, ...STATIC }]
 }
@@ -126,11 +123,6 @@ const missingFrom = <Item extends { id: string }>(items: Item[], present: Item[]
     return items.filter((item) => !ids.has(item.id))
 }
 
-/**
- * Laying out the canvas takes a moment. Until the new layout lands, a stack that opens stays where the last layout put
- * it, with its arrows, so its steps can fly out of it instead of out of an empty gap. The steps and frame of a path
- * that collapses have already faded out, so they do not come back.
- */
 export function withLeavingStacks(current: VisibleGraph, laidOut: VisibleGraph | null): VisibleGraph {
     const leaving = laidOut ? missingFrom(laidOut.nodes, current.nodes).filter((node) => node.kind === 'stack') : []
     if (!laidOut || !leaving.length) {
@@ -181,7 +173,6 @@ function isUnchanged(previous: TileCanvasNode, next: TileCanvasNode): boolean {
     )
 }
 
-/** React Flow redraws a node whose object changed, so a node that looks the same keeps its old object. */
 export function keepUnchangedNodes(previous: TileCanvasNode[], next: TileCanvasNode[]): TileCanvasNode[] {
     const previousById = new Map(previous.map((node) => [node.id, node]))
     return next.map((node) => {
@@ -194,7 +185,6 @@ export function edgeLabelText(edge: VisibleEdge, routed: RoutedEdge): string | u
     return edge.label && routed.label ? edge.label : undefined
 }
 
-/** The arrow whose + is closest to the point and, when a set is given, in it. */
 export function nearestInsertEdge(
     edges: TileEdgeType[],
     point: Point,

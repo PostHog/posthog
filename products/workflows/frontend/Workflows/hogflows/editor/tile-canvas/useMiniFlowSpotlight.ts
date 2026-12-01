@@ -17,10 +17,6 @@ export interface MiniFlowSpotlight {
     leaveFlow: () => void
 }
 
-/**
- * Which step of a peek shows its card. A step the pointer crosses on its way down to the open card must not
- * take the card away, so a new step wins only once the pointer leaves the path toward the card.
- */
 export function useMiniFlowSpotlight(open: boolean): MiniFlowSpotlight {
     const [spotlightId, setSpotlightId] = useState<string | null>(null)
     const [showPreview, setShowPreview] = useState(false)

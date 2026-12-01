@@ -76,7 +76,6 @@ export type emailDomainAgentLogicType = MakeLogicType<
     emailDomainAgentLogicMeta
 >
 
-/** Hands the DNS setup to a coding agent: builds the prompt for the sender and offers it to copy or open in Claude. */
 export const emailDomainAgentLogic = kea<emailDomainAgentLogicType>([
     path((key) => ['products', 'workflows', 'frontend', 'Channels', 'EmailDomain', 'emailDomainAgentLogic', key]),
     props({} as EmailDomainLogicProps),

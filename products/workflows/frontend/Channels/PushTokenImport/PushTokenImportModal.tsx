@@ -10,7 +10,6 @@ import { pushTokenImportLogic } from './pushTokenImportLogic'
 import { PushTokenImportProgress } from './PushTokenImportProgress'
 import { PushTokenImportResult } from './PushTokenImportResult'
 
-/** Registers devices from a CSV export, for example from another push provider, on an APNs or Firebase channel. */
 export function PushTokenImportModal(): JSX.Element {
     const { isOpen, integration, loadingLatest, currentImport, isRunning, submitting } = useValues(pushTokenImportLogic)
     const { closeImport } = useActions(pushTokenImportLogic)
@@ -28,7 +27,6 @@ export function PushTokenImportModal(): JSX.Element {
             width={720}
             footer={<PushTokenImportFooter />}
         >
-            {/* Distinct IDs and device tokens stay out of session recordings. */}
             <div className="flex flex-col gap-4 ph-no-capture ph-replay-block" data-attr="push-token-import-modal">
                 {loadingLatest ? (
                     <Spinner />

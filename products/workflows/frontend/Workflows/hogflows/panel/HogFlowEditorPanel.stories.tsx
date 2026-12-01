@@ -20,8 +20,6 @@ import { HogFlowEditorPanel } from './HogFlowEditorPanel'
 const LOGIC_PROPS: WorkflowLogicProps = { id: 'storybook-configuration-panel' }
 const VIEW_ONLY_LOGIC_PROPS: WorkflowLogicProps = { id: 'storybook-configuration-panel-view-only' }
 
-// The email template is hidden, so it is not in the shared destinations fixture. Mirrors
-// nodejs/src/cdp/templates/_destinations/email/email.template.ts.
 const EMAIL_TEMPLATE: HogFunctionTemplateType = {
     id: 'template-email',
     type: 'destination',
@@ -91,8 +89,6 @@ const PANEL_WORKFLOW: HogFlow = {
                     url: { value: 'https://example.com/hooks/activation' },
                     method: { value: 'POST' },
                     body: { value: { account_id: '{person.id}', event: '{event.event}' }, templating: 'hog' },
-                    // The template's defaults, set here because the panel fills missing inputs in an effect after the
-                    // headers field has already read its value, so a story would race that fill.
                     headers: { value: { 'Content-Type': 'application/json' }, templating: 'hog' },
                     debug: { value: false },
                 },
@@ -308,7 +304,6 @@ EmailOpensContentEditor.play = async ({ canvasElement }: { canvasElement: HTMLEl
     await waitFor(() => expect(heading).toBeVisible())
 }
 
-// A workflow email sends from a connected sender, so the header shows the sender picker.
 const SENDER_WORKFLOW: HogFlow = {
     ...PANEL_WORKFLOW,
     actions: PANEL_WORKFLOW.actions.map((action) =>

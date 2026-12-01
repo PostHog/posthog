@@ -61,7 +61,6 @@ export function getWaitUntilTimeWindowDescription(
 ): string {
     const dayDesc = getDayDescription(day)
     const timeDesc = getTimeDescription(time)
-    // Use "at" only for "any time", otherwise use the time description directly (e.g., "between X and Y")
     const timeClause = time === 'any' ? `at ${timeDesc}` : timeDesc
 
     let tzDesc: string
@@ -76,7 +75,6 @@ export function getWaitUntilTimeWindowDescription(
 }
 
 export function shouldAutoUpdateDescription(description: string | undefined): boolean {
-    // Agent-created actions can arrive without a description at all; treat an absent one like empty.
     return (
         !description ||
         description.trim() === '' ||

@@ -149,7 +149,6 @@ export function BroadcastPerformance({
                 </LemonBanner>
             ) : null}
 
-            {/* With nothing sent there is nothing to engage with, so empty bars and charts would only add noise. */}
             {stats.sent > 0 ? (
                 <div className="flex flex-col gap-3">
                     {engagement.map(({ label, part, whole }) => (

@@ -33,9 +33,7 @@ export function CohortMembershipEventPicker({
         }
     }, [cohortId, loadCohortsByIds])
 
-    // The cohorts endpoint returns cohort_type, which the shared CohortType does not declare.
     const cohort = cohortId ? (cohortsById[cohortId] as { cohort_type?: string | null } | undefined) : undefined
-    // Only realtime cohorts emit membership changes, so any other cohort never converts or ends a wait.
     const notRealtime = !!cohort && cohort.cohort_type !== CohortTypeEnumApi.Realtime
 
     return (

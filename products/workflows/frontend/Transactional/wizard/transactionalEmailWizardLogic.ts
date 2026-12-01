@@ -39,11 +39,9 @@ const EMPTY_DRAFT: TransactionalEmailDraft = {
     description: '',
     sensitive: false,
     clickTrackingEnabled: false,
-    // The editor's starter design, with no subject, so nothing sends as "Hello from PostHog" by accident.
     email: { ...NEW_TEMPLATE.content.email, subject: '' },
 }
 
-/** What still blocks each step, so Next and the stepper can say why. */
 export function wizardStepErrors(
     draft: TransactionalEmailDraft,
     senders: IntegrationType[]
@@ -186,7 +184,6 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 resetWizard: () => EMPTY_DRAFT,
             },
         ],
-        // Variables added in the panel before the email uses them, so they can be inserted from the editor.
         addedVariables: [
             [] as string[],
             {
@@ -204,7 +201,6 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 createTransactionalEmailFinished: () => false,
             },
         ],
-        // Set once the template exists, so leaving the page no longer asks to discard it.
         created: [
             false,
             {
@@ -217,7 +213,6 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         senders: [
             (s) => [s.integrations],
             (integrations: IntegrationType[] | null): IntegrationType[] =>
-                // make_transactional only accepts a verified sender.
                 (integrations ?? []).filter(
                     (integration) => integration.kind === 'email' && integration.config?.verified === true
                 ),
@@ -235,7 +230,6 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 stepErrors[currentStep],
         ],
         variables: [(s) => [s.draft], (draft: TransactionalEmailDraft): string[] => variablesInEmail(draft.email)],
-        // Everything the editor offers as a merge tag: what the email uses, plus what was added and not used yet.
         panelVariables: [
             (s) => [s.variables, s.addedVariables],
             (variables: string[], addedVariables: string[]): string[] => [
@@ -292,7 +286,6 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 })
                 lemonToast.success('Transactional email created')
             } catch (error: any) {
-                // The template exists either way. Its API tab offers "Make transactional" to try again.
                 posthog.capture('transactional email creation failed', { step: 'make_transactional' })
                 lemonToast.error(
                     `Email saved, but it couldn't be made transactional: ${error?.detail ?? 'unknown error'}. Try again from its API tab.`
@@ -309,7 +302,6 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         },
     })),
     afterMount(({ actions }) => {
-        // Each visit to /transactional/new starts a new email.
         actions.resetWizard()
         posthog.capture('transactional email wizard step viewed', { step: 'name' })
     }),

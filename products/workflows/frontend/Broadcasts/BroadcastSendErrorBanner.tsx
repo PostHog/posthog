@@ -15,7 +15,6 @@ export interface BroadcastSendErrorAction {
     disabledReason?: string
 }
 
-/** Sending again goes to the whole audience, so a sender has to know when that repeats the email for some people. */
 function sendAgainStep(sent: number, noun: string): string {
     if (sent === 0) {
         return 'Send it again to reach them.'
@@ -25,7 +24,6 @@ function sendAgainStep(sent: number, noun: string): string {
     } who got this ${noun}.`
 }
 
-/** Every action here sends to the whole audience again, so the duplicate warning goes with fix instructions too. */
 function nextStepFor(sendError: BroadcastSendError | null, sent: number, noun: string): string {
     if (!sendError || sendError.kind === 'unknown') {
         return sendError?.nextStep ?? ''
@@ -125,7 +123,6 @@ export function BroadcastSendErrorBanner({
 }: BroadcastPerformanceLogicProps & {
     fixAction?: BroadcastSendErrorAction
     resendAction?: BroadcastSendErrorAction
-    /** The text the sender wrote, used to show a merge tag in full when the log cut it off. */
     content?: string
 }): JSX.Element | null {
     const { sendCounts, sendError, latestErrorLog } = useValues(broadcastPerformanceLogic(props))

@@ -48,7 +48,6 @@ import { PropertyFilterType } from '~/types'
 
 import { accountsColumnConfigLogic } from 'products/customer_analytics/frontend/components/Accounts/accountsColumnConfigLogic'
 import { ACCOUNT_CUSTOM_PROPERTY_OPERATOR_ALLOWLIST } from 'products/customer_analytics/frontend/components/Accounts/accountsPropertyFilters'
-// Side-effect imports: register product-specific trigger types
 import 'products/workflows/frontend/Workflows/hogflows/registry/triggers'
 
 import { workflowLogic } from '../../workflowLogic'
@@ -113,7 +112,6 @@ function TriggerTypeDropdown({
         return fuse.search(search).map((result) => result.item)
     }, [items, search])
 
-    // Group items for display
     const ungrouped = filteredItems.filter((item) => !item.group)
     const grouped: Record<string, TriggerOptionItem[]> = {}
     for (const item of filteredItems) {
@@ -278,13 +276,9 @@ export function StepTriggerConfiguration({ node }: { node: Node<TriggerAction> }
 
     const selectedItem = allTriggerItems.find((item) => item.value === displayType)
 
-    // Registered trigger types (e.g. data warehouse) can own non-event configs, so resolve the
-    // matching definition regardless of config.type and render its ConfigComponent below.
     const registeredMatch = getRegisteredTriggerTypes().find((t) => t.matchConfig?.(node.data.config))
 
     const handleSelect = (value: string): void => {
-        // The frequency hash lives on the workflow, not the trigger config, and hashes are
-        // trigger-specific ({person.id} vs event-keyed) — a stale one silently disables masking.
         if (value !== displayType) {
             setWorkflowValue('trigger_masking', null)
         }
@@ -409,8 +403,6 @@ function StepTriggerConfigurationEvents({
                     setFilters={(filters) =>
                         setWorkflowActionConfig(action.id, {
                             type: 'event',
-                            // The event filter only returns events/actions, so carry the global
-                            // property array through or an event edit drops it.
                             filters: {
                                 ...filters,
                                 properties: config.filters?.properties,
@@ -568,7 +560,6 @@ function batchTriggerLogicProps(
     return {
         id: actionId,
         filters,
-        // Account audiences carry no person, so email dedup never applies to them.
         dedupeKey: isAccountAudience ? undefined : getAudienceDedupeKey(workflow),
         sendsEmail: hogFlowSendsEmail(workflow),
     }
@@ -724,7 +715,6 @@ function StepTriggerConfigurationBatch({
     const { currentTeam } = useValues(teamLogic)
     const logicProps: BatchTriggerLogicProps = {
         ...batchTriggerLogicProps(action.id, config.filters, workflow),
-        // A realtime cohort has to be the only condition, so picking one replaces the others.
         onRealtimeCohortWithOtherConditions: (cohortId) => {
             const onlyCohort = keepOnlyRealtimeCohort(config.filters.properties ?? [], cohortId)
             if (onlyCohort) {
@@ -746,7 +736,6 @@ function StepTriggerConfigurationBatch({
                     size="small"
                     value={isAccountAudience ? 'accounts' : 'persons'}
                     onChange={(audience_type) =>
-                        // Person and account filters are mutually invalid, so switching resets them.
                         partialSetWorkflowActionConfig(action.id, {
                             filters: { audience_type, properties: [] },
                         })
@@ -1008,7 +997,6 @@ function SendingRateLimitSection(): JSX.Element | null {
     const rateLimit = workflow.email_sending_rate_limit ?? null
 
     const hasEmailAction = workflow.actions.some((action) => action.type === 'function_email')
-    // Stay visible while a limit is set even without an email step, so it can still be removed.
     if (!hasEmailAction && !rateLimit) {
         return null
     }

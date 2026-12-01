@@ -20,7 +20,6 @@ const meta: Meta = {
     decorators: [McpThemeDecorator],
     parameters: {
         testOptions: {
-            // McpThemeDecorator doesn't have dark mode built-in by default so just disable this to avoid duplicated snapshots
             skipDarkMode: true,
         },
     },

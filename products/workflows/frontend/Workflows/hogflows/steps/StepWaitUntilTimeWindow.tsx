@@ -35,7 +35,6 @@ const TIME_OPTIONS = [
     { value: 'custom', label: 'Specific time range' },
 ]
 
-// Configuration utility functions
 const isCustomDay = (day: DayConfig): day is WeekdayType[] => {
     return Array.isArray(day)
 }

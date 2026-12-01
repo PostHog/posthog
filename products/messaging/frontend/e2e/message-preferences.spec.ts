@@ -26,12 +26,10 @@ async function createPreferencesPage(page: Page, playwrightSetup: PlaywrightSetu
             headers,
             data: { key, name, public_description: `Emails about ${name.toLowerCase()}.` },
         })
-        // Not `toBeOK()`: its failure message prints the request headers, which hold the API key here
         expect(response.ok()).toBe(true)
         categoryIds.push((await response.json()).id)
     }
 
-    // A personal API key can't mint a preferences link, so the workspace user signs in for it
     await playwrightSetup.login(page, workspace)
     const csrfToken = (await page.context().cookies()).find((cookie) => cookie.name === 'posthog_csrftoken')?.value
     expect(csrfToken).toBeTruthy()
@@ -42,8 +40,6 @@ async function createPreferencesPage(page: Page, playwrightSetup: PlaywrightSetu
     expect(linkResponse.ok()).toBe(true)
     const path = new URL((await linkResponse.json()).preferences_url).pathname
 
-    // The opt-out list only returns recipients who opted out of the given topic. The test turns
-    // Event invites off first and keeps it off, so this list returns the recipient's full row.
     const storedPreferences = async (): Promise<Record<string, string> | undefined> => {
         const response = await page.request.get(`${api}/messaging_preferences/opt_outs/`, {
             headers,
@@ -66,7 +62,6 @@ interface RecipientView {
     status: (id: string) => ReturnType<Page['getByTestId']>
 }
 
-// The next save reaches the endpoint without its form fields, so the endpoint refuses it with its own error
 async function refuseNextSave(recipientPage: Page, save: () => Promise<void>): Promise<void> {
     await recipientPage.route(
         UPDATE_URL,
@@ -98,7 +93,6 @@ async function openAsRecipient(browser: Browser, path: string): Promise<Recipien
     }
 }
 
-// Each case is its own test declaration, because the flake check counts declarations to budget its repeat runs
 async function checkRefusedTopicSave(
     browser: Browser,
     page: Page,
@@ -130,8 +124,6 @@ async function checkRefusedTopicSave(
         await expect(productNews).toBeEnabled()
         await expect(status(productNewsId)).toHaveText(savedText)
 
-        // An all marketing save resubmits every topic's saved choice, so a refused choice
-        // the page kept would reach storage here
         await allMarketing.click()
         await expect(status('$all')).toHaveText('Not subscribed')
         await expect
@@ -271,19 +263,14 @@ test.describe('Message preferences page', () => {
                 }
                 await route.continue()
             }
-            // No `times` limit: once a limited handler runs out, Playwright turns interception off,
-            // which lets a held save through before the test releases it
             await recipientPage.route(UPDATE_URL, holdSave)
             await productNews.click()
             await expect.poll(() => heldSaves.length).toBe(1)
             await expect(status(productNewsId)).toHaveText('Saving…')
             await allMarketing.click()
 
-            // The topic save commits first. Any later save the page sends, at once or after the
-            // topic save returns, goes through only after that
             const topicSaved = recipientPage.waitForResponse(UPDATE_URL)
             heldSaves[0]()
-            // A failed topic save would leave a later save to store the new topic choice on its own
             expect((await topicSaved).ok()).toBe(true)
             holding = false
             heldSaves.splice(1).forEach((release) => release())

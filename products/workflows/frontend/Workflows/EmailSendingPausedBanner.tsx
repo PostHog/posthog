@@ -5,7 +5,6 @@ import type { EmailSendingPause } from './emailSending'
 export interface EmailSendingPausedBannerProps {
     pause: EmailSendingPause
     subject: 'workflow' | 'broadcast'
-    /** What the pause means for this subject, said right after the pause itself. */
     effect: string
     onResume: () => void
     resuming: boolean
@@ -44,7 +43,6 @@ export function EmailSendingPausedBanner({
             action={{
                 children: 'Resume sending',
                 onClick: onResume,
-                // LemonButton disables itself while loading, so this is also the double-submit guard.
                 loading: resuming,
                 disabledReason: resumeDisabledReason,
                 'data-attr': `${subject}-email-paused-resume`,

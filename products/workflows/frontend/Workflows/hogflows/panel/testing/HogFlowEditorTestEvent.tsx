@@ -70,7 +70,6 @@ export function HogFlowEditorTestEvent(): JSX.Element {
                                                             if (shouldLoadSampleGlobals) {
                                                                 loadSampleGlobals({ extendedSearch: true })
                                                             } else {
-                                                                // For non-event triggers, reload with the last searched event name
                                                                 loadSampleEventByName({
                                                                     eventName: lastSearchedEventName || '$pageview',
                                                                     extendedSearch: true,
@@ -160,7 +159,6 @@ export function HogFlowEditorTestEvent(): JSX.Element {
                                         )}
                                     </div>
 
-                                    {/* Event Properties */}
                                     {sampleGlobals && (
                                         <>
                                             <div className="text-sm mt-2">

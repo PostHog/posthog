@@ -47,12 +47,10 @@ export function BroadcastContentStep(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { loadIntegrations } = useActions(integrationsLogic)
     const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
-    // null: closed. 'new': set up a sender. An integration: finish verifying that one.
     const [senderSetup, setSenderSetup] = useState<'new' | IntegrationType | null>(null)
 
     const hasSenders = !!integrations?.some((integration) => integration.kind === 'email')
     const senderUnverified = !!selectedSender && selectedSender.config?.verified !== true
-    // A deleted sender would otherwise show as its bare id, so the picker leaves it out.
     const missingSenderIds = integrations ? getMissingSenderIds(email.from, integrations) : []
     const remainingSenderIds = getSenderIds(email.from).filter((id) => !missingSenderIds.includes(id))
     const editorValue = missingSenderIds.length
@@ -66,7 +64,6 @@ export function BroadcastContentStep(): JSX.Element {
           }
         : email
 
-    // Closing the modal after Continue also keeps the sender it created or verified.
     const closeSenderSetup = (integrationId?: number): void => {
         setSenderSetup(null)
         if (integrationId) {
@@ -83,9 +80,7 @@ export function BroadcastContentStep(): JSX.Element {
         }
     }
 
-    // A parser message can quote the template, so it is kept out of the matching by wording below.
     const templatingMessages: (string | undefined)[] = Object.values(templatingErrors)
-    // In the redesign a field that is only still empty isn't an error yet. Continue says what's missing instead.
     const errors = stepValidationErrors.content.filter(
         (error) => !templatingMessages.includes(error) && !(todayRailNav && isMissingContentError(error))
     )
@@ -97,7 +92,6 @@ export function BroadcastContentStep(): JSX.Element {
         body: errors.find((error) => error.includes('content')) ?? templatingErrors.body,
     }
 
-    // A push broadcast keeps its composer even with the flag off, so it can still be read and fixed.
     if (channel === 'push') {
         return (
             <div className="flex flex-col gap-4 min-h-[36rem] @container">

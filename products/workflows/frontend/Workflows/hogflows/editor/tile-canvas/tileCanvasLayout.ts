@@ -12,9 +12,7 @@ const BADGE_ROOM = 10
 const PORT_SPREAD = 14
 const PORT_MARGIN = 4
 const ARROW_HALF_WIDTH = 4
-// Arrowheads closer than their width draw as one shape, so many arrows into one step spread past its tile.
 const MIN_ARROWHEAD_GAP = 2 * ARROW_HALF_WIDTH + 2
-// ELK can move a split's targets after the ports are pinned, which changes the order the ports need.
 const MAX_LAYOUT_PASSES = 4
 const FRAME_PADDING = { top: 30, side: 16, bottom: 16 }
 
@@ -54,11 +52,9 @@ export interface PathFrameSpec {
 }
 
 const LABEL_MAX_CHARS = 40
-/** A condition name can run to a sentence, and a label that long would set the width of its whole path. */
 export const shortLabel = (text: string): string =>
     text.length <= LABEL_MAX_CHARS ? text : `${text.slice(0, LABEL_MAX_CHARS - 1).trimEnd()}…`
 export const edgeLabelWidth = (text: string): number => Math.ceil(shortLabel(text).length * 6.6) + 20
-/** The chip also holds the Collapse control after the name. */
 export const frameChipWidth = (label: string): number => Math.ceil(shortLabel(label).length * 7.6) + 136
 
 export const frameId = (group: PathGroup): string => `frame:${group.id}`
@@ -77,7 +73,6 @@ export function pathFrameSpecs(
     }))
 }
 
-/** Where the arrow into a laid-out tile or stack meets it. */
 export function tileEntry(position: Point, size: NodeSize): Point {
     return { x: position.x + (size.anchor ? size.anchor.x : size.width / 2), y: position.y }
 }
@@ -109,23 +104,19 @@ const LAYOUT_OPTIONS: Record<string, string> = {
     'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
     'elk.layered.nodePlacement.bk.fixedAlignment': 'BALANCED',
     'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
-    // Each path starts in the row under its split, so a path that opens does not push the paths beside it down.
     'elk.layered.layering.strategy': 'LONGEST_PATH_SOURCE',
     'elk.edgeLabels.placement': 'CENTER',
 }
 
-// ELK's model-order strategy crashes on nested graphs. Forced node order still keeps the paths in order.
 const FLAT_ONLY_OPTIONS: Record<string, string> = {
     'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
 }
 
-/** An open frame is taller than the stacks in its row, and they line up with its top, not its middle. */
 const ROW_ALIGNMENT = { 'elk.alignment': 'TOP' }
 
 const IN = ':in'
 const OUT = ':out'
 
-/** Each arrow has a port of its own at both ends, so ELK never merges two arrows into one run. */
 function leafNode(id: string, size: NodeSize, edgesIn: VisibleEdge[], edgesOut: VisibleEdge[]): ElkNode {
     const port = (portId: string, side: 'NORTH' | 'SOUTH'): ElkPort => ({
         id: portId,
@@ -145,7 +136,6 @@ function leafNode(id: string, size: NodeSize, edgesIn: VisibleEdge[], edgesOut: 
     }
 }
 
-/** Pins each port under the tile, in its slot, because ELK centers free ports on the whole node and its caption. */
 function pinPorts(node: ElkNode, sizes: Record<string, NodeSize>, order: PortOrder): ElkNode {
     const children = node.children?.map((child) => pinPorts(child, sizes, order))
     const size = sizes[node.id]
@@ -185,12 +175,7 @@ function elkRootOptions(nested: boolean): Record<string, string> {
     }
 }
 
-/**
- * ELK gives an arrow's label a row of its own. A path whose name shows on its stack or frame has no label on its
- * arrow, so it gets a blank one, and every path of a split starts in the same row. ELK skips a label with no text.
- */
 function elkLabels(edge: VisibleEdge): ElkExtendedEdge['labels'] {
-    // An inline label sits on its arrow. Otherwise ELK puts it beside the arrow, closer to the next arrow than to its own.
     const label = (text: string, width: number): ElkLabel => ({
         id: `${edge.id}:label`,
         text,
@@ -227,11 +212,6 @@ function elkFrame(frame: PathFrameSpec): ElkNode {
     }
 }
 
-/**
- * Each node goes into the deepest open frame that holds it, and each frame into its parent frame.
- * ELK keeps the children in the order they are given, so a frame takes the place of its first step: an opened path
- * stays between the same neighbours instead of moving to the end of its row.
- */
 function assignFrameChildren(
     root: ElkNode,
     sizes: Record<string, NodeSize>,
@@ -283,7 +263,6 @@ function buildElkGraph(sizes: Record<string, NodeSize>, edges: VisibleEdge[], fr
     return root
 }
 
-/** Slots edges left to right. Arrows from one split into one step tie, and keep `rank` order, so both ends agree. */
 function slotsBy(
     edges: VisibleEdge[],
     compare: (a: VisibleEdge, b: VisibleEdge) => number,
@@ -301,11 +280,6 @@ function xAt(points: Point[], y: number): number {
     return down >= 0 ? points[down].x : (points.at(-1)?.x ?? 0)
 }
 
-/**
- * Two arrows that do not cross keep their left-to-right order at every height they share. So two arrows out of one step
- * take the order they have just above the nearer of their ends, and two arrows into one step the order just below the
- * nearer of their starts.
- */
 function portOrderOf(layout: CanvasLayout, edges: VisibleEdge[]): PortOrder {
     const out = new Map<string, number>()
     const into = new Map<string, number>()
@@ -380,7 +354,6 @@ function readLayout(result: ElkNode, frameIds: Set<string>): CanvasLayout {
     return { positions, edges, frames, width: result.width ?? 0, height: result.height ?? 0 }
 }
 
-/** ELK ends an arrow at the node box. Pull its start up to the tile, so no arrow floats beside the caption. */
 function attachToTiles(layout: CanvasLayout, edges: VisibleEdge[], sizes: Record<string, NodeSize>): CanvasLayout {
     const sourceOf = new Map(edges.map((edge) => [edge.id, edge.source]))
     const attached = Object.fromEntries(
@@ -399,7 +372,6 @@ function attachToTiles(layout: CanvasLayout, edges: VisibleEdge[], sizes: Record
     return { ...layout, edges: attached }
 }
 
-/** `stopIfStale` throws when a newer layout replaces this one, so a stale layout sends no more passes to the shared ELK worker. */
 export async function layoutTileCanvas(
     sizes: Record<string, NodeSize>,
     edges: VisibleEdge[],
@@ -410,7 +382,6 @@ export async function layoutTileCanvas(
     const frameIds = new Set(frames.map((frame) => frame.id))
     const shown = edges.filter((edge) => sizes[edge.source] && sizes[edge.target])
     const graph = (): ElkNode => buildElkGraph(sizes, shown, frames)
-    // The first pass only finds where each arrow goes. Later passes pin the ports in that order until it holds.
     let layout = readLayout(await elk.layout(graph()), frameIds)
     let order: PortOrder | null = null
     for (let pass = 1; pass < MAX_LAYOUT_PASSES; pass++) {
@@ -474,7 +445,6 @@ export function insertPoint(points: Point[]): Point {
 
 const QUICK_ADD_GAP = 14
 
-/** Where an arrow's + sits: past its label when it has one, else in the middle of its longest straight run. */
 export function quickAddPoint(routed: RoutedEdge, label: string | undefined): Point {
     if (label && routed.label) {
         return { x: routed.label.x + edgeLabelWidth(label) / 2 + QUICK_ADD_GAP, y: routed.label.y }
@@ -490,7 +460,6 @@ export function entryX(points: Point[] | undefined, top: number, fallback: numbe
     return crossing?.x ?? fallback
 }
 
-/** Where the arrow into an open path crosses the top of its frame. */
 export function frameEntryX(group: PathGroup, box: Box, layout: CanvasLayout, edges: VisibleEdge[]): number {
     const entry = edges.find((edge) => edge.originalEdgeKeys.includes(getEdgeId(group.entryEdge)))
     return entryX(entry ? layout.edges[entry.id]?.points : undefined, box.y, box.x + box.width / 2)

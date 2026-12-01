@@ -15,7 +15,6 @@ export type BroadcastField = 'name' | 'audience' | 'goal' | 'sender' | 'subject'
 
 export type BroadcastFieldSnapshot = Record<BroadcastField, unknown>
 
-/** What the agent last saved for a composer draft, and how many of its edits reached the wizard. */
 export interface ComposerDraftState {
     agentDraft: BroadcastFieldSnapshot
     agentEdits: number
@@ -32,19 +31,13 @@ function readComposerDrafts(): Record<string, ComposerDraftState> {
     }
 }
 
-/**
- * Kept for the tab in session storage, so a reload still reports the composer path and still compares the
- * launch with what the agent drafted rather than with a copy that already holds the person's saved edits.
- */
 export function saveComposerDraft(broadcastId: string, state: ComposerDraftState): void {
     try {
         sessionStorage.setItem(
             COMPOSER_DRAFTS_STORAGE_KEY,
             JSON.stringify({ ...readComposerDrafts(), [broadcastId]: state })
         )
-    } catch {
-        // Storage can be blocked. The draft then reports the manual path, which only undercounts the composer.
-    }
+    } catch {}
 }
 
 export function loadComposerDraft(broadcastId: string | null | undefined): ComposerDraftState | null {
@@ -55,11 +48,6 @@ export function broadcastPath(broadcastId: string | null | undefined): Broadcast
     return loadComposerDraft(broadcastId) ? 'composer' : 'manual'
 }
 
-/**
- * The fields a person can change in the wizard, read from a saved broadcast or from the payload the
- * wizard would save, so both sides of a comparison come out in the same shape. The body is hashed to
- * keep the stored copy small.
- */
 export function snapshotBroadcast(flow: {
     name?: string | null
     conversion?: { events?: unknown[] | null; filters?: unknown[] | null; window?: unknown } | null
@@ -82,10 +70,6 @@ export function snapshotBroadcast(flow: {
     }
 }
 
-/**
- * Moves the agent's draft forward by an edit saved elsewhere. Only the fields that edit changed are taken,
- * because the saved copy also carries the person's own saved edits, which must still count as theirs.
- */
 export function advanceAgentDraft(
     agentDraft: BroadcastFieldSnapshot,
     latest: BroadcastFieldSnapshot,
@@ -113,16 +97,13 @@ function readEntrySources(): Record<string, string> {
     }
 }
 
-/** Kept for the tab, because saving the draft remounts the wizard under the draft's own URL. */
 export function saveEntrySource(broadcastId: string, source: string): void {
     try {
         sessionStorage.setItem(
             ENTRY_SOURCES_STORAGE_KEY,
             JSON.stringify({ ...readEntrySources(), [broadcastId]: source })
         )
-    } catch {
-        // Storage can be blocked. The launch then reports no entry source.
-    }
+    } catch {}
 }
 
 export function loadEntrySource(broadcastId: string | null | undefined): string | null {

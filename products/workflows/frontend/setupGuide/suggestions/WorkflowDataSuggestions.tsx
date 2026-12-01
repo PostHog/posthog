@@ -18,7 +18,6 @@ export function WorkflowDataSuggestions({ surface }: { surface: WorkflowDataSugg
         reportCardsShown()
     }, [cards, reportCardsShown])
 
-    // Suggestions are optional: a failed or empty run shows nothing, not even the divider.
     if (!generating && cards.length === 0) {
         return null
     }

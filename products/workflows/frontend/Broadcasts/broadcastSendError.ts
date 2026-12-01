@@ -1,22 +1,16 @@
 import type { BroadcastChannel } from './broadcastsLogic'
 
-/** Picks the banner's action: fix the content, send again, or nothing. */
 export type BroadcastSendErrorKind = 'content' | 'our_side' | 'unknown'
 
 export interface BroadcastSendError {
     kind: BroadcastSendErrorKind
-    /** Why the sends errored, in plain language and without a trailing period. */
     reason: string
     tag: string | null
-    /** What the sender can do about it, as a full sentence. Null when it depends on how many people got the email. */
     nextStep: string | null
 }
 
-// The hog flow executor logs `[Action:<step id>] Errored: <String(err)>`, and String(err) adds the error class.
 const LOG_PREFIX = /^(?:\[Action:[^\]]*\]\s*)?(?:Errored:\s*)?(?:[A-Za-z]*Error:\s*)*/
-// LiquidJS adds the position in the rendered template, which the sender can't map back to the editor.
 const TEMPLATE_POSITION = /,\s*line:\d+,\s*col:\d+\s*$/
-// Template text inside a link's URL is URL-encoded, so a tag there reaches Liquid as `%20person.name%20`.
 const URL_ENCODED = /%[0-9A-Fa-f]{2}/
 const TRUNCATION_MARKER = '...'
 const SENDER_NOT_SET_UP =
@@ -49,7 +43,6 @@ function decodeUrlEncoding(text: string): string {
     try {
         return decodeURIComponent(text)
     } catch {
-        // A lone `%` makes the whole string invalid, so decode each escape on its own instead.
         return text.replace(/%[0-9A-Fa-f]{2}/g, (escape) => {
             try {
                 return decodeURIComponent(escape)
@@ -93,7 +86,6 @@ function normalizeExpression(expression: string): string {
     return decodeUrlEncoding(expression).replace(/\s+/g, ' ').trim()
 }
 
-/** Liquid cuts long expressions in its error, so this finds the full tag in the content, or keeps the tag as is. */
 export function findMergeTag(tag: string, content: string): string {
     if (!tag.endsWith(TRUNCATION_MARKER)) {
         return tag

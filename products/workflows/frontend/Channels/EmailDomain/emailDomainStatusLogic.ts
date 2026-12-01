@@ -29,7 +29,6 @@ export const POLL_MAX_MS = 30 * 60_000
 
 const STATUS_ERRORS_THAT_END_POLLING = [400, 403, 404]
 const MAX_VERIFICATION_RECORD_ATTEMPTS = 3
-// A DMARC or apex SPF record often exists before the person adds anything, so finding one proves nothing about setup.
 const RECORD_KINDS_THAT_PREDATE_SETUP: EmailDomainSetupRecordKindEnumApi[] = ['dmarc', 'spf']
 
 const isRecordFound = (record: EmailDomainStatusRecordApi): boolean => record.status !== 'pending'
@@ -159,7 +158,6 @@ export type emailDomainStatusLogicType = MakeLogicType<
     emailDomainStatusLogicMeta
 >
 
-/** Reads the domain's setup status and keeps polling it while the page is open and the domain is not verified. */
 export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
     path((key) => ['products', 'workflows', 'frontend', 'Channels', 'EmailDomain', 'emailDomainStatusLogic', key]),
     props({} as EmailDomainLogicProps),
@@ -198,7 +196,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
                         actions.statusCheckFailed(error instanceof ApiError ? (error.status ?? null) : null)
                         return values.status
                     }
-                    // A poll and a recheck can overlap. Only the newest one's answer counts.
                     breakpoint()
                     return status
                 },
@@ -264,7 +261,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
             false,
             {
                 verificationRecorded: () => true,
-                // The saved row is newer than the verification, so its stop marker wins.
                 senderSaved: () => false,
             },
         ],
@@ -282,7 +278,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
             () => [(_, props: EmailDomainLogicProps) => props.id],
             (id: string): number | null => integrationIdOf(id),
         ],
-        // A sender that stopped sending keeps `verified`, so the domain is not ready until a check verifies it again.
         sendingStopped: [
             (s) => [s.sender, s.sendingRestoredByVerify],
             (sender: IntegrationConfigApi | null, sendingRestoredByVerify: boolean): boolean =>
@@ -330,7 +325,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
             if (values.integrationId === null) {
                 return
             }
-            // A failed check keeps the last status, which must not end polling as if it were fresh.
             if (values.lastCheckFailed) {
                 if (values.pollingStartedAt === null) {
                     actions.startPolling()
@@ -338,8 +332,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
                 actions.schedulePoll()
                 return
             }
-            // A poll only reports the provider's answer, and email/verify records it. The attempt cap keeps a
-            // provider that answers verified but never records out of a loop.
             const recordAttempts: number = cache.verificationRecordAttempts ?? 0
             if (
                 status?.status === 'verified' &&
@@ -354,7 +346,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
                 cache.disposables.dispose('poll')
                 if (status.verified) {
                     actions.loadIntegrations()
-                    // Verifying the first sender makes it the project default on the server.
                     teamLogic.findMounted()?.actions.loadCurrentTeam()
                 }
                 return
@@ -409,7 +400,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
             actions.loadStatus(true)
         },
         senderSaved: () => {
-            // Polling ended at ready, so a save that brings back the stop marker reads the records again.
             if (values.sendingStopped) {
                 actions.recheck()
             }
@@ -417,7 +407,6 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
         checkAgain: () => {
             // pinned: analytics event name
             posthog.capture('email domain check again clicked', { domain: values.domain })
-            // A manual check may write: verify sets up what the provider is missing, which polling never does.
             actions.restartVerification()
         },
         restartVerificationSuccess: () => {

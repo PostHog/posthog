@@ -9,7 +9,6 @@ const NOTE_MAX_LENGTH = 5000
 export interface ComingSoonInterestModalProps {
     survey: ComingSoonInterestLogicProps
     title: string
-    /** The survey's open question, word for word, so answers read correctly in the results. */
     question: string
     placeholder: string
     'data-attr': string

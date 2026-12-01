@@ -11,7 +11,6 @@ export function QuillMessagingTabActions({
     tab: MessagingNavTabKey
     channelsUrl: string
 }): JSX.Element | null {
-    // One component per action, so a tab mounts (and loads) only the logic its own button needs.
     if (tab === 'library') {
         return (
             <>

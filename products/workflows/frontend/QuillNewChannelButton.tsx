@@ -39,7 +39,6 @@ export function QuillNewChannelButton({ channelsUrl }: { channelsUrl: string }):
                 </DropdownMenuItem>
                 <DropdownMenuItem
                     onClick={() => {
-                        // The Slack OAuth flow leaves the app, so this is a full page load.
                         window.location.href = api.integrations.authorizeUrl({ kind: 'slack', next: channelsUrl })
                     }}
                 >

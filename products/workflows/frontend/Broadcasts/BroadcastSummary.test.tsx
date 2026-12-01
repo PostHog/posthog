@@ -284,7 +284,6 @@ describe('BroadcastSummary', () => {
 
             expect(await screen.findByText('v2')).toBeInTheDocument()
             expect(screen.getByText('v1')).toBeInTheDocument()
-            // The first activity row waits on a one-time dynamic import of every product's describers.
             expect(await screen.findByText('via MCP', undefined, { timeout: 10000 })).toBeInTheDocument()
             expect(screen.queryByText('Restore as draft')).not.toBeInTheDocument()
         },

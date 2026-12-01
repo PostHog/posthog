@@ -57,7 +57,6 @@ import { HogflowTestResult } from '../../steps/types'
 import { createExampleEvent, createExampleEventForTrigger } from '../../testEventFactory'
 import type { HogFlow } from '../../types'
 
-// Time range constants for event search
 const STANDARD_SEARCH_DAYS = 7
 const EXTENDED_SEARCH_DAYS = 30
 const STANDARD_SEARCH_RANGE = `-${STANDARD_SEARCH_DAYS}d`
@@ -68,8 +67,6 @@ export interface HogflowTestInvocation {
     mock_async_functions: boolean
 }
 
-// HogQL tuple columns appended to the events query so we can resolve each group type's
-// key + properties for the sample, mirroring real execution which resolves them from $groups.
 export const groupSelectColumns = (groupTypes: Map<GroupTypeIndex, GroupType>): string[] => {
     const columns: string[] = []
     groupTypes.forEach((groupType) => {
@@ -79,14 +76,11 @@ export const groupSelectColumns = (groupTypes: Map<GroupTypeIndex, GroupType>): 
     return columns
 }
 
-// Parse the group tuples appended by groupSelectColumns (offsets start after event + person).
 export const parseGroupsFromResult = (
     result: any[],
     groupTypes: Map<GroupTypeIndex, GroupType>
 ): NonNullable<CyclotronJobInvocationGlobals['groups']> => {
     const groups: NonNullable<CyclotronJobInvocationGlobals['groups']> = {}
-    // Use a positional counter, not the Map key: groupSelectColumns appends columns in iteration
-    // order, so column n sits at result[2 + n] regardless of each type's group_type_index.
     let position = 0
     groupTypes.forEach((groupType) => {
         const tuple = result?.[2 + position++]
@@ -94,9 +88,7 @@ export const parseGroupsFromResult = (
             let properties = {}
             try {
                 properties = JSON.parse(tuple[3])
-            } catch {
-                // Ignore malformed properties
-            }
+            } catch {}
             groups[groupType.group_type] = {
                 type: groupType.group_type,
                 index: tuple[1],
@@ -119,7 +111,6 @@ export const createGlobalsFromResponse = (
     groups: CyclotronJobInvocationGlobals['groups'] = {}
 ): CyclotronJobInvocationGlobals => {
     const projectUrl = `${window.location.origin}/project/${teamId}`
-    // The events query's `person` column names the id `uuid`, and holds only `distinct_id` for an event with no person.
     const personId = person?.uuid ?? person?.id
     return {
         event: {
@@ -1159,24 +1150,22 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
             false as boolean,
             {
                 setEventSelectorOpen: (_, { eventSelectorOpen }) => eventSelectorOpen,
-                loadSampleEventByNameSuccess: () => false, // Close selector after loading
+                loadSampleEventByNameSuccess: () => false,
             },
         ],
         lastSearchedEventName: [
             null as string | null,
             {
                 setLastSearchedEventName: (_, { eventName }) => eventName,
-                loadSampleEventByName: (_, { eventName }) => eventName, // Store the event name when searching
+                loadSampleEventByName: (_, { eventName }) => eventName,
             },
         ],
-        // Track variables accumulated from previous step tests
         accumulatedVariables: [
             {} as Record<string, any>,
             {
                 setTestResult: (state, { testResult }) =>
                     testResult?.variables ? { ...state, ...testResult.variables } : state,
                 resetAccumulatedVariables: () => ({}),
-                // Reset when loading fresh sample globals (starting a new test session)
                 loadSampleGlobals: () => ({}),
                 loadSampleEventByName: () => ({}),
             },
@@ -1191,16 +1180,11 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                     if (!values.shouldLoadSampleGlobals) {
                         return null
                     }
-                    // Editing a filter changes these on every keystroke. Waiting here collapses a
-                    // burst into one query and drops any earlier load still in flight, so the event
-                    // shown is the one the current filters asked for.
                     await breakpoint(300)
 
                     try {
-                        // Use extended or standard search range
                         const timeRange = extendedSearch ? EXTENDED_SEARCH_RANGE : STANDARD_SEARCH_RANGE
 
-                        // Fetch multiple events so we can cycle through them
                         const query: EventsQuery = {
                             kind: NodeKind.EventsQuery,
                             fixedProperties: [values.matchingFilters],
@@ -1210,42 +1194,34 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                             limit: 10,
                             orderBy: ['timestamp DESC'],
                             modifiers: {
-                                // NOTE: We always want to show events with the person properties at the time the event was created as that is what the function will see
                                 personsOnEventsMode: 'person_id_no_override_properties_on_events',
                             },
                         }
 
                         const response = await performWideEventsQueryInTwoPhases(query)
-                        // The wait above only collapses calls still queued. A response that lands after a
-                        // newer load started must not overwrite that load's result.
                         breakpoint()
 
                         if (!response?.results?.[0]) {
-                            // No matching events found
                             const flagCallsNotLoadable = values.triggerMatchesOnlyFlagCallsOutsideEvents
                             const triggerFilters =
                                 values.triggerAction?.config.type === 'event' ? values.triggerAction.config.filters : {}
                             const pageviewGlobals = createExampleEvent(values.workflow.team_id, values.workflow.name)
-                            // A test run applies the trigger filters, so a flag call trigger needs a flag call example.
                             const exampleGlobals = flagCallsNotLoadable
                                 ? exampleFlagCall(pageviewGlobals, triggerFilters ?? {})
                                 : pageviewGlobals
                             actions.setNoMatchingEvents(true)
 
                             if (flagCallsNotLoadable) {
-                                // A longer search cannot find a flag call that the events table does not hold.
                                 actions.setSampleGlobalsError(
                                     `${FLAG_CALLS_NOT_LOADABLE} Using an example ${FEATURE_FLAG_CALLED_EVENT} event instead.`
                                 )
                                 actions.setCanTryExtendedSearch(false)
                             } else if (extendedSearch) {
-                                // Extended search also failed
                                 actions.setSampleGlobalsError(
                                     `No events match these filters in the last ${EXTENDED_SEARCH_DAYS} days. Using an example $pageview event instead.`
                                 )
                                 actions.setCanTryExtendedSearch(false)
                             } else {
-                                // First search failed, allow extended search
                                 actions.setSampleGlobalsError(
                                     `No events match these filters in the last ${STANDARD_SEARCH_DAYS} days. Using an example $pageview event instead.`
                                 )
@@ -1255,18 +1231,14 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                             return exampleGlobals
                         }
 
-                        // Found matching events
                         actions.setNoMatchingEvents(false)
                         actions.setCanTryExtendedSearch(false)
 
-                        // Pick a different event than the current one if possible
                         let resultIndex = 0
                         if (values.sampleGlobals?.event?.uuid && response.results.length > 1) {
-                            // Find the index of the current event
                             const currentIndex = response.results.findIndex(
                                 (result) => result[0].uuid === values.sampleGlobals?.event?.uuid
                             )
-                            // Pick the next event in the list, cycling back to the start if needed
                             if (currentIndex !== -1) {
                                 resultIndex = (currentIndex + 1) % response.results.length
                             }
@@ -1284,10 +1256,6 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                             groups
                         )
                     } catch (e: any) {
-                        // A superseded load must not resolve at all, whether it was cancelled or it
-                        // failed. Either way, returning here would set the sample event to null over
-                        // the result of the load that replaced it, and raise an error about a load
-                        // nobody is waiting for.
                         if (isBreakpoint(e)) {
                             throw e
                         }
@@ -1300,7 +1268,6 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                     eventName,
                     extendedSearch,
                 }): Promise<CyclotronJobInvocationGlobals | null> => {
-                    // Load a specific event by name (for non-event triggers)
                     try {
                         const timeRange = extendedSearch ? EXTENDED_SEARCH_RANGE : STANDARD_SEARCH_RANGE
 
@@ -1329,7 +1296,6 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                         const response = await performWideEventsQueryInTwoPhases(query)
 
                         if (!response?.results?.[0]) {
-                            // No matching events found, use a trigger-appropriate example event
                             const exampleGlobals = createExampleEventForTrigger(
                                 values.triggerAction?.config,
                                 values.workflow.team_id,
@@ -1337,13 +1303,11 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                             )
 
                             if (extendedSearch) {
-                                // Extended search also failed
                                 actions.setSampleGlobalsError(
                                     `No "${eventName}" events found in the last ${EXTENDED_SEARCH_DAYS} days. Using an example ${exampleGlobals.event.event} event instead.`
                                 )
                                 actions.setCanTryExtendedSearch(false)
                             } else {
-                                // First search failed, allow extended search
                                 actions.setSampleGlobalsError(
                                     `No "${eventName}" events found in the last ${STANDARD_SEARCH_DAYS} days. Using an example ${exampleGlobals.event.event} event instead.`
                                 )
@@ -1384,26 +1348,19 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
         shouldLoadSampleGlobals: [
             (s) => [s.triggerAction],
             (triggerAction: TriggerAction | null): boolean => {
-                // Only load samples if the trigger is event
                 return !!(triggerAction && triggerAction.config.type === 'event')
             },
         ],
-        // These triggers start a run without an event, so a test event has no effect on the run.
         showTestEvent: [
             (s) => [s.triggerAction],
             (triggerAction: TriggerAction | null): boolean =>
                 !triggerAction || !NON_EVENT_TRIGGER_TYPES.includes(triggerAction.config.type),
         ],
-        // Mirror real execution: the worker's getGroupsForEvent gates on group_analytics, so without
-        // the addon the test run must also resolve no groups (otherwise a group condition could match
-        // here but never in production).
         groupTypesForTest: [
             (s) => [s.groupsEnabled, s.groupTypes],
             (groupsEnabled: boolean, groupTypes: Map<GroupTypeIndex, GroupType>): Map<GroupTypeIndex, GroupType> =>
                 groupsEnabled ? groupTypes : new Map(),
         ],
-        // The trigger honours this at runtime, so the sample has to as well, or the panel offers an
-        // event from a test account that the live trigger would reject.
         shouldFilterTestAccounts: [
             (s) => [s.triggerAction],
             (triggerAction: TriggerAction | null): boolean => {
@@ -1413,7 +1370,6 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
                 return !!triggerAction.config.filters?.filter_test_accounts
             },
         ],
-        // TODO(workflows): DRY up matchingFilters with implementation in hogFunctionConfigurationLogic
         matchingFilters: [
             (s) => [s.triggerAction],
             (triggerAction: TriggerAction | null): PropertyGroupFilter => {
@@ -1511,11 +1467,11 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
             },
             submit: async (testInvocation: HogflowTestInvocation) => {
                 try {
+                    // nosemgrep: prefer-codegen-api-namespaced-workflows
                     const apiResponse = await api.hogFlows.createTestInvocation(values.workflow.id, {
                         configuration: values.workflowSanitized,
                         globals: {
                             ...JSON.parse(testInvocation.globals),
-                            // Merge order: defaults < accumulated (variables set by previous test steps take precedence)
                             variables: {
                                 ...values.workflowVariableDefaults,
                                 ...values.accumulatedVariables,
@@ -1564,12 +1520,8 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
         setSampleGlobals: () => {
             actions.setTestInvocationValue('globals', JSON.stringify(values.sampleGlobals, null, 2))
         },
-        cancelSampleGlobalsLoading: () => {
-            // Just mark as cancelled - we'll ignore any results that come back
-        },
+        cancelSampleGlobalsLoading: () => {},
         setSelectedNodeId: () => {
-            // When we switch back to a trigger node, reset the flags
-            // so we can try loading again
             if (values.noMatchingEvents) {
                 actions.setNoMatchingEvents(false)
                 actions.setCanTryExtendedSearch(false)
@@ -1578,8 +1530,6 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
     })),
 
     subscriptions(({ actions, values }) => ({
-        // Build mounts this panel too, because the output mapping UI reads the sample event. A
-        // reload there would spend a query for someone who may never open Test, so it waits.
         mode: (mode, previousMode) => {
             if (mode !== 'test' || mode === previousMode || !values.sampleGlobalsStale) {
                 return
@@ -1593,13 +1543,9 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
             actions.reloadSampleGlobalsOrDefer()
         },
         matchingFilters: (filters, previousFilters) => {
-            // The panel renders the pick-an-event-by-name selector only while this is false, so
-            // returning here is what leaves a deliberate pick alone.
             if (previousFilters === undefined || !values.shouldLoadSampleGlobals) {
                 return
             }
-            // The selector rebuilds on any workflow edit, so compare the filters themselves rather
-            // than the object identity, or an unrelated change to a step would refetch the event.
             if (JSON.stringify(filters) === JSON.stringify(previousFilters)) {
                 return
             }
@@ -1608,11 +1554,9 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
     })),
 
     afterMount(({ actions, values }) => {
-        // If we can load actual events (i.e., trigger is configured), load them automatically
         if (values.shouldLoadSampleGlobals) {
             actions.loadSampleGlobals()
         } else {
-            // Only use example event if we can't load actual events
             const exampleGlobals = createExampleEventForTrigger(
                 values.triggerAction?.config,
                 values.workflow.team_id,

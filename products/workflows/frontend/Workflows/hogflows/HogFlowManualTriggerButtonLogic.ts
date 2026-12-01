@@ -133,10 +133,8 @@ export const hogFlowManualTriggerButtonLogic = kea<hogFlowManualTriggerButtonLog
                     workflow.variables.map((v: CyclotronJobInputSchemaType) => {
                         const inputValue = inputs[v.key]
                         if (inputValue !== undefined && inputValue !== '') {
-                            // Parse the string input to the correct type
                             return [v.key, parseValue(inputValue, v.type)]
                         }
-                        // Use default value as-is (preserve original type)
                         return [v.key, v.default]
                     })
                 )

@@ -29,16 +29,11 @@ import {
     pushInputs,
 } from './broadcastWizardLogic'
 
-// Fixed id for the single email action in the synthetic test flow. The edges below reference it,
-// and it goes over as `current_action_id` so the worker runs just this node.
 const TEST_EMAIL_ACTION_ID = 'send_test_email'
 const TEST_PUSH_ACTION_ID = 'send_test_push'
 
-// The push worker logs this once per app that took the notification
-// (nodejs/src/cdp/services/messaging/push-notification.service.ts).
 const PUSH_ACCEPTED_LOG = /accepted by (FCM|APNs)/
 
-/** Why a push test reached no device. A push with no registered device still finishes cleanly. */
 export function findPushTestSkipReason(result: HogflowTestResult | null): string | undefined {
     if (result?.status !== 'success' || result.logs?.some((log) => PUSH_ACCEPTED_LOG.test(log.message ?? ''))) {
         return undefined
@@ -51,7 +46,6 @@ export function findPushTestSkipReason(result: HogflowTestResult | null): string
         : 'No device took the notification. Check that this person has push turned on in your app.'
 }
 
-// Per-app delivery errors from the same worker. A missing token on one app is not one of them.
 const PUSH_APP_FAILURE_LOG = /(FCM|APNs): /
 
 export function findPushTestPartialFailure(result: HogflowTestResult | null): string | undefined {
@@ -64,7 +58,6 @@ export function findPushTestPartialFailure(result: HogflowTestResult | null): st
     return failures.length ? failures.join(' ') : undefined
 }
 
-/** Liquid prints a raw block as typed, so braces in a distinct ID never run as a template. */
 export function literalDistinctIdInput(distinctId: string): { value: string; templating: 'liquid' } {
     return { value: `{% raw %}${distinctId}{% endraw %}`, templating: 'liquid' }
 }
@@ -188,11 +181,6 @@ export type broadcastTestSendLogicType = MakeLogicType<
     broadcastTestSendLogicMeta
 >
 
-/**
- * Sends one real email to an address the user names, so they can read the broadcast in an inbox
- * before it reaches the audience. The send runs the same email step the broadcast will, through a
- * throwaway flow that exists only for this invocation.
- */
 export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
     path(['products', 'workflows', 'frontend', 'Broadcasts', 'broadcastTestSendLogic']),
     props({} as BroadcastWizardLogicProps),
@@ -240,7 +228,6 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                     if (values.channel === 'push') {
                         return await sendTestPush(values, cache)
                     }
-                    // The recipient field stays editable while the send runs, so remember what this send used.
                     cache.pendingTest = { to: recipientEmail, content: email }
 
                     const emailAction: HogFlowAction = {
@@ -252,9 +239,7 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                         updated_at: 0,
                         config: {
                             template_id: 'template-email',
-                            // The test shows the links as the audience gets them.
                             utm_tags_enabled: emailSettings.utmTagsEnabled,
-                            // The default content tag is the email step's name, so the test uses the real step's name.
                             utm_params: {
                                 utm_content:
                                     broadcast?.actions?.find((action) => action.type === 'function_email')?.name ??
@@ -265,7 +250,6 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                                 email: {
                                     value: {
                                         ...email,
-                                        // One visible recipient on a test, whatever the broadcast carries.
                                         cc: '',
                                         bcc: '',
                                         to: { email: recipientEmail, name: '' },
@@ -296,8 +280,6 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                         recipientEmail
                     )
                     if (previewPerson) {
-                        // Render against the person the preview is showing, so the test email that
-                        // lands is the one that person would have received.
                         globals.person = {
                             id: previewPerson.id,
                             properties: previewPerson.properties,
@@ -306,10 +288,10 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                         }
                     }
 
+                    // nosemgrep: prefer-codegen-api-namespaced-workflows
                     return await api.hogFlows.createTestInvocation('new', {
                         configuration,
                         globals,
-                        // A test send is a real send. Mocking it would defeat the point.
                         mock_async_functions: false,
                         current_action_id: TEST_EMAIL_ACTION_ID,
                     })
@@ -319,7 +301,6 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
     })),
 
     selectors({
-        // Only vouches for the email as it was tested. Any later change, typed or from another editor, clears it.
         lastTestSentTo: [
             (s) => [s.lastTestSent, s.email, s.push, s.channel],
             (
@@ -382,7 +363,6 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
 
     listeners(({ actions, values, cache }) => ({
         setModalOpen: ({ open }) => {
-            // A stale result from a previous attempt must not greet the next one.
             actions.clearTestSendResult()
             if (open && !values.recipientEmail && values.user?.email) {
                 actions.setRecipientEmail(values.user.email)
@@ -392,7 +372,6 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
             }
         },
         sendTestEmailSuccess: ({ testSendResult }) => {
-            // A declined send finishes the step cleanly, so check the reason before the status.
             if (values.testSendSkipReason) {
                 lemonToast.warning('Nothing was sent, see why below')
             } else if (values.testSendPartialFailure) {
@@ -423,7 +402,6 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
     })),
 ])
 
-/** Runs the push step once against one person, so the sender sees it on their own phone first. */
 async function sendTestPush(
     values: broadcastTestSendLogicType['values'],
     cache: Record<string, any>
@@ -442,7 +420,6 @@ async function sendTestPush(
             template_id: 'template-native-push',
             inputs: {
                 ...pushInputs(push, findPushInputs(values.broadcast)),
-                // Not the example event's distinct id, so the worker looks up this person's own devices.
                 distinctId: literalDistinctIdInput(distinctId),
             },
         },
@@ -459,7 +436,6 @@ async function sendTestPush(
     }
     const globals = createExampleEvent(currentTeamId ?? undefined, configuration.name, '$pageview')
     if (values.previewPerson) {
-        // Variables render as they do in the preview.
         globals.person = {
             id: values.previewPerson.id,
             properties: values.previewPerson.properties,

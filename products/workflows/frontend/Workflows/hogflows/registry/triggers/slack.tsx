@@ -25,8 +25,6 @@ import {
     isSlackMessageTriggerConfig,
 } from './slackTriggerFilters'
 
-// Slack messages never reach ClickHouse, so the advanced list has no stored values to
-// autocomplete from and the properties have to be declared.
 const ADVANCED_PROPERTIES: { key: string; type: PropertyType }[] = [
     { key: 'text', type: PropertyType.String },
     { key: 'subtype', type: PropertyType.String },
@@ -178,8 +176,6 @@ function StepTriggerConfigurationSlackMessage({ node }: { node: any }): JSX.Elem
 }
 
 registerTriggerType({
-    // The tile's own identity, not the stored config type: `internal-event` carries every internal
-    // event, so naming the tile after it would make the Slack tile claim all of them.
     value: 'slack-message',
     label: 'Slack message posted',
     icon: <IconSlack />,

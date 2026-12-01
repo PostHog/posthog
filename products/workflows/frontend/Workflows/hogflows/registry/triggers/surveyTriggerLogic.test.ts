@@ -253,8 +253,6 @@ describe('surveyTriggerLogic', () => {
     })
 
     describe('resolving a configured survey by id', () => {
-        // A trigger can point at any survey, so the picker has to resolve one outside its loaded pages
-        // and tell "still fetching" apart from "deleted" — the banner and the select label both depend on it.
         it.each([
             ['fetches a survey that is not in the loaded pages', true],
             ['records a null entry when the survey no longer exists', false],

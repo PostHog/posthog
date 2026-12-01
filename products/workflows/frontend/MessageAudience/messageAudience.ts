@@ -23,11 +23,9 @@ export interface MessageAudience {
     properties: AnyPropertyFilter[]
     source: string
     broadcastName?: string
-    /** The workflow to start. Without one, the workflow sends to the same people with a batch trigger. */
     workflowTrigger?: WorkflowTriggerConfig
     broadcastEmail?: MessageDraft
     workflowEmail?: MessageDraft
-    /** The record the email is about, as "<kind>:<id>". A later broadcast about it warns that it was already sent. */
     sourceRecord?: string
     draftSource?: EmailDraftRequestApi
 }
@@ -89,7 +87,6 @@ export function captureMessageAudienceWarningsShown(
     posthog.capture('message audience warnings shown', { source, destination, attempt_id: attemptId, warnings })
 }
 
-/** Why this person can't start a broadcast or workflow, if they can't: both need editor access to workflows. */
 export function messageAudienceAccessDisabledReason(): string | null {
     return getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
 }

@@ -12,10 +12,6 @@ const MODE_HELP: Record<PushIdentityVerificationMode, string> = {
         'Devices without a valid token cannot register or unregister. Switch to this only once your app sends tokens, otherwise registration stops working.',
 }
 
-/**
- * Shared by the Firebase and APNs setup modals: both write the same
- * `push_identity_verification` key, which the device registration endpoint reads.
- */
 export function PushIdentityVerificationField({ mode }: { mode: PushIdentityVerificationMode }): JSX.Element {
     return (
         <>

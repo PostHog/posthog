@@ -51,8 +51,6 @@ describe('batchWorkflowJobsLogic', () => {
     })
 
     it('fetches on initial mount when the URL is already on the invocations tab (deep link)', async () => {
-        // Tear down the logic mounted by the outer beforeEach, then re-mount on the invocations URL
-        // so urlToAction fires its afterMount initial-fire while the path already matches.
         logic.unmount()
         router.actions.push(urls.workflow(WORKFLOW_ID, 'invocations'))
         getCalls = 0
@@ -63,8 +61,6 @@ describe('batchWorkflowJobsLogic', () => {
         expect(getCalls).toBe(1)
     })
 
-    // Regression: typing in the invocations search box writes to URL search params on every keystroke.
-    // Before the fix, that re-triggered loadBatchWorkflowJobs and unmounted the expanded LemonCollapse.
     it('does not refetch when only the URL search params change on the invocations tab', async () => {
         router.actions.push(urls.workflow(WORKFLOW_ID, 'invocations'))
         await expectLogic(logic).toDispatchActions(['loadBatchWorkflowJobsSuccess'])
@@ -102,8 +98,6 @@ describe('batchWorkflowJobsLogic', () => {
             .toMatchValues({ batchWorkflowJobs: [], batchWorkflowJobsFailed: false })
     })
 
-    // The cancel endpoint returns `done: true` with a non-cancelled status when a completion won the
-    // stop race; the toast must reflect the status, not report a stop that didn't happen.
     it.each([
         { case: 'the sweep cancelled the run', status: 'cancelled', done: true, toast: 'success' },
         { case: 'a completion won the stop race', status: 'completed', done: true, toast: 'info' },

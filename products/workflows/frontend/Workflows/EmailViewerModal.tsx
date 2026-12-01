@@ -22,7 +22,6 @@ interface EmailViewerModalProps {
     initialTab?: EmailViewerTab
 }
 
-// sandbox="" disables scripts so the captured email HTML can't run anything.
 export function EmailViewerModal({
     workflowId,
     invocationId,
@@ -35,7 +34,6 @@ export function EmailViewerModal({
 }: EmailViewerModalProps): JSX.Element {
     const activityEnabled = useFeatureFlag('WORKFLOWS_EMAIL_ACTIVITY')
     const [tab, setTab] = useState<EmailViewerTab>(initialTab)
-    // Kept mounted once opened, so switching back doesn't reload the activity.
     const [activityOpened, setActivityOpened] = useState(initialTab === 'activity')
     useEffect(() => {
         if (isOpen) {
@@ -45,7 +43,6 @@ export function EmailViewerModal({
     }, [isOpen, initialTab])
     const emailContent = (
         <div className="h-[60vh]">
-            {/* The ids clear while the modal closes, and the content URL refuses empty ones. */}
             {invocationId && actionId && (
                 <iframe
                     title="Rendered email"
@@ -107,8 +104,6 @@ export function EmailViewerModal({
     )
 }
 
-// Inline chip used by `renderWorkflowLogMessage` when the email service emits the
-// `[Email:<invocation_id>:<action_id>]` token alongside its success log line.
 export function EmailViewerChip({
     workflowId,
     invocationId,

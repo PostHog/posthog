@@ -12,7 +12,6 @@ const PICKED: MessageTemplate = {
 }
 
 describe('buildNewTemplateComposerContext', () => {
-    // The template name is user-entered, so it must ride the untrusted ref and never the trusted instructions.
     it('attaches a picked template as an untrusted ref with its html for the thumbnail only', () => {
         const items = buildNewTemplateComposerContext(PICKED)
         const picked = items.find((item) => item.type === 'email_template')
@@ -28,7 +27,6 @@ describe('buildNewTemplateComposerContext', () => {
         ).toBe(false)
     })
 
-    // Closing the chip must clear only the pick, so the page's own instructions cannot share its group.
     it('keeps the skill and instructions out of the picked template dismiss group', () => {
         const items = buildNewTemplateComposerContext(null)
 

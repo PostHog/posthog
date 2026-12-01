@@ -17,11 +17,8 @@ type LeaderboardRow = {
     channel: 'email' | 'push'
     sent: number
     opened: number
-    // Push has no link tracking, so it drops out of the clicked ranking instead of ranking as zero.
     clicked: number | null
-    // Opens and clicks only happen on tracked sends, so rates read against this, not `sent`.
     engagementBase: number
-    // A step deleted from the workflow still has metrics in the range, but no step to open.
     removed?: boolean
 }
 

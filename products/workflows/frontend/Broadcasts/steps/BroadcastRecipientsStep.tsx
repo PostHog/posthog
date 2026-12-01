@@ -189,7 +189,6 @@ function AudienceListModal({ isOpen, onClose }: { isOpen: boolean; onClose: () =
             description="The list updates at send time. People who share an email address get one email."
             width={900}
         >
-            {/* Mounted per open, so the list always reflects the current conditions. */}
             {isOpen && <AudienceListTable />}
         </LemonModal>
     )
@@ -199,7 +198,6 @@ export function BroadcastRecipientsStep(): JSX.Element {
     const cohortConditionsEnabled = useFeatureFlag('WORKFLOWS_COHORT_CONDITIONS')
     const { audienceProperties, linkAudienceRejected, blastRadius, channel, aiEmailDraftLoading } =
         useValues(broadcastWizardLogic)
-    // A realtime cohort has to be the audience's only condition.
     const realtimeCohortAlone = !!blastRadius?.realtime_cohort || !!blastRadius?.realtime_cohort_with_other_conditions
     const { setAudienceProperties, sendToEveryoneAfterRejectedLink, stayOnRecipients } =
         useActions(broadcastWizardLogic)

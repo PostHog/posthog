@@ -140,7 +140,6 @@ export default meta
 
 type Story = StoryObj<DomainPageArgs>
 
-// The checking step keeps its spinner while it polls, so the snapshot cannot wait for loaders to clear.
 const pollingStory = { testOptions: { waitForLoadersToDisappear: false } }
 
 export const DomainStep: Story = { render: () => <NewDomainPage /> }

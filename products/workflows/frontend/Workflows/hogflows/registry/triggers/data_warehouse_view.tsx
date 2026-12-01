@@ -40,11 +40,9 @@ function StepTriggerConfigurationDataWarehouseView({ node }: { node: any }): JSX
     const { dataWarehouseSavedQueryMapById, dataWarehouseSavedQueriesLoading } = useValues(dataWarehouseViewsLogic)
 
     useEffect(() => {
-        // The list isn't loaded automatically on mount, so kick it off when the panel opens.
         if (!dataWarehouseTables.length && !views.length) {
             loadDatabase()
         } else {
-            // The store may hold a shallow (fields-less) schema left by the SQL editor.
             ensureAllTableFields()
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -55,11 +53,7 @@ function StepTriggerConfigurationDataWarehouseView({ node }: { node: any }): JSX
     const properties = config.filters?.properties ?? []
     const validationResult = actionValidationErrorsById[node.data.id]
 
-    // Only a materialized view writes rows on a schedule, so a plain view has nothing to trigger on.
     const materializedViews = views.filter((view) => dataWarehouseSavedQueryMapById[view.id]?.is_materialized)
-    // The list needs both logics: the names come from the database schema and the materialized flag
-    // from the saved queries. Waiting on only one of them claims the project has no views while the
-    // other is still in flight.
     const loading = databaseLoading || dataWarehouseSavedQueriesLoading
     const hasNoViews = !loading && materializedViews.length === 0
 
@@ -92,7 +86,6 @@ function StepTriggerConfigurationDataWarehouseView({ node }: { node: any }): JSX
             type: 'data-warehouse-view',
             table_name: tableName ?? '',
             filters: { properties: newProperties },
-            // Preserve any existing masking/dedup key set via the API or a future UI
             ...(config.key_property ? { key_property: config.key_property } : {}),
         })
     }

@@ -152,7 +152,6 @@ describe('workflowLogic external edits', () => {
         logic = workflowLogic({ id: WORKFLOW_ID })
         logic.mount()
         await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
-        // The initial load counts as one GET; assertions below track edits beyond it.
         expect(getCalls).toBe(1)
     })
 
@@ -179,7 +178,6 @@ describe('workflowLogic external edits', () => {
             resourceEditedLogic.actions.resourceEdited(makeEvent({ updated_at: NEWER }))
         }).toDispatchActions(['setSyncingExternalEdit', 'loadWorkflow', 'loadWorkflowSuccess'])
 
-        // Reloaded from the server, no banner, and the syncing overlay clears on success.
         expect(getCalls).toBe(2)
         expect(logic.values.externallyEdited).toBe(false)
         expect(logic.values.isSyncingExternalEdit).toBe(false)
@@ -397,7 +395,6 @@ describe('workflowLogic external edits', () => {
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': async () => {
                     await reloadReleased
-                    // Renamed elsewhere: only the live stamp moves, the staged draft keeps its own.
                     return [200, makeWorkflow({ ...staged, name: 'Renamed elsewhere', updated_at: NEWER })]
                 },
             },
@@ -409,7 +406,6 @@ describe('workflowLogic external edits', () => {
         )
         logic.actions.setWorkflowValue('actions', typed)
 
-        // Auto-save waits while the reload runs, and again once the banner asks.
         await jest.advanceTimersByTimeAsync(3500)
         releaseReload()
         await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
@@ -418,13 +414,11 @@ describe('workflowLogic external edits', () => {
         expect(savedBodies).toHaveLength(0)
         expect(logic.values.workflow.actions[0].name).toBe('Typed during the reload')
         expect(logic.values.externallyEdited).toBe(true)
-        // A manual save stays fenced by the copy the form holds, live and staged alike.
         await expectLogic(logic, () => logic.actions.saveWorkflow(logic.values.workflow)).toDispatchActions([
             'saveWorkflowSuccess',
         ])
         expect(savedBodies[0]).toMatchObject({ base_updated_at: DRAFT_AT, base_live_updated_at: LOADED_AT })
 
-        // Keep mine adopts the latest copy for both stamps, so the next save goes through.
         await expectLogic(logic, () => logic.actions.keepMyWorkflowVersion()).toDispatchActions(['setExternallyEdited'])
         await expectLogic(logic, () => logic.actions.saveWorkflow(logic.values.workflow)).toDispatchActions([
             'saveWorkflowSuccess',
@@ -536,7 +530,6 @@ describe('workflowLogic external edits', () => {
             resourceEditedLogic.actions.resourceEdited(makeEvent({ updated_at: NEWER }))
         }).toDispatchActions(['setExternallyEdited'])
 
-        // Banner shown, no destructive reload, no syncing overlay.
         expect(logic.values.externallyEdited).toBe(true)
         expect(logic.values.isSyncingExternalEdit).toBe(false)
         expect(logic.values.workflow.name).toBe('My local edit')
@@ -565,9 +558,6 @@ describe('workflowLogic external edits', () => {
     })
 
     it('reloads over dirty edits despite action validation errors (incomplete steps stage safely)', async () => {
-        // The co-editing case: an active workflow with a half-built email step. Its validation
-        // errors must not park the user's buffer as unflushable, or an agent edit arriving via SSE
-        // dead-ends behind a banner instead of reconciling.
         const withInvalidEmail = makeWorkflow({
             status: 'active',
             actions: [
@@ -615,7 +605,6 @@ describe('workflowLogic external edits', () => {
         ['a different resource type', { resource_type: 'EmailTemplate' }],
     ])('ignores %s', async (_label, overrides) => {
         resourceEditedLogic.actions.resourceEdited(makeEvent(overrides as Partial<ResourceEditedEvent>))
-        // Give any (unexpected) async reaction a chance to run.
         await new Promise((resolve) => setTimeout(resolve, 0))
 
         expect(getCalls).toBe(1)
@@ -623,10 +612,6 @@ describe('workflowLogic external edits', () => {
         expect(logic.values.isSyncingExternalEdit).toBe(false)
     })
 
-    // The server emits resource_edited during our own PATCH/reload, and the SSE echo can land
-    // before the HTTP response does. Reacting to it against the stale baseline flashed the
-    // conflict banner at the user on every staged auto-save - but plain dropping would lose a
-    // genuine concurrent edit arriving in the same window.
     it('defers events during our own flight, then reconciles genuine edits against the fresh baseline', async () => {
         logic.actions.setAutoSaveEnabled(false)
         logic.actions.setWorkflowValue('name', 'My local edit')
@@ -636,12 +621,8 @@ describe('workflowLogic external edits', () => {
         expect(logic.values.originalWorkflowLoading).toBe(true)
         resourceEditedLogic.actions.resourceEdited(makeEvent({ updated_at: NEWER }))
 
-        // No banner while our own flight is up.
         expect(logic.values.externallyEdited).toBe(false)
 
-        // Once the flight settles, the parked event replays. The loaded baseline is still older
-        // than the event, so the (now clean) editor silently syncs with a fresh load - the event
-        // is reconciled, not dropped.
         await expectLogic(logic).toDispatchActions([
             'loadWorkflowSuccess',
             'replayDeferredResourceEdited',
@@ -653,9 +634,6 @@ describe('workflowLogic external edits', () => {
     })
 
     it('ignores the echo of our own staged draft save', async () => {
-        // A staged save doesn't bump the live updated_at; the emit broadcasts the draft stamp
-        // instead. That echo must not read as an external edit, or every auto-save on an active
-        // workflow would flash the conflict banner (or trigger a reload loop).
         const DRAFT_AT = '2026-05-15T00:00:00.000Z'
         useMocks({
             get: {
@@ -698,7 +676,6 @@ describe('workflowLogic external edits', () => {
         await expectLogic(logic).toDispatchActions(['setExternallyEdited'])
         expect(logic.values.externallyEdited).toBe(true)
 
-        // The server copy has advanced; Keep mine adopts that timestamp so the user's next save wins.
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': () => [200, makeWorkflow({ updated_at: NEWER })],
@@ -712,12 +689,11 @@ describe('workflowLogic external edits', () => {
 
         expect(logic.values.externallyEdited).toBe(false)
         expect(logic.values.saveBaseUpdatedAt).toBe(NEWER)
-        // The local edit is preserved — the canvas was not reloaded.
         expect(logic.values.workflow.name).toBe('My local edit')
     })
 
     it('shows the banner when a manual save is rejected as stale (409 backstop)', async () => {
-        silenceKeaLoadersErrors() // the 409 save failure is the scenario under test
+        silenceKeaLoadersErrors()
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': () => [200, makeWorkflow()],
@@ -738,7 +714,6 @@ describe('workflowLogic external edits', () => {
     })
 
     it.each([
-        // Only a manual save persists a schedule change, so the silent-reload path would wipe it.
         {
             case: 'a pending schedule change',
             setUp: () => logic.actions.setScheduleStartsAt('2026-07-01T00:00:00.000Z'),
@@ -777,7 +752,7 @@ describe('workflowLogic external edits', () => {
     })
 
     it('silently reloads when an auto-save is rejected as stale, instead of showing the banner', async () => {
-        silenceKeaLoadersErrors() // the 409 save failure is the scenario under test
+        silenceKeaLoadersErrors()
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': () => {
@@ -801,8 +776,6 @@ describe('workflowLogic external edits', () => {
         jest.useFakeTimers()
 
         await expectLogic(logic, () => {
-            // The public shape of an auto-save: the autoSaveWorkflow listener marks the flight
-            // before dispatching the save (skipping its debounce here).
             logic.actions.markAutoSave(true)
             logic.actions.saveWorkflow(logic.values.workflow)
         }).toDispatchActions(['setSyncingExternalEdit', 'loadWorkflow', 'saveWorkflowFailure', 'loadWorkflowSuccess'])

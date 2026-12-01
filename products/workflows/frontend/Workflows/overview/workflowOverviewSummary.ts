@@ -13,7 +13,6 @@ export const EXIT_CONDITION_LABELS: Record<HogFlow['exit_condition'], string> = 
 }
 
 type TriggerType = NonNullable<HogFlow['trigger']>['type']
-// These triggers always match a registered trigger type, which supplies their label.
 type BuiltInTriggerType = Exclude<TriggerType, 'cohort' | 'data-warehouse-table' | 'data-warehouse-view'>
 
 const BUILT_IN_TRIGGER_LABELS: Record<BuiltInTriggerType, string> = {
@@ -77,7 +76,6 @@ export function frequencySummary(workflow: Pick<HogFlow, 'trigger' | 'trigger_ma
     }
     const label = option ? (option.shortLabel ?? option.label) : 'Limited by a custom rule'
     const base = option?.fixedTtl ? label : label + periodSuffix(workflow.trigger_masking?.ttl ?? null, !!option)
-    // With a threshold of N, the 1st, (N + 1)th, (2N + 1)th... matching events start a run.
     const threshold = workflow.trigger_masking?.threshold ?? null
     return threshold && threshold > 1 ? `${base}, then again every ${threshold} matching events` : base
 }

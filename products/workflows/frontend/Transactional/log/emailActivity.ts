@@ -10,9 +10,7 @@ import type {
     TransactionalEmailLogEventApi,
 } from 'products/messaging/frontend/generated/api.schemas'
 
-/** How far before and after the send the page looks for what the person did. */
 export const ACTIVITY_WINDOW_DAYS = 7
-/** A row with no session of its own stays with activity it happened this close to. */
 export const ACTIVITY_JOIN_MINUTES = 30
 
 export interface ActivityEvent {
@@ -35,12 +33,10 @@ export interface ActivityPerson {
 export interface PersonActivity {
     before: ActivityEvent[]
     after: ActivityEvent[]
-    /** True when the window held more events before the send than the page loaded. */
     hasMoreBefore: boolean
     hasMoreAfter: boolean
 }
 
-/** A short sentence for what the person did, such as "Viewed /pricing". */
 export function describeActivityEvent(event: ActivityEvent): string {
     if (event.event === '$pageview' || event.event === '$screen') {
         const path = event.pathname || (event.url ? safePathname(event.url) : null)
@@ -61,7 +57,6 @@ export function describeActivityEvent(event: ActivityEvent): string {
     return event.event
 }
 
-/** Custom events are what the product chose to track, so they read as outcomes. */
 export function isCustomEvent(event: ActivityEvent): boolean {
     return !event.event.startsWith('$')
 }
@@ -79,9 +74,7 @@ export type ActivityEventRow = {
     key: string
     at: string
     event: ActivityEvent
-    /** How many identical events in a row this one stands for. */
     count: number
-    /** When the last of those identical events happened. */
     lastAt: string
 }
 export type ActivityOtherEmailRow = {
@@ -93,13 +86,10 @@ export type ActivityOtherEmailRow = {
 export type ActivityRow = ActivityEventRow | ActivityOtherEmailRow
 
 export interface ActivityTimeline {
-    /** What the person did before the email went out. */
     before: ActivityRow[]
-    /** What the person did after the email went out. */
     after: ActivityRow[]
 }
 
-/** The person's events and other emails, in time order and split at the send. Repeats of one interaction fold into one row. */
 export function buildActivityTimeline(
     events: ActivityEvent[],
     otherEmails: TransactionalEmailLogEntryApi[],
@@ -155,7 +145,6 @@ function foldRows(merged: ActivityRow[]): ActivityRow[] {
     return rows
 }
 
-/** "2m before", "at send" or "3h after", measured from when the email went out. */
 export function relativeToSend(at: string, sentAt: string): string {
     const seconds = dayjs(at).diff(dayjs(sentAt), 'second')
     if (Math.abs(seconds) < 1) {
@@ -165,17 +154,14 @@ export function relativeToSend(at: string, sentAt: string): string {
     return seconds < 0 ? `${duration} before` : `${duration} after`
 }
 
-/** When the email went out, which is the line between what the person did before and after it. */
 export function emailSentAt(email: Pick<TransactionalEmailLogDetailApi, 'timeline' | 'created_at'>): string {
     return email.timeline.find((event) => event.kind === 'sent')?.at ?? email.created_at
 }
 
-/** A server-side event has no session or page, so it does not show that the person came back. */
 function isPersonInApp(event: ActivityEvent): boolean {
     return !!event.sessionId || event.event === '$pageview' || event.event === '$screen'
 }
 
-/** The person may have had the app open all along when they opened the email, so only a fresh start counts as coming back. */
 function cameBack(event: ActivityEvent, earlier: ActivityEvent[]): boolean {
     if (event.sessionId) {
         return !earlier.some((other) => other.sessionId === event.sessionId)
@@ -207,7 +193,6 @@ function firstReturnToApp(
     return null
 }
 
-/** For example "Back in your app 3m after clicking the email", when the person returned after engaging with it. */
 export function describeComeback(
     activity: Pick<PersonActivity, 'before' | 'after'>,
     timeline: readonly TransactionalEmailLogEventApi[]

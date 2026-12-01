@@ -8,7 +8,6 @@ function fileName(path: string): string {
     return path.slice(path.lastIndexOf('/') + 1)
 }
 
-/** The files in the team's GitHub repositories that use this email's key, to pick one as its source file. */
 export function SourceCandidatePicker(): JSX.Element {
     const { sourceCandidates, sourceCandidatesLoading, sourceCandidatesError, saving } = useValues(codeEmailLogic)
     const { findSourceCandidates, pickSourceCandidate, setSourceFormOpen } = useActions(codeEmailLogic)

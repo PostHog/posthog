@@ -9,8 +9,6 @@ import { EmailViewerChip } from '../EmailViewerModal'
 import { getHogFlowStep } from '../hogflows/steps/HogFlowSteps'
 import { HogFlow } from '../hogflows/types'
 
-// We pull out actions like [Action:action_function_webhook_13ec288f-10af-4e98-abd4-e2828de3305e] and replace them with a link to the action
-
 const RICH_LOG_REGEX = /(\[[a-zA-Z0-9_-]+:.*?\])/
 
 const ACTION_REGEX = /\[Action:([a-zA-Z0-9_-]+)\]/
@@ -21,7 +19,6 @@ const EMAIL_REGEX = /\[Email:([a-zA-Z0-9_-]+):([a-zA-Z0-9_-]*)\]/
 const TASK_REGEX = /\[Task:([a-zA-Z0-9-]+)\|([a-zA-Z0-9-]*)\]/
 
 export interface WorkflowLogMessageOptions {
-    /** Off where the workflow editor is hidden, such as an email sent from code: steps then show without a link. */
     linkSteps?: boolean
 }
 
@@ -30,7 +27,6 @@ export const renderWorkflowLogMessage = (
     message: string,
     { linkSteps = true }: WorkflowLogMessageOptions = {}
 ): JSX.Element => {
-    // Modifies the rendered log message to auto-detect action or person parts and replace them with a link
     const parts = message.split(RICH_LOG_REGEX)
     const elements: (string | JSX.Element)[] = []
 
@@ -130,9 +126,6 @@ export const renderWorkflowLogMessage = (
             const eventUuid = matchesEventRegex[1]
             const eventName = matchesEventRegex[2]
             const eventTimestamp = matchesEventRegex[3]
-            // The events page reads flag calls from flag_evaluations only when the link names the event.
-            // Other names stay off the link because the log token strips | from event names.
-            // A name that contained | would then match no event.
             const linkEventName = eventName === '$feature_flag_called' ? eventName : undefined
 
             elements.push(

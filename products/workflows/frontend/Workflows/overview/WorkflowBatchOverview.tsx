@@ -9,11 +9,9 @@ import { batchWorkflowJobsLogic } from '../batchWorkflowJobsLogic'
 import type { HogFlowBatchJob } from '../hogflows/types'
 import { WorkflowOverview } from './WorkflowOverview'
 
-// A waiting or queued run has not started anyone yet, so it has nothing to show.
 const NOT_STARTED: HogFlowBatchJob['status'][] = ['waiting', 'queued']
 
 function runLabel(run: HogFlowBatchJob): string {
-    // The stored enum value is 'cancelled'; display American spelling.
     const status = run.status === 'cancelled' ? 'canceled' : run.status
     return `${dayjs(run.created_at).format('MMM D, YYYY HH:mm')} · ${status}`
 }

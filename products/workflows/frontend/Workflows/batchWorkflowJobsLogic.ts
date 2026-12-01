@@ -73,9 +73,6 @@ export const batchWorkflowJobsLogic = kea<batchWorkflowJobsLogicType>([
         cancelBatchJobComplete: (jobId: string) => ({ jobId }),
     }),
     reducers({
-        // Guards the Stop button against a second request while the first is in flight: the
-        // job stays non-terminal until the flip lands and the reload returns, so the trigger
-        // stays clickable. Tracked per job id and cleared when the request settles.
         cancellingJobIds: [
             [] as string[],
             {
@@ -117,15 +114,10 @@ export const batchWorkflowJobsLogic = kea<batchWorkflowJobsLogicType>([
             try {
                 const response = await hogFlowsBatchJobsCancelCreate(String(teamId), props.id, jobId)
                 if (!response.done) {
-                    // One request flags a bounded batch of runs, so a very large run leaves
-                    // some in flight. Prompt another pass instead of reporting a clean stop.
                     lemonToast.warning('Some runs are still in flight. Select Stop again to catch the rest.')
                 } else if (response.status === 'cancelled') {
                     lemonToast.success('Batch run stopped. Runs still in flight are being canceled.')
                 } else {
-                    // done:true with a non-cancelled status means the run reached a terminal state
-                    // (completed or failed) before the stop could flag anything — the backend reports
-                    // that instead of flipping to cancelled, so don't claim a stop that didn't happen.
                     lemonToast.info('This batch run already finished, so there was nothing to stop.')
                 }
                 actions.loadBatchWorkflowJobs()
@@ -141,7 +133,6 @@ export const batchWorkflowJobsLogic = kea<batchWorkflowJobsLogicType>([
     }),
     urlToAction(({ props, actions }) => ({
         [urls.workflow(props.id || 'new', 'invocations')]: (_, __, ___, currentLocation, previousLocation) => {
-            // Skip refetch on same-path URL changes — LogsViewer writes its search filter to the URL on every keystroke.
             if (!currentLocation.initial && currentLocation.pathname === previousLocation?.pathname) {
                 return
             }

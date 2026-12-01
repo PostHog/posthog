@@ -5,8 +5,6 @@ import { productRoutes } from '~/products'
 import { initKeaTests } from '~/test/init'
 
 describe('broadcasts routes', () => {
-    // The tab paths are literal segments under /broadcasts, and kea-router takes the first route that
-    // matches. Listed after '/broadcasts/:id', a tab would open as a broadcast with that id.
     let resolvedScene: string | null = null
 
     const routeLogic = kea([

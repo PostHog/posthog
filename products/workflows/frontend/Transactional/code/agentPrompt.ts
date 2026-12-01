@@ -1,8 +1,6 @@
 import type { CodeEmailApi } from 'products/messaging/frontend/generated/api.schemas'
 
-/** A prompt a person pastes into their coding agent to change an email their code sends. */
 export function agentPrompt(codeEmail: CodeEmailApi): string {
-    // The whole link, not its parsed parts: a branch can contain "/", so only the code host can split it from the path.
     const where = codeEmail.source_url
         ? `It is built in the file at the link ${quoted(codeEmail.source_url)}.`
         : `Find the code that sends it with that template_key.`
@@ -19,8 +17,6 @@ const CONTROL_CHARACTERS = new RegExp(
     'g'
 )
 
-// A saved link is anyone's text. With line breaks and other control characters gone, and quotes escaped, a value
-// can't end its quote or start a new line that reads like an instruction.
 function quoted(value: string): string {
     return JSON.stringify(value.replace(CONTROL_CHARACTERS, ' ').trim())
 }

@@ -11,10 +11,6 @@ import { COMPOSER_DRAFT_PARAM, COMPOSER_DRAFT_VALUE } from './broadcastUsage'
 // pinned: MCP tool name from products/workflows/mcp/tools.yaml
 const CREATE_BROADCAST_TOOL = 'broadcasts-create'
 
-/**
- * Fallback for a completed create whose output carries no record: the draft is found by exact name among
- * broadcasts only, newest `created_at` first, so a workflow of the same name is never opened as one.
- */
 export async function findCreatedBroadcastId(name: unknown): Promise<string | null> {
     const search = typeof name === 'string' && name.trim() ? name.trim() : undefined
     if (!search) {
@@ -31,7 +27,6 @@ export async function findCreatedBroadcastId(name: unknown): Promise<string | nu
     return match?.id ?? null
 }
 
-/** A completed `broadcasts-create` opens the panel and routes to the draft in the broadcast wizard. */
 export const NEW_BROADCAST_HANDOFF: AiFirstHandoffLogicProps = {
     toolName: CREATE_BROADCAST_TOOL,
     findCreatedId: (innerInput) => findCreatedBroadcastId(innerInput?.name),

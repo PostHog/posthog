@@ -1,6 +1,5 @@
 import { useEffect } from 'react'
 
-/** Popovers don't close on Escape, and the fullscreen editor would otherwise take the key at the window and close. */
 export function useEscapeToClose(open: boolean, close: () => void): void {
     useEffect(() => {
         if (!open) {

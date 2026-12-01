@@ -33,9 +33,6 @@ describe('workflowActivityDescriber', () => {
         expect(text).not.toContain('removed the tag')
     })
 
-    // The backend masks `actions` because the graph can carry secret function inputs, so the log
-    // holds the string 'masked'. Mapping over that threw "itemsAfter.map is not a function" and
-    // took the whole History tab down with an error boundary.
     it.each([
         ['masked string', 'masked'],
         ['object', {}],

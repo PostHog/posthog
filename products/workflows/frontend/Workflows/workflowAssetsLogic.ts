@@ -5,11 +5,8 @@ import { getMessageAssetContentUrl, getMessageAssets, MessageAsset } from './mes
 
 export interface WorkflowAssetsLogicProps {
     id: string
-    /** Scope the list to a single batch run (HogFlowBatchJob id). Omit for the event-triggered/all view. */
     parentRunId?: string
-    /** Pre-filter to a single email step, e.g. when arriving from a step's metric. */
     actionId?: string
-    /** Pre-filter to a single invocation — used to deep-link from a log entry to its email. */
     invocationId?: string
 }
 
@@ -114,7 +111,6 @@ export const workflowAssetsLogic = kea<workflowAssetsLogicType>([
         ],
     }),
     listeners(({ actions }) => ({
-        // Debounce so typing in the search box doesn't fire a request per keystroke.
         setSearch: async (_, breakpoint) => {
             await breakpoint(250)
             actions.loadAssets()

@@ -90,12 +90,8 @@ const makeWorkflow = (fromValue: any, emailAction: HogFlowAction = makeEmailActi
     updated_at: '2026-05-01T00:00:00.000Z',
 })
 
-// Hangs the templates fetch so `hogFunctionTemplatesByIdLoading` stays true and the
-// function-action branch in `actionValidationErrorsById` doesn't clobber the email block.
 const hangingTemplatesEndpoint = (): Promise<unknown> => new Promise(() => {})
 
-// Matches the production template-email definition closely enough for validation:
-// a single required `native_email` input. Used to reproduce the loaded-templates state.
 const loadedTemplatesResponse = {
     results: [
         {
@@ -142,8 +138,6 @@ describe('workflowLogic email step "from" validation', () => {
         await expectLogic(logic).toDispatchActions(['loadWorkflowSuccess'])
 
         const result = logic.values.actionValidationErrorsById[EMAIL_NODE_ID]
-        // A freshly opened template step always lacks a sender; it must read as clean (no message)
-        // while still being invalid so the node badge and enable-gate keep working.
         expect(result?.valid).toBe(false)
         expect(result?.emailErrors).toBeUndefined()
         expect(result?.errors.email).toBeUndefined()
@@ -166,8 +160,6 @@ describe('workflowLogic email step "from" validation', () => {
         posthog.__loaded = true
         const captureSpy = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
 
-        // The Enable button stays clickable on an invalid draft: the dispatch is what records the
-        // attempt and reveals the messages, while the listener guard aborts the actual enable.
         await expectLogic(logic, () => {
             logic.actions.saveWorkflowPartial({ status: 'active' })
         }).toNotHaveDispatchedActions(['saveWorkflow'])
@@ -177,7 +169,6 @@ describe('workflowLogic email step "from" validation', () => {
         expect(result?.emailErrors?.from).toBe(SENDER_ERROR)
         const toast = await screen.findByText('Fix these steps before enabling: Trigger, Send email')
         expect(toast.closest('[data-attr$="-toast"]')?.getAttribute('data-attr')).toBe('error-toast')
-        // Step names are user-authored, so analytics gets the fixed text, not the names on screen.
         expect(
             captureSpy.mock.calls.filter(([event]) => event === 'toast error').map(([, props]) => props?.message)
         ).toEqual(['Fix these steps before enabling'])
@@ -204,8 +195,6 @@ describe('workflowLogic email step "from" validation', () => {
         const addedAction = { ...makeEmailAction({}), id: ADDED_EMAIL_NODE_ID, name: 'Send another email' }
         logic.actions.setWorkflowValues({ actions: [...logic.values.workflow.actions, addedAction] })
 
-        // The new step is invalid from the start but must not yell until the user attempts a
-        // save/enable with it in place.
         expect(logic.values.actionValidationErrorsById[ADDED_EMAIL_NODE_ID]?.valid).toBe(false)
         expect(logic.values.actionValidationErrorsById[ADDED_EMAIL_NODE_ID]?.emailErrors).toBeUndefined()
         expect(logic.values.actionValidationErrorsById[EMAIL_NODE_ID]?.emailErrors?.from).toBe(SENDER_ERROR)
@@ -232,7 +221,6 @@ describe('workflowLogic email step "from" validation', () => {
         const result = logic.values.actionValidationErrorsById[EMAIL_NODE_ID]
         expect(result?.valid).toBe(false)
         expect(result?.emailErrors?.from).toBe(SENDER_ERROR)
-        // Still per-field, never joined into a single blob under the whole input.
         expect(result?.errors.email).toBeUndefined()
     })
 
@@ -322,8 +310,6 @@ describe('workflowLogic email step "from" validation', () => {
 
         const result = logic.values.actionValidationErrorsById[EMAIL_NODE_ID]
         expect(result?.valid).toBe(false)
-        // The generic input validator also joins the sub-fields into `errors.email`; it must be
-        // stripped so nothing renders under the whole input.
         expect(result?.errors.email).toBeUndefined()
     })
 

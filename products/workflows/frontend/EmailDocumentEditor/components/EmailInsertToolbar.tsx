@@ -66,7 +66,6 @@ export function EmailInsertToolbar({ editor }: { editor: Editor }): JSX.Element 
                 visible={blocksOpen}
                 onClickOutside={() => setBlocksOpen(false)}
                 placement="right-start"
-                // Out of the way while a block is dragged from it, so the email underneath can take the drop.
                 className={draggingBlock ? 'opacity-0 pointer-events-none' : undefined}
                 overlay={
                     <EmailBlockPalette

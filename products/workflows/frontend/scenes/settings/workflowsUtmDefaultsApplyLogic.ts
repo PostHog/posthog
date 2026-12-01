@@ -94,7 +94,6 @@ export const workflowsUtmDefaultsApplyLogic = kea<workflowsUtmDefaultsApplyLogic
                 openApplyDialog: () => false,
             },
         ],
-        // The loader keeps its last result when a reload fails, so a count only counts while it is current.
         isPreviewCurrent: [
             false,
             {
@@ -112,7 +111,6 @@ export const workflowsUtmDefaultsApplyLogic = kea<workflowsUtmDefaultsApplyLogic
                         dry_run: true,
                         enable_where_off: values.enableWhereOff,
                     })
-                    // A reopened dialog or a toggled box starts a newer preview, so this count is stale.
                     breakpoint()
                     return preview
                 },

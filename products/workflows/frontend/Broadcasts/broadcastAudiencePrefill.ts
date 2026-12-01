@@ -18,9 +18,7 @@ export const SOURCE_RECORD_PREFILL_PARAM = 'source_record'
 export interface BroadcastPrefill {
     properties: AnyPropertyFilter[]
     name?: string
-    /** The product surface the person came from, reported on the launch event. */
     source?: string
-    /** The record the email is about, as "<kind>:<id>". Saved on the broadcast so a later one can warn it was already sent. */
     sourceRecord?: string
     email?: MessageDraft
     draftSource?: EmailDraftRequestApi
@@ -47,7 +45,6 @@ export function urlForNewBroadcastWithAudience({
     }).url
 }
 
-/** The audience a link asked for, or null when it is missing or any filter in it can't be applied. */
 export function parseBroadcastAudiencePrefill(raw: unknown): AnyPropertyFilter[] | null {
     let value = raw
     if (typeof raw === 'string') {
@@ -73,8 +70,6 @@ function isFilterValue(value: unknown): boolean {
     )
 }
 
-// Rebuilt from known fields only: the backend drops a filter with a field it rejects, which would widen the
-// audience to everyone while the wizard still shows the filter.
 function toAudienceFilter(filter: unknown): AnyPropertyFilter | null {
     if (!filter || typeof filter !== 'object' || Array.isArray(filter)) {
         return null

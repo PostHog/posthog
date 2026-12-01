@@ -571,7 +571,6 @@ describe('MessageTemplate', () => {
             })
             act(() => router.actions.push(url))
             await waitFor(() => expect(tagsPlace()).toBe(whileLoading))
-            // Tags edited before the saved ones arrive would replace them.
             if (whileLoading === 'row') {
                 expect(screen.queryByText('Click to add tags')).not.toBeInTheDocument()
             } else if (whileLoading === 'menu') {

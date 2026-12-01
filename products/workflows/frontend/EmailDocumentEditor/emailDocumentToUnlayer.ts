@@ -27,7 +27,6 @@ interface Content {
     values: UnlayerValues
 }
 
-/** Hands out the ids the old editor numbers its rows, columns and blocks with, so the same email always gets the same design. */
 class Ids {
     counters: Record<string, number> = {}
 
@@ -38,7 +37,6 @@ class Ids {
     }
 }
 
-/** Who sees a block, written the way the old editor stores it on a block or a row. */
 function visibilityValues(node: JSONContent): UnlayerValues {
     const visibility = safeEmailVisibility(node.attrs?.emailVisibility)
     if (!visibility) {
@@ -90,10 +88,6 @@ function webLink(href: string): UnlayerValues {
     }
 }
 
-/**
- * An image at its own size, capped by its column, is the old editor's automatic width. A fixed percentage instead
- * would shrink it on phones, where this editor lets it fill the screen.
- */
 function hasAutomaticWidth(node: JSONContent, available: number): boolean {
     const width = styleOf(node).width
     const naturalWidth = number(node.attrs?.naturalWidth, 0)
@@ -116,7 +110,6 @@ function imageContent(node: JSONContent, contentWidth: number, outer: EmailSides
         values: {
             src: {
                 url: src,
-                // The image's own size, as the old editor stores it. A resize is the maxWidth below.
                 width: number(node.attrs?.naturalWidth ?? width, contentWidth),
                 ...(node.attrs?.naturalHeight ? { height: number(node.attrs.naturalHeight, 0) } : {}),
                 autoWidth,
@@ -310,7 +303,6 @@ function columnsRow(
             left: index === 0 ? 0 : gap / 2,
             right: index === columns.length - 1 ? 0 : gap / 2,
         }
-        // A row's padding only works above and below it there, so the section's side padding goes on its outer columns.
         const sectionPadding = style.padding ?? NO_SIDES
         const columnOuter = {
             ...outer,
@@ -348,7 +340,6 @@ function columnsRow(
     })
 }
 
-/** The old editor has no sections, so one becomes a row whose only column draws the box. */
 function sectionAsColumns(node: JSONContent): JSONContent {
     const style = styleOf(node)
     return {
@@ -364,19 +355,12 @@ function sectionAsColumns(node: JSONContent): JSONContent {
     }
 }
 
-/**
- * The email as an old-editor design, with the same blocks in the same order, so turning the new editor off leaves
- * every email editable there. The html that goes out is still the new editor's: this design only takes over once
- * someone edits the email in the old editor.
- */
 export function emailDocumentToUnlayer(doc: JSONContent): Record<string, any> {
     const page = resolvePageStyle(doc.attrs?.page)
     const ids = new Ids()
     const padding = page.bodyPadding
     const contentWidth = Math.max(1, page.bodyWidth - number(padding.left, 0) - number(padding.right, 0))
     const blocks = withoutTrailingEmptyParagraphs(doc.content ?? [])
-    // The body's padding goes on the blocks next to it. Rows with padding of their own would come back to this editor
-    // as sections around each block.
     const outer = (index: number): EmailSides => ({
         top: index === 0 ? number(padding.top, 0) : 0,
         right: number(padding.right, 0),

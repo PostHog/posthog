@@ -7,7 +7,6 @@
     flex-direction: column;
     gap: 0.75rem;
 
-    // Hidden branch state. A direct child of .WorkflowsPreview so `:checked ~` reaches both cards.
     &__checkbox {
         position: absolute;
         width: 0;
@@ -28,8 +27,6 @@
         padding: 0.5rem 0.75rem 0.625rem;
     }
 
-    // Yes/no pairs are stacked on one grid cell and crossfaded, so flipping the
-    // branch never changes any element's size (no layout shift).
     &__swap {
         display: grid;
     }
@@ -70,8 +67,6 @@
         border-radius: 50%;
         animation: WorkflowsPreview__pulse 2s ease-in-out infinite;
     }
-
-    // Canvas
 
     &__graph {
         display: flex;
@@ -122,7 +117,6 @@
         background: var(--color-border-primary);
     }
 
-    // A run traveling the trunk, so the canvas feels alive at rest.
     &__edge-run {
         position: absolute;
         top: 0;
@@ -153,8 +147,6 @@
         color: var(--color-text-tertiary);
     }
 
-    // Stat card
-
     &__spark-sub {
         font-size: 0.6875rem;
         font-weight: 400;
@@ -163,8 +155,6 @@
 
     @include preview-sparkline;
 }
-
-// Active branch follows the condition. Unchecked = yes (opened), checked = no.
 
 .WorkflowsPreview__checkbox:not(:checked) ~ .WorkflowsPreview__canvas .WorkflowsPreview__branch-yes,
 .WorkflowsPreview__checkbox:checked ~ .WorkflowsPreview__canvas .WorkflowsPreview__branch-no {
@@ -180,14 +170,11 @@
     @include preview-swap-hidden;
 }
 
-// The checkbox stays keyboard-focusable while visually hidden, so the node it labels
-// needs a visible focus indicator (WCAG 2.4.7).
 .WorkflowsPreview__checkbox:focus-visible ~ .WorkflowsPreview__canvas .WorkflowsPreview__node--hero {
     outline: 2px solid var(--workflows-preview-accent);
     outline-offset: 1px;
 }
 
-// Nudge attention at the condition node until it's flipped.
 .WorkflowsPreview:not(.WorkflowsPreview--static)
     .WorkflowsPreview__checkbox:not(:checked)
     ~ .WorkflowsPreview__canvas
@@ -234,6 +221,4 @@
     }
 }
 
-// Storybook snapshots and reduced motion drop all ambient motion; clicking the
-// condition still flips the state (transitions only).
 @include preview-motion-guards('WorkflowsPreview');

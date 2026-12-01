@@ -11,7 +11,6 @@ import { useEscapeToClose } from './useEscapeToClose'
 
 const FULL_LINK_HINT = 'Enter a full link, such as https://example.com'
 
-/** Formatting for selected text. It's positioned from the selection, because the canvas scrolls independently of the page. */
 export function EmailSelectionToolbar({
     editor,
     container,

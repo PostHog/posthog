@@ -57,9 +57,6 @@ export function EmailMetricsSummary({
     )
 
     const sentTotal = sumTimeSeries(getSingleTrendSeries('email_sent'))
-    // A frequency-capped send or a send with no recipient is skipped before the provider sees it, so
-    // it is not part of `sent`. Its rate reads against every attempted send, the same denominator as
-    // the Issues column.
     const attemptedTotal =
         sentTotal +
         sumTimeSeries(getSingleTrendSeries('email_bounce_prevented')) +

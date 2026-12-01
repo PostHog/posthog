@@ -6,7 +6,6 @@ import type { TransactionalEmailStatsRowApi } from 'products/messaging/frontend/
 
 import { SEND_FILTER_PARAMS } from './log/transactionalEmailLogLogic'
 
-// A send and a metrics row both name the email behind them with these two fields.
 interface EmailPage {
     code_email_id: string | null
     template_id: string | null
@@ -44,9 +43,6 @@ export function transactionalEmailSendsUrl(
 }
 
 export function transactionalEmailStatsRowUrl(row: StatsRow): string | null {
-    // During a deploy, a Django pod without `template_id` can still answer. It keys a template's row by the template's
-    // id and a code email's row by its workflow id, and labels both, so the two can't be told apart. Every labeled
-    // row then links to a template page, as before code email rows had their own link.
     if (row.template_id === undefined) {
         return row.label ? urls.transactionalTemplate(row.key) : null
     }

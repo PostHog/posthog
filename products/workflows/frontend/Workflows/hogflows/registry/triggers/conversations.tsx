@@ -20,7 +20,6 @@ function getEventId(config: EventTriggerConfig): string | null {
     return typeof firstEvent?.id === 'string' ? firstEvent.id : null
 }
 
-// The support reply template triggers on the server-only internal copy of a reply, which public capture cannot forge.
 function isInternalEventConfig(config: unknown): boolean {
     return (config as { type?: unknown } | null)?.type === 'internal-event'
 }
@@ -100,8 +99,6 @@ const SUPPORT_TRIGGER_META: Record<string, { name: string; description: string }
     },
 }
 
-// A support trigger is fundamentally an event subscription; these extra property filters narrow it,
-// e.g. only tickets assigned to one team (assignee_role_name), or a given priority/channel.
 function StepTriggerConfigurationSupportFilters({ node }: { node: any }): JSX.Element {
     const { setWorkflowActionConfig } = useActions(workflowLogic)
     const config = node.data.config as EventTriggerConfig

@@ -25,7 +25,6 @@ const framesAround = (framed: TrailFrame[], centre: Point): TrailFrame[] =>
     framed.filter(({ box }) => contains(box, centre)).sort((a, b) => a.frame.group.depth - b.frame.group.depth)
 
 function framesOfStep(framed: TrailFrame[], stepId: string): TrailFrame[] {
-    // A frame lists the steps drawn in it, so the step's own frame is the deepest that lists it, and its parents follow.
     const byId = new Map(framed.map((entry) => [entry.frame.id, entry]))
     let current = framed
         .filter(({ frame }) => frame.memberIds.includes(stepId))
@@ -41,7 +40,6 @@ function framesOfStep(framed: TrailFrame[], stepId: string): TrailFrame[] {
     return chain
 }
 
-/** The open paths around the selected step, or around the middle of the view when no step is selected. */
 function useTrail(): TrailFrame[] {
     const { frameSpecs, layout, selectedStepId } = useValues(tileCanvasLogic)
     const centreX = useStore((state) =>

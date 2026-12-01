@@ -33,9 +33,7 @@ const EMAIL_WIZARD_STEPS: readonly WizardStepKey[] = ['channel', 'domain']
 
 // pinned: URL path and search params of the wizard - renaming breaks the Slack sign-in return link
 export const ONBOARDING_WIZARD_TAB = 'onboarding'
-/** The `template` value for starting from an empty workflow instead of a template. */
 export const BLANK_START_ID = 'blank'
-/** The `template_id` the finished event reports when a data suggestion created the workflow. */
 export const DATA_SUGGESTION_START_ID = 'data_suggestion'
 
 // pinned: URL value and analytics property value of the wizard events - renaming breaks dashboards
@@ -62,7 +60,6 @@ export const WIZARD_STEPS: Record<WorkflowsOnboardingPath, readonly WizardStepKe
     broadcast: BROADCAST_WIZARD_STEPS,
 }
 
-/** Broadcasts only send email, so that path never asks which channels to set up. */
 export function wizardSteps(
     path: WorkflowsOnboardingPath,
     pushEnabled: boolean,
@@ -95,7 +92,6 @@ export interface WizardStepCopy {
     label: string
     title: string
     description: string
-    /** An optional step can be skipped, so it never blocks the person from finishing. */
     optional: boolean
 }
 
@@ -229,7 +225,6 @@ function sameFrequencyCap(a: FrequencyCap, b: FrequencyCap): boolean {
     return a.maxMessages === b.maxMessages && a.windowDays === b.windowDays
 }
 
-/** The choice the step starts on. An unset cap starts on the recommended cap when the person can save it. */
 export function initialFrequencyCapChoice(saved: FrequencyCap, canEdit: boolean): FrequencyCapChoice {
     if (saved.maxMessages === null || saved.windowDays === null) {
         return canEdit ? 'recommended' : 'off'
@@ -241,7 +236,6 @@ export function chosenFrequencyCap(choice: FrequencyCapChoice, custom: Frequency
     return choice === 'recommended' ? RECOMMENDED_FREQUENCY_CAP : choice === 'off' ? NO_FREQUENCY_CAP : custom
 }
 
-// Both fields are required here, because "No cap" is its own choice in the wizard.
 export function customFrequencyCapError(cap: FrequencyCap): string | null {
     if (cap.maxMessages === null || cap.windowDays === null) {
         return 'Fill in both fields'
@@ -253,7 +247,6 @@ export function customFrequencyCapError(cap: FrequencyCap): string | null {
     )
 }
 
-/** What the sending rules step saves when the person continues, or null when nothing changes. */
 export function sendingRulesToSave(
     saved: FrequencyCap & { holdHours: number | null; engagementEvents: boolean },
     cap: FrequencyCap,
@@ -261,12 +254,10 @@ export function sendingRulesToSave(
     engagementEvents: boolean,
     canEdit: boolean
 ): TeamWorkflowsConfigApi | null {
-    // The backend lets only project admins change any part of workflows_config.
     if (!canEdit) {
         return null
     }
     const setCap = !sameFrequencyCap(saved, cap)
-    // The hold field is hidden while the cap is off, so a value left in it is not a choice to save.
     const setHold = cap.maxMessages !== null && holdHours !== saved.holdHours
     if (!setCap && !setHold && engagementEvents === saved.engagementEvents) {
         return null
@@ -290,7 +281,6 @@ const CONNECTION_BY_STEP_TEMPLATE: Record<string, WizardConnection> = {
     'template-slack': 'slack',
 }
 
-/** The integrations a workflow needs before its steps can run, in the order they first appear. */
 export function requiredConnections(actions: Pick<HogFlowAction, 'config'>[]): WizardConnection[] {
     const needed: WizardConnection[] = []
     for (const action of actions) {
@@ -303,7 +293,6 @@ export function requiredConnections(actions: Pick<HogFlowAction, 'config'>[]): W
     return needed
 }
 
-/** Where a returning person resumes: the first step that is not done yet, or the last step. */
 export function firstOpenStepIndex(
     steps: readonly WizardStepKey[],
     done: Partial<Record<WizardStepKey, boolean>>

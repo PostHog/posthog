@@ -8,10 +8,8 @@ import { BroadcastNotSent, loadBroadcastNotSent, notSentTotal } from './broadcas
 import { broadcastSendingLogic } from './broadcastSendingLogic'
 import { BroadcastWizardLogicProps } from './broadcastWizardLogic'
 
-/** How many recipients a page holds. A run can reach far more, so further pages load on request. */
 const SENT_ROW_LIMIT = 500
 
-/** Matches MESSAGE_ASSETS_TTL_DAYS: ClickHouse drops a day's sends at UTC midnight this many days after that day. */
 const SEND_RETENTION_DAYS = 30
 
 const NOT_SENT_REFRESH_INTERVAL_MS = 30_000
@@ -23,9 +21,7 @@ interface SendsQuery {
 }
 
 export interface BroadcastSentLogicProps extends BroadcastWizardLogicProps {
-    /** The batch run whose sends to list. Every send of a broadcast belongs to one. */
     parentRunId: string | null
-    /** When the run started. Its sends go out at or after this time. */
     runCreatedAt: string | null
 }
 
@@ -159,12 +155,8 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
             if (!props.id || props.id === 'new' || !props.parentRunId) {
                 return []
             }
-            // Scoped to the run rather than the flow: a recurring broadcast has one set of
-            // sends per run, and mixing them would double-count a recipient.
             const page = await getMessageAssets(props.id, {
                 parent_run_id: props.parentRunId,
-                // Searched and filtered on the server: a run can reach far more people than one page
-                // holds, so filtering the loaded pages would cover only the first slice of them.
                 search: query.search || undefined,
                 limit: SENT_ROW_LIMIT,
                 offset,
@@ -185,7 +177,6 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
                             props.runCreatedAt,
                             values.notSentSearch.trim()
                         )
-                        // Drops a response that lands after a newer search started.
                         breakpoint()
                         return result
                     },
@@ -197,17 +188,14 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
                     loadSends: async (_: void, breakpoint) => {
                         cache.queryVersion = (cache.queryVersion ?? 0) + 1
                         const version = cache.queryVersion
-                        // The API trims the search and rejects a blank one, so spaces alone count as no search.
                         const query = { search: values.recipientSearch.trim() }
                         let page: MessageAsset[]
                         try {
                             page = await loadPage(query, 0)
                         } catch (error) {
-                            // A newer search has started, so this failure no longer describes what is shown.
                             breakpoint()
                             throw error
                         }
-                        // Drops a response that lands after a newer search or filter started.
                         breakpoint()
                         cache.loadedQuery = query
                         cache.loadedVersion = version
@@ -215,14 +203,8 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
                         actions.setHasMoreRecipients(page.length >= SENT_ROW_LIMIT)
                         return page
                     },
-                    // Pages the query the shown rows came from, so a search typed since cannot be
-                    // appended at an offset that belongs to the previous results. A page that lands
-                    // after a newer query started is dropped rather than written over its results.
                     loadMoreSends: async () => {
                         const version = cache.queryVersion
-                        // The first page of a newer query has not landed yet, so the shown rows and the
-                        // offset still belong to the old query. Any load-more success clears the shared
-                        // loading flag, so the button can be clicked in this window.
                         if (cache.loadedVersion !== version) {
                             return values.sends
                         }
@@ -234,10 +216,6 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
                         }
                         cache.nextOffset = offset + page.length
                         actions.setHasMoreRecipients(page.length >= SENT_ROW_LIMIT)
-                        // A run that is still sending adds rows at the top, which pushes rows from the end
-                        // of the shown pages onto this one. Dropping them keeps each recipient listed once.
-                        // The offset counts every row the server returned, so it moves past the repeats
-                        // instead of fetching them again.
                         const shownKeys = new Set(shown.map((send) => `${send.invocation_id}:${send.action_id}`))
                         return [
                             ...shown,
@@ -250,8 +228,6 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
     }),
 
     reducers({
-        // An empty list and a failed request both render as no rows, but they mean different things
-        // to someone checking whether a send reached anyone.
         chosenRunView: [null as RunRecipientsView | null, { setRunView: (_, { view }) => view }],
         notSentSearch: ['', { setNotSentSearch: (_, { search }) => search }],
         notSentFailed: [
@@ -298,9 +274,7 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
             }
             actions.loadNotSent()
         },
-        // Failures add up while a run sends, so the list re-reads until the run finishes.
         watchNotSent: ({ runFinished }) => {
-            // Invocation results expire with the sends, so an old run has nothing left to count.
             if (values.runPastRetention) {
                 return
             }
@@ -312,8 +286,6 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
             cache.disposables.add(() => {
                 const id = window.setInterval(() => {
                     actions.loadNotSent()
-                    // The run's own finished state loads once, so the broadcast's queue count, which the summary
-                    // keeps current, says when nothing more can fail. One last load then picks up the final state.
                     if (broadcastSendingLogic.findMounted({ id: props.id })?.values.stillToSend === 0) {
                         cache.disposables.dispose('notSentRefresh')
                     }
@@ -322,14 +294,11 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
             }, 'notSentRefresh')
         },
         loadNotSentSuccess: () => {
-            // The first resolved view sticks, so a later refresh never swaps the list someone is reading.
             if (values.chosenRunView === null && values.runView !== null) {
                 actions.setRunView(values.runView)
             }
         },
         setRecipientSearch: async ({ search }, breakpoint) => {
-            // A cleared search loads at once. During a delay the old search's empty results would show
-            // with no search, which reads as a run with no sends and replaces the search input.
             if (search) {
                 await breakpoint(300)
             }
@@ -342,8 +311,6 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
             (s) => [s.notSent],
             (notSent: BroadcastNotSent | null): number | null => (notSent ? notSentTotal(notSent.counts) : null),
         ],
-        // Opens on the people a run missed, so failures show without a click. Null until that is known,
-        // so the row does not switch views under the reader.
         runView: [
             (s) => [s.chosenRunView, s.notSentCount, s.notSentFailed, s.runPastRetention],
             (
@@ -367,7 +334,6 @@ export const broadcastSentLogic = kea<broadcastSentLogicType>([
                 sends.find((send) => send.invocation_id === selectedInvocationId) ?? null,
         ],
         recipientCount: [(s) => [s.sends], (sends: MessageAsset[]): number => sends.length],
-        // An empty list for an older run can mean its sends expired, not that it reached nobody.
         runPastRetention: [
             (_, p) => [p.runCreatedAt],
             (runCreatedAt: string | null): boolean =>

@@ -52,7 +52,6 @@ const suggestion: AudienceSuggestionApi = {
     reachable_count: 34,
     cohort_filters: filtersWith(conditions),
 }
-// What the cohort API stores for the same conditions: defaults filled in and bytecode compiled.
 const savedFilters = filtersWith(
     conditions.map((condition) => ({ ...condition, negation: false, bytecode: ['_H', 1], conditionHash: 'abc123' }))
 )
@@ -118,7 +117,6 @@ describe('broadcastAudienceSuggestionsLogic', () => {
 
         expect(cohortsCreate).toHaveBeenCalledTimes(creates)
         if (creates) {
-            // A dynamic cohort with event conditions can't be a broadcast audience, so the idea is a static snapshot.
             expect(jest.mocked(cohortsCreate).mock.calls[0][1]).toMatchObject({ is_static: true })
         }
         const audience = JSON.parse(router.values.searchParams[AUDIENCE_PREFILL_PARAM])

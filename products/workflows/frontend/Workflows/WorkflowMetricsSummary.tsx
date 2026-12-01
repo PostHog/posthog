@@ -43,9 +43,6 @@ const TRACKED_SENDS_TOOLTIP =
 const ISSUE_RATES_TOOLTIP =
     'Bounces and spam complaints are shown as a share of emails sent. A prevented bounce, a send with no email address, a frequency-capped send, or a send blocked by the PostHog test sender is skipped before it is sent, so it is shown as a share of every send the step attempted (sent plus skipped). The PostHog test sender blocks a send that fails one of its checks, such as a recipient who is not a member of your organization.'
 
-// Opens and clicks are only possible on tracked sends, so pair the raw count with the denominator it
-// should be read against, plus the rate over that denominator. A step with no tracked sends shows a
-// dash instead of a rate.
 function trackedEngagementColumn(value: number, row: EmailMetricRow): JSX.Element {
     return (
         <span>
@@ -63,7 +60,6 @@ function trackedEngagementColumn(value: number, row: EmailMetricRow): JSX.Elemen
 
 interface WorkflowMetricsSummaryProps extends WorkflowMetricsSummaryLogicProps {
     onSelectAction?: (actionId: string) => void
-    /** Drill a per-email metric into its filtered logs (only bounced/blocked have a log filter). */
     onMetricClick?: (metricKey: EmailMetricName) => void
     transactional?: boolean
 }
@@ -102,7 +98,6 @@ export function WorkflowMetricsSummary({
     const { getDateRangeAbsolute } = useValues(appMetricsLogic({ logicKey: props.logicKey }))
     const { dateFrom, dateTo } = getDateRangeAbsolute()
 
-    // A sender with no delivery receipts in the range counts sent minus bounced, as the Email steps table does.
     const senderDelivered = (
         [delivered, sent, bounced]: (typeof DELIVERY_SENDERS)[number],
         previous: boolean
@@ -120,7 +115,6 @@ export function WorkflowMetricsSummary({
             }
         )
     }
-    // PostHog test sender sends record their own metric names, so each card adds them in.
     const transactionalSeries = (key: EmailMetric, previous = false): ReturnType<typeof getSingleTrendSeries> =>
         sumSeries(
             key === 'email_delivered'
@@ -139,9 +133,6 @@ export function WorkflowMetricsSummary({
               }
             : null
 
-    // Email and push don't share a funnel, so each channel gets its own table with the columns that
-    // actually apply — email keeps the delivery→open→click funnel, push surfaces skipped/failed as
-    // first-class columns. A workflow with a single channel just shows that one table.
     const viewMetricsColumn = useCallback(
         (id: string): JSX.Element => (
             <Link onClick={() => onSelectAction?.(id)} className="whitespace-nowrap inline-flex items-center gap-1">
@@ -197,8 +188,6 @@ export function WorkflowMetricsSummary({
                             value: row.bouncedUnknown,
                             metric: 'email_bounced_undetermined',
                         },
-                        // The rollup and its per-type rows are written together, so this is normally
-                        // zero. Showing any remainder keeps the tags adding up to the rollup.
                         {
                             label: 'bounced',
                             value: Math.max(0, row.bounced - classifiedBounces),
@@ -372,8 +361,6 @@ export function WorkflowMetricsSummary({
                         const metric = WORKFLOW_SUMMARY_METRICS[summaryMetric]
                         const metricName = metricNameBySummaryMetric[summaryMetric]
 
-                        // The "sent" tile is channel-aware: email-only and push-only get their own label,
-                        // and a flow that sends both sums the two channels into one "Messages" total.
                         const isSent = summaryMetric === 'persons_messaged'
                         const { hasEmail, hasPush } = messagingChannels
                         const name = isSent ? sentSummaryLabel : metric.name
@@ -438,7 +425,6 @@ export function WorkflowMetricsSummary({
                 )}
             </div>
 
-            {/* A table per channel, since email and push report different metrics. */}
             {emailMetricsRows.length > 0 ? (
                 <div className="flex flex-col gap-1">
                     <LemonLabel className="flex items-center gap-1.5">

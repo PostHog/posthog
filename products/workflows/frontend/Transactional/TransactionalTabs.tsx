@@ -37,7 +37,6 @@ export function TransactionalTabs({
                         : 'messaging-setup'
                 }
                 onChange={(key) => {
-                    // No SMTP page exists yet, so this tab asks for interest and the current tab stays selected.
                     if (key === 'smtp') {
                         registerInterest()
                     }

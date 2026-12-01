@@ -22,7 +22,6 @@ export interface emailHtmlViewLogicActions {
 
 export type emailHtmlViewLogicType = MakeLogicType<emailHtmlViewLogicValues, emailHtmlViewLogicActions>
 
-/** Follows a save: it hands over the canvas's last edit the same way, so the email's html is what a save stores. */
 export const emailHtmlViewLogic = kea<emailHtmlViewLogicType>([
     path(['products', 'workflows', 'frontend', 'EmailDocumentEditor', 'emailHtmlViewLogic']),
     connect(() => ({
@@ -42,7 +41,6 @@ export const emailHtmlViewLogic = kea<emailHtmlViewLogicType>([
         ],
     }),
     listeners(({ actions }) => ({
-        // An image that finishes uploading can still change the email while this is open.
         designUpdated: () => actions.readLatestEdit(),
         readLatestEdit: async (_, breakpoint) => {
             await emailTemplaterLogic.findMounted()?.asyncActions.flushPendingDesignEdit()

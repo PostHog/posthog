@@ -15,7 +15,6 @@ export interface SendFromCodeTarget {
 
 export function useSendFromCodeTarget(): SendFromCodeTarget {
     const { currentTeam, currentTeamIdStrict } = useValues(teamLogic)
-    // In OAuth mode this app runs against a remote region, which is where the user's server has to send.
     const appOrigin = getBackendHost() ?? window.location.origin
     const host = apiHostOrigin(appOrigin)
     return {

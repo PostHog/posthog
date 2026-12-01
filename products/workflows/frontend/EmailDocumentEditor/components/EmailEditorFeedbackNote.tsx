@@ -2,7 +2,6 @@ import { useState } from 'react'
 
 import { LemonButton, LemonTextArea } from '@posthog/lemon-ui'
 
-/** The optional note under a feedback prompt, sent only when it has text. */
 export function EmailEditorFeedbackNote({
     title,
     placeholder,

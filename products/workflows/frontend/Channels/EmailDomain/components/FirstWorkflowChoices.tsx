@@ -17,11 +17,9 @@ import { CreateWelcomeWorkflowAction } from './CreateWelcomeWorkflowAction'
 
 const SURFACE: WorkflowDataSuggestionsSurface = 'email_domain_wizard'
 
-/** The ways to start a first workflow from the domain wizard: the best suggestion once loaded, else the welcome template and a blank workflow. */
 export function FirstWorkflowChoices(): JSX.Element {
     const { offersDataSuggestions } = useValues(emailDomainLogic)
 
-    // The suggestions logic loads on mount, so it only mounts when the organization allows AI processing.
     return offersDataSuggestions ? <ChoicesWithSuggestions /> : <TemplateChoices />
 }
 
@@ -44,7 +42,6 @@ function ChoicesWithSuggestions(): JSX.Element {
             </TemplateChoices>
         )
     }
-    // Until suggestions load, and when none come back, the welcome template stays the first choice.
     if (generating || cards.length === 0) {
         return (
             <TemplateChoices>
@@ -62,7 +59,6 @@ function SuggestedChoices({ cards, onSkip }: { cards: SuggestionCard[]; onSkip: 
     const [expanded, setExpanded] = useState(false)
     const [best, ...others] = cards
 
-    // Only the cards on screen count as shown, so expanding reports the rest.
     useEffect(() => {
         reportCardsShown((expanded ? cards : [best]).map((card) => card.suggestionId))
     }, [cards, best, expanded, reportCardsShown])

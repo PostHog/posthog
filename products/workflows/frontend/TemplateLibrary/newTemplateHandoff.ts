@@ -7,10 +7,6 @@ import { cutTemplateSearch } from './messageTemplatesLogic'
 // pinned: MCP tool name from products/workflows/mcp/email_templates.yaml
 const CREATE_TEMPLATE_TOOL = 'workflows-create-email-template'
 
-/**
- * Fallback for a completed create whose output carries no record: the template is found by exact name,
- * newest `created_at` first. The search narrows the list to names that contain it. No name means no guess.
- */
 export async function findCreatedTemplateId(name: unknown): Promise<string | null> {
     const search = typeof name === 'string' && name.trim() ? name.trim() : undefined
     if (!search) {
@@ -26,7 +22,6 @@ export async function findCreatedTemplateId(name: unknown): Promise<string | nul
     return match?.id ?? null
 }
 
-/** A completed `workflows-create-email-template` opens the panel and routes to the saved template. */
 export const NEW_TEMPLATE_HANDOFF: AiFirstHandoffLogicProps = {
     toolName: CREATE_TEMPLATE_TOOL,
     findCreatedId: (innerInput) => findCreatedTemplateId(innerInput?.name),

@@ -36,7 +36,6 @@ describe('newBroadcastAgentLogic', () => {
         logic?.unmount()
     })
 
-    // The flag-off path must stay on the wizard, and exposure is recorded only for a click the composer could answer.
     it.each([
         { name: 'flag on', flags: AI_FIRST_FLAGS, mode: { mode: 'ai' }, exposed: true, composer: true },
         {

@@ -51,7 +51,6 @@ export function BroadcastScene({ id }: BroadcastWizardLogicProps): JSX.Element {
 function BroadcastSceneContent({ id }: BroadcastWizardLogicProps): JSX.Element {
     const { broadcast, broadcastLoading } = useValues(broadcastWizardLogic)
     const { aiComposerAvailable } = useValues(newBroadcastAgentLogic)
-    // The escape hatch lands on the wizard instead (see `aiComposerAvailable`).
     const showAiComposer = id === 'new' && aiComposerAvailable
     useSceneAgentPanel({
         sceneKey: 'broadcast-new',
@@ -59,7 +58,6 @@ function BroadcastSceneContent({ id }: BroadcastWizardLogicProps): JSX.Element {
         headlines: NEW_BROADCAST_AGENT_HEADLINES,
         composer: NEW_BROADCAST_COMPOSER_OVERRIDE,
         active: showAiComposer,
-        // The composer is the page while drafting; the panel opens itself once the broadcast exists.
         autoOpen: false,
     })
 
@@ -77,8 +75,6 @@ function BroadcastSceneContent({ id }: BroadcastWizardLogicProps): JSX.Element {
         if (!opensAsBroadcast(broadcast)) {
             return <NotFound object="broadcast" />
         }
-        // The wizard saves a broadcast back as its three-step graph, so any other graph (an edit made in the
-        // workflow editor, or an agent-created one) stays read-only here rather than losing its extra steps.
         if (!opensInWizard(broadcast)) {
             return <BroadcastSummary />
         }

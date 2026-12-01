@@ -56,8 +56,6 @@ export function WorkflowStatusBar({ commands, ...props }: WorkflowStatusBarProps
                 )}
                 {commands}
             </div>
-            {/* Interactive controls sit right-anchored with variable-width text leftmost, so the
-                toggle never shifts as the narration or the timestamp changes. */}
             {showWorkflowStatus && historyWorkflowId && (
                 <div className="flex items-center gap-3 shrink-0">
                     {autoSaveEnabled && showSaving ? (

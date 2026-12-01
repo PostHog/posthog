@@ -27,7 +27,6 @@ describe('workflowsLogic', () => {
                 '/api/projects/:team_id/hog_flows/': { results: [], count: 0 },
             },
         })
-        // The filters persist to localStorage, so a test would otherwise start on the previous one's filters.
         localStorage.clear()
         initKeaTests()
         logic = workflowsLogic()
@@ -140,7 +139,6 @@ describe('workflowsLogic', () => {
                 return [status, response]
             }
         const STORED_AT = '2026-05-01T00:00:00.000Z'
-        // The server's copy of the workflow, which the enable check reads. Null when it can't be read.
         const useListMocks = (
             status = 200,
             response: unknown = { deleted: 1 },
@@ -186,7 +184,6 @@ describe('workflowsLogic', () => {
 
         afterEach(() => {
             cleanup()
-            // LemonDialog.open mounts its own root on the body, which cleanup() does not remove.
             document.body.innerHTML = ''
             jest.restoreAllMocks()
         })
@@ -213,7 +210,6 @@ describe('workflowsLogic', () => {
 
         it.each([
             [['flow-1'], 1, '1 archived workflow', '1 workflow deleted'],
-            // The toast counts what the server deleted, which can be fewer than the rows picked.
             [['flow-1', 'flow-2'], 1, '2 archived workflows', '1 workflow deleted'],
             [['flow-1', 'flow-2', 'flow-3'], 3, '3 archived workflows', '3 workflows deleted'],
         ])('bulk deletes %j after confirming, clears the selection and reloads', async (ids, deleted, noun, toast) => {
@@ -315,7 +311,6 @@ describe('workflowsLogic', () => {
             await expectLogic(logic, () => action(workflow(from))).toDispatchActions(['loadWorkflowsSuccess'])
 
             expect(dialogs).toEqual([])
-            // Enabling sends the stamp it checked, so the server refuses it if the steps changed since.
             const fence =
                 verb === 'toggle' && to === 'active' ? { base_updated_at: STORED_AT, sandbox_sender_warned: false } : {}
             expect(writes).toEqual([{ method: 'PATCH', path: 'flow-1/', body: { status: to, ...fence } }])
@@ -403,10 +398,8 @@ describe('workflowsLogic', () => {
 
         it.each([
             ['fails', null],
-            // A response without steps would read as "no test sender steps" and skip the warning.
             ['has no steps', {} as HogFlow],
             ['has an empty step', { ...withEmail('draft', 'function_email'), actions: [null] } as unknown as HogFlow],
-            // Without a revision the enable would write with no fence against an edit from another tab.
             ['has no revision', { ...withEmail('draft', 'function_email'), updated_at: '' } as HogFlow],
         ])("enables nothing when the server's copy %s", async (_, stored) => {
             useListMocks(200, { deleted: 1 }, stored)
@@ -462,7 +455,6 @@ describe('workflowsLogic', () => {
             logic.actions.toggleWorkflowStatus(row)
             release()
             await expectLogic(logic).toFinishAllListeners()
-            // Each dialog renders on its own root, so flush them all before counting.
             await act(async () => {})
 
             expect(screen.getAllByText(ENABLE_DIALOG)).toHaveLength(1)
@@ -521,7 +513,6 @@ describe('workflowsLogic', () => {
                         writes.push({ method: 'PATCH', path: 'flow-1/', body })
                         markWriting()
                         await held
-                        // The server's revision check: a write based on an older copy is refused.
                         if (body.base_updated_at !== stored.updated_at) {
                             return [409, { detail: 'This workflow was updated elsewhere' }]
                         }
@@ -552,7 +543,6 @@ describe('workflowsLogic', () => {
                 get: {
                     [DETAIL_URL]: () => {
                         const checked = stored
-                        // Another tab saves right after this page's check reads the steps.
                         stored = {
                             ...withEmail('draft', 'email_sandbox'),
                             updated_at: '2026-05-01T00:05:00.000Z',
@@ -561,7 +551,6 @@ describe('workflowsLogic', () => {
                     },
                 },
                 patch: {
-                    // The server's revision check: a write based on an older copy is refused.
                     [DETAIL_URL]: async ({ request }) => {
                         const body = (await request.json()) as Record<string, any>
                         writes.push({ method: 'PATCH', path: 'flow-1/', body })

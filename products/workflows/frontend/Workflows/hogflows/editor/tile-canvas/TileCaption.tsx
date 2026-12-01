@@ -4,8 +4,6 @@ import type { StepFacts } from './stepFacts'
 
 export const CAPTION_WIDTH = 230
 
-// Facts quote step content such as property values and messages, so recordings must not capture them.
-/** A tile and the panel head keep the caption short, so a long email subject cannot stretch them. The hover card shows more. */
 const LINES = { tile: 'line-clamp-2', card: 'line-clamp-4' }
 
 export function TileCaption({
@@ -14,7 +12,6 @@ export function TileCaption({
     size = 'tile',
 }: {
     facts: StepFacts
-    /** A name the author gave the step leads, and what the step does follows it. */
     name?: string
     size?: keyof typeof LINES
 }): JSX.Element {

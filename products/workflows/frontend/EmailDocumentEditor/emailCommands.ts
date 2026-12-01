@@ -9,7 +9,6 @@ import { headingSize } from './renderEmailHtml'
 export interface EmailBlockAt {
     node: ProseMirrorNode
     pos: number
-    /** The containing node: the document, a column or a section. */
     parent: ProseMirrorNode
     index: number
 }
@@ -18,7 +17,6 @@ function isBlockContainer(node: ProseMirrorNode): boolean {
     return ['doc', 'emailColumn', 'emailSection'].includes(node.type.name)
 }
 
-/** The movable block at a document position: the deepest one directly inside the document, a column or a section. */
 export function blockAtPos(doc: ProseMirrorNode, pos: number): EmailBlockAt | null {
     const $pos = doc.resolve(Math.min(Math.max(0, pos), doc.content.size))
     for (let depth = $pos.depth; depth >= 0; depth--) {
@@ -35,13 +33,11 @@ export function blockAtPos(doc: ProseMirrorNode, pos: number): EmailBlockAt | nu
     return null
 }
 
-/** The block the style panel edits. A selected image, a list as a whole, or the block holding the cursor. */
 export function selectedBlock(editor: Editor): EmailBlockAt | null {
     const { selection, doc } = editor.state
     return blockAtPos(doc, selection.from)
 }
 
-/** The columns block around the cursor, so a block inside a column can also reach its section's settings. */
 export function enclosingColumns(editor: Editor): { node: ProseMirrorNode; pos: number; columnIndex: number } | null {
     const { selection } = editor.state
     if (selection instanceof NodeSelection && selection.node.type.name === 'emailColumns') {
@@ -56,7 +52,6 @@ export function enclosingColumns(editor: Editor): { node: ProseMirrorNode; pos: 
     return null
 }
 
-/** The section around the cursor, so a block inside it can also reach its settings. */
 export function enclosingSection(editor: Editor): { node: ProseMirrorNode; pos: number } | null {
     const { selection } = editor.state
     if (selection instanceof NodeSelection && selection.node.type.name === 'emailSection') {
@@ -106,7 +101,6 @@ function inheritedSize(doc: ProseMirrorNode, pos: number): number {
     return page.fontSize
 }
 
-/** An imported line height in pixels was worked out from its text's old size, so it keeps its share of the new one. */
 export function setSelectedSize(editor: Editor, fontSize: number | undefined): void {
     const { doc, selection } = editor.state
     const { from, to } = selection
@@ -147,14 +141,12 @@ export function selectInserted(editor: Editor, pos: number): void {
         node.isAtom || node.type.name === 'horizontalRule'
             ? NodeSelection.create(doc, pos)
             : node.type.name === 'emailButton'
-              ? // So typing replaces the placeholder label.
-                TextSelection.create(doc, pos + 1, pos + 1 + node.content.size)
+              ? TextSelection.create(doc, pos + 1, pos + 1 + node.content.size)
               : TextSelection.near(doc.resolve(pos + 1))
     editor.view.dispatch(tr.setSelection(selection).scrollIntoView())
     editor.view.focus()
 }
 
-/** The block itself, or the closest one around it that another block of this type can go next to. */
 function blockThatCanPrecede(doc: ProseMirrorNode, block: EmailBlockAt | null, type: NodeType): EmailBlockAt | null {
     let candidate = block
     while (candidate && !candidate.parent.canReplaceWith(candidate.index + 1, candidate.index + 1, type)) {
@@ -164,13 +156,11 @@ function blockThatCanPrecede(doc: ProseMirrorNode, block: EmailBlockAt | null, t
     return candidate
 }
 
-/** Puts the selected blocks in a section. False unless the selection covers several blocks that can share one. */
 function wrapSelectionInSection(editor: Editor, content: JSONContent): boolean {
     const { selection, schema, tr } = editor.state
     const range = selection.$from.blockRange(selection.$to)
     const type = schema.nodes.emailSection
     const wrapping = range && range.endIndex - range.startIndex > 1 ? findWrapping(range, type, content.attrs) : null
-    // A longer wrapping puts something else around the section to make it fit.
     if (!range || wrapping?.length !== 1) {
         return false
     }
@@ -179,7 +169,6 @@ function wrapSelectionInSection(editor: Editor, content: JSONContent): boolean {
     return true
 }
 
-/** Adds a block after the current one, or in place of it when that block is an empty line. */
 export function insertBlock(editor: Editor, content: JSONContent): void {
     const { doc, selection } = editor.state
     if (content.type === 'emailSection' && wrapSelectionInSection(editor, content)) {
@@ -230,7 +219,6 @@ export function duplicateBlock(editor: Editor, block: EmailBlockAt): void {
 export function deleteBlock(editor: Editor, block: EmailBlockAt): void {
     const { tr } = editor.state
     if (block.parent.childCount === 1) {
-        // A column or document can't be left empty, so the last block becomes an empty line.
         const paragraph = editor.state.schema.nodes.paragraph.create()
         tr.replaceWith(block.pos, block.pos + block.node.nodeSize, paragraph)
     } else {
@@ -255,7 +243,6 @@ function blocksInColumnsFrom(columns: ProseMirrorNode, first: number): ProseMirr
     return blocks
 }
 
-/** Changes a columns block to a number of columns, keeping everything: blocks from removed columns join the last one. */
 export function setColumnCount(editor: Editor, pos: number, count: number): void {
     const node = editor.state.doc.nodeAt(pos)
     if (!node || node.type.name !== 'emailColumns' || node.childCount === count) {
@@ -264,7 +251,6 @@ export function setColumnCount(editor: Editor, pos: number, count: number): void
     const { schema, tr } = editor.state
     const columnsEnd = pos + node.nodeSize - 1
     if (node.childCount < count) {
-        // Inserted at the end so the cursor stays where it is.
         for (let index = node.childCount; index < count; index++) {
             tr.insert(columnsEnd, schema.nodes.emailColumn.create(null, schema.nodes.paragraph.create()))
         }
@@ -312,7 +298,6 @@ export const UNSUBSCRIBE_LINE: JSONContent = {
     ],
 }
 
-/** True when the html has an unsubscribe link the recipient can use, whichever way it was added. */
 export function hasUnsubscribeLink(html: string): boolean {
     return /unsubscribe_url/.test(html)
 }

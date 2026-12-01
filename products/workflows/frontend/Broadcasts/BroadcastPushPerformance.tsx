@@ -12,7 +12,6 @@ import { BroadcastSendErrorAction, BroadcastSendErrorBanner } from './BroadcastS
 
 const PUSH_DOCS_URL = 'https://posthog.com/docs/workflows/push-notifications'
 
-// Keyed by how many stats show, since the goal and the not sent stats only show when they apply.
 const STAT_GRID_COLUMNS: Record<number, string> = {
     4: '@xl:grid-cols-4',
     5: '@xl:grid-cols-5',
@@ -50,7 +49,6 @@ function Stat({
     )
 }
 
-/** A push send's numbers. Push providers confirm they accepted a notification, never that a phone showed it. */
 export function BroadcastPushPerformance({
     hasGoal = false,
     fixAction,

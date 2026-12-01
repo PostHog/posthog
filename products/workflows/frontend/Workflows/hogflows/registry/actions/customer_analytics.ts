@@ -24,9 +24,6 @@ export const buildAccountExternalIdInputs = (
     if (!groupType) {
         return undefined
     }
-    // Backtick-quote the group type as an identifier. Bracket access (`groups["x"]`) compiles the index as a
-    // separate global lookup and fails at runtime; backtick quoting escapes any name (delimiters, spaces, backticks
-    // via doubling) without breaking out of the Hog expression.
     const quotedGroupType = groupType.replace(/`/g, '``')
     return { external_id: { value: `{groups.\`${quotedGroupType}\`.id}` } }
 }
@@ -37,15 +34,12 @@ const getAccountExternalIdDefaultInputs = (): Record<string, CyclotronInputType>
         groupsModel.findMounted()?.values.groupTypes ?? new Map()
     )
 
-/** Slugify a definition name to a safe variable key suffix: lowercase, non-alphanumeric → `_`, collapse and trim. */
 export const slugifyName = (name: string): string =>
     name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '')
 
-/** Build a lodash-get-compatible result_path for a custom property name.
- * Names matching /^[A-Za-z0-9_]+$/ use dot notation; others use bracket notation with `"` escaped. */
 export const customPropertyResultPath = (name: string): string => {
     if (/^[A-Za-z0-9_]+$/.test(name)) {
         return `custom_properties.${name}`
@@ -54,7 +48,6 @@ export const customPropertyResultPath = (name: string): string => {
     return `custom_properties["${escaped}"]`
 }
 
-/** Assemble suggestions from definition names, deduped by variable key (first wins on slug collisions). */
 export const buildAccountOutputSuggestions = (
     customPropertyNames: string[],
     relationshipNames: string[]

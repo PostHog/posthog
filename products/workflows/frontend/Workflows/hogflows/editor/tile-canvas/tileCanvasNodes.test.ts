@@ -69,7 +69,6 @@ describe('tileCanvasNodes', () => {
     })
 
     describe('nearestInsertEdge', () => {
-        // a -> b -> c, with the + of a -> b near y 50 and the + of b -> c near y 250
         const chain = {
             actions: [step('a'), step('b'), step('c')],
             edges: [

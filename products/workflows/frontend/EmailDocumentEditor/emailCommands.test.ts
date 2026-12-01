@@ -8,7 +8,6 @@ const box = (type: string, ...content: JSONContent[]): JSONContent => ({ type, c
 const columns = box('emailColumns', box('emailColumn', text('In column')))
 const section = (...content: JSONContent[]): JSONContent => box('emailSection', ...content)
 
-/** The document's blocks as text, such as `emailSection(paragraph emailColumns(…))`. */
 function outline(node: JSONContent): string {
     const inner = (node.content ?? []).filter((child) => child.type !== 'text').map(outline)
     return inner.length ? `${node.type}(${inner.join(' ')})` : node.type!

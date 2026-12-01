@@ -10,7 +10,6 @@ export const UTM_TAG_KEYS: UtmTagKey[] = ['utm_source', 'utm_medium', 'utm_campa
 export interface UtmTagFieldsProps {
     value: UtmTagValues
     onChange: (value: UtmTagValues) => void
-    /** What utm_campaign and utm_content get when left empty. */
     campaignDefault: string
     contentDefault: string
 }

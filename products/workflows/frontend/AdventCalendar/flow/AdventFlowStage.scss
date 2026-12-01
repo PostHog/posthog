@@ -82,8 +82,6 @@
     background: var(--color-bg-surface-primary);
 }
 
-// The glow is painted once on a layer of its own, and only its opacity and scale move, so the pulse runs on
-// the compositor and repaints nothing while the stage sits idle.
 .AdventFlowStep__tile--today::after {
     position: absolute;
     inset: -2px;

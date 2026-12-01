@@ -22,11 +22,9 @@ export interface AudienceCohort {
     name: string
     isStatic: boolean
     isCalculating: boolean
-    // False until the first calculation finishes. A dynamic cohort has no stored members before that.
     calculatedBefore: boolean
     failed: boolean
     count: number | null
-    // Set for a cohort made from a list: how many people were on it and how many of them PostHog didn't find.
     importTotal: number | null
     importUnmatched: number | null
 }
@@ -99,8 +97,6 @@ export const broadcastAudienceCohortsLogic = kea<broadcastAudienceCohortsLogicTy
         ],
     }),
     selectors({
-        // The audience's other conditions. The cohorts it sends to are shown as cards with a link instead, and an
-        // excluded cohort stays here so the summary reads "not in" rather than listing it as recipients.
         nonCohortAudience: [
             (s) => [s.audienceProperties],
             (audienceProperties: AnyPropertyFilter[]): AnyPropertyFilter[] =>
@@ -111,8 +107,6 @@ export const broadcastAudienceCohortsLogic = kea<broadcastAudienceCohortsLogicTy
             (audienceProperties: AnyPropertyFilter[]): AnyPropertyFilter[] =>
                 audienceProperties.map(withCohortExclusionOperator),
         ],
-        // Every cohort, excluded ones too, because an excluded cohort that is still calculating also changes who
-        // the send reaches.
         cohortIds: [
             (s) => [s.audienceProperties],
             (audienceProperties: AnyPropertyFilter[]): number[] => audienceCohortIds(audienceProperties),
@@ -138,8 +132,6 @@ export const broadcastAudienceCohortsLogic = kea<broadcastAudienceCohortsLogicTy
                     try {
                         return [id, toAudienceCohort(id, await cohortsRetrieve(projectId, id))]
                     } catch (error: any) {
-                        // A failed poll keeps the last card, so a cohort that is still matching keeps polling.
-                        // A deleted cohort has nothing left to show.
                         return [id, error?.status === 404 ? null : (values.audienceCohorts[id] ?? null)]
                     }
                 })
@@ -154,7 +146,6 @@ export const broadcastAudienceCohortsLogic = kea<broadcastAudienceCohortsLogicTy
                     return message ? [{ cohortId: id, message }] : []
                 })
             )
-            // The audience size counts a cohort's members, so it is stale until matching finishes.
             if (ids.some((id) => previous[id]?.isCalculating && cohorts[id] && !cohorts[id]!.isCalculating)) {
                 actions.loadBlastRadius()
             }

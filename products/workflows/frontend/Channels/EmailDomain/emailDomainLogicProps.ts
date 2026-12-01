@@ -1,7 +1,6 @@
 import { EmailDomainSetupOrigin } from './emailDomainSetupOrigin'
 
 export interface EmailDomainLogicProps {
-    /** The integration id, or `new` for the domain step. */
     id: string
     origin?: EmailDomainSetupOrigin
 }

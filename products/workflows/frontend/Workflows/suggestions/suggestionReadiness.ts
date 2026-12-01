@@ -3,7 +3,6 @@ import { Dayjs, dayjs } from 'lib/dayjs'
 import type { HogFlowOptimizationApi } from '../../generated/api.schemas'
 
 export const MIN_VERSION_AGE_HOURS = 48
-// Past this, an overdue check is likely stuck, so the page stops promising one.
 const OVERDUE_GRACE_HOURS = 6
 
 export type ReadinessStepState = 'done' | 'waiting' | 'blocked'
@@ -13,7 +12,6 @@ export interface ReadinessStep {
     title: string
     state: ReadinessStepState
     detail: string
-    // 0 to 100 while the step fills up over time or sends, null when it has no measure.
     percent: number | null
 }
 
@@ -39,7 +37,6 @@ function countedEmails(count: number, anyTracking: boolean): string {
     return anyTracking ? emails : `${emails} with open tracking`
 }
 
-// A paused, dry-run, or missing scout never checks, and a workflow that can't turn suggestions on never gets there.
 export function showSuggestionReadiness(
     optimization: HogFlowOptimizationApi | null,
     turnOnDisabledReason: string | undefined
@@ -92,7 +89,6 @@ export function suggestionReadiness(
                 : Math.round((Math.max(0, now.diff(liveSince, 'hour')) / MIN_VERSION_AGE_HOURS) * 100),
         })
 
-        // With a conversion goal PostHog can read, suggestions can aim at conversion, so untracked sends count too.
         anyTracking = sample.reads_conversion
         const counted = anyTracking ? sample.sends : sample.tracked_sends
         sendsShort = Math.max(0, sample.required_sends - counted)
@@ -110,7 +106,6 @@ export function suggestionReadiness(
 
     const lastChecked = schedule?.last_checked_at ? dayjs(schedule.last_checked_at) : null
     const nextCheck = schedule?.next_check_at ? dayjs(schedule.next_check_at) : null
-    // A due time in the past means the scout is queued, so a check is imminent unless it is long overdue.
     const nextCheckText = !nextCheck
         ? null
         : nextCheck.isAfter(now)
@@ -118,7 +113,6 @@ export function suggestionReadiness(
           : now.diff(nextCheck, 'hour') < OVERDUE_GRACE_HOURS
             ? 'soon'
             : null
-    // Without a sample, the metrics read failed or there is no email step, so readiness is unknown.
     const ready = enabled && !!sample && readyAt === null && sendsShort === 0
     steps.push({
         key: 'check',

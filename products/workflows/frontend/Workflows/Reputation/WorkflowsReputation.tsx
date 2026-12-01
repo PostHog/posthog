@@ -47,9 +47,6 @@ const HEALTH_TAG: Record<AwsTenantReputationHealthEnumApi, { label: string; type
     suspended: { label: 'Suspended', type: 'danger' },
 }
 
-// AWS returning nothing for a metric is not the same as the metric being zero, and a 0.00% spam
-// complaint rate with a green tag is the most misleading thing this table could show. The API names
-// the rates it could not load, and those say so instead.
 function MissingRate({ reason }: { reason: 'unavailable' | 'no-rate' }): JSX.Element {
     const tooltip =
         reason === 'unavailable'
@@ -64,17 +61,7 @@ function MissingRate({ reason }: { reason: 'unavailable' | 'no-rate' }): JSX.Ele
     )
 }
 
-function RateCell({
-    rate,
-    kind,
-    // What the rate divides by, which differs per kind: sends for bounces, and for complaints the
-    // far smaller set of deliveries the provider reports them for.
-    volume,
-}: {
-    rate: number
-    kind: 'bounce' | 'complaint'
-    volume: number
-}): JSX.Element {
+function RateCell({ rate, kind, volume }: { rate: number; kind: 'bounce' | 'complaint'; volume: number }): JSX.Element {
     const label = kind === 'bounce' ? 'bounce rate' : 'spam complaint rate'
     const minimumVolume = minimumVolumeToClassify(kind)
     if (volume < minimumVolume) {
@@ -120,8 +107,6 @@ const FINDING_TYPE_LABELS: Record<string, string> = {
     IP_LISTING: 'Blocklist listing',
 }
 
-// Must match the endpoint's window (HogFlowViewSet.REPUTATION_WINDOW_DAYS) and cap
-// (HogFlowViewSet.WORKFLOW_REPUTATION_LIMIT).
 const WINDOW_TOOLTIP = 'Calculated over your workflow email from the last 30 days.'
 const WORKFLOW_LIMIT = 50
 
@@ -149,10 +134,6 @@ function AwsFindings({ aws }: { aws: AwsTenantReputationApi }): JSX.Element | nu
     )
 }
 
-// SES names providers as one capitalized word, which is not how people write most of them. Only
-// the names that read wrong are listed; anything absent is shown as SES reports it, so a provider
-// added to SES_ISP_DIMENSIONS still renders without a matching entry here. `__other__` is the
-// backend's name for the volume it could not attribute to any of them.
 const ISP_DISPLAY_NAMES: Record<string, string> = {
     Aol: 'AOL',
     Gmx: 'GMX',
@@ -172,11 +153,8 @@ function IspBreakdown({
 }: {
     isps: readonly IspSendingHealthApi[]
     sharedDomains: readonly string[]
-    /** The card's own total, to reconcile against. Null when the project sent no workflow email. */
     emailsSent: number | null
 }): JSX.Element | null {
-    // The API returns [] unless the flag and access checks pass on its side, so gating on isps alone
-    // keeps one decision. A second client flag check can bucket differently and hide returned rows.
     if (isps.length === 0) {
         return null
     }
@@ -272,11 +250,6 @@ function IspBreakdown({
     )
 }
 
-// The card counts every workflow email sent; the table counts what AWS attributed to the verified
-// domains. Different populations, and the table is routinely the smaller one.
-//
-// Only sound while no domain is shared. A shared domain puts another project's mail in the table
-// but not in the card, so the two stop being comparable and the caller withholds this.
 function IspCoverage({
     isps,
     emailsSent,
@@ -404,7 +377,6 @@ function TeamRatesCard({
 function NextAllowance({ allowance }: { allowance: EmailSendingAllowanceApi }): JSX.Element | null {
     const next = allowance.next_tier
     if (next === undefined) {
-        // A page newer than the API it talks to, for a moment during a deploy.
         return null
     }
     if (!next) {
@@ -653,7 +625,6 @@ export function WorkflowsReputation(): JSX.Element {
                 Sending health is shown for transparency: high bounce or spam complaint rates hurt email deliverability.
                 We judge and enforce reputation per project.
             </LemonBanner>
-            {/* Rates cover a rolling 30 days that ends now. */}
             <EmailMetricsIncidentBanner dateFrom={dayjs().subtract(30, 'day')} />
             <div className="flex flex-col gap-4 @4xl:flex-row @4xl:items-stretch empty:hidden">
                 {sendingAllowance?.enforced && (
@@ -712,8 +683,6 @@ export function WorkflowsReputation(): JSX.Element {
                                 <Link to={urls.workflow(snapshot.hog_flow_id, 'workflow')} className="font-semibold">
                                     {snapshot.hog_flow_name || snapshot.hog_flow_id}
                                 </Link>
-                                {/* Without this, a workflow we paused ourselves reads as healthy here,
-                                    because the rest of this tab reports the provider's verdict only. */}
                                 {snapshot.email_sending_paused && (
                                     <Tooltip
                                         title={`${snapshot.email_sending_paused_reason} Open the workflow to resume sending.`}

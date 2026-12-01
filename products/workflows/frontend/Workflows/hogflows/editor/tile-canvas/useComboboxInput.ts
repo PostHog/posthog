@@ -1,6 +1,5 @@
 import { RefObject, useEffect } from 'react'
 
-/** LemonInput takes no ARIA props, so the combobox roles go on its input directly. */
 export function useComboboxInput(
     inputRef: RefObject<HTMLInputElement>,
     listId: string,

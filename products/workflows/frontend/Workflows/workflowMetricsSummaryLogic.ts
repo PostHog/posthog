@@ -26,12 +26,8 @@ import { isPushAction } from './hogflows/steps/types'
 import type { HogFlow } from './hogflows/types'
 import { workflowLogic } from './workflowLogic'
 
-// Each conversion is emitted as a `$workflows_conversion` PostHog event carrying `$workflow_id`, so
-// "View converted users" deep-links to the events explorer scoped to this workflow and date range.
 const CONVERSION_EVENT = '$workflows_conversion'
 
-// Earlier runs have no `conversion_by_start` row even when they converted, so a range that reaches back
-// past this keeps counting conversions by when they happened. Otherwise its rate would read near zero.
 export const CONVERSION_BY_START_RECORDED_SINCE = '2026-11-13T00:00:00Z'
 
 export function conversionRateQuery(
@@ -41,7 +37,6 @@ export function conversionRateQuery(
     if (dateFrom.isBefore(dayjs.utc(CONVERSION_BY_START_RECORDED_SINCE))) {
         return { dateFrom: dateFrom.toISOString(), dateTo: dateTo.toISOString(), metricName: ['conversion'] }
     }
-    // `conversion_by_start` sits at the top of the UTC hour a run started, so both totals cover whole hours.
     return {
         dateFrom: dayjs.utc(dateFrom).startOf('hour').toISOString(),
         dateTo: dayjs.utc(dateTo).add(1, 'hour').subtract(1, 'millisecond').startOf('hour').toISOString(),
@@ -49,37 +44,20 @@ export function conversionRateQuery(
     }
 }
 
-// The run-level "succeeded" metric is emitted once per run that finishes successfully, with an
-// empty instance_id — for ANY terminal path, including early exits (e.g. exiting on conversion).
-// Filtering on it (rather than the exit node's succeeded) makes "Completed" count converted /
-// early-exited runs too, and keeps "In progress" from treating those finished runs as still live.
 const RUN_LEVEL_INSTANCE_ID = ''
 
-// Per-link click counts ride on app_metrics2 under their own metric name, with the link identity
-// packed into `instance_id` as `<action id>|<link index>|<normalized url>`. The producer is
-// buildLinkInstanceId in the plugin server's SES webhook handler (helpers/ses.ts); this separator
-// and metric name must match it. A URL can itself contain the separator, so only the first two
-// occurrences delimit fields and the remainder is the URL.
 const EMAIL_LINK_METRIC_NAME = 'email_link_clicked_by_link'
 const LINK_INSTANCE_SEPARATOR = '|'
 
-// One group per (action, link), so a workflow with many email steps clears the executor's default
-// 100-row cap easily. The request orders by total so the cap keeps the most-clicked links rather
-// than an arbitrary slice; `parseEmailLinkTotals` then sorts within each action for display.
 const EMAIL_LINK_TOTALS_LIMIT = 1000
 
-// Mirrors MAX_LINK_URL_LENGTH in the plugin server's helpers/ses.ts. A stored URL at exactly this
-// length was cut to fit the metrics key, so it is not safe to navigate to.
 const EMAIL_LINK_URL_MAX_LENGTH = 200
 
 export type EmailLinkRow = {
-    /** Position of the anchor in the email body, blank for clicks recorded without a link tag. */
     linkIndex: string
     url: string
     clicks: number
-    /** The stored URL was cut to fit the metrics key, so it may not resolve to the real page. */
     truncated: boolean
-    /** Another link in the same step resolves to this same URL, so position is what tells them apart. */
     duplicateUrl: boolean
 }
 
@@ -112,15 +90,11 @@ export function parseEmailLinkTotals(totalsResponse: AppMetricsTotalsResponse): 
     })
 
     Object.values(byActionId).forEach((rows) => {
-        // Two anchors pointing at the same URL are counted separately by design (a header logo and a
-        // footer link, say). Without flagging them the table shows two identical-looking rows with
-        // different counts, which reads as a double-count bug.
         const urlCounts = new Map<string, number>()
         rows.forEach((row) => urlCounts.set(row.url, (urlCounts.get(row.url) ?? 0) + 1))
         rows.forEach((row) => {
             row.duplicateUrl = (urlCounts.get(row.url) ?? 0) > 1
         })
-        // Most-clicked first so the interesting links are visible without scrolling an expanded row.
         rows.sort((a, b) => b.clicks - a.clicks)
     })
     return byActionId
@@ -142,9 +116,6 @@ export type EmailMetric =
     | 'email_paused'
     | 'message_frequency_capped'
 
-// The bounce rollup's per-type rows. They are fetched and shown as a breakdown of Bounced rather
-// than as metrics of their own, so they stay out of `EmailMetric`, whose keys are enumerated to
-// render one tile and one series each.
 export type EmailMetricName =
     | EmailMetric
     | 'email_bounced_hard'
@@ -171,43 +142,20 @@ export type EmailMetricRow = {
     opened: number
     linkClicked: number
     bounced: number
-    // The rollup above split by whether the address will ever accept mail again. Hard bounces are
-    // suppressed and cost sender reputation; soft ones are temporary. They sum to `bounced`.
     bouncedHard: number
     bouncedSoft: number
     bouncedUnknown: number
     bouncePrevented: number
     missingRecipient: number
     frequencyCapped: number
-    // Spam complaints. Stored under the email_blocked metric name for continuity with
-    // historical data (see the SES webhook handler's Complaint mapping).
     markedAsSpam: number
     sandboxBlocked: number
-    // Sends without open/click tracking (step toggle off or no recipient consent). These can never
-    // record opens/clicks, so engagement reads against trackedSends rather than sent.
     untracked: number
-    // Tracked sends, not tracked deliveries. `email_untracked` and `email_sent` are pushed together on
-    // the same keys at send time, so the subtraction is exact and can never go negative, whereas
-    // `delivered - untracked` mixes send-time and webhook-time counts and goes non-positive once an
-    // untracked audience starts bouncing. A true tracked-deliveries denominator would need an untracked
-    // counter emitted at delivery time in the SES webhook, keyed off `mail.tags['ses:configuration-set']`.
     trackedSends: number
     removed: boolean
 }
 
-// Single source of truth for metric colors across the workflow metric views. Keyed by the metric's
-// display name so the same label reads the same color everywhere — in the summary tiles and in the
-// trends chart below them. The trends charts take this as `AppMetricsTrends` `seriesColors`; each
-// summary tile (`WorkflowMetricCard`) reads a single color for its metric by name, so they never drift.
-//
-// Only `success`/`blue`/`purple`/`warning`/`danger` exist as themed color vars; the rest (`orange`,
-// `indigo`, `red`, `primary`) resolve to white in dark mode. The whole-workflow summary mostly uses
-// those themed colors, but Push notifications takes a neutral data-visualization color instead of
-// `danger` so a normal channel does not read as an error. The email and push funnels have more series
-// than there are distinct semantic colors, so they use the data-visualization palette (`data-color-*`),
-// which is built for it — except Failed, which always uses `danger` so a failure reads as an error.
 export const METRIC_COLORS: Record<string, string> = {
-    // Whole-workflow summary
     'Workflows in progress': getColorVar('warning'),
     'Workflows started': getColorVar('success'),
     'Emails sent': getColorVar('blue'),
@@ -215,7 +163,6 @@ export const METRIC_COLORS: Record<string, string> = {
     'Messages sent': getColorVar('blue'),
     'Workflows completed': getColorVar('warning'),
     'Workflows converted': getColorVar('purple'),
-    // Email + push step funnels
     Sent: getColorVar('data-color-1'),
     Delivered: getColorVar('data-color-2'),
     Failed: getColorVar('danger'),
@@ -230,14 +177,12 @@ export const METRIC_COLORS: Record<string, string> = {
     Suspended: getColorVar('data-color-11'),
     Paused: getColorVar('data-color-12'),
     Skipped: getColorVar('data-color-2'),
-    // Workflow run + batch-job metrics
     Success: getColorVar('success'),
     Failure: getColorVar('danger'),
     'Rate Limited': getColorVar('warning'),
     Triggered: getColorVar('blue'),
 }
 
-// Keyed by display name like METRIC_COLORS. These tiles color a rise red and a fall green.
 export const METRICS_BAD_WHEN_RISING = new Set<string>([
     'Failed',
     'Bounced',
@@ -390,9 +335,6 @@ export const WORKFLOW_EMAIL_METRICS: Record<
     },
 }
 
-// Push has no delivery-receipt channel like email's SES webhook (FCM/APNs respond synchronously), so
-// these three send-time outcomes are all we can observe. "Sent" means the provider accepted the
-// notification for delivery, not that the device displayed it.
 export const WORKFLOW_PUSH_METRICS: Record<
     PushMetric,
     { name: string; description: string; color: string; metricNames: string[] }
@@ -427,12 +369,6 @@ export const WORKFLOW_PUSH_METRICS: Record<
     },
 }
 
-// How each drillable email metric maps onto the Invocations tab. Each SES event also writes a
-// per-invocation log entry (see the SES webhook handler); the drill-down filters the tab to runs
-// that logged that entry by matching the message text at the right level. The `search` term matches
-// the start of the handler's message (e.g. "Permanent bounce to …"). email_failed is left out: its
-// two SES events emit differently-worded messages ("Rendering failure …" vs "Message rejected by
-// SES …") with no shared substring to match on.
 export const EMAIL_METRIC_INVOCATION_FILTERS: Partial<
     Record<EmailMetricName, { search: string; levels: LogEntryLevel[] }>
 > = {
@@ -440,22 +376,14 @@ export const EMAIL_METRIC_INVOCATION_FILTERS: Partial<
     email_bounced_hard: { search: 'Permanent bounce', levels: ['ERROR'] },
     email_bounced_transient: { search: 'Transient bounce', levels: ['WARN'] },
     email_bounced_undetermined: { search: 'Undetermined bounce', levels: ['WARN'] },
-    // MX-validation skips log "Skipping send: …" at INFO (see HogFunctionHandler in the plugin server).
     email_bounce_prevented: { search: 'Skipping send', levels: ['INFO'] },
-    // A missing recipient logs "Skipping send: the recipient has no email address. …" at WARN (EmailService).
     email_missing_recipient: { search: 'has no email address', levels: ['WARN'] },
     message_frequency_capped: { search: 'reached the frequency cap', levels: ['INFO'] },
     email_blocked: { search: 'Complaint', levels: ['WARN', 'ERROR'] },
-    // Both suspension causes log "Skipping send: … for this project. …" at WARN (EmailService). The
-    // narrower term keeps other WARN skips, such as a missing recipient, out of this drill-down.
     email_suspended: { search: 'for this project', levels: ['WARN'] },
-    // A per-workflow pause logs "Skipping send: … paused …" at ERROR (EmailService). The search
-    // term stays generic because the staff and automatic pauses word the line differently.
     email_paused: { search: 'Skipping send', levels: ['ERROR'] },
 }
 
-// Build the router search params that point the Invocations tab at the runs behind the given email
-// metric over the metrics view's current timeframe.
 export function buildEmailMetricInvocationSearchParams(
     metricKey: EmailMetricName,
     dateFrom: string,
@@ -468,8 +396,6 @@ export function buildEmailMetricInvocationSearchParams(
     return buildHogInvocationsSearchParams({
         date_from: dateFrom,
         date_to: dateTo,
-        // Drives the unified Invocations search box: the message term goes in `search`, and
-        // `log_levels` narrows the message match to the levels that distinguish this outcome.
         search: filter.search,
         log_levels: filter.levels,
     })
@@ -513,16 +439,13 @@ const EMAIL_SENT_METRIC_NAMES = [
 ]
 
 const PUSH_METRICS: PushMetric[] = ['push_sent', 'push_skipped', 'push_failed', 'push_opened']
-// Every (step, metric) pair of a large workflow; the query's default limit is 100 rows.
 const MESSAGE_TOTALS_LIMIT = 10_000
 
 export interface WorkflowMetricsSummaryLogicProps {
     logicKey: string
     id: string
     appSourceId?: string
-    /** The overview reads the live config, not a staged draft, and skips the loaders only the Metrics tab shows. */
     overview?: boolean
-    /** The range the Metrics tab opened with, so completed runs start on it rather than the default. */
     defaultRange?: Pick<AppMetricsCommonParams, 'dateFrom' | 'dateTo' | 'interval'>
 }
 
@@ -1012,7 +935,6 @@ export const workflowMetricsSummaryLogic = kea<workflowMetricsSummaryLogicType>(
                         breakdownBy: ['metric_name'],
                         ...conversionRateQuery(dateRange.dateFrom, dateRange.dateTo),
                     }
-                    // The two totals have no data dependency, so fetch them in parallel.
                     const [conversionResponse, startedResponse] = await Promise.all([
                         loadAppMetricsTotals(baseRequest, timezone),
                         loadAppMetricsTotals({ ...baseRequest, metricName: ['triggered'] }, timezone),
@@ -1099,10 +1021,6 @@ export const workflowMetricsSummaryLogic = kea<workflowMetricsSummaryLogicType>(
             (workflow: import('./hogflows/types').HogFlow) => workflow.actions.filter(isPushAction),
         ],
 
-        // Which messaging channels the workflow uses, driving the channel-aware "sent" summary tile +
-        // chart. Keyed off the workflow's configured actions so the tile's identity stays stable across
-        // date ranges (matching the step tables, which also key off configured actions), unioned with any
-        // channel that actually sent in the window so historical data from a since-deleted action still shows.
         messagingChannels: [
             (s) => [s.sourceWorkflow, s.appMetricsTrends],
             (
@@ -1117,7 +1035,6 @@ export const workflowMetricsSummaryLogic = kea<workflowMetricsSummaryLogicType>(
             },
         ],
 
-        // "Emails sent" for email-only, "Push notifications sent" for push-only, "Messages sent" for both.
         sentSummaryLabel: [
             (s) => [s.messagingChannels],
             (messagingChannels: { hasEmail: boolean; hasPush: boolean }): string => channelSentLabel(messagingChannels),
@@ -1156,8 +1073,6 @@ export const workflowMetricsSummaryLogic = kea<workflowMetricsSummaryLogicType>(
             ({ conversions, started }): number => (started > 0 ? conversions / started : 0),
         ],
 
-        // Only surface the conversion tiles when a goal is actually configured — without one the
-        // backend never emits conversion metrics/events, so the tiles would always read empty.
         hasConversionGoal: [
             (s) => [s.sourceWorkflow],
             (workflow: import('./hogflows/types').HogFlow): boolean => {
@@ -1208,7 +1123,6 @@ export const workflowMetricsSummaryLogic = kea<workflowMetricsSummaryLogicType>(
         ],
     }),
 
-    // Separate block so these selectors can reference emailActions and metricNameBySummaryMetric via `s`
     selectors({
         workflowSummaryTrends: [
             (s) => [
@@ -1345,7 +1259,6 @@ export const workflowMetricsSummaryLogic = kea<workflowMetricsSummaryLogicType>(
             if (props.overview) {
                 return
             }
-            // Sync date/interval params to the completed (run-level succeeded) logic
             appMetricsLogic({ logicKey: completedLogicKey(props) }).actions.setParams({
                 interval: values.params.interval,
                 dateFrom: values.params.dateFrom,
@@ -1429,9 +1342,6 @@ export function sumSeries(
     }
 }
 
-/** Sent minus bounced per bucket, for a sender with no delivery receipts. Each bounce cancels the latest send at or before
- * it, and a bounce with no earlier send cancels the next one, so no bucket goes negative and the sum is the Email steps
- * table's `max(0, sent - bounced)`. */
 export function estimateDeliveries(sent: number[], bounced: number[]): number[] {
     const values = sent.map((count, index) => count - (bounced[index] ?? 0))
     let debt = 0
@@ -1475,7 +1385,6 @@ export function subtractSeries(
     }
 }
 
-// Which messaging channels produced "sent" metrics in the fetched window, keyed off the trend series.
 export function detectMessagingChannels(appMetricsTrends: AppMetricsTimeSeriesResponse | null): {
     hasEmail: boolean
     hasPush: boolean
@@ -1486,15 +1395,12 @@ export function detectMessagingChannels(appMetricsTrends: AppMetricsTimeSeriesRe
     }
 }
 
-// "Emails sent" for email-only, "Push notifications sent" for push-only, "Messages sent" for both.
 export function channelSentLabel({ hasEmail, hasPush }: { hasEmail: boolean; hasPush: boolean }): string {
     return hasEmail && hasPush ? 'Messages sent' : hasPush ? 'Push notifications sent' : 'Emails sent'
 }
 
 type EmailTotals = Partial<Record<EmailMetricName, number>>
 
-// Fallback to sent - bounced when email_delivered wasn't collected. Spam complaints are
-// feedback-loop reports recipients send after delivery, so they are not subtracted here.
 function deliveredCount(totals: EmailTotals): number {
     return totals.email_delivered ?? Math.max(0, (totals.email_sent ?? 0) - (totals.email_bounced ?? 0))
 }
@@ -1513,7 +1419,6 @@ export function buildEmailMetricRows(
     return [...currentRows, ...removedRows]
 }
 
-// Push and SMS steps also record message_frequency_capped, so that metric alone does not mark a step as an email.
 function hasEmailOnlyTotals(totals: Partial<Record<EmailMetricName, number>>): boolean {
     return Object.entries(totals).some(([metricName, total]) => metricName !== 'message_frequency_capped' && total > 0)
 }

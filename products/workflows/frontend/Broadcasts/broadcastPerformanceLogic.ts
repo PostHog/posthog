@@ -17,7 +17,6 @@ import { type BroadcastSendError, describeSendError } from './broadcastSendError
 import { type BroadcastChannel, type BroadcastSendCounts, getSendCounts } from './broadcastsLogic'
 
 export interface BroadcastPerformanceLogicProps {
-    /** The batch run the numbers belong to. A batch send's email metrics are recorded against the run, not the flow. */
     runId: string
     runStartedAt: string
     channel?: BroadcastChannel
@@ -31,28 +30,20 @@ export interface BroadcastPerformanceStats {
     bounced: number
     markedAsSpam: number
     failed: number
-    /** Sent with no delivery or bounce reported yet. */
     awaitingResult: number
     unsubscribed: number
-    /** Sends with open and click tracking, the denominator for engagement rates. */
     trackedSends: number
-    /** False for sends from before people were counted, where opened and clicked count every event. */
     engagementCountsPeople: boolean
-    /** Recipients who met the broadcast's goal. */
     converted: number
-    /** Push only: people with no device registered for the app. */
     skipped: number
 }
 
-// Runs that started before this date counted events. A late open on one adds a per-person count that covers only itself.
 const ENGAGEMENT_PEOPLE_COUNTED_SINCE = dayjs('2026-11-06T00:00:00Z')
 
-/** Whether opened and clicked count people for this run, rather than every event. */
 export function countsEngagedPeople(totals: Record<string, number>, runStartedAt: string | null | undefined): boolean {
     if (!runStartedAt || dayjs(runStartedAt).isBefore(ENGAGEMENT_PEOPLE_COUNTED_SINCE)) {
         return false
     }
-    // Events with no per-person count mean Redis was unavailable, so the events are the better number.
     return !!(
         totals.email_opened_by_person ||
         totals.email_clicked_by_person ||
@@ -90,7 +81,6 @@ const TOTALS_METRICS = [
     'push_opened',
     'email_unsubscribed',
     'conversion',
-    // Recorded when a step throws, so a send that never reached the provider has no email_failed or push_failed.
     'failed',
     ...RUN_AUDIENCE_METRICS,
 ]
@@ -100,7 +90,6 @@ const SEND_ACTIVITY_METRICS: Record<BroadcastChannel, string[]> = {
     push: ['push_sent', 'push_opened'],
 }
 
-/** Hourly buckets read well for a few days after a send, then the tail of late opens needs daily ones. */
 const HOURLY_WINDOW_DAYS = 3
 
 export function sendActivityParams(
@@ -112,7 +101,6 @@ export function sendActivityParams(
     const started = dayjs(runStartedAt)
     const interval = now.diff(started, 'day', true) <= HOURLY_WINDOW_DAYS ? 'hour' : 'day'
     return {
-        // A batch send's email metrics are recorded against the run, not the flow.
         appSource: 'hog_flow',
         appSourceId: runId,
         breakdownBy: 'metric_name',
@@ -267,7 +255,6 @@ export const broadcastPerformanceLogic = kea<broadcastPerformanceLogicType>([
                         const totals: Record<string, number> = {}
                         for (const { total, breakdowns } of Object.values(response)) {
                             const [metricName, instanceId] = breakdowns
-                            // A run-level outcome (one per person whose run ended) is kept apart from the step-level one.
                             const key =
                                 !instanceId && RUN_OUTCOMES.includes(metricName) ? `run_${metricName}` : metricName
                             totals[key] = (totals[key] ?? 0) + total
@@ -276,7 +263,6 @@ export const broadcastPerformanceLogic = kea<broadcastPerformanceLogicType>([
                     },
                 },
             ],
-            // Undefined until loaded, null when the run has no send activity yet.
             lastActivityAt: [
                 undefined as string | null | undefined,
                 {
@@ -345,7 +331,6 @@ export const broadcastPerformanceLogic = kea<broadcastPerformanceLogicType>([
                             },
                             values.currentTeam?.timezone ?? 'UTC'
                         )
-                        // A broadcast has one email step, so its links are every link in the run.
                         return Object.values(parseEmailLinkTotals(response))
                             .flat()
                             .sort((a, b) => b.clicks - a.clicks)
@@ -381,7 +366,6 @@ export const broadcastPerformanceLogic = kea<broadcastPerformanceLogicType>([
                 }
                 if (channel === 'push') {
                     const pushSent = totals.push_sent ?? 0
-                    // Push has no delivery receipts or link tracking, so every send counts as tracked.
                     return {
                         sent: pushSent,
                         delivered: 0,
@@ -409,10 +393,8 @@ export const broadcastPerformanceLogic = kea<broadcastPerformanceLogicType>([
                     clicked: emailEngagement(totals, 'clicked', runStartedAt),
                     engagementCountsPeople: countsEngagedPeople(totals, runStartedAt),
                     bounced,
-                    // Spam complaints are stored under email_blocked.
                     markedAsSpam: totals.email_blocked ?? 0,
                     failed,
-                    // email_failed mostly counts sends that never reached the provider, and a spam complaint follows a delivery.
                     awaitingResult: Math.max(sent - delivered - bounced, 0),
                     unsubscribed: totals.email_unsubscribed ?? 0,
                     trackedSends: Math.max(sent - (totals.email_untracked ?? 0), 0),
@@ -442,7 +424,6 @@ export const broadcastPerformanceLogic = kea<broadcastPerformanceLogicType>([
             ): RunAudience | null =>
                 lastActivityAt === undefined ? null : getRunAudience(totals, lastActivityAt ?? runStartedAt),
         ],
-        // Null when the team doesn't hold capped emails.
         capHoldHours: [
             (s) => [s.currentTeam],
             (currentTeam: TeamPublicType | TeamType | null): number | null => {
@@ -450,7 +431,6 @@ export const broadcastPerformanceLogic = kea<broadcastPerformanceLogicType>([
                 return config?.marketing_frequency_cap_hold_hours || null
             },
         ],
-        // Every email went out with open and click tracking off, so no open or click can ever be counted.
         trackingOff: [
             (s) => [s.stats],
             (stats: BroadcastPerformanceStats | null): boolean => !!stats && stats.sent > 0 && stats.trackedSends === 0,

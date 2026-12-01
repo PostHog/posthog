@@ -156,7 +156,6 @@ export const firstCodeSendLogic = kea<firstCodeSendLogicType>([
     listeners(({ actions, values, props, cache }) => ({
         checkForFirstCodeSendSuccess: ({ codeEmails }) => {
             if (values.sentBeforeMount === null) {
-                // After a failed first check, a send may have landed before this one, so only older emails count.
                 actions.setSentBeforeMount(
                     cache.baselineMissed
                         ? codeEmails.some((codeEmail) => Date.parse(codeEmail.created_at) < cache.mountedAt)
@@ -203,7 +202,6 @@ export const firstCodeSendLogic = kea<firstCodeSendLogicType>([
     })),
     afterMount(({ actions, cache }) => {
         cache.mountedAt = Date.now()
-        // The tab already loaded its list, so a failed first check must not lose that baseline.
         const tabCodeEmails = transactionalEmailsLogic.findMounted()?.values.codeEmails
         if (tabCodeEmails) {
             actions.setSentBeforeMount(tabCodeEmails.length > 0)

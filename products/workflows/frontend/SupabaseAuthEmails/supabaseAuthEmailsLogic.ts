@@ -25,7 +25,6 @@ import type {
 
 export type SupabaseAuthEmailsStatus = 'connected' | 'incomplete' | 'not-set-up'
 
-// `?setup=supabase` on a Channels tab opens the setup modal, so the agent skill and docs can link straight to it.
 const SETUP_PARAM = 'setup'
 const SETUP_PARAM_VALUE = 'supabase'
 
@@ -191,7 +190,6 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
         closeSetup: true,
     }),
     loaders(({ values, cache }) => ({
-        // null until the first load answers, so the form never renders from settings nobody asked for.
         settings: [
             null as SupabaseAuthEmailSettingsApi | null,
             {
@@ -202,7 +200,6 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
                 disconnect: async () =>
                     await messagingSupabaseAuthEmailsSettingsDestroy(String(values.currentTeamIdStrict)),
                 createStarterTemplates: async () => {
-                    // The success toast compares against this to say how many templates the call made.
                     cache.templatesBeforeStarter = values.settings?.templates ?? {}
                     return await messagingSupabaseAuthEmailsStarterTemplatesCreate(String(values.currentTeamIdStrict))
                 },
@@ -211,7 +208,6 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
         templates: [
             null as MessageTemplateApi[] | null,
             {
-                // Every page, so a mapped template past the first page still shows by name in the picker.
                 loadTemplates: async () =>
                     await listAllPages((params) => messagingTemplatesList(String(values.currentTeamIdStrict), params)),
             },
@@ -230,13 +226,11 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
             {
                 setSupabaseUrl: (_, { supabaseUrl }) => supabaseUrl,
                 loadSettingsSuccess: (_, { settings }) => settings.supabase_url,
-                // A save that only maps templates must not drop a URL the user is still typing.
                 saveSettingsSuccess: (state, { settings, payload }) =>
                     payload && 'supabase_url' in payload ? settings.supabase_url : state,
                 disconnectSuccess: () => '',
             },
         ],
-        // The stored secret is write-only, so this only ever holds a new one being typed.
         hookSecret: [
             '',
             {
@@ -252,7 +246,6 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
                 loadTemplatesFailure: () => true,
             },
         ],
-        // A failed load is its own screen, not an empty form.
         settingsLoadFailed: [
             false,
             {
@@ -279,14 +272,11 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
         transactionalTemplates: [
             (s) => [s.templates],
             (templates: MessageTemplateApi[] | null): MessageTemplateApi[] | null =>
-                // Only sensitive templates keep sign-in codes and reset links out of stored emails, and the API
-                // refuses any other.
                 templates?.filter(
                     (template: MessageTemplateApi) =>
                         template.transactional_hog_flow_id && template.sensitive && !template.deleted
                 ) ?? null,
         ],
-        // Null while the template list is unknown. The endpoint skips types that already have a template anyway.
         missingStarterTypes: [
             (s) => [s.settings, s.transactionalTemplates, s.templatesLoading],
             (
@@ -297,7 +287,6 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
                 if (!settings || !transactionalTemplates || templatesLoading) {
                     return null
                 }
-                // Same rule as the endpoint: a mapping to a deleted or non-sensitive template counts as missing.
                 const usable = new Set(transactionalTemplates.map((template) => template.id))
                 return settings.email_types.filter(
                     (type) => type.has_starter_template && !usable.has(settings.templates[type.value])
@@ -353,9 +342,7 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
         createStarterTemplatesFailure: ({ errorObject }) => {
             lemonToast.error(errorMessage(errorObject, "Couldn't create the starter templates. Try again."))
         },
-        // The card only needs the settings, so the template list waits until someone opens the setup.
         openSetup: () => {
-            // Each open starts from what is saved, so a draft left by an earlier close never gets saved by mistake.
             actions.setSupabaseUrl(values.settings?.supabase_url ?? '')
             actions.setHookSecret('')
             if (values.templates === null && !values.templatesLoading) {
@@ -364,7 +351,6 @@ export const supabaseAuthEmailsLogic = kea<supabaseAuthEmailsLogicType>([
         },
     })),
     actionToUrl(() => ({
-        // A history entry, so the back button closes the setup.
         openSetup: () => [
             router.values.location.pathname,
             { ...router.values.searchParams, [SETUP_PARAM]: SETUP_PARAM_VALUE },

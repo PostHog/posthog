@@ -70,7 +70,6 @@ describe('messageTemplateTestSendLogic', () => {
         logic = messageTemplateTestSendLogic({ id: 'new' })
         logic.mount()
 
-        // The sender select defaults to the first email integration once it loads.
         await expectLogic(integrationsLogic).toDispatchActions(['loadIntegrationsSuccess'])
     })
 
@@ -114,7 +113,6 @@ describe('messageTemplateTestSendLogic', () => {
         expect(emailAction.config.inputs.email.value).toMatchObject({
             subject: 'Welcome',
             to: { email: 'recipient@example.com', name: '' },
-            // The test defaults to the template's own sender and keeps its custom name and address.
             from: { integrationId: 7, name: 'Security team', email: 'alerts@example.com' },
             cc: '',
             bcc: '',

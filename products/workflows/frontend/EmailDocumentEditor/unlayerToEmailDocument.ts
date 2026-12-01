@@ -28,11 +28,8 @@ const LIQUID_OUTPUT = /(\{\{[^{}]+?\}\})/g
 
 export interface EmailDocumentConversion {
     document: EmailDocument | null
-    /** Why it can't be converted, in words for the person who owns the template. Empty when it can. */
     unsupported: string[]
-    /** What a conversion leaves out, for the person to weigh up before accepting. */
     notKept: string[]
-    /** What only converts as the old editor's own html, which is sent unchanged but edited as code. */
     keptAsHtml?: string[]
 }
 
@@ -104,10 +101,6 @@ function chipsInText(nodes: JSONContent[] | undefined): JSONContent[] | undefine
     })
 }
 
-/**
- * Where an old-editor link goes. Usually `{ name, attrs: { href: 'mailto:{{email}}' }, values: { email } }`, where
- * the template decides the shape, but designs written through the API can hold a plain string.
- */
 function linkUrl(link: unknown): string {
     if (typeof link === 'string') {
         return link
@@ -183,7 +176,6 @@ function richNodeToHtml(node: Record<string, any>): string {
     }
 }
 
-/** Newer old-editor blocks can keep their text only in `textJson`, and the old editor renders `text` when it has both. */
 function richTextOf(values: Record<string, any>): string {
     const text = String(values.text ?? '')
     if (text.trim() || !values.textJson) {
@@ -202,7 +194,6 @@ function listItemGapOf(list: Element, fontSize: number): number {
     return gaps.length ? Number(mostCommon(gaps.map(String))) : 0
 }
 
-/** A heading or button label can wrap its text in one styled paragraph, whose styling then belongs to the block. */
 function labelStyleOf(html: string, fontSize: number): EmailBlockStyle {
     const body = new DOMParser().parseFromString(html, 'text/html').body
     const only = body.children.length === 1 && !body.children[0].previousSibling ? body.children[0] : null
@@ -218,10 +209,6 @@ function labelStyleOf(html: string, fontSize: number): EmailBlockStyle {
     }
 }
 
-/**
- * Bold text at its own weight, such as 600, keeps that weight. The editor's text style carries it, and only reads it
- * from a span.
- */
 function keepFontWeights(root: Element): void {
     root.querySelectorAll('strong[style], b[style]').forEach((element) => {
         if (!/^[1-9]00$/.test((element as HTMLElement).style.fontWeight)) {
@@ -323,7 +310,6 @@ function canKeepCss(css: Record<string, string>, supported: Set<string>): boolea
     })
 }
 
-/** A link opted out of click tracking. The editor's links can't carry that, so the text has to stay as written. */
 function isUntrackedLink(element: Element): boolean {
     return (
         element.tagName === 'A' &&
@@ -402,10 +388,6 @@ function lineHeightPercent(value: string | undefined, fontSize: number): number 
           : Math.round(number * 10000) / 100
 }
 
-/**
- * Turns the old editor's rich text into blocks, keeping each paragraph's own styling and the space between them.
- * If it uses anything the blocks can't hold, it stays as the markup it already is.
- */
 function richTextBlocks(html: string, style: EmailBlockStyle, paragraphMargins = false): JSONContent[] {
     const body = new DOMParser().parseFromString(html, 'text/html').body
     let wrapper: HTMLElement | null = null
@@ -422,7 +404,6 @@ function richTextBlocks(html: string, style: EmailBlockStyle, paragraphMargins =
             wrapper = null
         }
     }
-    // A paragraph holding only spaces (not a line break or &nbsp;) has no height in the old editor.
     const hasHeight = (element: Element): boolean =>
         !['P', 'DIV'].includes(element.tagName) ||
         /[^ \t\n\r\f]/.test(element.textContent ?? '') ||
@@ -468,14 +449,12 @@ function richTextBlocks(html: string, style: EmailBlockStyle, paragraphMargins =
             headingSize,
             isList,
             marginTop: number(margin.top, defaultMargin),
-            // The last item's own spacing merges into the list's bottom margin, so only the larger one shows.
             marginBottom: isList
                 ? Math.max(number(margin.bottom, defaultMargin), listItemGapOf(element, fontSize)) -
                   listItemGapOf(element, fontSize)
                 : number(margin.bottom, defaultMargin),
             sides: {
                 right: number(margin.right, 0) + number(inner.right, 0),
-                // A list's own left padding is where its bullets go, so it becomes the list indent instead.
                 left: number(margin.left, 0) + (isList ? 0 : number(inner.left, 0)),
                 top: number(inner.top, 0),
                 bottom: number(inner.bottom, 0),
@@ -498,7 +477,6 @@ function richTextBlocks(html: string, style: EmailBlockStyle, paragraphMargins =
             fontSize: block.fontSize,
             fontFamily: css['font-family'] || style.fontFamily,
             fontWeight: fontWeight ?? (block.headingSize ? 700 : style.fontWeight),
-            // The old editor's `* { line-height: inherit }` hands down a fixed height, worked out from the block's size.
             lineHeight:
                 lineHeightPercent(css['line-height'], block.fontSize) ??
                 (style.lineHeight !== undefined ? (style.lineHeight * baseSize) / block.fontSize : undefined),
@@ -517,7 +495,6 @@ function richTextBlocks(html: string, style: EmailBlockStyle, paragraphMargins =
                 left: padding.left + block.sides.left,
             },
         })
-        // The email has only three heading sizes, so a smaller heading is a bold paragraph with its own size.
         ;(element as HTMLElement).style?.removeProperty('font-weight')
         keepFontWeights(element)
         const source =
@@ -546,7 +523,6 @@ function parseFontWeight(value: string): number | undefined {
 const BORDER_SIDES = ['Top', 'Right', 'Bottom', 'Left']
 const BORDER_REASONS = new Set(['buttons with a border on only some sides', 'columns with a border on only some sides'])
 
-/** A border on every side, or null with none. Anything else can't be drawn the same way, so it's reported. */
 function uniformBorder(
     border: Record<string, any> | undefined,
     unsupported: Set<string>,
@@ -567,7 +543,6 @@ function uniformBorder(
     return { borderWidth: widths[0], borderColor: [...colors][0] }
 }
 
-/** A button's border. Unlike a column's, its sides can differ in width, as on a button with a thicker bottom edge. */
 function buttonBorder(
     border: Record<string, any> | undefined,
     unsupported: Set<string>
@@ -590,7 +565,6 @@ function buttonBorder(
 }
 
 function fontStyleFrom(values: Record<string, any>): Pick<EmailBlockStyle, 'fontFamily' | 'fontUrl'> {
-    // "inherit" picks up the email's font in the old layout, which is what no font means here.
     const family = values.fontFamily?.value === 'inherit' ? undefined : values.fontFamily?.value
     return { fontFamily: family || undefined, fontUrl: values.fontFamily?.url || undefined }
 }
@@ -600,7 +574,6 @@ interface TextDefaults {
     lineHeight: number
 }
 
-/** Designs written through the API can hold a bare multiplier, like 1.6, where the old editor's own use a percentage. */
 function lineHeightOf(value: unknown, fontSize: number): number | undefined {
     const number = parsePx(value)
     if (typeof value === 'string' && value.trim().endsWith('px') && number !== undefined) {
@@ -627,7 +600,6 @@ function textStyleFrom(values: Record<string, any>, defaults: TextDefaults): Ema
     }
 }
 
-/** Text the editor can't hold faithfully stays as the markup it already is, so nothing about it changes. */
 function textAsHtmlBlock(html: string, style: EmailBlockStyle): JSONContent {
     const textCss = [
         style.fontFamily ? `font-family:${style.fontFamily.replace(/"/g, "'")}` : '',
@@ -649,7 +621,6 @@ function textAsHtmlBlock(html: string, style: EmailBlockStyle): JSONContent {
     }
 }
 
-/** The same hosted icons the old editor's export links to, as an HTML block, so a footer looks the way it did. */
 function socialIconsHtml(values: Record<string, any>): string {
     const iconType = String(values.icons?.iconType ?? 'circle-black').replace(/[^a-z-]/gi, '')
     const size = parsePx(values.iconSize) ?? 32
@@ -663,8 +634,6 @@ function socialIconsHtml(values: Record<string, any>): string {
             const href = (name === 'Email' && !/^mailto:/i.test(url) ? `mailto:${url}` : url).replace(/"/g, '&quot;')
             return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="display:inline-table;vertical-align:top;margin:0 ${index === icons.length - 1 ? 0 : spacing}px 0 0"><tr><td><a href="${href}" target="_blank"><img src="https://cdn.tools.unlayer.com/social/icons/${iconType}/${file}.png" alt="${name.replace(/"/g, '&quot;')}" width="${size}" height="${size}" style="display:block;border:0" /></a></td></tr></table>`
         })
-        // Each icon is its own inline table so they wrap on a narrow screen, as in the old editor. Outlook on Windows
-        // ignores inline tables, so it gets one row of cells.
         .join(`<!--[if mso]></td><td style="padding-left:${spacing}px"><![endif]-->`)
     const side = align(values.align) ?? 'center'
     return `<div style="text-align:${side};font-size:0;line-height:0"><!--[if mso]><table role="presentation" align="${side}" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->${cells}<!--[if mso]></td></tr></table><![endif]--></div>`
@@ -704,7 +673,6 @@ function menuHtml(values: Record<string, any>): string {
     const itemCss = menuItemCss(values)
     const items = (values.menu?.items ?? []).map((item: { text?: string }) => menuItemHtml(item, values, itemCss))
     const separator = values.layout === 'vertical' ? '' : String(values.separator ?? '')
-    // The old editor hides the separator on phones, with a rule every converted email keeps.
     const between = separator
         ? ` ${menuItemHtml({ text: separator }, values, itemCss).replace('<span ', '<span class="hide-mobile" ')} `
         : ' '
@@ -721,12 +689,10 @@ function menuBlocks(values: Record<string, any>): JSONContent[] {
             },
         ]
     }
-    // An empty menu still took up its padding in the old editor.
     const height = (padding?.top ?? 0) + (padding?.bottom ?? 0)
     return height ? [{ type: 'emailSpacer', attrs: { height } }] : []
 }
 
-// The markup this editor writes for a spacer, which the old editor keeps as an HTML block.
 const EXPORTED_SPACER =
     /^<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td height="(\d+)"(?: bgcolor="([^"]+)")? style="[^"]*">&nbsp;<\/td><\/tr><\/table>$/
 
@@ -760,7 +726,6 @@ function isRightToLeft(values: Record<string, any>): boolean {
     return values.direction === 'rtl' || /\bdir=["']?rtl/i.test(String(values.text ?? ''))
 }
 
-/** Which screen-size settings the old editor wrote into its html. It leaves some out, such as hiding a row on desktops. */
 type ExportedScreens = { desktop: boolean; mobile: boolean } | null
 
 function exportedScreens(html: string | null | undefined): ExportedScreens {
@@ -772,7 +737,6 @@ function exportedScreens(html: string | null | undefined): ExportedScreens {
         : null
 }
 
-/** The old editor's display condition and screen-size settings, as far as its html carries them out. */
 function visibilityFrom(values: Record<string, any>, screens: ExportedScreens): EmailVisibility | null {
     const visibility: EmailVisibility = {}
     const condition = values.displayCondition
@@ -783,7 +747,6 @@ function visibilityFrom(values: Record<string, any>, screens: ExportedScreens): 
             ...(condition.label && condition.label !== condition.before ? { label: String(condition.label) } : {}),
         }
     }
-    // Newer versions of the old editor keep these in their per-screen settings.
     const hideDesktop = values.hideDesktop === true || values._override?.desktop?.hideDesktop === true
     const hideMobile = values.hideMobile === true || values._override?.mobile?.hideMobile === true
     if (hideDesktop && (screens?.desktop ?? true)) {
@@ -801,37 +764,28 @@ function withVisibility(nodes: JSONContent[], visibility: EmailVisibility | null
         : nodes
 }
 
-/** A condition the old editor can't run, such as one with no Liquid in it, would be sent as text. */
 function hasUnknownCondition(values: Record<string, any>): boolean {
     return !!values.displayCondition && typeof values.displayCondition.before !== 'string'
 }
 
 interface ConvertContext {
     unsupported: Set<string>
-    /** Buttons whose hover colors the old editor's export actually has. Most exports leave them out. */
     hoverButtons: Set<string>
     screens: ExportedScreens
     exportedStyles: ExportedStyles
-    /** This block's cell in the old editor's html, when it could be matched to the block. */
     exportedCell?: ExportedCell
-    /** The page doesn't reset paragraph margins, as some versions of the old editor's html don't. */
     paragraphMargins: boolean
 }
 
 interface ExportedCell {
     first: string
     image?: string
-    /** Its text is in paragraphs, which keep the browser's margins unless the page resets them. */
     paragraphs: boolean
 }
 
 const CONTENT_CELL =
     /<td(?: class="[^"<>]{0,200}")? style="overflow-wrap:\s?break-word;\s?word-break:\s?break-word;\s?padding:[^"]{0,1000}"[^>]{0,2000}>\s{0,1000}(<[a-z0-9]{1,10}\b[^>]{0,2000}>)?/gi
 
-/**
- * A row's side padding sits outside the old editor's fixed-width row, where the page is wider than the email. Inside
- * the email's body it would push the body wider, so a kept row drops it, as a rebuilt row does.
- */
 function withoutRowSidePadding(rowHtml: string): string {
     return rowHtml.replace(
         /^(<div class="u-row-container"[^>]*style="[^"]*?)padding:\s*([^;"]+)/,
@@ -859,10 +813,6 @@ function exportedContentCells(rowHtml: string | undefined, contentCount: number)
     })
 }
 
-/**
- * Text the old editor's earlier versions saved without a size or line height went out without one, so mail apps
- * showed their own defaults: 16px and a normal line height of about 115%.
- */
 function exportedTextDefaults(element: string | undefined, defaults: TextDefaults): TextDefaults {
     if (!element || !/^<div\b/i.test(element)) {
         return defaults
@@ -875,7 +825,6 @@ function exportedTextDefaults(element: string | undefined, defaults: TextDefault
 }
 
 interface ExportedStyles {
-    /** Each block's phone settings as its export writes them, by block id and then by the class they style. */
     phone: Map<string, Map<string, string>>
     images: Map<string, ExportedImage>
 }
@@ -907,9 +856,7 @@ function exportedStyles(storedHtml: string | null | undefined): ExportedStyles {
     return { phone, images }
 }
 
-/** Markup only Outlook on Windows reads, such as the fixed-size copy of each image the old editor writes for it. */
 function withoutOutlookOnly(html: string): string {
-    // A walk rather than a regex, so html with many unclosed comments can't take quadratic time.
     const start = '<!--[if mso]>'
     const end = '<![endif]-->'
     const lower = html.toLowerCase()
@@ -998,7 +945,6 @@ function convertContentBlocks(
 ): JSONContent[] {
     const blocks = convertContentBlocksWithoutPhone(content, contentWidth, rowSidePadding, context)
     const exportedPhone = phoneStyleFrom(context.exportedStyles.phone.get(String(content.values?._meta?.htmlID ?? '')))
-    // A line height in pixels stays the same when a phone shrinks the text, so it becomes a larger share of the size.
     const fixedLineHeight =
         typeof content.values?.lineHeight === 'string' && content.values.lineHeight.trim().endsWith('px')
             ? parsePx(content.values.lineHeight)
@@ -1026,7 +972,6 @@ function convertContentBlocksWithoutPhone(
         (content.type === 'text' || content.type === 'paragraph' || content.type === 'heading') &&
         isRightToLeft(values)
     ) {
-        // Right-to-left text keeps its own markup, with the direction on it, and is edited as code.
         const style = textStyleFrom(values, { fontSize: content.type === 'heading' ? 22 : 14, lineHeight: 140 })
         const html = richTextOf(values)
         const level = Math.min(3, parseInt(String(values.headingType ?? 'h1').slice(1), 10) || 1)
@@ -1051,8 +996,6 @@ function convertContentBlocksWithoutPhone(
             const headingHtml = richTextOf(values)
             const headingLinks = new DOMParser().parseFromString(headingHtml, 'text/html').body.querySelectorAll('a')
             if (/<h[1-6]\b/i.test(headingHtml)) {
-                // A heading inside the heading ends it in every browser, so the inner one shows at its default size.
-                // The markup stays as it is, with the heading's styles on its own element.
                 const headingCss = [
                     'margin:0',
                     style.fontFamily ? `font-family:${style.fontFamily.replace(/"/g, "'")}` : '',
@@ -1128,12 +1071,10 @@ function convertContentBlocksWithoutPhone(
                             fontWeight: parsePx(values.fontWeight) ?? 400,
                             lineHeight: lineHeightOf(values.lineHeight, fontSize),
                             letterSpacing: parsePx(values.letterSpacing) || undefined,
-                            // Without a unit the old editor's value is invalid CSS, so the corners stay square.
                             borderRadius:
                                 typeof values.borderRadius === 'number' ? 0 : (parsePx(values.borderRadius) ?? 4),
                             innerPaddingX: inner?.left,
                             innerPaddingY: inner?.top,
-                            // The old editor centers a button unless told otherwise.
                             textAlign: align(values.textAlign) ?? 'center',
                             padding: containerPadding(values),
                             ...compact(labelStyleOf(text, fontSize)),
@@ -1224,7 +1165,6 @@ function convertContentBlocksWithoutPhone(
             return menuBlocks(values)
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
-                // The block exports its content bare, so it takes the email app's size and line height.
                 return richTextBlocks(
                     String(values.unsubscribe_link_content ?? ''),
                     textStyleFrom(values, { fontSize: 16, lineHeight: 115 }),
@@ -1239,14 +1179,12 @@ function convertContentBlocksWithoutPhone(
     }
 }
 
-/** The old editor's export of each row, in order, with the page styles its markup depends on. */
 function exportedRows(storedHtml: string | null | undefined): { rows: string[]; css: string } | null {
     if (!storedHtml || !storedHtml.includes('u-row-container')) {
         return null
     }
     const exported = new DOMParser().parseFromString(storedHtml, 'text/html')
     const rows = Array.from(exported.querySelectorAll('.u-row-container'))
-        // A row inside another row's markup would be counted twice.
         .filter((row) => !row.parentElement?.closest('.u-row-container'))
         .map((row) => row.outerHTML)
     const css = Array.from(exported.querySelectorAll('style'))
@@ -1256,7 +1194,6 @@ function exportedRows(storedHtml: string | null | undefined): { rows: string[]; 
     return { rows, css }
 }
 
-/** The text with its Liquid tags taken out and handed to `onTag`. A walk, so a flood of braces stays linear. */
 function withoutLiquidTags(text: string, onTag: (tag: string) => void): string {
     let kept = ''
     let from = 0
@@ -1268,7 +1205,6 @@ function withoutLiquidTags(text: string, onTag: (tag: string) => void): string {
             open = text.indexOf('{', open + 1)
             continue
         }
-        // Each search only moves forward, so a missing kind of close isn't searched for again.
         if (braceClose !== -1 && braceClose < open + 2) {
             braceClose = text.indexOf('}}', open + 2)
         }
@@ -1288,10 +1224,6 @@ function withoutLiquidTags(text: string, onTag: (tag: string) => void): string {
     return kept + text.slice(from)
 }
 
-/**
- * What a reader gets from an email: its words, links and Liquid. Spacing, the quotes around a Liquid fallback and an
- * empty fallback don't change what is sent, so they are left out.
- */
 function sentContent(html: string): string {
     const doc = new DOMParser().parseFromString(html, 'text/html')
     doc.querySelectorAll('style, script, head, title').forEach((element) => element.remove())
@@ -1300,7 +1232,6 @@ function sentContent(html: string): string {
         .filter(Boolean)
         .sort()
     const space = /[\s\u00a0\u200b-\u200f\u034f\u2060\ufeff\u00ad]+/g
-    // Compared as a set, because the parser moves a tag that sits between table rows to before the table.
     const tags: string[] = []
     const words = withoutLiquidTags((doc.body?.textContent ?? '') + links.join(' '), (tag) =>
         tags.push(
@@ -1319,10 +1250,8 @@ function hasOldRowMarkup(node: JSONContent): boolean {
         : (node.content ?? []).some(hasOldRowMarkup)
 }
 
-/** Set by `buildHtmlWrapDesign` in the email templater. */
 const HTML_WRAP_BODY_ID = 'html-wrap-body'
 
-/** The whole email as one HTML block, sent exactly as the old editor exported it. */
 function wholeEmailAsHtml(storedHtml: string, reasons: string[], ownPlainText = false): EmailDocumentConversion {
     return {
         document: {
@@ -1342,11 +1271,6 @@ function wholeEmailAsHtml(storedHtml: string, reasons: string[], ownPlainText = 
     }
 }
 
-/**
- * Builds a document from an old-editor design. A row the new editor can't rebuild keeps the old editor's own html for
- * it, so every email converts and sends the same. Nothing is saved until a person accepts the result.
- * `textFromOutside` is plain text that came with the html, and edits leave it alone unless it only repeats the html.
- */
 export function unlayerToEmailDocument(
     design: Record<string, any> | null | undefined,
     storedHtml?: string | null,
@@ -1354,19 +1278,15 @@ export function unlayerToEmailDocument(
 ): EmailDocumentConversion {
     const body = design?.body
     if (!body && !storedHtml?.trim()) {
-        // Nothing visual to keep, such as an email written only in plain text.
         return {
             document: { version: EMAIL_DOCUMENT_VERSION, doc: emptyEmailDoc() },
             unsupported: [],
             notKept: [],
         }
     }
-    // The app's own wrapper around an email saved as raw html, so the html is the whole email. Once the old editor
-    // added rows to it, it's an ordinary design.
     const contents = body?.rows?.flatMap((row: any) =>
         (row.columns ?? []).flatMap((column: any) => column.contents ?? [])
     )
-    // Html the old editor didn't export, such as an email whose html was sent through the API, is sent as written.
     const exportedByOldEditor = /\bu-row\b|\bu_body\b/.test(storedHtml ?? '')
     if (
         (body?.id === HTML_WRAP_BODY_ID || !exportedByOldEditor) &&
@@ -1389,8 +1309,6 @@ export function unlayerToEmailDocument(
     const exported = exportedRows(storedHtml)
     const paragraphMargins =
         !!exported && !/(^|[}\s,;])p\s{0,20}\{[^}]{0,200}?margin(?:-top)?\s{0,5}:\s{0,5}0/.test(exported.css)
-    // The width the old editor's html actually used wins, as a design can disagree with it. A width in percent can't be
-    // a fixed body width, and the old editor's export of it is broken anyway.
     const percentWidth = String(bodyValues.contentWidth ?? '')
         .trim()
         .endsWith('%')
@@ -1401,8 +1319,6 @@ export function unlayerToEmailDocument(
     const hoverButtons = exportedHoverButtons(storedHtml)
     const styles = exportedStyles(storedHtml)
     const rowHtml = exported && exported.rows.length === rows.length ? exported.rows : null
-    // The last rule wins: the old editor's own drops a row's side padding on phones, and a design's custom CSS can
-    // add some back.
     const phoneSideRules = [
         ...(exported?.css ?? '').matchAll(
             /\.u-row-container\s?\{[^{}]{0,400}?padding-left:\s?(\d{1,3})(?:px)?\s?!important/g
@@ -1414,11 +1330,9 @@ export function unlayerToEmailDocument(
 
     const rowBackgrounds = new Set(rows.map((row) => row.values?.backgroundColor ?? ''))
     const sharedRowBackground = rowBackgrounds.size === 1 ? [...rowBackgrounds][0] : ''
-    // A spacer's row takes the color around it, so it says nothing about the body's color.
     const columnBackgrounds: string[] = rows
         .filter((row) => !isSpacerRow(row))
         .flatMap((row) => (row.columns ?? []).map((column: any) => column.values?.backgroundColor ?? ''))
-    // When every column is colored, the most common color is the body's and only the others keep a color of their own.
     const sharedColumnBackground =
         new Set(columnBackgrounds).size === 1 || columnBackgrounds.every(Boolean) ? mostCommon(columnBackgrounds) : ''
 
@@ -1470,7 +1384,6 @@ export function unlayerToEmailDocument(
         const cells: number[] = row.cells ?? []
         const columns: any[] = row.columns ?? []
         const totalCells = cells.reduce((total, cell) => total + cell, 0) || columns.length || 1
-        // Row padding only sits around the old editor's fixed-width row, so its sides never change the layout.
         const parsedRowPadding = parseSides(rowValues.padding)
         const rowPadding = parsedRowPadding ? { ...parsedRowPadding, left: 0, right: 0 } : undefined
         const rowHasPadding = rowPadding && (rowPadding.top || rowPadding.right || rowPadding.bottom || rowPadding.left)
@@ -1484,8 +1397,6 @@ export function unlayerToEmailDocument(
                 ? rowValues.backgroundColor
                 : '') ||
             ''
-        // The old editor paints the columns color inside the row padding, so that padding shows the color behind the
-        // row. One section can't hold both colors, so the padding becomes spacers above and below it.
         const behindRow = rowValues.backgroundColor || bodyValues.backgroundColor || '#ffffff'
         const paddingAsSpacers =
             !!rowHasPadding && !!columnsBackground && columnsBackground.toLowerCase() !== behindRow.toLowerCase()
@@ -1546,11 +1457,9 @@ export function unlayerToEmailDocument(
             }
         })
 
-        // Older exports don't drop a row's side padding on a phone, where it then narrows the row.
         const rowRules = styles.phone.get(String(rowValues._meta?.htmlID ?? ''))
         const phoneTop = parsePx(declaration(rowRules, 'v-row-padding--vertical', 'padding-top'))
         const phoneBottom = parsePx(declaration(rowRules, 'v-row-padding--vertical', 'padding-bottom'))
-        // Older exports have no rule, so a row's own side padding stays on phones.
         const phoneLeft = exported ? (phoneSidePadding ?? parsedRowPadding?.left ?? 0) : 0
         const phoneRight = exported ? (phoneSidePadding ?? parsedRowPadding?.right ?? 0) : 0
         const phoneRowPadding =
@@ -1628,8 +1537,6 @@ export function unlayerToEmailDocument(
         if (!rowUnsupported.size) {
             content.push(...rowContent)
         } else if (rowHtml) {
-            // The old editor's own html for this row, so it looks and sends the same. Its condition and screen
-            // settings sit outside that html, so they carry over as they do for any other block.
             rowUnsupported.forEach((reason) => keptAsHtml.add(reason))
             content.push(
                 ...withVisibility(
@@ -1646,7 +1553,6 @@ export function unlayerToEmailDocument(
                 )
             )
         } else if ([...rowUnsupported].every((reason) => BORDER_REASONS.has(reason))) {
-            // With no html to keep, the row is rebuilt with only its uniform borders, and the note says what's lost.
             rowUnsupported.forEach((reason) => notKept.add(reason))
             content.push(...rowContent)
         } else {
@@ -1654,24 +1560,19 @@ export function unlayerToEmailDocument(
         }
     }
 
-    // Only an email sent exactly as written stays that way. The old editor put anything else in its body.
     const onlyBlock = content.length === 1 ? content[0] : null
     if (onlyBlock?.type === 'emailHtml' && String(onlyBlock.attrs?.html ?? '').trim() !== (storedHtml ?? '').trim()) {
         page.wrapFullHtml = true
     }
 
-    // Plain text someone wrote themselves stays theirs, so a visual edit doesn't replace it with the html's text.
     const ownPlainText =
         keepsOwnPlainText(design) ||
         (!!textFromOutside && !!storedHtml?.trim() && !isTextOfHtml(textFromOutside, storedHtml))
     if (unsupported.size) {
-        // The rows can't be matched to the exported html, so the email as a whole keeps it.
         return storedHtml?.trim()
             ? wholeEmailAsHtml(storedHtml, [...unsupported], ownPlainText)
             : { document: null, unsupported: [...unsupported], notKept: [...notKept] }
     }
-    // The old editor's rows lay out with the page styles it exported, such as its column widths. An HTML block can hold
-    // a copy of that markup too.
     const usesOldRowMarkup = content.some(hasOldRowMarkup)
     if ((keptAsHtml.size || usesOldRowMarkup) && exported?.css) {
         page.globalCss = exported.css
@@ -1681,12 +1582,9 @@ export function unlayerToEmailDocument(
         attrs: { page, ...(ownPlainText ? { ownPlainText } : {}) },
         content: content.length ? content : [{ type: 'paragraph' }],
     }
-    // A design can fall behind its html, for example after the html was changed through the API. The html is what
-    // people receive, so it wins.
     if (storedHtml?.trim() && sentContent(renderEmailHtml(doc)) !== sentContent(storedHtml)) {
         return wholeEmailAsHtml(storedHtml, ['a design that no longer matches the email'], ownPlainText)
     }
-    // Html the old editor didn't write only shares its words with the design, not its layout.
     if (storedHtml?.trim() && !exportedByOldEditor) {
         return wholeEmailAsHtml(storedHtml, [], ownPlainText)
     }

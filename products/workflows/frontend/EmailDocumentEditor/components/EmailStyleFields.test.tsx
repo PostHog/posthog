@@ -80,7 +80,6 @@ describe('email style fields', () => {
 
     it('shows the saved color again after text that is not a color', () => {
         const onChange = jest.fn()
-        // jsdom has no CSS.supports.
         window.CSS = {
             supports: (property: string, value: string) =>
                 value === 'inherit' || (property === 'color' && value === 'teal'),

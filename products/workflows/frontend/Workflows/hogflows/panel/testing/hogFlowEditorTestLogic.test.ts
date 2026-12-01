@@ -29,8 +29,6 @@ jest.mock('scenes/hog-functions/sampleEventsQuery', () => ({
     performWideEventsQueryInTwoPhases: jest.fn(),
 }))
 
-// Mounting hogFlowEditorTestLogic mounts workflowLogic, whose afterMount loads the hog
-// flow; without a valid fixture the editor's resetFlowFromHogFlow crashes and logs.
 const WORKFLOW_FIXTURE = {
     id: 'test-workflow',
     name: 'Test workflow',
@@ -110,7 +108,6 @@ describe('hogFlowEditorTestLogic', () => {
         })
 
         it('aligns columns by position when group type indices are non-contiguous', () => {
-            // Only group type index 1 exists (index 0 absent) — column sits at result[2], not result[3]
             const sparseGroupTypes = new Map<GroupTypeIndex, GroupType>([
                 [1 as GroupTypeIndex, { group_type: 'project', group_type_index: 1 } as GroupType],
             ])
@@ -205,9 +202,7 @@ describe('hogFlowEditorTestLogic', () => {
 
             expect(globals.event.event).toEqual('$slack_message_received')
             expect(globals.event.properties.channel).toEqual('C0ALERTS')
-            // Slack-triggered runs are person-less, so the example must not invent one
             expect(globals.person).toBeUndefined()
-            // The flat property bag the webhook emitter produces, which trigger filters read
             expect(globals.event.properties).toMatchObject({
                 channel_type: 'channel',
                 subtype: null,
@@ -243,8 +238,6 @@ describe('hogFlowEditorTestLogic', () => {
             expect(typeof globals.event.properties.channel).toEqual('string')
         })
 
-        // Each native poster mode compiles to a different property filter (slackTriggerFilters.ts).
-        // A sample seeding only channel satisfies 'anyone' by accident and rejects every other mode.
         it.each([
             ['people', [] as string[], (props: Record<string, any>) => expect(props.bot_id).toBeNull()],
             ['apps', [] as string[], (props: Record<string, any>) => expect(props.bot_id).not.toBeNull()],
@@ -295,8 +288,6 @@ describe('hogFlowEditorTestLogic', () => {
         initKeaTests()
         useMocks({
             get: { '/api/environments/:team_id/hog_flows/:id/': WORKFLOW_FIXTURE },
-            // The editor autosaves, so a test that waits long enough reaches the save handler.
-            // Echo the body back, or the saved edit is reverted by the response.
             patch: {
                 '/api/environments/:team_id/hog_flows/:id/': async ({ request }) => [
                     200,
@@ -304,22 +295,16 @@ describe('hogFlowEditorTestLogic', () => {
                 ],
             },
         })
-        // clearMocks keeps implementations, so a test that installs one would otherwise hand it
-        // to every test that runs after it.
         ;(performWideEventsQueryInTwoPhases as jest.Mock).mockReset()
     })
 
     describe('sample event follows the trigger filters', () => {
         it('reloads the sample event when the trigger filters change', async () => {
-            // The panel fetched once on mount, so editing the trigger filters left the tester running
-            // against an event that no longer matched the filters on screen.
             logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
             logic.mount()
             const flowLogic = workflowLogic({ id: 'test-workflow' })
             hogFlowEditorLogic({ id: 'test-workflow' }).actions.setMode('test')
 
-            // Consume the load that mounting always does, so the assertion below can only pass on a
-            // second one. Without this the test passes even when nothing reacts to the filters.
             await expectLogic(logic).toDispatchActions(['loadSampleGlobals'])
 
             const before = logic.values.matchingFilters
@@ -345,9 +330,6 @@ describe('hogFlowEditorTestLogic', () => {
         })
 
         it('reloads the sample event for a trigger that follows an event picked by name', async () => {
-            // The by-name selector renders only for a trigger this panel cannot query, so the
-            // picked name outlives that trigger. It must not stop the panel from following the
-            // filters once the trigger is one the panel does query.
             logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
             logic.mount()
             const flowLogic = workflowLogic({ id: 'test-workflow' })
@@ -362,8 +344,6 @@ describe('hogFlowEditorTestLogic', () => {
                 )
             }
 
-            // Consume the load that mounting always does, so the assertion below can only pass on
-            // a later one.
             await expectLogic(logic).toDispatchActions(['loadSampleGlobals'])
             await expectLogic(flowLogic).toDispatchActions(['loadWorkflowSuccess'])
 
@@ -380,8 +360,6 @@ describe('hogFlowEditorTestLogic', () => {
         })
 
         it('follows the test-account toggle, in the reload and in the query', async () => {
-            // The live trigger folds the team's test-account filters in, so a sample that ignores
-            // the toggle can be an event the trigger would reject.
             const queryMock = performWideEventsQueryInTwoPhases as jest.Mock
             queryMock.mockReset()
             queryMock.mockImplementation(async () => ({ results: [] }))
@@ -412,8 +390,6 @@ describe('hogFlowEditorTestLogic', () => {
         })
 
         it('holds the reload until the test tab opens', async () => {
-            // The build tab mounts this panel for its output mapping, so a filter edit there must
-            // not spend a query on someone who never opens the tester.
             const queryMock = performWideEventsQueryInTwoPhases as jest.Mock
             queryMock.mockReset()
             queryMock.mockImplementation(async () => ({ results: [] }))
@@ -446,8 +422,6 @@ describe('hogFlowEditorTestLogic', () => {
         })
 
         it('keeps the newest sample event when an older query answers last', async () => {
-            // Two loads overlap and the first query answers second. The stale answer must be
-            // discarded, or the panel shows an event the current filters never asked for.
             const eventRow = (uuid: string): any[] => [
                 { uuid, event: '$pageview', distinct_id: 'd1', properties: {}, timestamp: '2026-05-01T00:00:00Z' },
                 { id: 'p1', properties: {} },
@@ -483,8 +457,6 @@ describe('hogFlowEditorTestLogic', () => {
         })
 
         it('keeps the newest sample event when an older query fails last', async () => {
-            // The same overlap, but the older query fails for a real reason. Its failure belongs to
-            // a load nobody is waiting for, so it must neither clear the event nor raise an error.
             const eventRow = (uuid: string): any[] => [
                 { uuid, event: '$pageview', distinct_id: 'd1', properties: {}, timestamp: '2026-05-01T00:00:00Z' },
                 { id: 'p1', properties: {} },
@@ -566,7 +538,6 @@ describe('hogFlowEditorTestLogic', () => {
                 '$pageview',
                 undefined,
             ],
-            // The example flag call names the flag that the trigger filters on, so a test run passes the trigger.
             [
                 'flag evaluations only mode',
                 FlagEvaluationsModeEnumApi.Number2,
@@ -576,7 +547,6 @@ describe('hogFlowEditorTestLogic', () => {
                 '$feature_flag_called',
                 'my-flag',
             ],
-            // An older pageview can still match, so the 30-day search stays available.
             [
                 'flag evaluations only mode with a pageview matcher',
                 FlagEvaluationsModeEnumApi.Number2,
@@ -656,15 +626,12 @@ describe('hogFlowEditorTestLogic', () => {
             useMocks({ get: { '/api/projects/:team/groups_types': MOCK_GROUP_TYPES } })
             useAvailableFeatures([])
             groupsModel.mount()
-            // Group types load ungated, mirroring groupsModel.afterMount in real usage
             groupsModel.actions.loadAllGroupTypesSuccess(MOCK_GROUP_TYPES)
             logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
             logic.mount()
 
             expect(logic.values.groupsEnabled).toBe(false)
-            // groupsModel still loaded the types ungated...
             expect(logic.values.groupTypes.size).toBe(MOCK_GROUP_TYPES.length)
-            // ...but the test run must not use them, so no group columns are queried and groups stay empty
             expect(logic.values.groupTypesForTest.size).toBe(0)
             expect(groupSelectColumns(logic.values.groupTypesForTest)).toEqual([])
         })
@@ -753,11 +720,9 @@ describe('hogFlowEditorTestLogic', () => {
                 logic.actions.setTestResult({
                     status: 'success',
                     nextActionId: 'step-3',
-                    // No variables in this result
                 })
             })
 
-            // State reference should be the same (no unnecessary re-render)
             expect(logic.values.accumulatedVariables).toBe(stateBefore)
         })
 

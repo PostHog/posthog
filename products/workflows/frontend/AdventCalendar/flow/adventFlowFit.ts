@@ -5,7 +5,6 @@ import {
     AdventFlowOrientation,
 } from './adventFlowLayout'
 
-// Rows zoomed out past 0.8 shrink the 12 px captions to under 10 px, on a narrow stage or on a short one.
 const MIN_ROWS_ZOOM = 0.8
 const MAX_COLUMN_ZOOM = 1.25
 

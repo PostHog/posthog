@@ -3,11 +3,8 @@ import { LemonBanner } from '@posthog/lemon-ui'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 export interface MissingRecipientEmailBannerProps {
-    /** The person property the To field reads. */
     property: string
-    /** How many people in the audience have no value for it. */
     missing: number
-    /** The audience size, when known. A missing count at or above it means nobody has the property. */
     audienceSize?: number
 }
 

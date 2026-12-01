@@ -85,7 +85,6 @@ describe('batchTriggerLogic', () => {
             useMocks({
                 post: {
                     '/api/projects/:team_id/hog_flows/user_blast_radius/': async ({ request }) => {
-                        // The recipient email check posts here too, with an extra condition.
                         const { filters } = (await request.json()) as { filters: { properties: unknown[] } }
                         if (filters.properties.length > 1) {
                             return [200, { affected: 0, total: 0 }]

@@ -6,7 +6,6 @@ import { LemonProgress } from 'lib/lemon-ui/LemonProgress'
 
 import { pushTokenImportLogic } from './pushTokenImportLogic'
 
-/** Shows how far a running import has got. */
 export function PushTokenImportProgress(): JSX.Element | null {
     const { currentImport, isStopping, error } = useValues(pushTokenImportLogic)
     if (!currentImport) {

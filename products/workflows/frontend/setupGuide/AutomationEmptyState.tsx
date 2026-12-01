@@ -7,7 +7,6 @@ import { LemonButton } from '@posthog/lemon-ui'
 import { onboardingWizardUrl } from './wizard/onboardingWizardSteps'
 import { workflowsSetupGuideLogic } from './workflowsSetupGuideLogic'
 
-/** The Automations list tab with no automations: a way back into the guided automation setup. */
 export function AutomationEmptyState(): JSX.Element {
     const { browseTemplates } = useActions(workflowsSetupGuideLogic)
 

@@ -12,10 +12,8 @@ import { NEW_TEMPLATE_SUGGESTIONS, PICKED_TEMPLATE_PROMPT } from './templateAgen
 import { TemplateStartingPointCard } from './TemplateStartingPointCard'
 import { MessageTemplate } from './types'
 
-// The library lists every saved template; the row shows the newest few so the prompt cards stay in view.
 const STARTING_POINT_LIMIT = 8
 
-/** The AI-first "New template" screen: the composer first, with the team's saved templates as starting points. */
 export function NewTemplateAgent(): JSX.Element {
     const { openEditorFromAiComposer, setPickedTemplate } = useActions(newTemplateAgentLogic)
     const { pickedTemplate } = useValues(newTemplateAgentLogic)
@@ -37,10 +35,7 @@ export function NewTemplateAgent(): JSX.Element {
             suggestions={NEW_TEMPLATE_SUGGESTIONS}
             suggestionIcon={<IconLetter />}
             belowComposer={
-                // Nothing to pick from is not an empty state worth a screen; the prompt cards are the page then.
                 !templatesLoading && startingPoints.length > 0 ? (
-                    // Same width as the composer, with no side padding, so four cards fit in one row and the
-                    // edges line up. The bottom margin keeps the pick row apart from the prompt cards.
                     <div
                         className="flex flex-col gap-2 w-full max-w-2xl mb-4"
                         data-attr="new-template-agent-starting-points"

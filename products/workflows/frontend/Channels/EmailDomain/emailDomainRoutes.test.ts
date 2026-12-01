@@ -5,8 +5,6 @@ import { productRoutes } from '~/products'
 import { initKeaTests } from '~/test/init'
 
 describe('email domain routes', () => {
-    // The sending domain page sits under /workflows/channels/email, next to the '/workflows/:id/:tab'
-    // workflow route. kea-router takes the first match, so the page must never resolve as a workflow.
     let resolvedScene: string | null = null
 
     const routeLogic = kea([

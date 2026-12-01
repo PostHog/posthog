@@ -12,7 +12,6 @@ import type { HogFlowBatchJobApi } from 'products/workflows/frontend/generated/a
 import { loadRunMetricTotals } from './broadcastsLogic'
 
 export interface BroadcastPreviousSendLogicProps {
-    /** The record the new broadcast is about, as "<kind>:<id>". */
     sourceRecord: string
 }
 
@@ -21,11 +20,9 @@ export type PreviousSendState = 'sent' | 'sending' | 'scheduled'
 export interface PreviousSend {
     broadcastId: string
     state: PreviousSendState
-    /** The run that went out, for its date and count. Null when nothing has run yet. */
     job: HogFlowBatchJobApi | null
 }
 
-/** Broadcasts about one record are few, so the newest handful covers the history worth warning about. */
 const RECENT_BROADCASTS = 5
 const PENDING_JOB_STATES = new Set(['waiting', 'queued', 'active'])
 
@@ -99,8 +96,6 @@ export const broadcastPreviousSendLogic = kea<broadcastPreviousSendLogicType>([
             {
                 loadPreviousSend: async (): Promise<PreviousSend | null> => {
                     const projectId = String(values.currentProjectId)
-                    // Filtered by record only: archived broadcasts still emailed people, and a status filter
-                    // would evaluate every workflow in the project before the record narrows it.
                     const page = await hogFlowsList(projectId, {
                         source_record: props.sourceRecord,
                         limit: RECENT_BROADCASTS,
@@ -108,7 +103,6 @@ export const broadcastPreviousSendLogic = kea<broadcastPreviousSendLogicType>([
                     let pending: PreviousSend | null = null
                     for (const flow of (page.results ?? []).filter((flow) => flow.status !== 'draft')) {
                         const jobs = await hogFlowsBatchJobsList(projectId, flow.id)
-                        // A partly failed run still reached some people, so it counts as a send.
                         const sent = jobs.find((job) => job.status === 'completed' || job.status === 'partially_failed')
                         if (sent) {
                             return { broadcastId: flow.id, state: 'sent', job: sent }
@@ -144,7 +138,6 @@ export const broadcastPreviousSendLogic = kea<broadcastPreviousSendLogicType>([
     })),
 
     listeners(({ actions }) => ({
-        // The count reads app metrics, which can be slow, so the warning shows before it arrives.
         loadPreviousSendSuccess: ({ previousSend }) => {
             if (previousSend?.state === 'sent' && previousSend.job) {
                 actions.loadSentCount(previousSend.job)

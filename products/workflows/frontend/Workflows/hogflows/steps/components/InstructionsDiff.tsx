@@ -18,11 +18,8 @@ const DIFF_OPTIONS: MonacoDiffEditorProps['options'] = {
     lineNumbers: 'off',
     folding: false,
     hideUnchangedRegions: { enabled: true },
-    // The editor sizes itself to the diff after first layout. Without this, Monaco keeps its first
-    // measured height and cuts off the last lines.
     automaticLayout: true,
     scrollbar: { alwaysConsumeMouseWheel: false },
-    // The compare panel treats any difference in the text as a change, so the diff must show whitespace-only edits too.
     ignoreTrimWhitespace: false,
 }
 
@@ -37,8 +34,6 @@ export function InstructionsDiff({
 }): JSX.Element {
     const isDarkMode = useBodyIsDark()
 
-    // Monaco reads empty text as one blank line, so a diff against it would show that line as changed.
-    // With nothing on one side, the whole text is either added or removed.
     if (!before || !after) {
         return (
             <div className={clsx('rounded border', before ? 'bg-fill-error-highlight' : 'bg-fill-success-highlight')}>

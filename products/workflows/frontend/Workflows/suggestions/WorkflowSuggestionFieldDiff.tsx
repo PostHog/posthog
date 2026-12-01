@@ -11,7 +11,6 @@ import { SuggestedFieldChange, describeFieldView } from './suggestionChanges'
 
 const MonacoDiffEditor = lazyWithRetry(() => import('lib/components/MonacoDiffEditor'))
 
-// Module-level so the editor does not re-apply its options on every render.
 const DIFF_OPTIONS: MonacoDiffEditorProps['options'] = {
     automaticLayout: true,
     renderOverviewRuler: false,
@@ -59,15 +58,11 @@ export function WorkflowSuggestionFieldDiff({
     action,
 }: {
     change: SuggestedFieldChange
-    /** Rendered at the end of the field's label row. */
     action?: ReactNode
 }): JSX.Element {
     const isDarkModeOn = useBodyIsDark()
     const view = describeFieldView(change)
     const isTwoSidedDiff = view.kind === 'diff' && view.original !== '' && view.modified !== ''
-    // Each diff editor costs real main-thread time, and a workflow can hold several long suggestions,
-    // so an editor mounts only when its card comes near the screen. The container exists only for a
-    // two-sided diff, so the observer attaches again when a field becomes one.
     const diffRef = useRef<HTMLDivElement>(null)
     const [inView, setInView] = useState(false)
     useEffect(() => {
@@ -116,7 +111,6 @@ export function WorkflowSuggestionFieldDiff({
                 {change.after === null && <span className="text-xs text-secondary">Removed by this suggestion</span>}
                 {action && <div className="ml-auto">{action}</div>}
             </div>
-            {/* Monaco shows an empty side as a changed blank line, so a one-sided change is a plain block. */}
             {!isTwoSidedDiff ? (
                 <pre
                     className={`text-xs rounded p-2 mb-0 max-h-80 overflow-auto whitespace-pre-wrap break-words ${
@@ -132,7 +126,6 @@ export function WorkflowSuggestionFieldDiff({
                             <MonacoDiffEditor
                                 original={view.original}
                                 modified={view.modified}
-                                // The XML tokenizer colors HTML without the HTML language worker, which is not bundled.
                                 language={view.language === 'html' ? 'xml' : view.language}
                                 options={DIFF_OPTIONS}
                                 theme={isDarkModeOn ? 'vs-dark' : 'vs-light'}

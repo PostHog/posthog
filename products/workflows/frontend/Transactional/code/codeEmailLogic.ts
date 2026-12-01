@@ -211,7 +211,6 @@ export const codeEmailLogic = kea<codeEmailLogicType>([
             {
                 codeEmailLoaded: (_, { codeEmail }) => codeEmail,
                 codeEmailNotFound: () => null,
-                // Edits show at once, so an edit made while a save is in flight starts from the newest values.
                 updateCodeEmail: (state, { fields }) => (state ? { ...state, ...fields } : state),
                 updateCodeEmailSuccess: (_, { codeEmail }) => codeEmail,
                 updateCodeEmailFailure: (_, { codeEmail }) => codeEmail,
@@ -223,7 +222,6 @@ export const codeEmailLogic = kea<codeEmailLogicType>([
                 loadCodeEmail: (state) => (state === 'loaded' ? state : 'loading'),
                 codeEmailLoaded: () => 'loaded',
                 codeEmailNotFound: () => 'not-found',
-                // A reload that fails keeps showing the email it already has.
                 codeEmailLoadFailed: (state) => (state === 'loaded' ? state : 'failed'),
             },
         ],
@@ -250,8 +248,6 @@ export const codeEmailLogic = kea<codeEmailLogicType>([
     selectors({
         editDisabledReason: [
             (s) => [s.codeEmail],
-            // The API answers with the reader's access to this email's own workflow, which can differ from
-            // their access to workflows as a whole.
             (codeEmail: CodeEmailApi | null): string | null =>
                 getAccessControlDisabledReason(
                     AccessControlResourceType.Workflow,
@@ -329,9 +325,6 @@ export const codeEmailLogic = kea<codeEmailLogicType>([
                     })
                 }
             },
-            // Each save replaces the fields it sends, so saves run one at a time and edits made meanwhile go in the
-            // next one. Two saves in flight could answer out of order and put back the older values. The read-back
-            // after a failed save runs in the same queue, so it can't answer after a newer save.
             updateCodeEmail: async ({ fields }) => {
                 cache.unsavedFields = { ...cache.unsavedFields, ...fields }
                 if (cache.saveRunning) {

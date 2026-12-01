@@ -46,13 +46,13 @@ describe('rrule-helpers', () => {
 
     describe('getNthWeekdayOfMonth', () => {
         test.each([
-            ['2024-01-01', { n: 1, weekday: 0 }], // 1st Monday
-            ['2024-01-08', { n: 2, weekday: 0 }], // 2nd Monday
-            ['2024-01-17', { n: 3, weekday: 2 }], // 3rd Wednesday
-            ['2024-01-24', { n: 4, weekday: 2 }], // 4th Wednesday
-            ['2024-01-05', { n: 1, weekday: 4 }], // 1st Friday
-            ['2024-01-20', { n: 3, weekday: 5 }], // 3rd Saturday
-            ['2024-01-29', { n: 5, weekday: 0 }], // 5th Monday
+            ['2024-01-01', { n: 1, weekday: 0 }],
+            ['2024-01-08', { n: 2, weekday: 0 }],
+            ['2024-01-17', { n: 3, weekday: 2 }],
+            ['2024-01-24', { n: 4, weekday: 2 }],
+            ['2024-01-05', { n: 1, weekday: 4 }],
+            ['2024-01-20', { n: 3, weekday: 5 }],
+            ['2024-01-29', { n: 5, weekday: 0 }],
         ])('date %s returns %o', (dateStr, expected) => {
             const result = getNthWeekdayOfMonth(dayjs(dateStr))
             expect(result).toEqual(expected)
@@ -103,7 +103,7 @@ describe('rrule-helpers', () => {
             expect(result.endType).toBe('on_date')
             expect(result.endDate).not.toBeNull()
             expect(dayjs(result.endDate!).year()).toBe(2024)
-            expect(dayjs(result.endDate!).month()).toBe(5) // 0-indexed June
+            expect(dayjs(result.endDate!).month()).toBe(5)
         })
 
         it('returns DEFAULT_STATE for malformed input', () => {
@@ -165,7 +165,7 @@ describe('rrule-helpers', () => {
             expect(parsed.endType).toBe('on_date')
             expect(parsed.endDate).not.toBeNull()
             expect(dayjs(parsed.endDate!).year()).toBe(2024)
-            expect(dayjs(parsed.endDate!).month()).toBe(11) // 0-indexed December
+            expect(dayjs(parsed.endDate!).month()).toBe(11)
         })
 
         it('produces a string without leading RRULE: prefix', () => {
@@ -215,7 +215,7 @@ describe('rrule-helpers', () => {
                 expect(result[i].getTime()).toBeGreaterThan(result[i - 1].getTime())
             }
             expect(result[0].getUTCFullYear()).toBe(2030)
-            expect(result[0].getUTCMonth()).toBe(0) // January
+            expect(result[0].getUTCMonth()).toBe(0)
             expect(result[0].getUTCDate()).toBe(15)
         })
 
@@ -239,7 +239,6 @@ describe('rrule-helpers', () => {
                 endCount: 50,
             }
             const result = computePreviewOccurrences(state, pastStartsAt)
-            // Should return more than 6 for finite schedules so OccurrencesList can show the collapse
             expect(result.length).toBeGreaterThan(6)
             for (const d of result) {
                 expect(d.getTime()).toBeGreaterThan(Date.now())
@@ -251,21 +250,16 @@ describe('rrule-helpers', () => {
                 jest.useRealTimers()
             })
 
-            // now=12:26 UTC; today's 9 AM Toronto occurrence is 13:00 UTC (~34 min away).
-            // The occurrence's fake-UTC value (09:00) is "before" now in raw UTC terms, so a
-            // naive comparison drops it — the real moment must be used instead.
             it('includes the occurrence later today rather than skipping to tomorrow', () => {
                 jest.useFakeTimers().setSystemTime(new Date('2026-06-30T12:26:00Z'))
                 const state: ScheduleState = {
                     ...DEFAULT_STATE,
                     frequency: 'weekly',
-                    weekdays: [0, 1, 2, 3, 4], // Mon–Fri
+                    weekdays: [0, 1, 2, 3, 4],
                     endType: 'never',
                 }
-                // 9 AM America/Toronto (EDT, UTC-4) on Mon June 22 2026 == 13:00 UTC
                 const result = computePreviewOccurrences(state, '2026-06-22T13:00:00Z', 'America/Toronto')
 
-                // First occurrence must be Tue June 30 (still pending today), not Wed July 1
                 const first = fakeUtcToReal(result[0], 'America/Toronto')
                 expect(first.tz('America/Toronto').format('YYYY-MM-DD HH:mm')).toBe('2026-06-30 09:00')
             })
@@ -290,7 +284,6 @@ describe('rrule-helpers', () => {
             },
         ])('$label', ({ timezone, expectedUtcHour, expectedUtcMinute }) => {
             const real = fakeUtcToReal(fakeDate, timezone)
-            // Verify the result is in UTC when no timezone is given (not local browser time)
             if (!timezone) {
                 expect(real.isUTC()).toBe(true)
             }
@@ -339,7 +332,6 @@ describe('rrule-helpers', () => {
 
         it('returns nth weekday label for monthly nth_weekday', () => {
             const state: ScheduleState = { ...DEFAULT_STATE, frequency: 'monthly', monthlyMode: 'nth_weekday' }
-            // 2024-01-17 is the 3rd Wednesday
             const result = buildSummary(state, '2024-01-17')
             expect(result).toContain('on the 3rd Wednesday')
         })

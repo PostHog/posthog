@@ -15,7 +15,6 @@ function DetailRow({
     children,
 }: {
     label: string
-    /** Puts the value under the label, for long values such as IDs. */
     stacked?: boolean
     children: React.ReactNode
 }): JSX.Element {
@@ -33,7 +32,6 @@ function DetailRow({
     )
 }
 
-/** Long IDs truncate beside their copy button, so the button stays in view. */
 function CopyableId({
     description,
     value,

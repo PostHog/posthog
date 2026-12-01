@@ -257,7 +257,6 @@ function Step3Content(): JSX.Element {
                 opt-out.
             </p>
 
-            {/* Webhook URL */}
             <div className="space-y-2">
                 <label className="LemonLabel">Webhook URL</label>
                 <div className="flex items-center gap-2">
@@ -287,7 +286,6 @@ function Step3Content(): JSX.Element {
 
             {webhookEnabled && <LemonBanner type="success">Inbound webhook sync is active.</LemonBanner>}
 
-            {/* Signing secret */}
             {hasSecret ? (
                 <>
                     <div className="space-y-2">
@@ -483,12 +481,10 @@ export function CustomerIOImportSteps({ provider }: { provider: ImportProviderOp
     const { stepCompletion, syncConfigLoading, syncConfig, latestImportRun } = useValues(customerIOImportLogic)
     const { showsAutomationImport } = useValues(providerImportLogic)
 
-    // The contacts step reads topic preferences itself, so the CSV upload is only needed without it.
     const offersContacts = provider.steps.some((step) => step.key === 'contacts')
     const visibleSteps = offersContacts ? STEPS_WITH_CONTACTS : STEPS_WITHOUT_CONTACTS
     const stepNumber = (step: CustomerIOStep): number => visibleSteps.indexOf(step) + 1
 
-    // Only the first load replaces the steps. A reload after removing a key keeps the open step in place.
     if (syncConfigLoading && !syncConfig) {
         return (
             <div className="flex justify-center py-8">
@@ -508,11 +504,9 @@ export function CustomerIOImportSteps({ provider }: { provider: ImportProviderOp
                     for detailed instructions.
                 </span>
             </LemonBanner>
-            {/* Above the steps, so it stays in view whichever step is open. */}
             {showsAutomationImport && <CustomerIOAutomationsImportItem />}
             <LemonCollapse
                 defaultActiveKey={
-                    // A failed run has to stay in view, because its error says which steps to retry.
                     latestImportRun?.status === 'failed' ? 'step1' : visibleSteps.find((s) => !stepCompletion[s])
                 }
                 panels={[

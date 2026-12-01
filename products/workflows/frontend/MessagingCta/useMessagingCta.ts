@@ -27,9 +27,6 @@ const DESTINATION_FLAGS: Partial<Record<MessagingCtaDestination, FeatureFlagKey>
     send_from_code: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
 }
 
-// posthog-js reports the page bootstrap's flags before /flags answers, and the bootstrap can hold an arm
-// the server no longer assigns. A page reports only its first exposure of a flag, so showing that arm
-// would count the viewer in it for the whole page. With flags disabled, the app's own flags are final.
 function hasThisPageLoadsValue(flag: FeatureFlagKey): boolean {
     return (
         !!posthog.config?.advanced_disable_flags ||
@@ -51,8 +48,6 @@ export function useMessagingCta(key: MessagingPlacementKey, viewerId: string): M
 
     const placement = placementFor(key)
     const flag = areaFlag(placement.area) as FeatureFlagKey
-    // An answer equal to the bootstrap leaves featureFlagLogic's values unchanged, so it renders nothing new.
-    // A failed refresh keeps the answered values but clears the SDK's fresh marker, so the first answer holds.
     const [flagAnswered, setFlagAnswered] = useState(() => hasThisPageLoadsValue(flag))
     useEffect(
         () => posthog.onFeatureFlags(() => setFlagAnswered((answered) => answered || hasThisPageLoadsValue(flag))),

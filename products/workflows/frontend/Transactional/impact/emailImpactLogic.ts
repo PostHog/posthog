@@ -180,14 +180,10 @@ function impactErrorMessage(error: { status?: number; detail?: string | null } |
         : "This email's impact couldn't load. Try again, and if it keeps failing, contact support."
 }
 
-// Each query holds one of the organization's query slots until it finishes, even after the tab stops wanting
-// its answer or closes. A newer change, or a reopened tab, waits for the running query instead of running beside it.
 const runningQueries = new Map<string, Promise<unknown>>()
 
 const mountedImpactReloads = new Map<string, () => void>()
 
-// A response that never arrives would otherwise hold the tab on its loading state until a page reload.
-// After this limit the tab runs its query beside the unanswered one.
 export const RUNNING_QUERY_WAIT_LIMIT_MS = 60_000
 
 async function settledOrTimedOut(query: Promise<unknown>, ms: number): Promise<void> {
@@ -214,8 +210,6 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
         setAlwaysSensitive: (alwaysSensitive: boolean) => ({ alwaysSensitive }),
     }),
     reducers(({ props }) => ({
-        // A selector that reads props keeps its result while the store is unchanged, so a template's new
-        // sensitivity flag goes through the store.
         alwaysSensitive: [!!props.alwaysSensitive, { setAlwaysSensitive: (_, { alwaysSensitive }) => alwaysSensitive }],
         event: [null as string | null, { persist: true }, { setEvent: (_, { event }) => event }],
         days: [30 as number, { setDays: (_, { days }) => days }],
@@ -229,8 +223,6 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
         ],
     })),
     loaders(({ props, values }) => ({
-        // Its own request rather than teamLogic's updateCurrentTeam, whose loader drops the answer of
-        // any project save still in flight when another one starts.
         linkTrackingSave: [
             null as TeamWorkflowsConfigApi | null,
             {
@@ -251,10 +243,6 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                     }
                     // pinned: analytics event name - renaming breaks dashboards
                     posthog.capture('transactional email impact link tracking turned on')
-                    // Leaving the Impact tab unmounts this logic mid-save, and its success listeners with it, so
-                    // the save hands its result to the always-mounted teamLogic and reloads the open tabs here.
-                    // Only the saved field is merged, into the team as it is when the save answers, so a workflows
-                    // setting that changed while the save was in flight keeps its newer value.
                     const currentTeam = teamLogic.values.currentTeam
                     if (currentTeam) {
                         teamLogic.actions.updateCurrentTeamSuccess(
@@ -301,7 +289,6 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
                     try {
                         return await query
                     } finally {
-                        // A query that answers after the wait limit must not drop the entry of the one that replaced it.
                         if (runningQueries.get(props.workflowId) === query) {
                             runningQueries.delete(props.workflowId)
                         }
@@ -337,8 +324,6 @@ export const emailImpactLogic = kea<emailImpactLogicType>([
         ],
         linkTrackingDisabledReason: [
             (s) => [s.currentTeam],
-            // The projects endpoint looks the id up as a project id. Only the main environment has the same id
-            // as its project, so a save from any other environment cannot find the project and fails.
             (currentTeam: TeamPublicType | TeamType | null): string | null =>
                 currentTeam?.project_id && currentTeam.id !== currentTeam.project_id
                     ? "Link tracking can't be turned on in this environment yet."

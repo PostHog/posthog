@@ -9,7 +9,6 @@ import { getOrderedActions } from './workflowTemplateDisplay'
 
 const MAX_VISIBLE_STEPS = 4
 
-/** The steps of a workflow template, drawn as the same icon tiles the editor canvas uses. */
 export function WorkflowTemplateSteps({
     actions,
     edges,
@@ -22,7 +21,6 @@ export function WorkflowTemplateSteps({
     const steps = useMemo(
         () =>
             getOrderedActions(actions, edges)
-                // The exit step closes every workflow, so it says nothing about this one
                 .filter((action) => action.type !== 'exit')
                 .map((action) => getHogFlowStep(action, {}, isDarkModeOn))
                 .filter((step) => !!step),

@@ -31,15 +31,13 @@ export const WEEKDAY_FULL_LABELS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday'
 
 export const NTH_LABELS = ['1st', '2nd', '3rd', '4th', '5th']
 
-/** Default number of preview occurrences for open-ended (never-ending) schedules */
 const DEFAULT_PREVIEW_COUNT = 6
-/** Max preview occurrences for finite schedules (after count / on date) to avoid rendering huge lists */
 const MAX_PREVIEW_COUNT = 200
 
 export interface ScheduleState {
     interval: number
     frequency: FrequencyOption
-    weekdays: number[] // 0=Mon, 6=Sun
+    weekdays: number[]
     monthlyMode: MonthlyMode
     endType: EndType
     endDate: string | null
@@ -69,10 +67,8 @@ export function frequencyToRRule(freq: FrequencyOption): Frequency {
     }
 }
 
-/** Returns the nth occurrence of this weekday in the month (e.g. "3rd Wednesday"). */
 export function getNthWeekdayOfMonth(date: dayjs.Dayjs): { n: number; weekday: number } {
     const dayOfMonth = date.date()
-    // Convert from JS day (0=Sun) to rrule day (0=Mon)
     const weekday = (date.day() + 6) % 7
     const n = Math.ceil(dayOfMonth / 7)
     return { n, weekday }
@@ -158,7 +154,6 @@ function buildRRuleOptions(
 
     if (state.endType === 'on_date' && state.endDate) {
         const d = dayjs(state.endDate)
-        // End of day so the last occurrence on this date is included
         options.until = new Date(Date.UTC(d.year(), d.month(), d.date(), 23, 59, 59, 999))
     } else if (state.endType === 'after_count') {
         options.count = state.endCount
@@ -173,11 +168,6 @@ export function stateToRRule(state: ScheduleState, startsAt: string | null): str
     return rule.toString().replace('RRULE:', '')
 }
 
-/**
- * Generate preview dates for the occurrences list.
- * Interprets startsAt in the given timezone (or browser-local if omitted)
- * so the preview matches the actual execution times.
- */
 export function computePreviewOccurrences(
     state: ScheduleState,
     startsAt: string,
@@ -192,8 +182,6 @@ export function computePreviewOccurrences(
               ? MAX_PREVIEW_COUNT
               : DEFAULT_PREVIEW_COUNT)
     try {
-        // Parse startsAt in the schedule's timezone so the rrule expands
-        // at the correct local time (e.g. "9 AM Prague" stays 9 AM across DST)
         const inScheduleTz = timezone ? dayjs(startsAt).tz(timezone) : dayjs(startsAt)
         const dtstart = new Date(
             Date.UTC(
@@ -212,9 +200,6 @@ export function computePreviewOccurrences(
         const rule = new RRule(options as ConstructorParameters<typeof RRule>[0])
         const isFinite = state.endType !== 'never'
 
-        // Occurrences are "fake UTC" (their UTC fields encode local time in the schedule
-        // timezone), so convert each to a real moment before comparing against now —
-        // otherwise an occurrence still pending today is wrongly treated as already past.
         const now = dayjs()
         if (fakeUtcToReal(dtstart, timezone).isBefore(now)) {
             const all = rule.all((_, i) => i < (isFinite ? MAX_PREVIEW_COUNT : limit * 50))
@@ -227,15 +212,6 @@ export function computePreviewOccurrences(
     }
 }
 
-/**
- * Convert a "fake UTC" date (where UTC values represent local time in the schedule
- * timezone, as produced by computePreviewOccurrences/rrule) to a real timestamp.
- *
- * RRule expands dates using UTC values that actually represent local times in the
- * schedule timezone. This function reinterprets those values as real moments in time.
- * For example, a fake-UTC date of 2026-04-03T19:25:00Z representing 19:25 Europe/Riga
- * becomes 2026-04-03T16:25:00Z (the actual UTC moment).
- */
 export function fakeUtcToReal(date: Date, timezone?: string): dayjs.Dayjs {
     const utcStr = dayjs(date).utc().format('YYYY-MM-DD HH:mm:ss')
     return timezone ? dayjs.tz(utcStr, timezone) : dayjs.utc(utcStr)
@@ -277,9 +253,6 @@ export function buildSummary(state: ScheduleState, startsAt: string | null, time
     return summary + '.'
 }
 
-/** Parse natural language like "every week on Monday and Wednesday" into a ScheduleState. */
-// parseRRuleToState falls back to weekly outside these four, and the API accepts any rule
-// dateutil parses, so anything else is shown as written rather than described wrongly.
 const SUMMARIZABLE_FREQUENCIES = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']
 
 export function summarizeSchedule(rrule: string, startsAt: string | null, timezone?: string): string {
@@ -311,7 +284,6 @@ export function parseNaturalLanguage(text: string): ScheduleState | null {
     }
 }
 
-/** Convert a ScheduleState to a human-readable text like "every week on Monday, Wednesday". */
 export function scheduleToText(state: ScheduleState, startsAt: string | null): string {
     try {
         const options = buildRRuleOptions(state, startsAt)

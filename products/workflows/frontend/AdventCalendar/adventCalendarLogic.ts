@@ -49,7 +49,6 @@ const EVENTS = {
 const CLOCK_REFRESH_MS = 60_000
 const OPEN_RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 60_000]
 
-// A preview picked with ?day= sends nothing, so the usage insights count real opens only.
 function captureLive(isLive: boolean, event: string, properties: Record<string, boolean | number | string>): void {
     if (isLive) {
         posthog.capture(event, properties)

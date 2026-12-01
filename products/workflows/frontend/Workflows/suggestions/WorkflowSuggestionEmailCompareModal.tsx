@@ -17,7 +17,6 @@ function RenderedEmail({
         <div className="flex flex-col gap-1 flex-1 min-w-xl">
             <span className="text-xs font-semibold uppercase text-secondary">{label}</span>
             {html ? (
-                // sandbox="" keeps scripts and same-origin access out of model-written HTML.
                 <iframe
                     title={`Rendered email: ${label}`}
                     sandbox=""
@@ -47,7 +46,6 @@ export function WorkflowSuggestionEmailCompareModal({
     before: string | null
     after: string | null
 }): JSX.Element {
-    // The suggested HTML is model-written, so its remote images load only when a person asks for them.
     const [loadRemote, setLoadRemote] = useState(false)
     const close = (): void => {
         setLoadRemote(false)

@@ -8,7 +8,6 @@ import { ComingSoonInterestTag } from './ComingSoonInterestTag'
 import { RECEIVING_INTEREST_SURVEY } from './receivingInterestSurvey'
 import { useComingSoonInterestSurvey } from './useComingSoonInterestSurvey'
 
-/** Sending is the only real view, so choosing Receiving asks about interest and leaves Sending selected. */
 export function EmailDirectionToggle(): JSX.Element {
     const survey = useComingSoonInterestSurvey(RECEIVING_INTEREST_SURVEY)
     const logic = comingSoonInterestLogic(survey)

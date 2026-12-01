@@ -11,7 +11,6 @@ import { hogFlowsConvertToBroadcast } from 'products/workflows/frontend/generate
 import { canEditInWizard, isBroadcastShaped } from '../Broadcasts/broadcastsLogic'
 import { HogFlow } from './hogflows/types'
 
-/** Mirrors is_convertible_to_broadcast on the server, which still checks on the move. */
 export function canMoveToBroadcasts(workflow: HogFlow | null): boolean {
     return (
         !!workflow &&
