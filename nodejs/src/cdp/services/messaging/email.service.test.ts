@@ -869,18 +869,25 @@ describe('EmailService', () => {
                 [
                     'fails the job without a resend',
                     'on',
-                    '*',
+                    (teamId: number) => `${teamId}`,
                     { error: 'Failed to send email via SES: Internal failure', sent: 1 },
                 ],
-                ['resends the email as the SDK retries', 'off', '', { error: undefined, sent: 2 }],
+                [
+                    'resends the email as the SDK retries',
+                    'off',
+                    (teamId: number) => `${teamId + 1}`,
+                    { error: undefined, sent: 2 },
+                ],
             ])(
                 '%s when SES records the email and answers 500, for a team %s the one-attempt list',
-                async (_name, _list, sesOneAttemptTeams, expected) => {
+                async (_name, _list, listFor, expected) => {
                     ses.failOnce({
                         acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' },
                     })
 
-                    const result = await createService({ sesOneAttemptTeams }).executeSendEmail(invocation)
+                    const result = await createService({
+                        sesOneAttemptTeams: listFor(invocation.teamId),
+                    }).executeSendEmail(invocation)
 
                     expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
                         finished: true,
