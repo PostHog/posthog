@@ -3,7 +3,6 @@ import { useActions, useValues } from 'kea'
 import { LemonButton, LemonInput, LemonLabel, LemonModal, LemonSelect } from '@posthog/lemon-ui'
 
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
 import { experimentsConfigLogic } from 'scenes/settings/environment/experimentsConfigLogic'
 
 import {
@@ -12,6 +11,7 @@ import {
     resolveCupedLookbackDays,
 } from 'products/experiments/frontend/components/ExperimentView/cuped'
 import { DEFAULT_LOOKBACK_DAYS, MAX_LOOKBACK_DAYS, MIN_LOOKBACK_DAYS } from 'products/experiments/frontend/constants'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 export function CupedModal(): JSX.Element {
     const { experiment, experimentUpdateLoading } = useValues(experimentLogic)

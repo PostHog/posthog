@@ -102,11 +102,11 @@ import {
     getMetricUnlinkableReason,
     isUnlinkableEventFilter,
 } from 'products/experiments/frontend/utils'
+import { viewRecordingsLinkabilityLogic } from 'products/experiments/frontend/viewRecordingsLinkabilityLogic'
 import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
 import type { ScannerTypeEnumApi } from 'products/replay_vision/frontend/generated/api.schemas'
 
 import type { ExperimentIdType } from '../../../types'
-import { viewRecordingsLinkabilityLogic } from '../viewRecordingsLinkabilityLogic'
 
 function reportExperimentRecordingsTabViewed(
     experimentId: ExperimentIdType,

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { dayjs } from 'lib/dayjs'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 
-import type { MetricRetryInfo } from '~/scenes/experiments/experimentMetricsLogic'
+import type { MetricRetryInfo } from 'products/experiments/frontend/experimentMetricsLogic'
 
 /** Placeholder until the background recalculation doc ships; nothing here changes when it does. */
 export const RECALCULATION_RETRY_DOCS_URL = 'https://posthog.com/docs/experiments/background-recalculation'

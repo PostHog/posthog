@@ -9,9 +9,7 @@ import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { getMetricRecordingModes } from 'scenes/experiments/ExperimentView/experimentRecordingModes'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
-import { viewRecordingsLinkabilityLogic } from 'scenes/experiments/viewRecordingsLinkabilityLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import {
@@ -27,6 +25,7 @@ import {
 import { Experiment } from '~/types'
 
 import { ExperimentFunnelChart } from 'products/experiments/frontend/components/ExperimentFunnelChart/ExperimentFunnelChart'
+import { getMetricRecordingModes } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingModes'
 import {
     ExperimentVariantResult,
     formatChanceToWinForGoal,
@@ -38,6 +37,7 @@ import {
     isBayesianResult,
     isFrequentistResult,
 } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { viewRecordingsLinkabilityLogic } from 'products/experiments/frontend/viewRecordingsLinkabilityLogic'
 
 import { type ExperimentResultsSurface, VariantRecordingsButton } from './VariantRecordingsButton'
 

@@ -4,8 +4,8 @@ import { subscriptions } from 'kea-subscriptions'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { Experiment } from '~/types'
+import type { ExperimentIdType } from '~/types'
 
-import type { ExperimentIdType } from '../../types'
 import { experimentMetricsLogic } from './experimentMetricsLogic'
 
 export interface ExperimentResultsNotificationLogicProps {

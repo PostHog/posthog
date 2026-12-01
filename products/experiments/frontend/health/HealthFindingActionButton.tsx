@@ -6,11 +6,12 @@ import { LemonButton } from '@posthog/lemon-ui'
 import { userHasAccess } from 'lib/utils/accessControlUtils'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { exposureCriteriaModalLogic } from 'scenes/experiments/ExperimentView/exposureCriteriaModalLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
 import { FeatureFlagsTab } from 'scenes/feature-flags/featureFlagsLogic'
 import { urls } from 'scenes/urls'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
+
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 import { METRIC_CONTEXTS } from '../modals/ExperimentMetricModal/experimentMetricModalLogic'
 import { metricSourceModalLogic } from '../modals/MetricSourceModal/metricSourceModalLogic'

@@ -8,8 +8,7 @@ import { projectLogic } from 'scenes/projectLogic'
 
 import { experimentsFlagCleanupTargetRetrieve } from 'products/experiments/frontend/generated/api'
 import type { ExperimentFlagCleanupTargetApi } from 'products/experiments/frontend/generated/api.schemas'
-
-import { modalsLogic } from '../modalsLogic'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 export interface FlagCleanupTargetLogicProps {
     experimentId: number

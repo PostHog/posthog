@@ -31,6 +31,7 @@ import type { ExperimentIdType } from '~/types'
 import { EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import { isLegacyExperiment } from 'products/experiments/frontend/utils'
 
 import {
@@ -41,7 +42,6 @@ import {
     experimentLogic,
 } from './experimentLogic'
 import { stepStorageKey } from './ExperimentWizard/experimentWizardLogic'
-import { modalsLogic } from './modalsLogic'
 
 function reportExperimentTabViewed(experimentId: ExperimentIdType, tab: string): void {
     posthog.capture('experiment tab viewed', {

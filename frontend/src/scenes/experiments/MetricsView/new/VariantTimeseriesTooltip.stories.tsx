@@ -2,7 +2,11 @@ import type { Meta, StoryObj } from '@storybook/react'
 
 import { Stage, playHoverAtFraction } from '@posthog/quill-charts/story-helpers'
 
-import type { ProcessedChartData, ProcessedTimeseriesDataPoint } from '../../experimentTimeseriesLogic'
+import type {
+    ProcessedChartData,
+    ProcessedTimeseriesDataPoint,
+} from 'products/experiments/frontend/experimentTimeseriesLogic'
+
 import { VariantTimeseriesChart } from './VariantTimeseriesChart'
 import { VariantTimeseriesTooltip } from './VariantTimeseriesTooltip'
 

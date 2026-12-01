@@ -25,6 +25,7 @@ import {
     MultivariateFlagVariant,
 } from '~/types'
 
+import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 import { experimentExposuresWindowLogic } from 'products/experiments/frontend/exposures/experimentExposuresWindowLogic'
 import type {
     ExperimentHealthApi,
@@ -35,7 +36,6 @@ import type { ExperimentHealthFinding } from 'products/experiments/frontend/heal
 import type { ExperimentSavedMetric } from 'products/experiments/frontend/utils'
 
 import { ExperimentWarning, experimentLogic } from './experimentLogic'
-import { experimentMetricsLogic } from './experimentMetricsLogic'
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: {

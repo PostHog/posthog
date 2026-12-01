@@ -4,11 +4,11 @@ import { IconChevronDown, IconRewindPlay } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { LemonMenuOverlay } from 'lib/lemon-ui/LemonMenu'
-import { type ExperimentRecordingModes } from 'scenes/experiments/ExperimentView/experimentRecordingModes'
 
 import { ExperimentMetric } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
 
+import { type ExperimentRecordingModes } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingModes'
 import {
     type ExperimentRecordingsEntryPoint,
     type ExperimentReplayMetricFilterMode,

@@ -1,13 +1,14 @@
 import { expectLogic } from 'kea-test-utils'
 
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { type RecalculationPayload, experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
 import { projectLogic } from 'scenes/projectLogic'
 
 import experimentJson from '~/mocks/fixtures/api/experiments/_experiment_launched.json'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { Experiment } from '~/types'
+
+import { type RecalculationPayload, experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 
 import { experimentExposuresWindowLogic } from './experimentExposuresWindowLogic'
 

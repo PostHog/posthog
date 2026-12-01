@@ -1,13 +1,14 @@
 import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props } from 'kea'
 
 import { type ExperimentHealthLoadTrigger, experimentLogic } from 'scenes/experiments/experimentLogic'
+
+import type { Experiment, ExperimentIdType } from '~/types'
+
 import {
     RECALCULATION_STATUSES,
     type RecalculationPayload,
     experimentMetricsLogic,
-} from 'scenes/experiments/experimentMetricsLogic'
-
-import type { Experiment, ExperimentIdType } from '~/types'
+} from 'products/experiments/frontend/experimentMetricsLogic'
 
 export interface ExperimentExposuresWindowLogicProps {
     experiment: Experiment

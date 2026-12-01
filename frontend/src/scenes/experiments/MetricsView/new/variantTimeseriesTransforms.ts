@@ -2,7 +2,7 @@ import type { Series } from '@posthog/quill-charts'
 
 import { findLastIndex } from 'lib/utils/arrays'
 
-import type { ProcessedTimeseriesDataPoint } from '../../experimentTimeseriesLogic'
+import type { ProcessedTimeseriesDataPoint } from 'products/experiments/frontend/experimentTimeseriesLogic'
 
 export const DELTA_SERIES_KEY = 'delta'
 const PENDING_DASH_PATTERN = [5, 5]

@@ -7,7 +7,6 @@ import { CopyToClipboardInline } from 'lib/components/CopyToClipboard'
 import { IconOpenInNew } from 'lib/lemon-ui/icons'
 import { cn } from 'lib/utils/css-classes'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
 import { urls } from 'scenes/urls'
 
 import { StatusTag } from 'products/experiments/frontend/components/StatusTag'
@@ -15,6 +14,7 @@ import { TruncatedText } from 'products/experiments/frontend/components/Truncate
 import { getExperimentStatus, isExperimentPaused } from 'products/experiments/frontend/experimentStatus'
 import { ExperimentHealthChip } from 'products/experiments/frontend/health/ExperimentHealthChip'
 import { RunningTimeConfigModal } from 'products/experiments/frontend/modals/RunningTimeConfigModal/RunningTimeConfigModal'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 import { ExperimentConclusionCard } from './ExperimentConclusionCard'
 import { ExperimentConclusionItem } from './ExperimentConclusionItem'

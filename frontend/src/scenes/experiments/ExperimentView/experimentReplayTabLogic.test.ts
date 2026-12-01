@@ -34,9 +34,9 @@ import {
     FUNNEL_SERVER_SIDE_COMPLETION_REASON,
     RETENTION_UNLINKABLE_REASON,
 } from 'products/experiments/frontend/utils'
+import { viewRecordingsLinkabilityLogic } from 'products/experiments/frontend/viewRecordingsLinkabilityLogic'
 import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
 
-import { viewRecordingsLinkabilityLogic } from '../viewRecordingsLinkabilityLogic'
 import {
     type ExperimentRecordingsNarrowingAction,
     type ExperimentReplayRecording,

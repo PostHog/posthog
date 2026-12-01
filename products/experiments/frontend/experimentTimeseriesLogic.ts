@@ -14,6 +14,7 @@ import {
     ExperimentVariantResultBayesian,
     ExperimentVariantResultFrequentist,
 } from '~/queries/schema/schema-general'
+import type { ExperimentMetricUnion } from '~/queries/schema/schema-general'
 import { Experiment, ExperimentIdType } from '~/types'
 
 import { getVariantInterval } from 'products/experiments/frontend/components/MetricsView/shared/utils'
@@ -23,8 +24,6 @@ import type {
     ExperimentResultConfigurationStatusEnumApi,
 } from 'products/experiments/frontend/generated/api.schemas'
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
-
-import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
 
 export interface ProcessedTimeseriesDataPoint {
     date: string

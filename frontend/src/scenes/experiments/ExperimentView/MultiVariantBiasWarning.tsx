@@ -7,9 +7,9 @@ import { LemonBanner, LemonButton, Link } from '@posthog/lemon-ui'
 import { getEventPropertiesForExperiment } from 'lib/utils/eventUsageLogic'
 
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 import { experimentLogic } from '../experimentLogic'
-import { modalsLogic } from '../modalsLogic'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 
 /**

@@ -4,7 +4,6 @@ import { LemonButton, LemonInput, LemonLabel, LemonSelect } from '@posthog/lemon
 import { LemonModal } from '@posthog/lemon-ui'
 
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
-import { modalsLogic } from 'scenes/experiments/modalsLogic'
 import { experimentsConfigLogic } from 'scenes/settings/environment/experimentsConfigLogic'
 
 import { ExperimentStatsMethod } from '~/types'
@@ -18,6 +17,7 @@ import {
 } from 'products/experiments/frontend/components/ExperimentView/sequential'
 import { StatsMethodSelector } from 'products/experiments/frontend/components/StatsMethodSelector'
 import { CONFIDENCE_LEVEL_OPTIONS } from 'products/experiments/frontend/constants'
+import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 
 export function StatsMethodModal(): JSX.Element {
     const { experiment, statsMethod, experimentUpdateLoading } = useValues(experimentLogic)

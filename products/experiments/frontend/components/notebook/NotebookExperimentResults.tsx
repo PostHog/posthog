@@ -3,11 +3,11 @@ import { useValues } from 'kea'
 import { LemonSkeleton } from '@posthog/lemon-ui'
 
 import { CachedNewExperimentQueryResponse, ExperimentMetric } from '~/queries/schema/schema-general'
-import { experimentMetricsLogic } from '~/scenes/experiments/experimentMetricsLogic'
 import { Experiment } from '~/types'
 
 import { getChanceToWin, isBayesianResult } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { ResultsTag } from 'products/experiments/frontend/components/ResultsTag'
+import { experimentMetricsLogic } from 'products/experiments/frontend/experimentMetricsLogic'
 
 import { NotebookCompactTable } from './NotebookCompactTable'
 import { NotebookWinningVariantSummary } from './NotebookWinningVariantSummary'
