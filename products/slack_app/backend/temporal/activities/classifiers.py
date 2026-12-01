@@ -288,10 +288,10 @@ NEEDS_REPO_TRUE = (
     "when a retry gives up. It also includes a request to start, change or stop tracking something, such as "
     '"can we track when someone does X?": a new event or property is sent from the team\'s app, so it is a '
     "code change. Investigating a bug or wrong behavior in the team's own app, such as a broken page element "
-    "or a feature that does the wrong thing, is code work too, even when it is asked as a question. So is a "
-    "change to the team's website, documentation or handbook pages, because that content lives in a "
-    "repository, and a question about which team or person owns part of the team's code or product, which "
-    "the repository records."
+    "or a feature that does the wrong thing, is code work too, even when it is asked as a question. So is "
+    "editing the text or content the team publishes on its website, documentation or handbook, because that "
+    "content lives in a repository. A question about which team or person owns a service, part of the code or "
+    "part of the product is code work too, because the repository records who owns what."
 )
 NEEDS_REPO_FALSE = (
     "A question about the team's product data or setup that PostHog holds: metrics, trends, funnels, "
@@ -303,7 +303,8 @@ NEEDS_REPO_FALSE = (
     "or pull request itself, such as who opened it, its status, or when it merged, is answered from GitHub "
     "without the code. So is listing or finding pull requests or issues, such as open pull requests by status "
     "or the ones a person merged this week. Reviewing the changes in a pull request is code. How often errors "
-    "happen, or how many users they reach, is a data question. A short reply in a thread about a data "
+    "happen, or how many users they reach, is a data question, also when the errors are on a page of the "
+    "team's own product, unless the person asks for a fix. A short reply in a thread about a data "
     "question or a PostHog setting is that same kind of request."
 )
 
