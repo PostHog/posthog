@@ -232,8 +232,8 @@ pub struct Config {
     pub follower_connect_timeout_ms: u64,
 
     /// How long a connected follower may take to answer before the read goes to any
-    /// replica.
-    #[envconfig(default = "1000")]
+    /// replica. Well under a caller's own deadline, so the replica's answer still fits in it.
+    #[envconfig(default = "250")]
     pub follower_request_timeout_ms: u64,
 
     /// The follower instance to try first, normally the one in this router's zone.
