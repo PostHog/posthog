@@ -25,15 +25,17 @@ def pause_sweep(scanner: ReplayScanner, reason: SweepPauseReason, until: dt.date
 
 def resume_after_pause(scanner: ReplayScanner) -> None:
     """Settle the first sweep after a pause. Updates `scanner` in place so the caller sweeps from the result."""
-    if not scanner.sweep_pause_reason:
+    state = scanner.sweep_state
+    if not state.sweep_pause_reason:
         return
     # A tick can still fire in the minute before the reconciler removes a new pause's schedule. That tick
     # must not settle the pause, or the real resume would no longer know to skip the paused window.
-    if scanner.sweep_paused_until is not None and scanner.sweep_paused_until > dt.datetime.now(dt.UTC):
+    if state.sweep_paused_until is not None and state.sweep_paused_until > dt.datetime.now(dt.UTC):
         return
     updates: dict[str, object] = {"sweep_pause_reason": ""}
-    if scanner.sweep_pause_reason in _SKIPS_PAUSED_WINDOW:
+    if state.sweep_pause_reason in _SKIPS_PAUSED_WINDOW:
         updates |= skipped_window_watermarks()
     ReplayScanner.objects.filter(pk=scanner.pk).update(**updates)
     for field, value in updates.items():
         setattr(scanner, field, value)
+        setattr(state, field, value)

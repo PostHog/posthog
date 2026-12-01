@@ -11,6 +11,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
@@ -25,6 +26,7 @@ from products.workflows.backend.facade.enums import (
     WorkflowImportStatus,
 )
 from products.workflows.backend.facade.workflow_imports import import_for_workflow
+from products.workflows.backend.presentation.views.storable import storable
 from products.workflows.backend.presentation.views.workflow_import_drafts import import_campaigns
 
 MAX_CAMPAIGNS_PER_IMPORT = 50
@@ -244,6 +246,8 @@ class WorkflowImportRecordSerializer(serializers.Serializer):
 
 
 class WorkflowImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    permission_classes = [CDPPropertyAccessPermission]
+
     scope_object = "hog_flow"
     serializer_class = WorkflowImportRequestSerializer
     scope_object_read_actions = ["for_workflow"]
@@ -261,7 +265,7 @@ class WorkflowImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         ),
     )
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        data = request.validated_data
+        data = storable(dict(request.validated_data))
         user = cast(User, request.user)
         options = ImportOptions(
             snippets=dict(data["snippets"]),

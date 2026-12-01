@@ -9,7 +9,7 @@ PNPM_VERSION=11.28.5
 PNPM_SHA256=1ef4e447a68713656064f3f174c0f44719960a043a3fe2299169d08cf1dbf8ee
 RUST_TOOLCHAIN=1.91.1
 SQLX_CLI_VERSION=0.8.0
-UV_VERSION=0.13.4
+UV_VERSION=0.13.10
 GO_VERSION=1.26.10
 GO_SHA256=ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5
 RDS_CA_URL=https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
@@ -56,8 +56,10 @@ add_service_hosts() {
 verify_inputs() {
     mkdir -p "$input"
     aws s3 cp --recursive --only-show-errors "$prefix/input/" "$input/"
+    (cd "$input" && printf '%s  manifest.json\n' "$SCENARIO_INPUT_MANIFEST_SHA256" | sha256sum --check --strict)
     [ "$(jq -r .runId "$input/manifest.json")" = "$SCENARIO_RUN_ID" ]
-    jq -r '.inputs | to_entries[] | "\(.value)  \(.key)"' "$input/manifest.json" >"$input/SHA256SUMS"
+    source "$repo/nodejs/tests/scenarios/cloud/host-input-checksums.sh"
+    manifest_input_checksums "$input" '' >"$input/SHA256SUMS"
     (cd "$input" && sha256sum --check --strict SHA256SUMS)
 }
 

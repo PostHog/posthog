@@ -108,6 +108,7 @@ export function devTarget(config: DevConfig): RunTarget {
             const { teamId, workflowId } = config.offers
             return {
                 truth: receiptTruth(config, runId),
+                drainsFeedback: false,
                 probe: { unfinishedJobs, runningJobs: unfinishedJobs },
                 fetchRetries: 0,
                 groups: [],
@@ -179,6 +180,7 @@ export function devEnvironment(): Environment {
         roles: () => [],
         actuate: () => Promise.reject(new Error('the dev target takes no valves')),
         dependencyHealth: () => Promise.resolve({ healthy: true, down: [] }),
+        runConfig: () => Promise.resolve({ configHash: null, services: null }),
         exits: () => [],
         groupLag: () => Promise.reject(new Error('the dev target has no consumer groups to read')),
         wiring: () => Promise.resolve(WIRING),

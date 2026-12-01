@@ -348,6 +348,8 @@ The coordinator's lifetime is seconds regardless of fan-out width; throttling ha
 
 **Per-scout holdback (`withheld_skills`).** The same flag payload carries a hard denylist for keeping an unreleased scout off the fleet while dogfooding it on a single project. A `withheld_skills` list (a `default_team_config` fleet-wide default, overridable per team via `team_configs[<id>].withheld_skills` with replace-not-merge semantics — set `[]` to release the full fleet to one team) names scouts that, for a held-back team, are never seeded into its `LLMSkill` rows (`sync_canonical_skills` skips them), never get a `SignalScoutConfig` (`register_missing_configs` drops them from its return), and are never dispatched. Resolved by `_resolve_withheld_skills`, most-specific-layer-first like the run caps. Unlike the soft `enabled_skills` seed allowlist (a default a user can still toggle on), this is a hard gate at the seed + dispatch layer — e.g. `default_team_config.withheld_skills = ["signals-scout-error-tracking"]` with `team_configs["2"].withheld_skills = []` dogfoods error tracking on project 2 only.
 
+**Percentage release of a withheld scout (`withheld_release_rollout`).** `default_team_config.withheld_release_rollout` is a `{skill_name: percent}` map that releases a scout withheld by the fleet default to a stable share of projects. A project is released when `withheld_release_bucket(canonical_team_id, skill_name)` (a sha256 bucket from 0 to 99, salted with the skill name) is below the percent, so a wider percent keeps every project a narrower one released. It applies only to a list that came from `default_team_config.withheld_skills`: a team whose own `team_configs[<id>].withheld_skills` names the scout stays withheld, and a team whose own list omits it stays released. A skill absent from the map, or a value that is not an integer from 0 to 100, reads as 0, and setting the percent back to 0 withholds the scout again on the next read, which is the kill switch. It resolves inside `_resolve_withheld_skills`, so the seed, dispatch, config API, profile, suggestions, and report-check paths agree without a change of their own. For example, `default_team_config.withheld_release_rollout = {"signals-scout-dreaming": 5}` releases memory upkeep to 5% of projects.
+
 ### `RunSignalsScoutWorkflow`
 
 Child workflow per planned run. Defined in `backend/temporal/agentic/scout_scheduler.py`.
@@ -643,6 +645,7 @@ Notes:
 - A report's `source_issue` artefacts count as source issues too. Scout and user-authored reports skip research, so their writeback runs from a Celery task queued after the write commits (`source_issues.py`). A source issue gets a comment only after the team's GitHub source ingests that issue; grouping queues the writeback again when the issue's signal joins the report.
 - Grouping attaches a GitHub issue signal to the oldest open report whose `source_issue` names the same issue, before similarity matching and without the specificity check. Resolved, suppressed, failed, closed, and deleted reports do not take it.
 - Grouping records the issue of each GitHub issue signal as a `source_issue` on the report the signal opens or joins, in the assignment transaction. A scout that later files about the same issue can then find that report through `open_report_for_source_issue`.
+- A scout or member filing (`emit_report`) creates no report for an issue that an open report already names, and returns that report with `source_issue_already_reported`. A `follow_up_of`, `part_of`, `depends_on` or `recurrence_of` link to that report allows a separate report. The check runs again inside the create transaction under a per-issue advisory lock, so concurrent filings for one issue create one report.
 - See [GitHub issue comments](../../docs/internal/signals-github-writeback.md) for recovery limits and diagnostic logs.
 
 ### `SignalUserAutonomyConfig`
@@ -1963,6 +1966,7 @@ products/signals/
 │   ├── signals-scout-logs/          # Scout fleet: logs anomaly watcher
 │   ├── signals-scout-error-tracking/         # Scout fleet: error tracking anomaly watcher
 │   ├── signals-scout-revenue-analytics/      # Scout fleet: revenue anomaly watcher
+│   ├── signals-scout-business-metrics/       # Scout fleet: warehouse business metrics + key driver analysis
 │   ├── signals-scout-surveys/                # Scout fleet: surveys anomaly + theme-aggregation watcher
 │   ├── signals-scout-observability-gaps/     # Scout fleet: structural-gap watcher (P3 recommendations)
 │   └── signals-scout-csp-violations/         # Scout fleet: CSP violation watcher
