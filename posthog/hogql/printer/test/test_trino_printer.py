@@ -434,6 +434,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("[properties][3]", 'element_at(ARRAY["users"."properties"], 3)'),
         ("[uuid][3]", 'element_at(ARRAY["users"."uuid"], 3)'),
         ("[now() - created_at][3]", 'element_at(ARRAY[(now() - "users"."created_at")], 3)'),
+        ("groupArray(empty(user_id))[1]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
+        ("arrayMap(s -> empty(s), [user_id])[1]", 'SELECT element_at(transform(ARRAY["users"."user_id"], "s" ->'),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
         ("right(user_id, 2)", 'substr("users"."user_id", -(2))'),
@@ -3843,6 +3845,33 @@ def test_column_restricted_table_reads_only_its_allowed_columns() -> None:
     ],
 )
 def test_curated_array_field_over_a_text_column_compares_as_text(structure: str, query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_warehouse_prices(structure), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
+    "structure, query, expected",
+    [
+        (
+            "`id` String, `tiers` Array(String)",
+            "SELECT groupArray(tiers)[1] FROM prices",
+            "cardinality(__hogql_array_read[1])), ARRAY[], element_at(",
+        ),
+        (
+            "`id` String, `tiers` Nullable(String)",
+            "SELECT groupArray(tiers)[1] FROM prices",
+            "cardinality(__hogql_array_read[1])), '', element_at(",
+        ),
+        (
+            "`id` String, `tiers` Array(String)",
+            "SELECT arrayMap(i -> tiers[i], [1]) FROM prices",
+            'IF("prices"."tiers" IS NOT NULL AND ("i" = 0 OR "i" > cardinality("prices"."tiers") '
+            'OR "i" < -cardinality("prices"."tiers")), \'\', element_at("prices"."tiers", "i"))',
+        ),
+    ],
+)
+def test_warehouse_array_read_defaults_to_the_stored_item_type(structure: str, query: str, expected: str) -> None:
     sql, _ = prepare_and_print_ast(parse_select(query), _context_with_warehouse_prices(structure), "trino")
 
     assert expected in sql

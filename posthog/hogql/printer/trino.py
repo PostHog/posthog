@@ -406,6 +406,9 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
     }
 )
 _ARRAY_READ = "__hogql_array_read"
+_ARRAY_INDEX = "__hogql_array_index"
+_PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
+_RESOLVER_UNSAFE_ITEM_TYPES = (ast.IntegerType, ast.FloatType, ast.DecimalType, ast.BooleanType)
 _ARRAY_READ_DEFAULTS: tuple[tuple[type[ast.ConstantType], str], ...] = (
     (ast.IntegerType, "TINYINT '0'"),
     (ast.FloatType, "REAL '0'"),
@@ -443,12 +446,19 @@ def _arithmetic_operands(node: ast.Expr) -> _ArithmeticOperands | None:
 
 
 def _array_read_default(item_type: ast.ConstantType) -> str | None:
-    if item_type.nullable or isinstance(item_type, ast.StringJSONType):
+    if item_type.nullable or isinstance(item_type, (ast.StringJSONType, ast.StringArrayType)):
         return None
     for default_type, default in _ARRAY_READ_DEFAULTS:
         if isinstance(item_type, default_type):
             return default
     return None
+
+
+def _bounds_checked_read(array: str, index: str, default: str, *, literal_index: bool) -> str:
+    out_of_range = f"{index} > cardinality({array}) OR {index} < -cardinality({array})"
+    if not literal_index:
+        out_of_range = f"{index} = 0 OR {out_of_range}"
+    return f"IF({array} IS NOT NULL AND ({out_of_range}), {default}, element_at({array}, {index}))"
 
 
 def _branch_values(node: ast.Expr) -> list[ast.Expr] | None:
@@ -5083,27 +5093,44 @@ class TrinoPrinter(PostgresPrinter):
         if not isinstance(container_type, ast.ArrayType):
             return f"element_at({printed_container}, {printed_key})"
         is_literal_index = isinstance(key, ast.Constant) and isinstance(key.value, int)
-        default = _array_read_default(container_type.item_type)
+        item_type = self._array_read_item_type(container, container_type)
+        default = _array_read_default(item_type) if item_type is not None else None
         if default is None:
             if not is_literal_index:
                 printed_key = f"NULLIF({printed_key}, 0)"
             return f"element_at({printed_container}, {printed_key})"
-        return self._array_read_with_default(
-            printed_container, printed_key, default, zero_index_possible=not is_literal_index
-        )
+        return self._array_read_with_default(printed_container, printed_key, default, literal_index=is_literal_index)
+
+    def _array_read_item_type(self, container: ast.Expr, container_type: ast.ArrayType) -> ast.ConstantType | None:
+        while isinstance(container, ast.Alias):
+            container = container.expr
+        if isinstance(container, ast.Call) and container.name.lower() == "grouparray" and len(container.args) == 1:
+            argument_type = self._resolve_type(container.args[0])
+            return replace(argument_type, nullable=False) if argument_type is not None else None
+        if isinstance(container, ast.Array) or self._reads_stored_column(container):
+            return container_type.item_type
+        if isinstance(container_type.item_type, _RESOLVER_UNSAFE_ITEM_TYPES):
+            return None
+        return container_type.item_type
+
+    def _reads_stored_column(self, node: ast.Expr) -> bool:
+        field_type = node.type if isinstance(node, ast.Field) else None
+        while isinstance(field_type, ast.FieldAliasType):
+            field_type = field_type.type
+        if not isinstance(field_type, ast.FieldType):
+            return False
+        backing_type = self._backing_field_type(field_type)
+        return backing_type is not None and isinstance(backing_type.table_type, ast.BaseTableType)
 
     @staticmethod
-    def _array_read_with_default(
-        printed_array: str, printed_index: str, default: str, *, zero_index_possible: bool
-    ) -> str:
-        array, index = f"{_ARRAY_READ}[1]", f"{_ARRAY_READ}[2]"
-        out_of_range = f"{index} > cardinality({array}) OR {index} < -cardinality({array})"
-        if zero_index_possible:
-            out_of_range = f"{index} = 0 OR {out_of_range}"
-        return (
-            f"element_at(transform(ARRAY[ROW({printed_array}, {printed_index})], {_ARRAY_READ} -> "
-            f"IF({array} IS NOT NULL AND ({out_of_range}), {default}, element_at({array}, {index}))), 1)"
-        )
+    def _array_read_with_default(printed_array: str, printed_index: str, default: str, *, literal_index: bool) -> str:
+        if not _PRINTED_IDENTIFIER.fullmatch(printed_array):
+            read = _bounds_checked_read(f"{_ARRAY_READ}[1]", f"{_ARRAY_READ}[2]", default, literal_index=literal_index)
+            return f"element_at(transform(ARRAY[ROW({printed_array}, {printed_index})], {_ARRAY_READ} -> {read}), 1)"
+        if literal_index or _PRINTED_IDENTIFIER.fullmatch(printed_index):
+            return _bounds_checked_read(printed_array, printed_index, default, literal_index=literal_index)
+        read = _bounds_checked_read(printed_array, _ARRAY_INDEX, default, literal_index=False)
+        return f"element_at(transform(ARRAY[{printed_index}], {_ARRAY_INDEX} -> {read}), 1)"
 
     def _constant_string(self, node: ast.Expr) -> str:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
