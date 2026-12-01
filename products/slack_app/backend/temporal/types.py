@@ -21,6 +21,10 @@ class PostHogSlackInboxOnboardingInputs:
     # Absent in workflows started before the field existed.
     team_id: int | None = None
 
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"team_id": self.team_id, "integration_id": self.integration_id}
+
 
 @dataclass(frozen=True)
 class SlackAppOnboardingInputs:
@@ -30,6 +34,10 @@ class SlackAppOnboardingInputs:
     # Spreads a burst of new members over time. Only a fresh run waits; continue_as_new resets it to 0.
     start_delay_seconds: int = 0
 
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
+
 
 @dataclass(frozen=True)
 class SlackAppDailySummaryIndexInputs:
@@ -38,6 +46,10 @@ class SlackAppDailySummaryIndexInputs:
     # The people in this workspace whose daily run the sweep is about to start. The index is built when one of them
     # gets the daily summary.
     slack_user_ids: list[str]
+
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
 
 
 @dataclass(frozen=True)
@@ -51,6 +63,10 @@ class SlackAppWorkFocusInputs:
     # names it, so a retry that a later sweep overtook sends nothing.
     run_at: int | None = None
     start_delay_seconds: int = 0
+
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
 
 
 @frozen
@@ -142,6 +158,10 @@ class SlackAppUnfurlChartsWorkflowInputs:
     # Read from settings by the starter, because a workflow body must not read settings.
     export_task_queue: str
 
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"team_id": self.team_id, "integration_id": self.integration_id}
+
 
 @frozen
 class SlackUnfurlChartAsset:
@@ -172,14 +192,17 @@ class SlackAppUnfurlChartsPostInput:
 
 @frozen
 class SlackAppForkThreadInputs:
-    """The Slack interactivity payload behind a "Fork to DM" click, verbatim.
+    """The Slack interactivity payload behind a fork menu click, verbatim.
 
     Passed through rather than parsed at the boundary: the webhook's only job is to ack
     inside Slack's three-second budget, so everything it could read from the payload is
-    read in the activity instead.
+    read in the activity instead. A fork into a channel rebuilds the payload from the
+    channel picker's metadata, and names the picked channel in ``target_channel``.
+    Without it the fork goes to the clicker's DM.
     """
 
     payload: dict[str, Any]
+    target_channel: str | None = None
 
 
 @frozen
@@ -232,10 +255,19 @@ class PostHogCodeSlackMentionWorkflowInputs:
     # agent can pull that task's runs, logs and artifacts if the question needs more
     # than the messages.
     fork_source_task_id: str | None = None
+    # The first line of the forked thread's opening message. Another person wrote it, so
+    # task creation places it inside the attributed context block, never in the request.
+    fork_source_title: str | None = None
 
     @property
     def untagged_confirmed(self) -> bool:
         return self.untagged_followup_confirmed or self.untagged_question_confirmed
+
+    # PostHogClientInterceptor adds ``properties_to_log`` to the exception it captures when an activity or a
+    # workflow that takes these inputs fails, which ties the error to the Slack workspace.
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id, "integration_id": self.integration_id}
 
 
 def coerce_mention_workflow_inputs(inputs: object) -> PostHogCodeSlackMentionWorkflowInputs:
@@ -385,6 +417,10 @@ class PostHogCodeSlackMentionCommandWorkflowInputs:
     # Read from the payload rather than hardcoded, because a workspace can rename the command.
     command_prefix: str = "/posthog"
 
+    @property
+    def properties_to_log(self) -> dict[str, object]:
+        return {"slack_team_id": self.slack_team_id}
+
 
 @frozen
 class PostHogCodeRepoCascadeOutcome:
@@ -396,8 +432,9 @@ class PostHogCodeRepoCascadeOutcome:
     mention.
 
     `needs_repo_classified` marks an `agent_needed` outcome whose ask the cascade already
-    judged to need code, so the workflow skips its own needs-repo check. It defaults to
-    False, so histories recorded before it existed decode to that check.
+    judged to need code. The current workflow does not read it. Workflow code from before
+    the needs-repo classifier activity was removed reads it, and a False value makes that
+    code schedule the removed activity, so the cascade keeps setting it.
     """
 
     mode: Literal["auto", "no_repo", "agent_needed"]

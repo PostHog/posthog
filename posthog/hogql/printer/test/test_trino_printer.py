@@ -8,7 +8,7 @@ from unittest import mock
 import duckdb
 from syrupy.assertion import SnapshotAssertion
 
-from posthog.schema import HogQLQueryModifiers
+from posthog.schema import CustomBotCondition, CustomBotField, CustomBotMatcher, CustomBotRule, HogQLQueryModifiers
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLDialect, HogQLQuerySettings
@@ -16,7 +16,9 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.direct_trino_table import DirectTrinoTable
 from posthog.hogql.database.models import (
+    BooleanDatabaseField,
     DateTimeDatabaseField,
+    DecimalDatabaseField,
     ExpressionField,
     IntegerDatabaseField,
     SavedQuery,
@@ -29,8 +31,12 @@ from posthog.hogql.database.models import (
 from posthog.hogql.database.s3_table import DataWarehouseTable
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_trino_identifier, escape_trino_string
-from posthog.hogql.functions.clickhouse.conversions import NUMERIC_CONVERSION_ALIASES
-from posthog.hogql.functions.mapping import HOGQL_AGGREGATIONS, HOGQL_CLICKHOUSE_FUNCTIONS, HOGQL_POSTHOG_FUNCTIONS
+from posthog.hogql.functions.mapping import (
+    FUNCTION_ALIASES,
+    HOGQL_AGGREGATIONS,
+    HOGQL_CLICKHOUSE_FUNCTIONS,
+    HOGQL_POSTHOG_FUNCTIONS,
+)
 from posthog.hogql.helpers.timestamp_visitor import is_time_or_interval_constant
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast
@@ -46,7 +52,7 @@ from posthog.hogql.transforms.trino.transpiler import TrinoTranspilerInput, tran
 from posthog.hogql.transforms.trino.validate import _SPECIAL_CALLS
 from posthog.hogql.trino_parameters import convert_pyformat_placeholders
 
-from posthog.schema_enums import PersonsOnEventsMode
+from posthog.schema_enums import FilterLogicalOperator, PersonsOnEventsMode
 
 
 def _trino_modifiers() -> HogQLQueryModifiers:
@@ -140,6 +146,20 @@ def test_star_projection_preserves_logical_name_for_physical_column_alias(expose
         "trino",
     )
     assert 'PARTITION BY "subscriptions"."customer" ORDER BY "subscriptions"."customer" ASC' in window_sql
+
+    where_sql, _ = prepare_and_print_ast(
+        parse_select("SELECT customer_id AS c FROM subscriptions WHERE c != ''"),
+        context,
+        "trino",
+    )
+    assert 'WHERE ("subscriptions"."customer" != ' in where_sql
+
+    order_sql, _ = prepare_and_print_ast(
+        parse_select("SELECT customer_id AS c, 0 AS s FROM subscriptions AS s ORDER BY c"),
+        context,
+        "trino",
+    )
+    assert order_sql.endswith("ORDER BY 1 ASC")
 
     join_sql, _ = prepare_and_print_ast(
         parse_select(
@@ -385,6 +405,13 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayFold((state, value) -> state + value, [1, 2], 0)", "reduce(ARRAY[1, 2], 0,"),
         ("arrayReverseSort(value -> value, [1, 2])", "reverse(transform(array_sort("),
         ("arrayElement([1, 2], 1)", "element_at(ARRAY[1, 2], 1)"),
+        (
+            "arrayElement([1, 2], length(user_id) - 1)",
+            'element_at(ARRAY[1, 2], NULLIF((length("users"."user_id") - 1), 0))',
+        ),
+        ("[1, 2][length(user_id) % 3]", 'element_at(ARRAY[1, 2], NULLIF(MOD(length("users"."user_id"), 3), 0))'),
+        ("[1, 2][-1]", "element_at(ARRAY[1, 2], -1)"),
+        ("arrayElement([1, 2], 0)", "element_at(ARRAY[1, 2], 0)"),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
         ("right(user_id, 2)", 'substr("users"."user_id", -(2))'),
@@ -394,7 +421,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("hasAny([1, 2], [2, 3])", "(cardinality(array_intersect(ARRAY[1, 2], ARRAY[2, 3])) > 0)"),
         (
             "range(2, 5)",
-            'filter(sequence(2, greatest((5) - 1, 2)), "__hogql_range_value" -> ("__hogql_range_value" < 5))',
+            "filter(element_at(transform(ARRAY[ROW(CAST(2 AS BIGINT), CAST(greatest((5) - 1, 2) AS BIGINT))]",
         ),
         ("tuple(1, 2).1", "(ROW(1, 2))[1]"),
         ("extract(user_id, 'id-(.*)')", 'regexp_extract("users"."user_id", \'id-(.*)\', 1)'),
@@ -463,7 +490,10 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("coalesce(properties.enabled, false)", "coalesce(CAST(json_extract_scalar("),
         ("positionCaseInsensitive(user_id, 'ab')", 'strpos(lower("users"."user_id"), lower('),
         ("lowerUTF8(user_id)", 'lower("users"."user_id")'),
-        ("arrayEnumerate([10, 20])", "sequence(1, cardinality(ARRAY[10, 20]))"),
+        ("arrayEnumerate([10, 20])", "ROW(CAST(1 AS BIGINT), CAST(cardinality(ARRAY[10, 20]) AS BIGINT))"),
+        ("range(1000)", "fail('Trino mode supports arrays of up to 1,000,000 entries"),
+        ("arrayEnumerateDense(range(10))", "fail('arrayEnumerateDense supports arrays of up to 10,000 entries"),
+        ("arrayEnumerateUniq(range(10))", "fail('arrayEnumerateUniq supports arrays of up to 10,000 entries"),
         ("arrayExists(x -> x > 1, [1, 2])", 'any_match(ARRAY[1, 2], "x" -> ("x" > 1))'),
         ("cutToFirstSignificantSubdomain(user_id)", "array_join(slice(filter(split(lower(trim(TRAILING '.' FROM"),
         ("mapFromArrays([user_id], [1])", "map(__hogql_args[1], __hogql_args[2])"),
@@ -487,7 +517,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayPopBack([1, 2])", "slice(ARRAY[1, 2], 1, greatest(cardinality(ARRAY[1, 2]) - 1, 0))"),
         ("arrayPushFront([1], 2)", "concat(ARRAY[2], ARRAY[1])"),
         ("arrayPushBack([1], 2)", "concat(ARRAY[1], ARRAY[2])"),
-        ("arrayDifference([1, 3])", "ARRAY[1, 3][__hogql_index] - ARRAY[1, 3][__hogql_index - 1]"),
+        ("arrayDifference([1, 3])", "__hogql_bound_array[__hogql_index] - __hogql_bound_array[__hogql_index - 1]"),
         ("arrayUniq([1, 1, 2])", "cardinality(array_distinct(ARRAY[1, 1, 2]))"),
         ("arrayWithConstant(2, 7)", "repeat(7, CAST(2 AS BIGINT))"),
         ("base64Encode(user_id)", 'to_base64(to_utf8("users"."user_id"))'),
@@ -510,11 +540,11 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayCompact([1, 1, 2])", "element_at(__hogql_result, -1) IS DISTINCT FROM __hogql_value"),
         (
             "arrayEnumerateDense([10, 20, 10])",
-            "array_position(transform(array_distinct(slice(ARRAY[10, 20, 10]",
+            "array_position(transform(array_distinct(slice(__hogql_bound_array",
         ),
         (
             "arrayEnumerateUniq([10, 20, 10], [1, 1, 1])",
-            "cardinality(filter(slice(zip(ARRAY[10, 20, 10], ARRAY[1, 1, 1])",
+            "transform(ARRAY[zip(ARRAY[10, 20, 10], ARRAY[1, 1, 1])], __hogql_bound_array",
         ),
         ("arrayFirstIndex(x -> x > 1, [1, 2])", 'coalesce(array_position(transform(ARRAY[1, 2], "x" ->'),
         (
@@ -532,9 +562,9 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("countSubstrings(user_id, 'a')", "__hogql_substrings -> IF(length(__hogql_substrings[2])"),
         ("splitByRegexp('-', user_id)", 'regexp_split("users"."user_id"'),
         ("mapContainsKeyLike(mapFromArrays(['a'], [1]), 'a%')", "cardinality(map_filter(map(ARRAY["),
-        ("bitTest(4, 2)", "bitwise_and(4, bitwise_left_shift(BIGINT '1', 2)) <> 0"),
-        ("bitTestAll(6, 1, 2)", "bitwise_and(6, bitwise_left_shift(BIGINT '1', 1)) <> 0 AND"),
-        ("bitShiftRight(-8, 1)", "bitwise_right_shift_arithmetic(-8, 1)"),
+        ("bitTest(4, 2)", "bitwise_and(4, bitwise_left_shift(BIGINT '1', CAST(2 AS INTEGER))) <> 0"),
+        ("bitTestAll(6, 1, 2)", "bitwise_and(6, bitwise_left_shift(BIGINT '1', CAST(1 AS INTEGER))) <> 0 AND"),
+        ("bitShiftRight(-8, 1)", "bitwise_right_shift_arithmetic(CAST(-8 AS BIGINT), CAST(1 AS INTEGER))"),
         ("bitHammingDistance(5, 1)", "bit_count(bitwise_xor(5, 1), 64)"),
         ("L2Distance([1, 2], [3, 4])", "euclidean_distance(ARRAY[1, 2], ARRAY[3, 4])"),
         ("port('https://example.com', 443)", "coalesce(url_extract_port("),
@@ -564,6 +594,12 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ),
         ("(id > 0) != 0", '(CAST(("users"."id" > 0) AS INTEGER) != 0)'),
         ("(id > 0) = (id < 5)", '(("users"."id" > 0) = ("users"."id" < 5))'),
+        ("isValidUTF8(user_id) = 1", '(CAST(IF("users"."user_id" IS NULL, NULL, true) AS INTEGER) = 1)'),
+        ("bitTest(id, 1) = 1", "BIGINT '1', CAST(1 AS INTEGER))) <> 0) AS INTEGER) = 1)"),
+        (
+            "notEmpty(user_id) = 1",
+            '(CAST(("users"."user_id" IS NOT NULL AND "users"."user_id" <> \'\') AS INTEGER) = 1)',
+        ),
         ("id = 1", '("users"."id" = 1)'),
         # ClickHouse reads date + n as n days and datetime + n as n seconds, with the number on either side.
         ("toDate(created_at) - 1", "date_add('day', CAST(-(1) AS BIGINT), CAST("),
@@ -583,6 +619,59 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("toDate(created_at) - (SELECT max(id) FROM users)", "date_add('day', CAST(-((SELECT max("),
         ("toLastDayOfMonth(created_at) - 1", "date_add('day', CAST(-(1) AS BIGINT), last_day_of_month("),
         ("toMonday(created_at) + 7", "date_add('day', CAST(7 AS BIGINT), CAST(date_trunc('week'"),
+        (
+            "toDate(created_at) - INTERVAL 2 DAY + id",
+            'date_add(\'day\', CAST("users"."id" AS BIGINT), (CAST("users"."created_at" AS DATE) - ',
+        ),
+        ("INTERVAL 1 MONTH + toDate(created_at) - 1", "date_add('day', CAST(-(1) AS BIGINT), ("),
+        ("minus(toDate(created_at), INTERVAL 27 DAY) + id", 'date_add(\'day\', CAST("users"."id" AS BIGINT), '),
+        (
+            "minOrDefaultIf(toDate(created_at) + toIntervalDay(toNullable(id)), id > 1)",
+            'FILTER (WHERE (("users"."id" > 1))), NULL)',
+        ),
+        ("now('UTC')", "SELECT at_timezone(now(), "),
+        (
+            "toDateTime64(id, 3, 'UTC')",
+            'SELECT CAST(at_timezone(from_unixtime_nanos(CAST(CAST("users"."id" AS DECIMAL(38, 9)) * 1000000000 AS BIGINT)), ',
+        ),
+        (
+            "toDateTime64(id, 6)",
+            'CAST(from_unixtime_nanos(CAST(CAST("users"."id" AS DECIMAL(38, 9)) * 1000000000 AS BIGINT)) AS TIMESTAMP(6))',
+        ),
+        (
+            "anyHeavy(id)",
+            'coalesce(element_at(map_keys(approx_most_frequent(1, CAST("users"."id" AS BIGINT), 10)), 1), BIGINT \'0\')',
+        ),
+        (
+            "anyHeavyIf(user_id, id > 1)",
+            'coalesce(element_at(map_keys(approx_most_frequent(1, "users"."user_id", 10) FILTER (WHERE (("users"."id" > 1)))), 1), \'\')',
+        ),
+        (
+            "anyHeavy(user_id) FILTER (WHERE id > 1)",
+            'approx_most_frequent(1, "users"."user_id", 10) FILTER (WHERE (("users"."id" > 1)))',
+        ),
+        (
+            "anyHeavyIf(user_id, id > 1) FILTER (WHERE id > 2)",
+            'FILTER (WHERE (("users"."id" > 1)) AND (("users"."id" > 2)))',
+        ),
+        (
+            "anyHeavy(toNullable(user_id))",
+            'SELECT element_at(map_keys(approx_most_frequent(1, "users"."user_id", 10)), 1) FROM',
+        ),
+        (
+            "multiMatchAnyIndex(max(user_id), ['a', 'b'])",
+            'SELECT element_at(transform(ARRAY[max("users"."user_id")], __hogql_haystack -> '
+            "CASE WHEN __hogql_haystack IS NULL THEN NULL WHEN regexp_like(__hogql_haystack, ",
+        ),
+        (
+            "multiMatchAnyIndex(user_id, [user_id])",
+            'element_at(transform(ARRAY[ROW("users"."user_id", ARRAY["users"."user_id"])], __hogql_match -> IF(__hogql_match[1] IS NULL, NULL, array_position(',
+        ),
+        (
+            "JSONExtract(properties, user_id, 'Nullable(Float64)')",
+            'TRY(CAST(json_extract_scalar(json_extract("users"."properties", concat(\'$[\', json_format(CAST(CAST("users"."user_id" AS VARCHAR) AS JSON)), \']\')), \'$\') AS DOUBLE)), CAST(NULL AS DOUBLE))',
+        ),
+        ("JSONExtract(properties, 'a', 'Float64')", "AS DOUBLE)), CAST(0 AS DOUBLE))"),
     ],
 )
 def test_prints_core_trino_expression_mappings(expression: str, expected: str) -> None:
@@ -599,6 +688,10 @@ def test_prints_core_trino_expression_mappings(expression: str, expected: str) -
         (
             "WITH a AS (SELECT arraySort([3, 1, 2]) AS xs) SELECT intDiv(length(xs) + 1, 2) FROM a",
             '(CAST((cardinality("a"."xs") + 1) AS BIGINT) / CAST(2 AS BIGINT))',
+        ),
+        (
+            "SELECT intDiv(t % 7, 2) FROM (SELECT arrayJoin(range(0, 10)) AS t FROM users)",
+            "CAST(MOD(",
         ),
         (
             "SELECT d + 1 FROM (SELECT toDate('2024-01-01') AS d UNION ALL SELECT toDateTime('2024-01-01 00:00:00') AS d)",
@@ -632,6 +725,8 @@ def test_prints_core_trino_expression_mappings(expression: str, expected: str) -
         ("SELECT x = 1 FROM (SELECT argMax(is_active, id) AS x FROM flagged)", '(CAST("x" AS INTEGER) = 1)'),
         ("WITH c AS (SELECT min(is_active) AS x FROM flagged) SELECT x = 1 FROM c", '(CAST("c"."x" AS INTEGER) = 1)'),
         ("SELECT max(score) = 1 FROM flagged", '(max("flagged"."score") = 1)'),
+        ("SELECT flag = 1 FROM json_flags", '(CAST("json_flags"."flag" AS INTEGER) = 1)'),
+        ("SELECT id FROM copy_history WHERE NOT is_copy", 'WHERE (NOT CAST("copy_history"."is_copy" AS BOOLEAN))'),
         (
             "SELECT x FROM (SELECT is_active AS x FROM flagged UNION ALL SELECT 2 AS x) WHERE x",
             'WHERE CAST("x" AS BOOLEAN)',
@@ -689,6 +784,39 @@ def test_derived_column_types_reach_type_dependent_lowerings(query: str, expecte
         )
     )
 
+    context.database.tables.add_child(
+        TableNode(
+            name="json_flags",
+            table=SavedQuery(
+                id="json_flags",
+                name="json_flags",
+                query="SELECT isValidJSON(user_id) AS flag FROM users",
+                fields={"flag": BooleanDatabaseField(name="flag")},
+            ),
+        )
+    )
+    context.database.tables.add_child(
+        TableNode(
+            name="copies",
+            table=SavedQuery(
+                id="copies",
+                name="copies",
+                query="SELECT id, toBool(id) AS is_copy FROM users UNION ALL SELECT id, ifNull(id > 0, 0) AS is_copy FROM users",
+                fields={"id": IntegerDatabaseField(name="id"), "is_copy": BooleanDatabaseField(name="is_copy")},
+            ),
+        )
+    )
+    context.database.tables.add_child(
+        TableNode(
+            name="copy_history",
+            table=SavedQuery(
+                id="copy_history",
+                name="copy_history",
+                query="SELECT c.id AS id, c.is_copy AS is_copy FROM copies AS c",
+                fields={"id": IntegerDatabaseField(name="id"), "is_copy": BooleanDatabaseField(name="is_copy")},
+            ),
+        )
+    )
     sql, _ = prepare_and_print_ast(parse_select(query), context, "trino")
 
     assert expected in sql
@@ -735,13 +863,76 @@ def test_drops_clickhouse_global_distribution_modifiers() -> None:
     assert "LEFT JOIN" in join_sql
 
 
+def _context_with_decimal_ledger() -> HogQLContext:
+    database = Database(include_posthog_tables=False)
+    database.tables.add_child(
+        TableNode(
+            name="ledger",
+            table=DirectTrinoTable(
+                name="ledger",
+                fields={
+                    "id": IntegerDatabaseField(name="id", nullable=False),
+                    "amount": DecimalDatabaseField(name="amount", nullable=True, scale=2),
+                    "rate": DecimalDatabaseField(name="rate", nullable=True, scale=8),
+                },
+                external_data_source_id="source-id",
+                trino_catalog="ducklake",
+                trino_schema="finance",
+                trino_table_name="ledger",
+                has_complete_columns=True,
+            ),
+        )
+    )
+    return HogQLContext(
+        database=database,
+        modifiers=_trino_modifiers(),
+        enable_select_queries=True,
+        limit_top_select=False,
+        restricted_properties=set(),
+    )
+
+
+def _shared_projection_chain(depth: int) -> str:
+    layers = ["c0 AS (SELECT amount AS x FROM ledger)"] + [
+        f"c{level} AS (SELECT coalesce(x, x) AS x FROM c{level - 1})" for level in range(1, depth + 1)
+    ]
+    return f"WITH {', '.join(layers)} SELECT multiplyDecimal(x, toDecimal(1, 2)) FROM c{depth}"
+
+
+@pytest.mark.parametrize(
+    ("query", "scale"),
+    [
+        ("SELECT multiplyDecimal(amount, rate) FROM ledger", 8),
+        ("SELECT multiplyDecimal(toDecimal(-1.0, 4), multiplyDecimal(amount, rate)) FROM ledger", 8),
+        ("SELECT multiplyDecimal(divideDecimal(amount, rate), amount) FROM ledger", 8),
+        (
+            "SELECT multiplyDecimal(v, 1) FROM (SELECT amount AS v FROM ledger UNION ALL SELECT rate AS v FROM ledger)",
+            8,
+        ),
+        (_shared_projection_chain(32), 2),
+        ("SELECT multiplyDecimal(coalesce(amount, toDecimal(1, 4)), amount) FROM ledger", 4),
+        ("SELECT multiplyDecimal(if(id > 0, amount, NULL), amount) FROM ledger", 2),
+        ("SELECT multiplyDecimal(a, b) FROM (SELECT amount AS a, rate AS b FROM ledger)", 8),
+        (
+            "WITH c AS (SELECT *, toDecimal(id / 100, 6) AS share FROM ledger) SELECT multiplyDecimal(amount, share) FROM c",
+            6,
+        ),
+        ("SELECT toDecimal(id, 5) AS share, multiplyDecimal(amount, share) FROM ledger", 5),
+    ],
+)
+def test_multiply_decimal_takes_the_largest_operand_scale(query: str, scale: int) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_decimal_ledger(), "trino")
+
+    assert f"AS DECIMAL(38, {scale}))" in sql
+
+
 def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: SnapshotAssertion) -> None:
     supported = {
         *TRINO_FUNCTION_HANDLERS_LOWER,
         *TRINO_FUNCTION_RENAMES_LOWER,
         *TRINO_PASSTHROUGH_FUNCTIONS,
         *_SPECIAL_CALLS,
-        *(alias.lower() for alias in NUMERIC_CONVERSION_ALIASES),
+        *(alias.lower() for alias in FUNCTION_ALIASES),
     }
     registries = {
         "scalar": HOGQL_CLICKHOUSE_FUNCTIONS,
@@ -771,6 +962,7 @@ def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: Snap
         ("medianExact(DISTINCT id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("avgWeighted(id, user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("toNullableString(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
+        ("anyHeavy(DISTINCT user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("groupUniqArrayArray(0)([1, 2])", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("to_timestamp(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("lagInFrame(id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
@@ -780,6 +972,8 @@ def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: Snap
         ("intDiv(1.5, 2)", "TRINO_INT_DIV_TYPE_UNSUPPORTED"),
         ("roundBankers(1, length(user_id))", "TRINO_ROUND_BANKERS_PRECISION_UNSUPPORTED"),
         ("roundBankers(1, 19)", "TRINO_ROUND_BANKERS_PRECISION_UNSUPPORTED"),
+        ("toDecimal(1, 19)", "TRINO_DECIMAL_SCALE_OUT_OF_RANGE"),
+        ("accurateCastOrNull(1, 'Decimal32(10)')", "TRINO_CAST_TARGET_UNSUPPORTED"),
         ("arrayZip([1], [2, 3])", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("arrayZip([1], [2], [3], [4], [5], [6])", "TRINO_ARRAY_ZIP_DYNAMIC_UNSUPPORTED"),
         ("extractAllGroups(user_id, user_id)", "TRINO_REGEX_CONSTANT_REQUIRED"),
@@ -867,6 +1061,12 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
             "'(Z|[+-][0-9]{2}:?[0-9]{2})$'",
             "'(Z|[+-][0-9]{2}:[0-9]{2})$'",
         ),
+        # HogQL parses with the OrNull variant, so a value no branch can read, such as '', is NULL and not a failed cast.
+        (
+            "SELECT parseDateTimeBestEffort(user_id) FROM users",
+            'with_timezone(TRY_CAST("users"."user_id" AS TIMESTAMP)',
+            'with_timezone(CAST("users"."user_id" AS TIMESTAMP)',
+        ),
         # A direct Trino table declares its physical types, so a native UUID column keeps pushdown.
         (
             "SELECT 1 FROM users WHERE uuid = toUUID(user_id)",
@@ -944,8 +1144,8 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ),
         (
             "SELECT range(1, length(user_id) + 1, 3) FROM users",
-            "greatest(__hogql_range[2] - 1, __hogql_range[1]), 3)",
-            "greatest(__hogql_range[2] - 1, __hogql_range[1]))",
+            "__hogql_sequence_block * 30000)), 3)",
+            "__hogql_sequence_block * 30000)))",
         ),
         (
             "SELECT toFloat(tupleElement(kv, 2)) FROM users ARRAY JOIN JSONExtractKeysAndValuesRaw(user_id) AS kv",
@@ -958,7 +1158,12 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
             "= truncate(TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 18)))",
             "TRY_CAST(truncate(",
         ),
-        ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(CAST(", "__hogql_accurate_cast_value"),
+        ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(element_at(", "TRY_CAST(truncate(CAST("),
+        (
+            "SELECT toDecimal(1 / 0, 8)",
+            "BETWEEN DECIMAL '-92233720368.54775808' AND DECIMAL '92233720368.54775807'",
+            "CAST((CAST(1 AS DOUBLE) / CAST(0 AS DOUBLE)) AS DECIMAL(38, 8))",
+        ),
         # Trino rejects SELECT DISTINCT ordered by an unselected expression, so each distinct row keeps its first match.
         (
             "SELECT DISTINCT user_id FROM users ORDER BY created_at DESC",
@@ -994,6 +1199,11 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
             "SELECT id FROM (SELECT a.id, b.user_id AS id FROM users AS a JOIN users AS b ON a.user_id = b.user_id)",
             '"a"."id" AS "__hogql_duplicate_id_1"',
             '"b"."user_id" AS "__hogql_duplicate_id_',
+        ),
+        (
+            "WITH cm AS (SELECT id, user_id AS x FROM users) SELECT cm.*, cm.x FROM cm",
+            'SELECT "cm"."id", "cm"."x", "cm"."x" AS "x" FROM "cm"',
+            '"cm"."x" AS "x", "cm"."x" AS "x"',
         ),
         # Trino rejects an aggregate inside a lambda, so the aggregate is computed outside and passed in.
         (
@@ -1278,17 +1488,29 @@ def test_lowers_event_property_backed_fields_to_the_physical_json_column() -> No
         database=Database(include_posthog_tables=True),
         modifiers=_trino_modifiers(),
         enable_select_queries=True,
-        trino_table_locators={"events": ("tenant", "posthog", "events")},
+        trino_table_locators={
+            "events": ("tenant", "posthog", "events"),
+            "raw_groups": ("tenant", "posthog", "groups"),
+        },
     )
 
     sql, _ = prepare_and_print_ast(
-        parse_select("SELECT events.`$session_id`, events.`$window_id`, events.`$group_0` FROM events"),
+        parse_select(
+            "SELECT events.`$session_id`, events.`$window_id`, events.`$group_0`, cityHash64(`$group_2`), group_1.key"
+            " FROM events"
+        ),
         context,
         "trino",
     )
 
     for key in ("$session_id", "$window_id", "$group_0"):
         assert f'json_extract_scalar("tenant"."posthog"."events"."properties", \'$["{key}"]\')' in sql
+    assert 'ch_cityhash64(json_extract_scalar("tenant"."posthog"."events"."properties", \'$["$group_2"]\'))' in sql
+    assert (
+        'json_extract_scalar("tenant"."posthog"."events"."properties", \'$["$group_1"]\') = "events__group_1"."key"'
+        in sql
+    )
+    assert 'WHERE ("tenant"."posthog"."groups"."group_type_index" = 1)' in sql
     assert context.values == {}
 
 
@@ -1308,6 +1530,36 @@ def test_lowers_event_element_materializations_to_the_physical_chain() -> None:
 
     assert 'regexp_extract("tenant"."posthog"."events"."elements_chain", \'(?::|")href="(.*?)"\', 1)' in sql
     assert 'array_distinct(regexp_extract_all("tenant"."posthog"."events"."elements_chain"' in sql
+
+
+@pytest.mark.parametrize(
+    "right_column, backing_column",
+    [
+        ("r.elements_chain_href", "elements_chain"),
+        ("r.$session_id", "properties"),
+        ("elements_chain_href", "elements_chain"),
+        ("$session_id", "properties"),
+    ],
+)
+def test_any_join_keeps_the_backing_column_of_a_lowered_event_field(right_column: str, backing_column: str) -> None:
+    database = Database(include_posthog_tables=True)
+    assert (trino_database := _context_with_trino_table().database) is not None
+    database.tables.add_child(trino_database.tables.children["users"])
+    context = HogQLContext(
+        database=database,
+        modifiers=_trino_modifiers(),
+        enable_select_queries=True,
+        trino_table_locators={"events": ("tenant", "posthog", "events")},
+    )
+
+    sql, _ = prepare_and_print_ast(
+        parse_select(f"SELECT {right_column} FROM users l LEFT ANY JOIN events r ON l.user_id = r.distinct_id"),
+        context,
+        "trino",
+    )
+
+    assert f'"r"."{backing_column}"' in sql
+    assert f'"__hogql_any_ranked_0"."{backing_column}"' in sql
 
 
 def test_uuid_comparison_on_exported_table_compares_as_varchar() -> None:
@@ -1460,6 +1712,104 @@ def test_rejects_excessive_select_alias_expansion() -> None:
         prepare_and_print_ast(parse_select(f"SELECT {', '.join(projections)}"), _context_with_trino_table(), "trino")
 
 
+def test_layers_select_alias_chains_over_a_subquery_instead_of_expanding_them() -> None:
+    projections = ["id AS a0", *[f"a{i - 1} + a{i - 1} AS a{i}" for i in range(1, 18)]]
+    sql, _ = prepare_and_print_ast(
+        parse_select(f"WITH s AS (SELECT 1 AS id) SELECT {', '.join(projections)} FROM s"),
+        _context_with_trino_table(),
+        "trino",
+    )
+    with duckdb.connect(":memory:") as connection:
+        assert connection.execute(sql).fetchall() == [tuple(2**i for i in range(18))]
+
+
+_LONG_ALIAS_CHAIN = ", ".join(["id AS a0", *[f"a{i - 1} + 1 AS a{i}" for i in range(1, 60)], "a0 + 1 AS z"])
+_WIDE_SOURCE = ", ".join(f"1 AS c{i}" for i in range(500))
+_ALIAS_LINKS_OVER_WIDE_SOURCE = ", ".join(
+    ["c0 AS a0", *[f"a{i - 1} + 1 AS a{i}" for i in range(1, 22)], "a0 + a0 AS z"]
+)
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        ("WITH s AS (SELECT 1 AS id, 5 AS A) SELECT id AS a, a + a AS b FROM s", [(1, 2)]),
+        (f"WITH s AS (SELECT 1 AS id) SELECT {_LONG_ALIAS_CHAIN} FROM s", [(*range(1, 61), 2)]),
+        (f"WITH s AS (SELECT {_WIDE_SOURCE}) SELECT {_ALIAS_LINKS_OVER_WIDE_SOURCE} FROM s", [(*range(1, 23), 2)]),
+    ],
+)
+def test_select_alias_chains_the_layering_skips_keep_their_results(query: str, expected: list[tuple]) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_trino_table(), "trino")
+    with duckdb.connect(":memory:") as connection:
+        assert connection.execute(sql).fetchall() == expected
+
+
+def test_layered_select_aliases_keep_view_columns_the_view_star_omits() -> None:
+    context = _context_with_trino_table()
+    assert context.database is not None
+    context.database.tables.add_child(
+        TableNode(
+            name="v",
+            table=SavedQuery(
+                id="v",
+                name="v",
+                query="SELECT 7 AS secret, 1 AS id",
+                fields={
+                    "secret": IntegerDatabaseField(name="secret", hidden=True),
+                    "id": IntegerDatabaseField(name="id"),
+                },
+            ),
+        )
+    )
+    sql, _ = prepare_and_print_ast(parse_select("SELECT secret, id AS a, a + a AS b FROM v"), context, "trino")
+    with duckdb.connect(":memory:") as connection:
+        assert connection.execute(sql).fetchall() == [(7, 1, 2)]
+
+
+@pytest.mark.parametrize(
+    "date_alias",
+    [
+        "toMonday(toDate('2026-11-27'))",
+        "toLastDayOfMonth(toDate('2026-11-27'))",
+        "(SELECT max(d) FROM (SELECT toDate('2026-11-27') AS d))",
+    ],
+)
+def test_layered_select_aliases_keep_the_date_type_the_printer_inferred(date_alias: str) -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select(f"WITH s AS (SELECT 1 AS id) SELECT {date_alias} AS a, a + 1 AS b, a + 2 AS c FROM s"),
+        _context_with_trino_table(),
+        "trino",
+    )
+    assert sql.count("date_add('day'") == 2
+
+
+@pytest.mark.parametrize(
+    "query, expected",
+    [
+        (
+            "SELECT id AS a, a + a AS b FROM (SELECT 1 AS id, 2 AS unused, 3 AS UNUSED) AS src",
+            'SELECT "src"."id" AS "a", ("src"."id" + "src"."id") AS "b" FROM',
+        ),
+        (
+            "WITH seed AS (SELECT 1 AS id) SELECT id AS a, arrayMap(a -> a + a, [2]) AS b FROM seed AS src",
+            'transform(ARRAY[2], "a" -> ("a" + "a"))',
+        ),
+        (
+            "WITH s AS (SELECT 1 AS id) SELECT id AS a, arrayMap(x -> a + a, [2]) AS b FROM s",
+            'transform(ARRAY[2], "x" -> ("s"."id" + "s"."id"))',
+        ),
+        (
+            "WITH s AS (SELECT properties FROM users) "
+            "SELECT properties.flag AS a, coalesce(a, true) AS b, coalesce(a, false) AS c FROM s",
+            'coalesce(CAST(json_extract_scalar("s"."properties", \'$["flag"]\') AS BOOLEAN), true)',
+        ),
+    ],
+)
+def test_does_not_layer_select_alias_reads_inside_lambdas_or_over_properties(query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_trino_table(), "trino")
+    assert expected in sql
+
+
 def test_rejects_excessive_rendered_expression_size() -> None:
     expression = "user_id"
     for _ in range(6):
@@ -1591,6 +1941,18 @@ def test_prints_empty_for_lowered_json_property_after_second_resolution() -> Non
     assert context.values == {}
 
 
+@pytest.mark.parametrize(
+    "expression", ["coalesce(properties.task_run_id, '')", "ifNull(properties.task_run_id, user_id)"]
+)
+def test_prints_not_empty_for_a_property_read_with_a_string_fallback(expression: str) -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select(f"SELECT notEmpty({expression}) FROM users"), _context_with_trino_table(), "trino"
+    )
+
+    assert sql.startswith('SELECT (coalesce(json_extract_scalar("users"."properties", \'$["task_run_id"]\'), ')
+    assert " IS NOT NULL AND coalesce(" in sql
+
+
 def test_lowers_nested_json_keys_and_values_raw() -> None:
     context = _context_with_trino_table()
     sql, _ = prepare_and_print_ast(parse_select("SELECT JSONExtractKeysAndValuesRaw('{}', 'teams')"), context, "trino")
@@ -1633,9 +1995,9 @@ def test_rejects_currency_conversion_without_an_exchange_rate_locator() -> None:
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("numbers(3)", "sequence(0, greatest((3) - 1, 0))"),
-        ("numbers(4, 2)", "sequence(4, greatest((6) - 1, 4))"),
-        ("numbers(0)", "sequence(0, greatest((0) - 1, 0))"),
+        ("numbers(3)", "ROW(CAST(0 AS BIGINT), CAST(greatest((3) - 1, 0) AS BIGINT))"),
+        ("numbers(4, 2)", "ROW(CAST(4 AS BIGINT), CAST(greatest((6) - 1, 4) AS BIGINT))"),
+        ("numbers(0)", "ROW(CAST(0 AS BIGINT), CAST(greatest((0) - 1, 0) AS BIGINT))"),
     ],
 )
 def test_lowers_numbers_to_bounded_unnest(source: str, expected: str) -> None:
@@ -1649,7 +2011,7 @@ def test_lowers_numbers_to_bounded_unnest(source: str, expected: str) -> None:
 
     sql, _ = prepare_and_print_ast(parse_select(f"SELECT number FROM {source}"), context, "trino")
 
-    assert f"FROM UNNEST(filter({expected}" in sql
+    assert f"FROM UNNEST(filter(element_at(transform(ARRAY[{expected}" in sql
     assert 'AS "numbers" ("number")' in sql
 
 
@@ -2210,12 +2572,63 @@ def test_percentage_limit_rounds_up(percentage: int, offset: int, expected: list
             "ORDER BY l.live",
             [(0, 10), (1, 20)],
         ),
+        (
+            "WITH excluded AS (SELECT 'b' AS v UNION ALL SELECT 'c'), rows AS (SELECT ['a', 'b', 'd'] AS items) "
+            "SELECT arrayFilter(x -> x NOT IN (SELECT v FROM excluded), items), "
+            "arrayFilter(x -> x IN (SELECT v FROM excluded), items), "
+            "arrayFilter(x -> x NOT IN (SELECT v FROM excluded WHERE v = 'z'), items) FROM rows",
+            [(["a", "d"], ["b"], ["a", "b", "d"])],
+        ),
+        ("SELECT arrayFilter(x -> x NOT IN (SELECT 2 WHERE false), [NULL, 1])", [([None, 1],)]),
+        (
+            "WITH excluded AS (SELECT 'b' AS v UNION ALL SELECT NULL) "
+            "SELECT arrayFilter(x -> x IN (SELECT v FROM excluded), ['a', NULL]), "
+            "arrayFilter(x -> x NOT IN (SELECT v FROM excluded), ['a', NULL])",
+            [([None], ["a"])],
+        ),
+        ("SELECT arrayFilter(x -> x IN (SELECT 1), ['1', '2'])", [(["1"],)]),
+        ("SELECT arrayFilter(x -> x IN (SELECT arrayFilter(x -> x > 1, [1, 2])), [[2], [3]])", [([[2]],)]),
+        (
+            "WITH rows AS (SELECT 1 AS k, 1 AS v UNION ALL SELECT 1, 2) "
+            "SELECT k, arrayFilter(x -> x IN (SELECT 1), groupArray(v)) FROM rows GROUP BY k",
+            [(1, [1])],
+        ),
+        (
+            "WITH rows AS (SELECT 1 AS v UNION ALL SELECT 1) "
+            "SELECT arrayFilter(x -> x IN (SELECT v FROM rows LIMIT 1 BY v), [1, 2])",
+            [([1],)],
+        ),
         ("SELECT 7 AS n, arrayFilter(n -> n > 1, [1, 2]) AS vals", [(7, [2])]),
         # ClickHouse lets a projection name a part of itself, and inlining the projection must not redefine that name.
         (
             "WITH rows AS (SELECT 1 AS id UNION ALL SELECT 2) "
             "SELECT (id AS y) + 1 AS x, x * 2 AS z, sum(y) OVER () AS total FROM rows WHERE x > 2",
             [(3, 6, 2)],
+        ),
+        (
+            "WITH rows AS (SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'bb' UNION ALL SELECT 3, 'c') "
+            "SELECT id, length(name AS label) AS size FROM rows ORDER BY size, id LIMIT 1 BY size",
+            [(1, 1), (2, 2)],
+        ),
+        (
+            "WITH rows AS (SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'bb' UNION ALL SELECT 3, 'c') "
+            "SELECT DISTINCT length(name AS label) AS size FROM rows ORDER BY id DESC",
+            [(1,), (2,)],
+        ),
+        (
+            "WITH rows AS (SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'bb' UNION ALL SELECT 3, 'a') "
+            "SELECT id, name FROM rows ORDER BY length(name AS label) DESC, id LIMIT 1 BY label",
+            [(2, "bb"), (1, "a")],
+        ),
+        (
+            "WITH rows AS (SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'bb' UNION ALL SELECT 3, 'a') "
+            "SELECT id FROM rows ORDER BY id LIMIT 1 BY length(name AS label), label",
+            [(1,), (2,)],
+        ),
+        (
+            "WITH rows AS (SELECT 1 AS id, 'a' AS name UNION ALL SELECT 2, 'bb' UNION ALL SELECT 3, 'a') "
+            "SELECT id, length(name) AS size FROM rows ORDER BY length(name AS label), id LIMIT 1 BY label",
+            [(1, 1), (2, 2)],
         ),
     ],
 )
@@ -2752,6 +3165,7 @@ def test_prints_type_aware_and_search_rewrites(expression: str, expected: str) -
         ),
         ("percentile_cont(0.5) WITHIN GROUP (ORDER BY id)", "__hogql_percentile_values"),
         ("percentile_disc(0.5) WITHIN GROUP (ORDER BY id)", "greatest(CAST(ceil("),
+        ("isLikelyBot(properties.user_agent, properties.ip)", " IN (IPADDRESS '"),
     ],
 )
 def test_prints_live_parity_regressions(expression: str, expected: str) -> None:
@@ -2759,6 +3173,37 @@ def test_prints_live_parity_regressions(expression: str, expected: str) -> None:
         parse_select(f"SELECT {expression} FROM users"), _context_with_trino_table(), "trino"
     )
     assert expected in sql
+
+
+_OFFICE_CIDR_RULE = CustomBotRule(
+    id="1",
+    name="Office crawler",
+    combiner=FilterLogicalOperator.AND_,
+    items=[
+        CustomBotCondition(id="c1", key=CustomBotField.FIELD_IP, matcher=CustomBotMatcher.CIDR, pattern="192.0.2.0/24")
+    ],
+)
+
+
+@pytest.mark.parametrize("custom_rules", [[], [_OFFICE_CIDR_RULE]], ids=["built_in_rules", "custom_cidr_rule"])
+def test_prints_the_bot_ip_lookup_once(custom_rules: list[CustomBotRule]) -> None:
+    context = _context_with_trino_table()
+    context.modifiers.customBotDefinitions = custom_rules
+    sql, _ = prepare_and_print_ast(
+        parse_select("SELECT getBotName(properties.$raw_user_agent, properties.$ip) FROM users"), context, "trino"
+    )
+    last_built_in_network = re.findall(r"IPADDRESS '[^']+'", sql)[-1]
+    assert sql.count(last_built_in_network) == 1
+
+
+def test_masks_the_client_ip_once_per_bot_ip_prefix_length() -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select("SELECT getTrafficType(properties.$raw_user_agent, properties.$ip) FROM users"),
+        _context_with_trino_table(),
+        "trino",
+    )
+    masked_prefix_lengths = re.findall(r"least\(CAST\((\d+) AS BIGINT\), 128\)", sql)
+    assert len(masked_prefix_lengths) == len(set(masked_prefix_lengths))
 
 
 def test_preserves_legacy_clickhouse_array_reverse_sort_mapping() -> None:
@@ -2898,7 +3343,7 @@ def test_prints_all_median_aggregate_combinators(name: str, window: str) -> None
         ("JSONExtractString(properties)", 'json_extract_scalar("users"."properties",'),
         ("created_at + 2", "date_add('second', CAST(2 AS BIGINT)"),
         ("['a'][3]", "element_at(ARRAY['a'], 3)"),
-        ("divideDecimal(toDecimal(1, 10), toDecimal(100, 10))", "(CAST(1 AS DECIMAL(38, 10)) /"),
+        ("divideDecimal(toDecimal(1, 10), toDecimal(100, 10))", "1) / element_at(transform(ARRAY[100],"),
         (
             "divideDecimal(toDecimal(1, 10), toDecimal(100, 10), 4)",
             "AS DECIMAL(38, 4))",
@@ -2928,8 +3373,10 @@ def test_prints_all_median_aggregate_combinators(name: str, window: str) -> None
         ("map('key', 1)", "map(ARRAY['key'], ARRAY[1])"),
         (
             "transform(user_id, ['a'], ['A'], 'other')",
-            "CASE WHEN contains(ARRAY['a'], \"users\".\"user_id\") THEN element_at(ARRAY['A'], array_position(",
+            'element_at(transform(ARRAY[ROW("users"."user_id", ARRAY[\'a\'])], __hogql_transform_search -> CASE',
         ),
+        ("transform(0, [1], [2], sum(id))", "CASE WHEN contains(ARRAY[1], 0) THEN"),
+        ("transform(0, [1], [2], (SELECT 3))", "CASE WHEN contains(ARRAY[1], 0) THEN"),
         ("first_value(user_id)", 'arbitrary("users"."user_id")'),
         (
             "toStartOfDay(created_at, 'America/Toronto')",
@@ -3212,6 +3659,16 @@ def test_lowers_left_any_join_by_deduplicating_the_right_relation() -> None:
     assert ') AS "other" ON ("users"."user_id" = "other"."user_id")' in sql
 
 
+def test_lowers_any_join_that_reads_no_right_column() -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select("SELECT l.id FROM users l LEFT ANY JOIN users r ON 1 = 1"),
+        _context_with_trino_table(),
+        "trino",
+    )
+
+    assert "LEFT ANY JOIN" not in sql
+
+
 def test_lowers_multi_key_any_join_with_a_right_expression() -> None:
     sql, _ = prepare_and_print_ast(
         parse_select(
@@ -3227,14 +3684,14 @@ def test_lowers_multi_key_any_join_with_a_right_expression() -> None:
 
 
 @pytest.mark.parametrize(
-    "people_column, expected, unread_hidden_columns",
+    "people_column, expected, unread_columns",
     [
-        ("people.created_at", '"people"."created_at"', ["_sync_id", "_raw"]),
+        ("people.created_at", '"people"."created_at"', ["_sync_id", "_raw", "plan"]),
         # A property read through a derived table reads the hidden column by its logical name.
-        ("people.raw.key", 'json_extract_scalar("people"."raw", \'$["key"]\')', ["_sync_id"]),
+        ("people.raw.key", 'json_extract_scalar("people"."raw", \'$["key"]\')', ["_sync_id", "plan"]),
     ],
 )
-def test_lowers_unaliased_left_any_join(people_column: str, expected: str, unread_hidden_columns: list[str]) -> None:
+def test_lowers_unaliased_left_any_join(people_column: str, expected: str, unread_columns: list[str]) -> None:
     context = _context_with_trino_table()
     assert context.database is not None
     context.database.tables.add_child(
@@ -3245,6 +3702,7 @@ def test_lowers_unaliased_left_any_join(people_column: str, expected: str, unrea
                 fields={
                     "user_id": StringDatabaseField(name="user_id", nullable=False),
                     "created_at": DateTimeDatabaseField(name="created_at", nullable=False),
+                    "plan": StringDatabaseField(name="plan", nullable=True),
                     "__sync_id": StringDatabaseField(name="_sync_id", hidden=True),
                     "raw": StringJSONDatabaseField(name="_raw", hidden=True),
                 },
@@ -3263,8 +3721,31 @@ def test_lowers_unaliased_left_any_join(people_column: str, expected: str, unrea
 
     assert "LEFT ANY JOIN" not in sql
     assert expected in sql
-    assert not [column for column in unread_hidden_columns if column in sql]
+    assert not [column for column in unread_columns if column in sql]
     assert ') AS "people" ON ("users"."user_id" = "people"."user_id")' in sql
+
+
+def test_column_restricted_table_reads_only_its_allowed_columns() -> None:
+    context = _context_with_trino_table()
+    assert context.database is not None
+    context.database.tables.add_child(
+        TableNode(
+            name="people",
+            table=DirectTrinoTable(
+                name="people",
+                fields={"user_id": StringDatabaseField(name="user_id", nullable=False)},
+                external_data_source_id="source-id",
+                trino_catalog="lake",
+                trino_schema="analytics",
+                trino_table_name="people",
+                column_restricted=True,
+            ),
+        )
+    )
+
+    sql, _ = prepare_and_print_ast(parse_select("SELECT user_id FROM people"), context, "trino")
+
+    assert '(SELECT "user_id" FROM "lake"."analytics"."people")' in sql
 
 
 @pytest.mark.parametrize(
@@ -3308,6 +3789,27 @@ def test_lowers_unaliased_left_any_join(people_column: str, expected: str, unrea
     ],
 )
 def test_curated_array_field_over_a_text_column_compares_as_text(structure: str, query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_warehouse_prices(structure), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT day + 1 FROM (SELECT arrayJoin(tiers) AS day FROM prices)",
+        "WITH d AS (SELECT arrayJoin(tiers) AS day FROM prices) SELECT day + 1 FROM d",
+    ],
+)
+def test_stored_date_array_column_unnests_to_dates(query: str) -> None:
+    context = _context_with_warehouse_prices("`id` String, `tiers` Array(Date32)")
+
+    sql, _ = prepare_and_print_ast(parse_select(query), context, "trino")
+
+    assert "date_add('day', CAST(1 AS BIGINT), " in sql
+
+
+def _context_with_warehouse_prices(structure: str) -> HogQLContext:
     database = Database(include_posthog_tables=False)
     database.tables.add_child(
         TableNode(
@@ -3324,7 +3826,7 @@ def test_curated_array_field_over_a_text_column_compares_as_text(structure: str,
             ),
         )
     )
-    context = HogQLContext(
+    return HogQLContext(
         database=database,
         modifiers=_trino_modifiers(),
         enable_select_queries=True,
@@ -3332,10 +3834,6 @@ def test_curated_array_field_over_a_text_column_compares_as_text(structure: str,
         restricted_properties=set(),
         trino_table_locators={"prices": ("ducklake", "stripe", "prices")},
     )
-
-    sql, _ = prepare_and_print_ast(parse_select(query), context, "trino")
-
-    assert expected in sql
 
 
 @pytest.mark.parametrize(
@@ -3458,10 +3956,30 @@ def test_removes_noop_sample_one_for_trino() -> None:
     assert "SAMPLE" not in sql
 
 
+def test_nested_lambda_subquery_memberships_grow_linearly() -> None:
+    membership = "x"
+    for _ in range(15):
+        membership = f"({membership} IN (SELECT true))"
+
+    sql, _ = prepare_and_print_ast(
+        parse_select(f"SELECT arrayMap(x -> {membership}, [true])"), _context_with_trino_table(), "trino"
+    )
+
+    assert len(sql) < 20_000
+
+
 @pytest.mark.parametrize(
     ("query", "feature_code"),
     [
         ("SELECT user_id FROM users SAMPLE 0.5", "TRINO_SAMPLE_UNSUPPORTED"),
+        (
+            "SELECT arrayFilter(x -> x IN (SELECT user_id FROM users WHERE id = x), [user_id]) FROM users",
+            "TRINO_LAMBDA_SUBQUERY_CORRELATED",
+        ),
+        (
+            "SELECT arrayFilter(x -> x IN (SELECT 1), groupArray(user_id)) FROM users",
+            "TRINO_LAMBDA_SUBQUERY_IN_GLOBAL_AGGREGATE",
+        ),
         (
             "SELECT * FROM users PIVOT(uniq(user_id) FOR created_at IN ('2026-01-01'))",
             "TRINO_PIVOT_AGGREGATE_UNSUPPORTED",
@@ -3696,6 +4214,23 @@ def test_grouping_does_not_replace_different_or_nested_expressions(query: str, s
         (
             "WITH items AS (SELECT JSONExtractArrayRaw(properties, 'items') AS xs FROM users) SELECT empty(xs) FROM items",
             'cardinality("items"."xs")',
+        ),
+        (
+            "WITH items AS (SELECT [1, 2] AS xs) SELECT arrayFirst(x -> x > 1, xs) FROM items",
+            'coalesce(element_at(filter("items"."xs", "x" -> ("x" > 1)), 1), 0)',
+        ),
+        (
+            "WITH items AS (SELECT [1, 2] AS xs) SELECT arrayMap(x -> intDiv(x, 2), xs) FROM items",
+            'transform("items"."xs", "x" -> (CAST("x" AS BIGINT) / CAST(2 AS BIGINT)))',
+        ),
+        (
+            "WITH items AS (SELECT tuple(1, 'a') AS pair) SELECT intDiv(pair.1, 2) FROM items",
+            '(CAST(("items"."pair")[1] AS BIGINT) / CAST(2 AS BIGINT))',
+        ),
+        (
+            "WITH items(xs, flag) AS (SELECT [1] AS flag, true AS xs UNION ALL SELECT [2], false)"
+            " SELECT arrayFirst(x -> x > 0, xs) FROM items",
+            'filter("items"."xs", "x" -> ("x" > 0))',
         ),
     ],
 )

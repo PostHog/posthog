@@ -57,8 +57,6 @@ if TYPE_CHECKING:
 
     from posthog.models.user import User
 
-    from products.dashboards.backend.models.dashboard import Dashboard
-
 TIMEZONES = [(tz, tz) for tz in pytz.all_timezones]
 
 
@@ -340,15 +338,24 @@ class Team(UUIDTClassicModel):
     ingested_production_event_last_checked_at = models.DateTimeField(null=True, blank=True)
 
     person_processing_opt_out = field_access_control(models.BooleanField(null=True, default=False), "project", "admin")
-    secret_api_token = models.CharField(
-        max_length=200,
-        null=True,
-        blank=True,
+    # Replaced by ProjectSecretAPIKey (#63111). raise_on_access proves no reader is left
+    # before the columns drop (#66179); the plaintext values still in the columns are
+    # retired by a separate null-out step before the physical drop.
+    secret_api_token = deprecate_field(
+        models.CharField(
+            max_length=200,
+            null=True,
+            blank=True,
+        ),
+        raise_on_access=True,
     )
-    secret_api_token_backup = models.CharField(
-        max_length=200,
-        null=True,
-        blank=True,
+    secret_api_token_backup = deprecate_field(
+        models.CharField(
+            max_length=200,
+            null=True,
+            blank=True,
+        ),
+        raise_on_access=True,
     )
 
     # Session recording
@@ -614,28 +621,9 @@ class Team(UUIDTClassicModel):
         "dashboards.Dashboard",
         on_delete=models.SET_NULL,
         null=True,
-        related_name="primary_dashboard_teams",
+        related_name="+",
         blank=True,
     )  # Dashboard shown on project homepage
-
-    # Exposed as a field on TeamSerializer/ProjectSerializer, so this descriptor is required per
-    # posthog/models/team/README.md ("An extension exposed as a nested field on the team or
-    # project serializer is the exception, and does need the descriptor.").
-    @property
-    def home_tab_dashboard(self) -> "Dashboard | None":
-        from products.dashboards.backend.models import TeamHomeTabDashboardConfig
-
-        config = TeamHomeTabDashboardConfig.objects.for_team(self.pk).select_related("dashboard").first()
-        dashboard = config.dashboard if config else None
-        return dashboard if dashboard and not dashboard.deleted and dashboard.team_id == self.pk else None
-
-    @home_tab_dashboard.setter
-    def home_tab_dashboard(self, dashboard: "Dashboard | None") -> None:
-        from products.dashboards.backend.models import TeamHomeTabDashboardConfig
-
-        config, _ = TeamHomeTabDashboardConfig.objects.for_team(self.pk).get_or_create(team_id=self.pk)
-        config.dashboard = dashboard
-        config.save(update_fields=["dashboard"])
 
     default_data_theme = field_access_control(models.IntegerField(null=True, blank=True), "project", "admin")
 

@@ -297,9 +297,8 @@ function InsightMetaBody({
         ) : null
 
     const showDashboardAlertsMenuItem = isUsedAsDashboardTile && !!dashboardId && !!insight.id && canViewInsight
-    const alertSupportOptions = { metricsAlertsEnabled: !!featureFlags[FEATURE_FLAGS.METRICS] }
-    const canCreateAlertForInsight = areAlertsSupportedForInsight(query, alertSupportOptions)
-    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query, alertSupportOptions)
+    const canCreateAlertForInsight = areAlertsSupportedForInsight(query)
+    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query)
 
     const showCopyTableData = isInsightVizNode(query) && isTrendsQuery(query.source)
     const copyTableAdapter = useMemo(() => getInsightExportAdapter(insightDataRaw, query), [insightDataRaw, query])
@@ -529,7 +528,12 @@ function InsightMetaBody({
                           ? urls.sqlEditor({ insightShortId: short_id, dashboard: dashboardId ?? undefined })
                           : urls.insightEdit(short_id, dashboardId)
                   ),
-                  overrideWarning: getOverrideWarningPropsForButton(insight.query, filtersOverride, variablesOverride),
+                  overrideWarning: getOverrideWarningPropsForButton(
+                      insight.query,
+                      filtersOverride,
+                      variablesOverride,
+                      tileFiltersOverride
+                  ),
               }
             : null,
         rename: canEditInsight && rename ? rename : null,
