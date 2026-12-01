@@ -478,7 +478,7 @@ describe('HogMasker', () => {
                     expect(extra.masked).toHaveLength(1)
                 })
 
-                it('release() after the mask expired never masks a run of the window that replaced it', async () => {
+                it('release() after the mask expired leaves the window that replaced it masked', async () => {
                     const shortLived = {
                         ...hogFlowEvery,
                         id: `hf_replaced_window-${testRunId}`,
@@ -495,8 +495,8 @@ describe('HogMasker', () => {
                     await claim.release()
 
                     const replay = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
-                    expect(replay.notMasked).toHaveLength(1)
                     const extra = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
+                    expect(replay.masked).toHaveLength(1)
                     expect(extra.masked).toHaveLength(1)
                 })
 

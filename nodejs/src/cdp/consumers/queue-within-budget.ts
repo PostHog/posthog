@@ -15,6 +15,7 @@ export type BudgetedEnqueue = {
 }
 
 export type BudgetedEnqueueResult = {
+    failed: boolean
     failure?: unknown
     provenNotQueued: CyclotronJobInvocation[]
 }
@@ -45,6 +46,7 @@ export async function queueWithinBudget(
         outcomes.find((outcome) => outcome.status === 'unknown') ??
         outcomes.find((outcome) => outcome.status !== 'queued')
     return {
+        failed: failed !== undefined,
         failure: failed && 'error' in failed ? failed.error : undefined,
         provenNotQueued: chunks.flatMap((invocationChunk, index) =>
             outcomes[index].status === 'refused' ? invocationChunk : []

@@ -50,15 +50,6 @@ const rejectsEventNameSafely = (filters: HogFunctionType['filters'], eventName: 
     }
 }
 
-const settleThenThrow = async (tasks: Promise<unknown>[]): Promise<void> => {
-    const failed = (await Promise.allSettled(tasks)).find(
-        (result): result is PromiseRejectedResult => result.status === 'rejected'
-    )
-    if (failed) {
-        throw failed.reason
-    }
-}
-
 export class CdpEventsConsumer<
     TConfig extends PluginsServerConfig = PluginsServerConfig,
 > extends CdpConsumerBase<TConfig> {
@@ -207,7 +198,7 @@ export class CdpEventsConsumer<
                 fence.abort(error)
                 throw error
             })
-        const queueTasks = [
+        const tasks = [
             fenced(
                 instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
                     this.hogQueue.queueInvocations(hogInvocations)
@@ -218,8 +209,6 @@ export class CdpEventsConsumer<
                     this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release, fence.signal)
                 )
             ),
-        ]
-        const flushTasks = [
             fenced(this.flushMonitoring()),
             fenced(
                 instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
@@ -230,10 +219,7 @@ export class CdpEventsConsumer<
 
         return {
             // This is all IO so we can set them off in the background and start processing the next batch
-            backgroundTask:
-                this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0
-                    ? Promise.all([settleThenThrow(queueTasks), ...flushTasks])
-                    : Promise.all([...queueTasks, ...flushTasks]),
+            backgroundTask: Promise.all(tasks),
             invocations: [...hogInvocations, ...hogflowInvocations],
         }
     }
@@ -246,14 +232,14 @@ export class CdpEventsConsumer<
         if (this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS <= 0) {
             return await this.hogflowQueue.queueInvocations(invocations)
         }
-        const { failure, provenNotQueued } = await queueWithinBudget(invocations, {
+        const { failed, failure, provenNotQueued } = await queueWithinBudget(invocations, {
             queue: (chunk) => this.hogflowQueue.queueInvocations(chunk),
             chunkSize: this.config.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE,
             parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
             budgetMs: this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS,
             fence,
         })
-        if (failure === undefined) {
+        if (!failed) {
             return
         }
         const notQueued = new Set(provenNotQueued)

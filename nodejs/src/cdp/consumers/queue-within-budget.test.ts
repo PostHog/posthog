@@ -110,6 +110,19 @@ describe('queueWithinBudget', () => {
         }
     )
 
+    it('fails a chunk rejected without a reason', async () => {
+        const result = await queueWithinBudget(invocationsOf(1), {
+            queue: () => Promise.reject(undefined),
+            chunkSize: 100,
+            parallel: true,
+            budgetMs: BUDGET_MS,
+            fence: new AbortController().signal,
+        })
+
+        expect(result.failed).toBe(true)
+        expect(result.provenNotQueued).toEqual([])
+    })
+
     it('stops retrying a refused chunk once another chunk of the batch may have committed', async () => {
         const refusedOnce = new Set<string>()
         const lost = connectionLost()

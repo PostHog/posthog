@@ -7,6 +7,7 @@ import { Pool } from 'pg'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { defaultConfig } from '~/common/config/config'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { delay } from '~/common/utils/utils'
 
 import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
 import { createTestTeamFixture, updateOrganizationAvailableFeatures } from '../../../tests/helpers/sql'
@@ -23,6 +24,7 @@ jest.setTimeout(20_000)
 
 const CYCLOTRON_TABLES = ['cyclotron_jobs', 'cyclotron_email_team_seq', 'conversion_watchers']
 const UNDEFINED_TABLE = '42P01'
+const FIRST_RETRY_WINDOW_MS = 500
 const LOST_REPLY = { message: 'Connection terminated unexpectedly' }
 
 type EdgePlan = { refuses: (enqueue: number) => boolean; lostCommitReplies: number }
@@ -210,17 +212,23 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         expect(await queuedJobIds()).toEqual([])
     })
 
-    it('fails the batch once the enqueues settle, without waiting for a flush that has not', async () => {
+    it('fails the batch once its retries run out, without waiting for a destination enqueue still in flight', async () => {
         await insertEventFlow()
-        const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 300 })
-        const flush = jest
-            .spyOn(consumer['invocationResultsService'].invocationResultsRowsService, 'flush')
-            .mockReturnValue(new Promise(() => {}))
+        await insertHogFunction(hub.postgres, team.id, {
+            ...HOG_EXAMPLES.simple_fetch,
+            ...HOG_INPUTS_EXAMPLES.simple_fetch,
+            ...HOG_FILTERS_EXAMPLES.no_filters,
+            type: 'destination',
+        })
+        const hogQueue = createMockJobQueue()
+        hogQueue.queueInvocations.mockImplementation((invocations) =>
+            invocations.length === 0 ? Promise.resolve() : new Promise(() => {})
+        )
+        const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 300, hogQueue })
         plan = { refuses: () => true, lostCommitReplies: 0 }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
 
-        flush.mockRestore()
         expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
     })
 
@@ -247,8 +255,10 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         plan = { refuses: (enqueue) => enqueue === 0, lostCommitReplies: 0 }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+        await delay(FIRST_RETRY_WINDOW_MS)
 
         expect(batch.failure).toBeInstanceOf(Error)
+        expect(enqueuesSeen).toBe(1)
         expect(await queuedJobIds()).toEqual([])
     })
 
