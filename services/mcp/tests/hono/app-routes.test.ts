@@ -319,41 +319,44 @@ describe('Hono App Routes', () => {
             expect(body).not.toContain('Invalid token')
         })
 
-        it('should pass auth check for ID-JAG access tokens (typ: at+jwt)', async () => {
-            // Synthesize a JWT-shaped token: header `{"typ":"at+jwt","alg":"RS256"}`,
-            // a stub payload, and a placeholder signature. The MCP gate only inspects
-            // the header — the PostHog API verifies the signature downstream.
-            const headerB64 = btoa('{"typ":"at+jwt","alg":"RS256"}')
-                .replace(/=+$/, '')
-                .replace(/\+/g, '-')
-                .replace(/\//g, '_')
-            const payloadB64 = btoa('{"sub":"example.com:user@example.com","aud":"https://posthog.test"}')
-                .replace(/=+$/, '')
-                .replace(/\+/g, '-')
-                .replace(/\//g, '_')
-            const idJagToken = `${headerB64}.${payloadB64}.signature`
+        it.each(['at+jwt', 'posthog-workload+jwt'])(
+            'should pass auth check for access tokens with typ %s',
+            async (typ) => {
+                // Synthesize a JWT-shaped token: header `{"typ":"<typ>","alg":"RS256"}`,
+                // a stub payload, and a placeholder signature. The MCP gate only inspects
+                // the header — the PostHog API verifies the signature downstream.
+                const headerB64 = btoa(JSON.stringify({ typ, alg: 'RS256' }))
+                    .replace(/=+$/, '')
+                    .replace(/\+/g, '-')
+                    .replace(/\//g, '_')
+                const payloadB64 = btoa('{"sub":"example.com:user@example.com","aud":"https://posthog.test"}')
+                    .replace(/=+$/, '')
+                    .replace(/\+/g, '-')
+                    .replace(/\//g, '_')
+                const idJagToken = `${headerB64}.${payloadB64}.signature`
 
-            const { app } = createApp(mockRedis)
-            const res = await app.request('/mcp', {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${idJagToken}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    jsonrpc: '2.0',
-                    method: 'initialize',
-                    params: {
-                        protocolVersion: '2024-11-05',
-                        capabilities: {},
-                        clientInfo: { name: 'test', version: '1.0' },
+                const { app } = createApp(mockRedis)
+                const res = await app.request('/mcp', {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${idJagToken}`,
+                        'Content-Type': 'application/json',
                     },
-                    id: 1,
-                }),
-            })
-            const body = await res.text()
-            expect(body).not.toContain('Invalid token')
-        })
+                    body: JSON.stringify({
+                        jsonrpc: '2.0',
+                        method: 'initialize',
+                        params: {
+                            protocolVersion: '2024-11-05',
+                            capabilities: {},
+                            clientInfo: { name: 'test', version: '1.0' },
+                        },
+                        id: 1,
+                    }),
+                })
+                const body = await res.text()
+                expect(body).not.toContain('Invalid token')
+            }
+        )
 
         it('should reject non-id-jag JWTs (e.g. typ: JWT)', async () => {
             // A JWT without `typ: at+jwt` is not an ID-JAG access token — e.g.

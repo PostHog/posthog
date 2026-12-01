@@ -13,6 +13,7 @@ import { buildInsufficientScopeChallenge, InsufficientScopeError, insufficientSc
 import { MCP_DOCS_URL } from './oauth-constants'
 import { isProjectSecretKey } from './project-secret-key'
 import { getPublicUrl } from './routing'
+import { isWorkloadAccessToken } from './workload-token'
 
 // Map a thrown error to the appropriate auth response, or null if not auth-related.
 // Callers handle the null case (typically by emitting observability + returning 500).
@@ -189,6 +190,7 @@ export function buildInvalidTokenFormatResponse(): Response {
 //   * Personal API keys (`phx_…`) and OAuth access tokens (`pha_…`).
 //   * ID-JAG access tokens — RFC 9068 JWTs with `typ: at+jwt` (issued by the
 //     ID-JAG JWT Bearer grant served from the OAuth token endpoint at `/oauth/token`).
+//   * Workload access tokens, JWTs with `typ: posthog-workload+jwt` that a trust policy issues.
 // Returns the auth-error response if invalid, or null if the token is well-formed.
 export function validateBearerToken(
     token: string | undefined,
@@ -201,7 +203,7 @@ export function validateBearerToken(
     if (token.startsWith('phx_') || token.startsWith('pha_') || isProjectSecretKey(token)) {
         return null
     }
-    if (isIdJagAccessToken(token)) {
+    if (isIdJagAccessToken(token) || isWorkloadAccessToken(token)) {
         return null
     }
     return buildInvalidTokenFormatResponse()

@@ -90,13 +90,13 @@ describe('MCP HTTP entry point (Cloudflare Workers)', () => {
             expect(await response.text()).toContain('Invalid token')
         })
 
-        it('passes the gate for ID-JAG access tokens (typ: at+jwt)', async () => {
+        it.each(['at+jwt', 'posthog-workload+jwt'])('passes the gate for access tokens with typ %s', async (typ) => {
             // The MCP gate only checks the header. Signature verification happens
             // downstream against the PostHog API (`IDJagAccessTokenAuthentication`).
             // Here we assert the response is NOT the gate's "Invalid token" 401 —
             // anything else (init failure against a missing PostHog API, etc.) is
             // acceptable since this test exercises only the gate.
-            const headerB64 = btoa('{"typ":"at+jwt","alg":"RS256"}')
+            const headerB64 = btoa(JSON.stringify({ typ, alg: 'RS256' }))
                 .replace(/=+$/, '')
                 .replace(/\+/g, '-')
                 .replace(/\//g, '_')

@@ -56,9 +56,12 @@ describe('MCP auth instrumentation', () => {
         expect(classifyAuthMethod(token as string | undefined)).toBe(expected)
     })
 
-    it('classifies an ID-JAG JWT ahead of the unknown fallback', () => {
-        const header = Buffer.from(JSON.stringify({ typ: 'at+jwt', alg: 'RS256' })).toString('base64url')
-        expect(classifyAuthMethod(`${header}.payload.signature`)).toBe('id_jag')
+    it.each([
+        ['at+jwt', 'id_jag'],
+        ['posthog-workload+jwt', 'workload'],
+    ])('classifies a JWT with typ %s as %s ahead of the unknown fallback', (typ, expected) => {
+        const header = Buffer.from(JSON.stringify({ typ, alg: 'RS256' })).toString('base64url')
+        expect(classifyAuthMethod(`${header}.payload.signature`)).toBe(expected)
     })
 
     it.each([

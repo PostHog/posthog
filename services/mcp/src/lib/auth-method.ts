@@ -1,7 +1,15 @@
 import { isIdJagAccessToken } from './id-jag'
 import { isProjectSecretKey } from './project-secret-key'
+import { isWorkloadAccessToken } from './workload-token'
 
-export type McpAuthMethod = 'oauth' | 'personal_api_key' | 'project_secret_key' | 'id_jag' | 'none' | 'unknown'
+export type McpAuthMethod =
+    | 'oauth'
+    | 'personal_api_key'
+    | 'project_secret_key'
+    | 'id_jag'
+    | 'workload'
+    | 'none'
+    | 'unknown'
 
 export function classifyAuthMethod(token: string | undefined): McpAuthMethod {
     if (!token) {
@@ -18,6 +26,9 @@ export function classifyAuthMethod(token: string | undefined): McpAuthMethod {
     }
     if (isIdJagAccessToken(token)) {
         return 'id_jag'
+    }
+    if (isWorkloadAccessToken(token)) {
+        return 'workload'
     }
     return 'unknown'
 }

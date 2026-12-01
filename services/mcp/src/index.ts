@@ -10,6 +10,7 @@ import { RequestProperties } from '@/lib/request-properties'
 import { buildRedirectUrl, getPublicUrl, getRegionFromRequest, matchAuthServerRedirect } from '@/lib/routing'
 import { SERVER_CARD_PATH, serverCardResponse } from '@/lib/server-card'
 import { extractBearerToken, hash, parseMcpMode, sanitizeHeaderValue } from '@/lib/utils'
+import { isWorkloadAccessToken } from '@/lib/workload-token'
 import { getAdvertisedOAuthScopes } from '@/tools/toolDefinitions'
 
 import { proxyToHono, resolveProxyRegion } from './proxy'
@@ -187,7 +188,8 @@ const handleRequest = async (
         !token.startsWith('phx_') &&
         !token.startsWith('pha_') &&
         !isProjectSecretKey(token) &&
-        !isIdJagAccessToken(token)
+        !isIdJagAccessToken(token) &&
+        !isWorkloadAccessToken(token)
     ) {
         log.extend({ authError: 'invalid_token_format' })
         return new Response(
