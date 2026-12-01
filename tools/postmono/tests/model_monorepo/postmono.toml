@@ -1,0 +1,79 @@
+# An invented repo. Its stage, unit and suite names differ from any real repo's on purpose.
+
+[admit]
+paths = ["apps/**", "libs/**", "shared/**", "build.lock", "templates/**"]
+inert = ["**/*.md"]
+runtime = ["apps/*/prompts/**/*.md", "templates/home.md"]
+
+[units]
+glob = ["apps/*", "libs/*"]
+tests = ["**/test_*.py"]
+models = ["**/models.py", "**/models/**"]
+data = ["apps/*/catalog/**"]
+subset_from = "chooser"
+
+[suites.core]
+variants = ["fast", "slow"]
+subset_from = "chooser"
+empty_ok = ["shared/scripts/**"]
+
+[shared]
+paths = ["shared/**", "templates/**"]
+
+[run_all]
+paths = ["build.lock", "postmono.toml"]
+
+[[inputs]]
+path = "apps/alpha/catalog/**"
+units = ["gamma"]
+
+[evidence]
+imports = { kind = "graph", file = "graph.json" }
+chooser = { kind = "selector", file = "chooser.json" }
+schema = { kind = "reach", file = "schema-reach.json", triggers = ["shared/schema.json"] }
+
+[[stages]]
+name = "local"
+
+[[stages.defer]]
+groups = ["units", "core"]
+kinds = ["transitive_dependent", "outside_selector", "test_cascade", "unit_cascade", "model_cascade", "selector_full"]
+later = "gate"
+
+[[stages.defer]]
+groups = ["units"]
+kinds = ["*"]
+later = "review"
+
+[[stages.defer]]
+groups = ["core"]
+kinds = ["run_all", "reach", "uncertain"]
+later = "review"
+
+[[stages]]
+name = "review"
+
+[[stages.defer]]
+groups = ["units"]
+kinds = ["transitive_dependent"]
+later = "gate"
+why = "reviews test direct dependents"
+
+[[stages.defer]]
+groups = ["units", "core"]
+kinds = ["outside_selector", "test_cascade"]
+later = "gate"
+why = "the chooser's subset runs"
+
+[[stages.after_full_pass]]
+groups = ["units", "core"]
+kinds = ["selector_full", "unit_cascade", "model_cascade"]
+later = "gate"
+why = "a full run already passed"
+
+[[stages]]
+name = "gate"
+
+[[stages]]
+name = "nightly"
+everything = true

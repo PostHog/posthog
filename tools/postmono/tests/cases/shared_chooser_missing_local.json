@@ -1,0 +1,7 @@
+{
+    "stage": "local",
+    "diff": ["M\tshared/core.py"],
+    "evidence": {
+        "chooser.json": null
+    }
+}

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from replay import Candidate, Case, Replay
+from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay
 
 HERE = Path(__file__).parent
 CASES = HERE.parent / "cases"
@@ -73,3 +73,15 @@ def test_replay_passes_a_superset_and_lists_its_extras(tmp_path: Path) -> None:
     assert report["clean"] is True
     assert run["missing"] == []
     assert "surveys:*" in run["extras"]
+
+
+def test_fixture_cases_never_run_less_than_the_old_planner() -> None:
+    cases = [Case(path) for path in sorted(CASES.glob("*.json"))]
+    report = Replay(CONFIG, Candidate(DEFAULT_CANDIDATE)).run(cases)
+    problems = [
+        (case["id"], run["stage"], run["full_pass"], run.get("error") or run.get("missing"))
+        for case in report["cases"]
+        for run in case["runs"]
+        if not run["clean"]
+    ]
+    assert problems == []

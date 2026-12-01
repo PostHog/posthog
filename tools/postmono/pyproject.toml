@@ -1,0 +1,19 @@
+# A standalone uv project, not a member of the root workspace. The core runs on the standard library alone.
+[project]
+name = "postmono"
+version = "0.0.0"
+description = "Applies a monorepo's test policy to the evidence about one change and writes the plan of suites to run"
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+test = ["pytest==9.1.1"]
+
+[tool.uv]
+exclude-newer = "7 days"
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

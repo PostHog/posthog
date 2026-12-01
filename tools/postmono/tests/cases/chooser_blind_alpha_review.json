@@ -1,0 +1,14 @@
+{
+    "stage": "review",
+    "diff": ["M\tapps/alpha/api.py"],
+    "evidence": {
+        "chooser.json": {
+            "format": 1,
+            "status": "ok",
+            "sees_cascades": false,
+            "subset": {
+                "fast": ["shared/test_core.py"]
+            }
+        }
+    }
+}
