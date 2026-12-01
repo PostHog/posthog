@@ -31,6 +31,7 @@ TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 TOKEN_REFRESH_WINDOW = timedelta(days=1)
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
+MODAL_REASON = "shared Modal dev token"
 OP_ITEM = "op://General/Modal Development Token"
 OP_TIMEOUT_SECONDS = 30
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
@@ -51,7 +52,8 @@ RESTART_HINT = (
 
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 
-Action = Literal["add", "update", "disable", "keep"]
+Action = Literal["add", "update", "disable", "keep", "manual"]
+NO_CHANGE_ACTIONS: tuple[Action, ...] = ("keep", "manual")
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,7 @@ class Desired:
     value: str | None
     reason: str
     overwrite_ok: bool = False
+    manual: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,7 +84,7 @@ class Plan:
 
     @property
     def changes(self) -> tuple[Row, ...]:
-        return tuple(row for row in self.rows if row.action != "keep")
+        return tuple(row for row in self.rows if row.action not in NO_CHANGE_ACTIONS)
 
 
 def _validate_funnel_host(_context: click.Context, _param: click.Parameter, value: str | None) -> str | None:
@@ -190,16 +193,20 @@ def build_plan(
 
 
 def _effective(parsed: Mapping[str, Mapping[str, list[str]]], key: str) -> str | None:
-    if key in parsed[ENV]:
+    if parsed[ENV].get(key, [""])[-1]:
         return parsed[ENV][key][-1]
     if key in parsed[ENV_LOCAL]:
         return parsed[ENV_LOCAL][key][0]
+    if key in parsed[ENV]:
+        return parsed[ENV][key][-1]
     return None
 
 
 def _row(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> Row:
     file = ENV if key in parsed[ENV] else ENV_LOCAL
     current = _effective(parsed, key)
+    if want.manual:
+        return Row(key, file, current, None, "manual", want.reason)
     if current is None:
         return Row(key, file, None, want.value, "add", want.reason)
     if current == want.value:
@@ -212,7 +219,9 @@ def _shell_overrides(
     parsed: Mapping[str, Mapping[str, list[str]]], environ: Mapping[str, str], desired: Mapping[str, Desired]
 ) -> dict[str, str]:
     exported = {key: value for key, value in environ.items() if _effective(parsed, key) is None}
-    stale = [key for key, want in desired.items() if key in exported and exported[key] != want.value]
+    stale = [
+        key for key, want in desired.items() if not want.manual and key in exported and exported[key] != want.value
+    ]
     stale += [key for key in LEGACY_KEYS if key in exported and _disable_reason(key, exported[key])]
     return {
         f"shell:{key}": (
@@ -247,12 +256,17 @@ def _disable_reason(key: str, value: str) -> str | None:
 
 def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str]) -> dict[str, Desired]:
     if all(current[key] for key in MODAL_KEYS):
-        return {key: Desired(current[key], "shared Modal dev token") for key in MODAL_KEYS}
+        return {key: Desired(current[key], MODAL_REASON) for key in MODAL_KEYS}
     tokens = _op_read_modal()
-    if tokens is None:
-        remaining["modal"] = MODAL_STEP
-        return {}
-    return {key: Desired(tokens[key], "shared Modal dev token from 1Password") for key in MODAL_KEYS}
+    if tokens is not None:
+        return {key: Desired(tokens[key], f"{MODAL_REASON} from 1Password") for key in MODAL_KEYS}
+    remaining["modal"] = MODAL_STEP
+    return {
+        key: Desired(current[key], MODAL_REASON)
+        if current[key]
+        else Desired(None, "missing: fill in from 'Modal Development Token' in 1Password", manual=True)
+        for key in MODAL_KEYS
+    }
 
 
 def _op_read_modal() -> dict[str, str] | None:
@@ -334,7 +348,7 @@ def _print_plan(plan: Plan) -> None:
     click.echo("Plan for local Tasks runs on Modal:")
     for row in plan.rows:
         values = _show(row.key, row.current, "unset")
-        if row.action != "keep":
+        if row.action not in NO_CHANGE_ACTIONS:
             values = f"{values} -> {_show(row.key, row.new, _placeholder(row))}"
         force = "  [needs --force]" if row.needs_force else ""
         click.echo(f"  {row.action:<8} {row.key:<30} {row.file:<11} {values}  ({row.reason}){force}")

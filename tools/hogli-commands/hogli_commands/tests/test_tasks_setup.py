@@ -271,6 +271,37 @@ def test_missing_op_leaves_modal_keys_as_a_remaining_step(
     assert "MODAL_TOKEN_ID" not in env_file.values(sandbox.read(".env.local"))
 
 
+@pytest.mark.parametrize(
+    "env,env_local,expected",
+    [
+        ("", "", {"MODAL_TOKEN_ID": ".env.local:manual", "MODAL_TOKEN_SECRET": ".env.local:manual"}),
+        (
+            f"MODAL_TOKEN_ID={_MODAL_ID}\nMODAL_TOKEN_SECRET=\n",
+            "",
+            {"MODAL_TOKEN_ID": ".env:keep", "MODAL_TOKEN_SECRET": ".env:manual"},
+        ),
+        (
+            f"MODAL_TOKEN_ID={_MODAL_ID}\nMODAL_TOKEN_SECRET=\n",
+            f"MODAL_TOKEN_SECRET={_MODAL_SECRET}\n",
+            {"MODAL_TOKEN_ID": ".env:keep", "MODAL_TOKEN_SECRET": ".env:keep"},
+        ),
+    ],
+)
+def test_missing_op_still_lists_both_modal_keys_in_the_plan(
+    sandbox: Sandbox, env: str, env_local: str, expected: dict[str, str]
+) -> None:
+    sandbox.op_available = False
+    sandbox.write(".env", env)
+    sandbox.write(".env.local", env_local)
+
+    plan = _build(sandbox, environ=dict.fromkeys(tasks_setup.MODAL_KEYS, "exported-elsewhere"))
+
+    modal_rows = {row.key: f"{row.file}:{row.action}" for row in plan.rows if row.key in tasks_setup.MODAL_KEYS}
+    assert modal_rows == expected
+    assert not [row for row in plan.changes if row.key in tasks_setup.MODAL_KEYS]
+    assert not [step for step in plan.remaining if step.startswith("shell:MODAL_")]
+
+
 def test_non_interactive_lists_the_token_mint_instead_of_opening_a_browser(sandbox: Sandbox) -> None:
     sandbox.write(".env", _CONFIGURED)
     sandbox.token_expires_in = timedelta(hours=3)
