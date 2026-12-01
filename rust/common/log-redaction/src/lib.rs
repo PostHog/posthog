@@ -123,7 +123,7 @@ pub fn scrub_url_for_logs(input: &str) -> String {
 // A URL inside a log line keeps its fragment, because the URL match runs to the next space and the
 // fragment can hold the rest of the line. Credential parameters in the fragment are still redacted.
 pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
-    let with_urls = URL_IN_TEXT.replace_all(text, |found: &Captures| scrub_url(&found[0], true));
+    let with_urls = scrub_urls_in_text(text);
     let with_bearer = replace_if_changed(with_urls, |text| {
         BEARER.replace_all(text, |found: &Captures| {
             if looks_like_token(&found["token"]) {
@@ -134,6 +134,31 @@ pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
         })
     });
     replace_if_changed(with_bearer, redact_secret_shapes)
+}
+
+// A quote ends a URL in text, but a credential value can hold an apostrophe, so after a redacted
+// last value the redaction runs on to the next space, quote, backslash or control character. That
+// can drop a closing quote, which is safer than keeping a password tail, and keeps a JSON line valid.
+fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
+    let mut scrubbed = String::new();
+    let mut kept_until = 0;
+    while let Some(found) = URL_IN_TEXT.find_at(text, kept_until) {
+        let url = scrub_url(found.as_str(), true);
+        let mut end = found.end();
+        if text[end..].starts_with('\'') && url.ends_with(&format!("={REDACTED}")) {
+            end = text[end..]
+                .find(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'))
+                .map_or(text.len(), |offset| end + offset);
+        }
+        scrubbed.push_str(&text[kept_until..found.start()]);
+        scrubbed.push_str(&url);
+        kept_until = end;
+    }
+    if kept_until == 0 {
+        return Cow::Borrowed(text);
+    }
+    scrubbed.push_str(&text[kept_until..]);
+    Cow::Owned(scrubbed)
 }
 
 // In free text a bearer value must look like a token, so prose such as "the Bearer header" stays.
@@ -478,6 +503,10 @@ mod tests {
             ("json_escape_before_bearer", r#"{"message":"auth\tBearer fake0token0value0x"}"#, r#"{"message":"auth\t[REDACTED]"}"#),
             ("json_unicode_escape_before_key", r#"{"message":"bell\u0007phx_fakeSecret123"}"#, r#"{"message":"bell\u0007[REDACTED]"}"#),
             ("fragment_in_nested_redirect", "open https://example.com/#/cb?next=https://example.org/cb#access_token=fake&step=2 now", "open https://example.com/#/cb?next=https://example.org/cb#access_token=[REDACTED]&step=2 now"),
+            ("email_after_nested_url_kept", "GET https://example.com/?next=https://example.org&email=alice@example.com failed", "GET https://example.com/?next=https://example.org&email=alice@example.com failed"),
+            ("apostrophe_in_query_password", "GET https://example.com/a?password=pre'fix failed", "GET https://example.com/a?password=[REDACTED] failed"),
+            ("apostrophe_in_query_password_in_json", r#"{"message":"GET 'https://example.com/a?password=pre'fix'"}"#, r#"{"message":"GET 'https://example.com/a?password=[REDACTED]"}"#),
+            ("query_of_a_comma_joined_url", "hosts https://a.example.com/?page=1,https://b.example.com/?token=fake done", "hosts https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
@@ -496,8 +525,12 @@ mod tests {
         ];
         for (name, input, expected) in cases {
             let scrubbed = scrub_log_text(input);
+            assert_eq!(
+                scrub_log_text(expected),
+                expected,
+                "fixed point case: {name}"
+            );
             assert_eq!(scrubbed, expected, "case: {name}");
-            assert_eq!(scrub_log_text(&scrubbed), scrubbed, "stable case: {name}");
         }
     }
 }
