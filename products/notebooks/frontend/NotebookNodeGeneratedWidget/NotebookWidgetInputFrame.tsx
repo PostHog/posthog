@@ -89,10 +89,19 @@ export function NotebookWidgetInputFrame(props: WidgetArtifactFrameProps): JSX.E
                         {JSON.stringify(proposal.value)}
                     </pre>
                     <div className="flex gap-2">
-                        <LemonButton type="primary" size="small" onClick={proposal.apply}>
+                        <LemonButton
+                            type="primary"
+                            size="small"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={proposal.apply}
+                        >
                             Apply to notebook
                         </LemonButton>
-                        <LemonButton size="small" onClick={proposal.dismiss}>
+                        <LemonButton
+                            size="small"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={proposal.dismiss}
+                        >
                             Dismiss
                         </LemonButton>
                     </div>
