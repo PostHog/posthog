@@ -353,6 +353,8 @@ export type ScoutActionType =
     | 'ask_ai'
     | 'save_note_from_ai'
     | 'stop_run'
+    | 'open_instructions_file'
+    | 'switch_instructions_version'
 
 /** What a scout chat CTA was asking for. Matches the desktop values. */
 export type ScoutChatType = 'author_scout' | 'fleet_overview' | 'recent_signals'

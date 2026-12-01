@@ -18,6 +18,7 @@ import { scoutFleetLogic } from '../../../logics/scoutFleetLogic'
 import { scoutNotesLogic } from '../../../logics/scoutNotesLogic'
 import { entriesForSkill, scratchpadLogic } from '../../../logics/scratchpadLogic'
 import { scoutDisplayName } from '../../../utils/scoutRunsWindow'
+import { ScoutInstructionsPanel } from './instructions/ScoutInstructionsPanel'
 import { QuillScoutDetailSummary } from './QuillScoutDetailSummary'
 import { ScoutAskAiComposer } from './ScoutAskAiComposer'
 import { ScoutAttentionBanner, ScoutDetailHeader } from './ScoutDetailHeader'
@@ -33,7 +34,7 @@ import { ScoutTrials } from './trials/ScoutTrials'
 /**
  * One scout's page, at `/inbox/scouts/:skillName`. The header says whether the scout is worth
  * keeping on; tabs below it hold what it produced (Reports, Runs, Signals) and what it carries
- * (Told, Learned). Configuration lives behind the header's settings modal — this page is for
+ * (Instructions, Told, Learned). Configuration lives behind the header's settings modal — this page is for
  * reading the scout, not adjusting it.
  *
  * Tabs rather than stacked sections because the sections restated each other's numbers and an
@@ -186,6 +187,7 @@ export function ScoutDetailView({ skillName }: { skillName: string }): JSX.Eleme
             // zero beside a panel that says the fetch failed.
             label: `Signals ${countLabel(signalCount > 0 ? signalCount : windowEmittedCount, olderHistoryMayExist.signals)}`,
         },
+        { key: 'instructions' as ScoutDetailTab, label: 'Instructions', 'data-attr': 'scout-detail-instructions-tab' },
         { key: 'told' as ScoutDetailTab, label: `Told ${toldCount}` },
         { key: 'learned' as ScoutDetailTab, label: `Learned ${learnedCount}` },
         canAccessTrials && {
@@ -236,6 +238,8 @@ export function ScoutDetailView({ skillName }: { skillName: string }): JSX.Eleme
                     <ScoutTrials configId={config.id} />
                 ) : tab === 'signals' ? (
                     <ScoutSignalsPanel skillName={skillName} />
+                ) : tab === 'instructions' ? (
+                    <ScoutInstructionsPanel config={config} />
                 ) : tab === 'told' ? (
                     <ScoutNotesPanel skillName={skillName} />
                 ) : tab === 'learned' ? (
