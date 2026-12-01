@@ -81,3 +81,27 @@ export const TodayPulsePinsHiddenUpdateBody = /* @__PURE__ */ zod.object({
         .max(todayPulsePinsHiddenUpdateBodyKeysMax)
         .describe('Keys of every number to hide, oldest first. Replaces the hidden numbers. At most 50 keys.'),
 })
+
+/**
+ * Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.
+ * @summary Save the person's seasonal checklist progress
+ */
+export const todaySeasonalChecklistProgressUpdateBodyCampaignMax = 100
+
+export const todaySeasonalChecklistProgressUpdateBodyCompletedKeysItemMax = 100
+
+export const todaySeasonalChecklistProgressUpdateBodyCompletedKeysMax = 20
+
+export const TodaySeasonalChecklistProgressUpdateBody = /* @__PURE__ */ zod.object({
+    campaign: zod
+        .string()
+        .max(todaySeasonalChecklistProgressUpdateBodyCampaignMax)
+        .describe('Key of the active campaign. A request for another campaign returns 404.'),
+    completed_keys: zod
+        .array(zod.string().max(todaySeasonalChecklistProgressUpdateBodyCompletedKeysItemMax))
+        .max(todaySeasonalChecklistProgressUpdateBodyCompletedKeysMax)
+        .describe(
+            'Keys of every item the person ticked. Replaces the saved ticks; keys of items the campaign does not have are dropped. At most 20 keys.'
+        ),
+    dismissed: zod.boolean().describe('Whether the person chose not to see the checklist again.'),
+})

@@ -8,7 +8,7 @@ import { customSpec } from '../../panels/custom/customSpec'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import { dashboardSchema } from './dashboardSchema'
 import type { DashboardProblem } from './validateDashboard'
-import { MAX_SECTION_DEPTH, validateDashboard } from './validateDashboard'
+import { MAX_SECTION_DEPTH, problemLocation, validateDashboard } from './validateDashboard'
 
 // Specs only, with no components, as a CI check or an MCP tool would load them.
 const SPECS = [
@@ -313,6 +313,11 @@ describe('validateDashboard', () => {
             expected: [{ path: 'time.from', message: expect.any(String) }],
         },
         {
+            name: 'a grid tab whose tiles are not a list, by the field and not the tab',
+            document: { version: 2, title: 'Broken', tabs: [{ id: 't', title: 'T', tiles: 'nope' }] },
+            expected: [{ path: 'tabs[0].tiles', message: expect.any(String) }],
+        },
+        {
             name: 'a document that is not a v2 dashboard',
             document: { version: 1, title: 'Old', tabs: [] },
             expected: [
@@ -343,5 +348,14 @@ describe('validateDashboard', () => {
         ])
 
         expect(dashboardSchema.safeParse(document).success).toBe(false)
+    })
+})
+
+describe('problemLocation', () => {
+    it('names tabs and tiles by title, and by position when untitled', () => {
+        const document = { tabs: [{ title: 'Overview', tiles: [{ panel: { title: 'Signups' } }, { panel: {} }] }] }
+        expect(problemLocation(document, 'tabs[0].tiles[0].place.w')).toBe('Overview tab › Signups tile')
+        expect(problemLocation(document, 'tabs[0].tiles[1].panel')).toBe('Overview tab › Tile 2')
+        expect(problemLocation(document, 'version')).toBeNull()
     })
 })

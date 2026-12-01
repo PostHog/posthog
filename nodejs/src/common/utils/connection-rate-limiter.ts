@@ -51,7 +51,8 @@ export class ConnectionRateLimiter {
     private async flush(): Promise<void> {
         const batch = this.queued
         this.queued = []
-        const { perSecond, burst, redisDeadlineMs = 50 } = this.options
+        // A busy worker's event loop lags past 100ms, so a shorter deadline drops most replies that Redis sent in time.
+        const { perSecond, burst, redisDeadlineMs = 500 } = this.options
         const now = Math.round(Date.now() / 1000)
         const ttlSeconds = Math.ceil(burst / perSecond) + 60
         // failOpen does not cover a pool that cannot hand out a client in time, so that error is caught here.

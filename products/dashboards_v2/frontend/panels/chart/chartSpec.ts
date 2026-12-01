@@ -186,6 +186,7 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
                 path: `filterOverrides.values[${index}]`,
                 ...filter,
             })),
+        refreshable: () => true,
     }
 }
 
