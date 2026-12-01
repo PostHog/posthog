@@ -1558,23 +1558,34 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._copy().enabled is True
 
-    @parameterized.expand([("row", False, False), ("row_drifted", False, True), ("native", True, False)])
-    def test_a_snooze_from_slack_mutes_the_platform_copy(self, _name: str, native: bool, row_drifted: bool) -> None:
-        if native:
+    @parameterized.expand(
+        [
+            ("row", "row"),
+            ("row_drifted", "row_drifted"),
+            ("native", "native"),
+            ("copy_whose_row_is_deleted", "row_deleted"),
+        ]
+    )
+    def test_a_snooze_from_slack_mutes_the_platform_copy(self, _name: str, kept_as: str) -> None:
+        if kept_as == "native":
             self._forget_the_insight_row()
-        if row_drifted:
+        elif kept_as == "row_drifted":
             AlertConfiguration.objects.filter(id=self.alert.id).update(name="Renamed")
+        elif kept_as == "row_deleted":
+            AlertConfiguration.objects.filter(id=self.alert.id).delete()
 
         # The snooze menu of an alert with no insight row carries its platform alert's id.
-        outcome = snooze_alert_from_slack(self.copy_id if native else self.alert.id, user=self.user, duration="1d")
+        public_id = self.copy_id if kept_as == "native" else self.alert.id
+        outcome = snooze_alert_from_slack(public_id, user=self.user, duration="1d")
 
         assert outcome == "snoozed"
         assert self._copy().snooze_until is not None
-        if not native:
+        if kept_as in ("row", "row_drifted"):
             self.alert.refresh_from_db()
             assert (self._copy().name, self.alert.snoozed_until) == ("alert", None)
             # The platform's history records the snooze, so the row keeps no check for it.
             assert not AlertCheck.objects.filter(alert_configuration_id=self.alert.id).exists()
+        if kept_as != "native":
             logged = ActivityLog.objects.filter(
                 team_id=self.team.id, scope="AlertConfiguration", item_id=str(self.alert.id), activity="updated"
             ).get()
