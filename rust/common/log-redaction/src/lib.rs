@@ -82,7 +82,7 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
         format!("xapp{HYPHEN}{}+", body("A-Za-z0-9-")),
     ];
     Regex::new(&format!(
-        r"(?:\b|(?P<encoded>{ESCAPE}))(?:{})",
+        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE}))(?:{})",
         shapes.join("|")
     ))
     .expect("the secret shape patterns are valid")
@@ -90,7 +90,7 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?:\b|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+|\\[nrt])+(?P<token>{}+)",
+        r"(?:(?-u:\b)|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+|\\[nrt])+(?P<token>{}+)",
         body("A-Za-z0-9._~+/=-")
     ))
     .expect("the bearer pattern is valid")
@@ -116,6 +116,16 @@ static AUTHORITY_ENDED: LazyLock<Regex> = LazyLock::new(|| {
 
 // As in a URL in text, a user name holds no apostrophe and a password does not start with digits
 // and then an apostrophe, so a quoted URL followed by an email address keeps the address.
+static SCHEME_AHEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}")
+        .expect("the scheme ahead pattern is valid")
+});
+
+static COMMA_BEFORE_URL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r",[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}")
+        .expect("the comma before url pattern is valid")
+});
+
 static NESTED_USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"((?-u:\b)[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#@':]*(?::[0-9]*(?:[^/\\?#@0-9'][^/\\?#@]*)?)?@)+")
         .expect("the nested user info pattern is valid")
@@ -145,11 +155,7 @@ pub fn scrub_log_text(text: &str) -> Cow<'_, str> {
     replace_if_changed(with_bearer, redact_secret_shapes)
 }
 
-// An apostrophe often closes a quoted URL, but a path or a credential value can also hold one. Once
-// the authority has ended, the URL runs on to the next space, double quote, angle bracket, backtick,
-// backslash or control character, so a JSON line stays valid. Scrubbing changes only credentials,
-// so a closing quote and the fields after it stay, unless they follow a credential value, which has
-// no end marker.
+// An apostrophe often closes a quoted URL, but a path or a credential value can also hold one.
 fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     let mut scrubbed = String::new();
     let mut kept_until = 0;
@@ -160,11 +166,7 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
             .map_or(found.start(), |colour| colour.end());
         let mut end = found.end();
         if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
-            end = text[end..]
-                .find(|c: char| {
-                    c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '\\')
-                })
-                .map_or(text.len(), |offset| end + offset);
+            end = end_of_quoted_url(text, start);
         }
         scrubbed.push_str(&text[kept_until..start]);
         scrubbed.push_str(&scrub_url(&text[start..end], true));
@@ -175,6 +177,50 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     }
     scrubbed.push_str(&text[kept_until..]);
     Cow::Owned(scrubbed)
+}
+
+fn closes_url(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '\\')
+}
+
+// Once the authority has ended, a quoted URL runs on to the next space, double quote, angle
+// bracket, backtick, backslash or control character, so a JSON line stays valid. A credential value
+// has no end marker, so a quote that closes the URL and the fields after it would be redacted with
+// it. A quote inside a credential value that is followed by a field separator, a closing bracket or
+// the end of the text ends the URL there instead. The scan reads each character once.
+fn end_of_quoted_url(text: &str, start: usize) -> usize {
+    let mut name_start = start;
+    let mut saw_equals = false;
+    let mut in_credential = false;
+    let mut chars = text[start..]
+        .char_indices()
+        .map(|(at, c)| (start + at, c))
+        .peekable();
+    while let Some((at, c)) = chars.next() {
+        if closes_url(c) {
+            return at;
+        }
+        let next = chars.peek().map(|&(_, next)| next);
+        if c == '&'
+            || c == '#'
+            || (c == '?' && !in_credential)
+            || (c == ',' && in_credential && SCHEME_AHEAD.is_match(&text[at + 1..]))
+        {
+            name_start = at + 1;
+            saw_equals = false;
+            in_credential = false;
+        } else if c == '=' && !saw_equals {
+            saw_equals = true;
+            in_credential = is_credential_name(&text[name_start..at]);
+        } else if c == '\''
+            && in_credential
+            && next
+                .is_none_or(|next| closes_url(next) || matches!(next, ',' | ';' | ')' | ']' | '}'))
+        {
+            return at;
+        }
+    }
+    text.len()
 }
 
 // In free text a bearer value must look like a token, so prose such as "the Bearer header" stays.
@@ -192,13 +238,13 @@ fn scrub_url(input: &str, keep_fragment: bool) -> String {
         Some((head, query)) => format!(
             "{}?{}",
             strip_nested_user_info(head),
-            redact_credential_params(query)
+            redact_credential_params(query, keep_fragment)
         ),
         None => strip_nested_user_info(before_fragment).into_owned(),
     };
     if let (true, Some(fragment)) = (keep_fragment, fragment) {
         scrubbed.push('#');
-        scrubbed.push_str(&redact_credential_params(fragment));
+        scrubbed.push_str(&redact_credential_params(fragment, true));
     }
     let without_bearer = BEARER.replace_all(&scrubbed, redaction);
     redact_secret_shapes(&without_bearer).into_owned()
@@ -320,16 +366,17 @@ fn strip_nested_user_info(text: &str) -> Cow<'_, str> {
 // A parameter value can hold another URL, such as a redirect target, and a hash router puts a
 // query inside the fragment. So a `?name=` or `#name=` inside a value starts another parameter. Nested user
 // info is removed per parameter, so an `@` in a later value cannot end it.
-fn redact_credential_params(params: &str) -> String {
+fn redact_credential_params(params: &str, in_text: bool) -> String {
     params
         .split('&')
-        .map(|param| redact_param(&strip_nested_user_info(param)))
+        .map(|param| redact_param(&strip_nested_user_info(param), in_text))
         .collect::<Vec<_>>()
         .join("&")
 }
 
-// A credential value runs to the end of the parameter, so a `?` inside it keeps no tail.
-fn redact_param(param: &str) -> String {
+// A credential value runs to the end of the parameter, so a `?` inside it keeps no tail. In log
+// text, a comma before another URL also ends it, so a comma-joined second URL is kept.
+fn redact_param(param: &str, in_text: bool) -> String {
     let mut kept = String::with_capacity(param.len());
     let mut rest = param;
     let mut nested = false;
@@ -343,7 +390,12 @@ fn redact_param(param: &str) -> String {
         kept.push('=');
         if name.is_some_and(is_credential_name) {
             kept.push_str(REDACTED);
-            return kept;
+            match COMMA_BEFORE_URL.find(value).filter(|_| in_text) {
+                Some(comma) => rest = &value[comma.start()..],
+                None => return kept,
+            }
+            nested = true;
+            continue;
         }
         rest = value;
         nested = true;
@@ -525,7 +577,7 @@ mod tests {
             ("fragment_in_nested_redirect", "open https://example.com/#/cb?next=https://example.org/cb#access_token=fake&step=2 now", "open https://example.com/#/cb?next=https://example.org/cb#access_token=[REDACTED]&step=2 now"),
             ("email_after_nested_url_kept", "GET https://example.com/?next=https://example.org&email=alice@example.com failed", "GET https://example.com/?next=https://example.org&email=alice@example.com failed"),
             ("apostrophe_in_query_password", "GET https://example.com/a?password=pre'fix failed", "GET https://example.com/a?password=[REDACTED] failed"),
-            ("apostrophe_in_query_password_in_json", r#"{"message":"GET 'https://example.com/a?password=pre'fix'"}"#, r#"{"message":"GET 'https://example.com/a?password=[REDACTED]"}"#),
+            ("apostrophe_in_query_password_in_json", r#"{"message":"GET 'https://example.com/a?password=pre'fix'"}"#, r#"{"message":"GET 'https://example.com/a?password=[REDACTED]'"}"#),
             ("query_of_a_comma_joined_url", "hosts https://a.example.com/?page=1,https://b.example.com/?token=fake done", "hosts https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done"),
             ("at_sign_in_nested_password", "GET https://example.com/cb?next=https://user:first@second@example.org/a&page=2 failed", "GET https://example.com/cb?next=https://example.org/a&page=2 failed"),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
@@ -533,6 +585,14 @@ mod tests {
             ("quoted_url_then_fields_kept", "Event: 'https://example.com/p?event=signup',status=500 done", "Event: 'https://example.com/p?event=signup',status=500 done"),
             ("apostrophe_in_nested_password", "GET https://a.example.com/?next=https://u:pa'ss@example.com/path failed", "GET https://a.example.com/?next=https://example.com/path failed"),
             ("apostrophe_path_in_json", r#"{"url":"https://example.com/O'Brien?token=fake","status":500}"#, r#"{"url":"https://example.com/O'Brien?token=[REDACTED]","status":500}"#),
+            ("quoted_credential_url_then_fields", "url='https://example.com/?token=fake',status=failed", "url='https://example.com/?token=[REDACTED]',status=failed"),
+            ("quoted_credential_urls_joined_by_comma", "'https://a.example.com/?token=fake','https://b.example.com/?password=fake' failed", "'https://a.example.com/?token=[REDACTED]','https://b.example.com/?password=[REDACTED]' failed"),
+            ("apostrophe_and_comma_in_path", "GET https://example.com/a',b?token=fake failed", "GET https://example.com/a',b?token=[REDACTED] failed"),
+            ("quoted_url_with_safe_last_param", "Event: 'https://example.com/p?token=fake&event=signup' done", "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done"),
+            ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
+            ("comma_inside_a_credential_kept_redacted", "GET https://example.com/?token=fake,part&page=2 failed", "GET https://example.com/?token=[REDACTED]&page=2 failed"),
+            ("non_ascii_letter_before_key", "認証phx_fakeSecret123 done", "認証[REDACTED] done"),
+            ("non_ascii_letter_before_bearer", "認証Bearer fake0token0value0x done", "認証[REDACTED] done"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
