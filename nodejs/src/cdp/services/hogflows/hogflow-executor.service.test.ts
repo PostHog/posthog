@@ -4097,7 +4097,10 @@ if (not res.success) { throw Error(res.error) }`,
                 await ses.close()
             })
 
-            const twoEmailFlow = (nextRecipient: string): HogFlow =>
+            const twoEmailFlow = (
+                nextRecipient: string,
+                secondStep: 'function_email' | 'function' = 'function_email'
+            ): HogFlow =>
                 new FixtureHogFlowBuilder()
                     .withTeamId(team.id)
                     .withExitCondition('exit_only_at_end')
@@ -4108,7 +4111,7 @@ if (not res.success) { throw Error(res.error) }`,
                                 config: { type: 'event', filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {} },
                             },
                             email_1: emailAction('Delayed Email'),
-                            email_2: emailAction('Next Email', nextRecipient),
+                            email_2: { ...emailAction('Next Email', nextRecipient), type: secondStep },
                         },
                         edges: [
                             { from: 'trigger', to: 'email_1', type: 'continue' },
@@ -4174,31 +4177,37 @@ if (not res.success) { throw Error(res.error) }`,
                 throw new Error('the team budget did not run out')
             }
 
-            it('sends an email step that follows an email in the next dequeue, with no pause in the run log', async () => {
-                const { executor: runner } = createExecutor(createEmailService({ ses }))
-                const routed = await runner.execute(flowInvocation(twoEmailFlow('next@example.com')))
+            it.each([
+                ['an email step', 'function_email', false],
+                ['a function step that sends email', 'function', true],
+            ] as const)(
+                'sends %s that follows an email in the next dequeue, with no pause in the run log',
+                async (_name, secondStep, savesRenderedStep) => {
+                    const { executor: runner } = createExecutor(createEmailService({ ses }))
+                    const routed = await runner.execute(flowInvocation(twoEmailFlow('next@example.com', secondStep)))
 
-                const firstDequeue = await runner.execute(routed.invocation)
+                    const firstDequeue = await runner.execute(routed.invocation)
 
-                expect({
-                    finished: firstDequeue.finished,
-                    queue: firstDequeue.invocation.queue,
-                    sent: ses.delivered.map((email) => email.subject),
-                    savedStep: firstDequeue.invocation.state.currentAction?.hogFunctionState,
-                    pauses: firstDequeue.logs.filter((log) => log.message.includes('pause')),
-                }).toEqual({
-                    finished: false,
-                    queue: 'email',
-                    sent: ['Delayed Email'],
-                    savedStep: undefined,
-                    pauses: [],
-                })
+                    expect({
+                        finished: firstDequeue.finished,
+                        queue: firstDequeue.invocation.queue,
+                        sent: ses.delivered.map((email) => email.subject),
+                        savesRenderedStep: !!firstDequeue.invocation.state.currentAction?.hogFunctionState,
+                        pauses: firstDequeue.logs.filter((log) => log.message.includes('pause')),
+                    }).toEqual({
+                        finished: false,
+                        queue: 'email',
+                        sent: ['Delayed Email'],
+                        savesRenderedStep,
+                        pauses: [],
+                    })
 
-                const secondDequeue = await runner.execute(firstDequeue.invocation)
+                    const secondDequeue = await runner.execute(firstDequeue.invocation)
 
-                expect(secondDequeue.finished).toBe(true)
-                expect(ses.delivered.map((email) => email.subject)).toEqual(['Delayed Email', 'Next Email'])
-            })
+                    expect(secondDequeue.finished).toBe(true)
+                    expect(ses.delivered.map((email) => email.subject)).toEqual(['Delayed Email', 'Next Email'])
+                }
+            )
 
             it('charges the team budget for the next email, though the delayed one had paid already', async () => {
                 await hub.postgres.query(
