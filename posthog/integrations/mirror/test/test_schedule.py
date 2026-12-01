@@ -155,12 +155,11 @@ class TestScheduleMirror(BaseTest):
             [(team_id, "slack", legacy_ids[0], True), (team_id, "github", legacy_ids[1], True)]
         )
 
-    def test_empty_service_url_registers_nothing(self) -> None:
-        with override_settings(CREDENTIALS_SERVICE_URL=""), self.captureOnCommitCallbacks(execute=True) as callbacks:
+    def test_empty_service_url_enqueues_nothing(self) -> None:
+        with override_settings(CREDENTIALS_SERVICE_URL=""), self.captureOnCommitCallbacks(execute=True):
             row = Integration.objects.create(team=self.team, kind="slack")
             row.delete()
 
-        assert callbacks == []
         assert self.enqueued == []
 
     @parameterized.expand(

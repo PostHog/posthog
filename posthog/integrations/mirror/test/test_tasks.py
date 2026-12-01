@@ -358,10 +358,6 @@ class TestMirrorIntegrationRowTask(BaseTest):
         assert signatures
         assert SECRET not in json.dumps([(signature.args, signature.kwargs) for signature in signatures], default=str)
 
-
-def _refuse(*args: Any, **kwargs: Any) -> Any:
-    raise StubError("forbidden_op")
-
     @parameterized.expand(
         [
             ("all_kinds", frozenset({"*"}), True),
@@ -392,3 +388,7 @@ def _refuse(*args: Any, **kwargs: Any) -> Any:
         self._run(legacy_id, team_id=self.team.id + 10**6, deleted=True)
 
         assert self._sent_rows() == [{"legacy_id": legacy_id, "deleted": True, "kind": "slack", "tombstone": False}]
+
+
+def _refuse(*args: Any, **kwargs: Any) -> Any:
+    raise StubError("forbidden_op")
