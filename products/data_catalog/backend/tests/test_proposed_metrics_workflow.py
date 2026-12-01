@@ -19,7 +19,10 @@ from products.data_catalog.backend.logic.metric_suggestions import SuggestionRun
 from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeListUnavailable
 from products.data_catalog.backend.temporal.proposed_metrics.activities import list_proposed_metrics_teams
 from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput, SuggestTeamInput
-from products.data_catalog.backend.temporal.proposed_metrics.workflows import DataCatalogProposedMetricsWorkflow
+from products.data_catalog.backend.temporal.proposed_metrics.workflows import (
+    _TEAM_CONCURRENCY,
+    DataCatalogProposedMetricsWorkflow,
+)
 from products.data_catalog.backend.temporal.schedule import (
     PROPOSED_METRICS_SCHEDULE_ID,
     create_data_catalog_proposed_metrics_schedule,
@@ -87,7 +90,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
             execution_timeout=timedelta(days=1),
         )
 
-    assert (result, teams_run) == (expected, ran)
+    assert (result, sorted(teams_run)) == (expected, ran)
     # Every team of one run reads the same window.
     [(start, end)] = windows
     assert end - start == timedelta(days=ProposedMetricsInput().lookback_days)
@@ -103,6 +106,53 @@ async def test_an_unreadable_compute_list_fails_the_run_instead_of_taking_no_tea
             await ActivityEnvironment().run(list_proposed_metrics_teams)
 
     assert raised.value.non_retryable
+
+
+@pytest.mark.parametrize("teams,peak", [(_TEAM_CONCURRENCY + 2, _TEAM_CONCURRENCY), (2, 2)])
+@pytest.mark.asyncio
+async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
+    environment: WorkflowEnvironment, teams: int, peak: int
+) -> None:
+    @activity.defn(name="data-catalog-proposed-metrics-list-teams")
+    async def list_teams() -> list[int]:
+        return list(range(1, teams + 1))
+
+    @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
+    async def suggest(input: SuggestTeamInput) -> SuggestionRun:
+        return SuggestionRun(skipped=False)
+
+    async with Worker(
+        environment.client,
+        task_queue=QUEUE,
+        workflows=[DataCatalogProposedMetricsWorkflow],
+        activities=[list_teams, suggest],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
+        handle = await environment.client.start_workflow(
+            DataCatalogProposedMetricsWorkflow.run,
+            ProposedMetricsInput(),
+            id=f"test-{uuid.uuid4()}",
+            task_queue=QUEUE,
+            execution_timeout=timedelta(days=1),
+        )
+        result = await handle.result()
+        history = await handle.fetch_history()
+
+    # The history shows which team steps the run held open at once.
+    open_steps: set[int] = set()
+    peaks = [0]
+    for event in history.events:
+        if (
+            event.HasField("activity_task_scheduled_event_attributes")
+            and event.activity_task_scheduled_event_attributes.activity_type.name
+            == "data-catalog-proposed-metrics-suggest-for-team"
+        ):
+            open_steps.add(event.event_id)
+            peaks.append(len(open_steps))
+        elif event.HasField("activity_task_completed_event_attributes"):
+            open_steps.discard(event.activity_task_completed_event_attributes.scheduled_event_id)
+
+    assert (result["suggested"], max(peaks)) == (teams, peak)
 
 
 def _schedule_client(description: MagicMock) -> MagicMock:
