@@ -116756,7 +116756,7 @@ export namespace Schemas {
     export interface RepositorySearchResponse {
       /** Path matches, then README excerpts. */
       results: RepositorySearchHit[];
-      /** Cache state for each repository that was searched. */
+      /** Cache state for each repository that was searched. Empty when no repository is selected for business knowledge, so there is nothing to search. */
       repositories: RepositoryCacheState[];
     }
 
