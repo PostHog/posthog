@@ -1353,7 +1353,7 @@ class EventDefinitionViewSet(
             ):
                 raise denied
 
-    def perform_create(self, serializer):
+    def perform_create(self, serializer: serializers.BaseSerializer) -> None:
         """Handle context and side effects for event definition creation."""
         user = cast(User, self.request.user)
 
@@ -1381,7 +1381,7 @@ class EventDefinitionViewSet(
             detail=Detail(name=event_definition.name, changes=None),
         )
 
-    def perform_update(self, serializer):
+    def perform_update(self, serializer: serializers.BaseSerializer) -> None:
         """Handle context and side effects for event definition updates."""
         user = cast(User, self.request.user)
         instance = serializer.instance
