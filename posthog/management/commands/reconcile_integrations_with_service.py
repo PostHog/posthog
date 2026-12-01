@@ -3,8 +3,7 @@ from typing import Any
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
-from posthog.integrations import IntegrationKind
-from posthog.integrations.mirror.reconcile import DEFAULT_SETTLE_SECONDS, reconcile_integrations_kind
+from posthog.integrations.mirror.reconcile import DEFAULT_SETTLE_SECONDS, known_kinds, reconcile_integrations_kind
 
 
 class Command(BaseCommand):
@@ -14,7 +13,7 @@ class Command(BaseCommand):
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
-        parser.add_argument("--kind", required=True, choices=sorted(kind.value for kind in IntegrationKind))
+        parser.add_argument("--kind", required=True, choices=sorted(known_kinds()))
         parser.add_argument(
             "--repair",
             action="store_true",

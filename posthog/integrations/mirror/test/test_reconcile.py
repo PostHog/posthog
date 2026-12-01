@@ -1,7 +1,7 @@
 import json
 import base64
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -20,16 +20,19 @@ from prometheus_client import CollectorRegistry
 
 from posthog.integrations.backend.fake_backend import FakeBackend
 from posthog.integrations.backend.service_transport import IntegrationServiceError, ServiceTransport
+from posthog.integrations.kinds_generated import IntegrationKind
 from posthog.integrations.mirror.canonical import DigestParts, content_digest
 from posthog.integrations.mirror.digests import MAX_DIGEST_ROWS, DigestClient, DigestPage, DigestResult
 from posthog.integrations.mirror.reconcile import (
     Category,
     ReconcileReport,
+    confirm_integrations_kind,
+    confirm_kind,
     django_digest,
-    enrolled_kinds,
+    known_kinds,
     reconcile_enrolled_integration_kinds,
     reconcile_integrations_kind,
-    reconcile_kind,
+    scan_kind,
 )
 from posthog.integrations.mirror.snapshot import MirrorUpsert, snapshot_of
 from posthog.integrations.mirror.tasks import mirror_integration_row
@@ -46,10 +49,11 @@ VECTORS_PATH = (
 PARTS_VECTORS = [vector for vector in json.loads(VECTORS_PATH.read_text(encoding="utf-8")) if "parts" in vector]
 
 
-class MirroredDigests:
+class MirroredDigests(DigestClient):
     """`POST /mirror/digests` of the service, over the rows that the stub stored for `PUT /mirror`."""
 
     def __init__(self, stub: CredentialsServiceStub) -> None:
+        super().__init__()
         self.stub = stub
         self.unreadable: set[int] = set()
         self.requests: list[dict[str, Any]] = []
@@ -61,7 +65,7 @@ class MirroredDigests:
         salt: bytes,
         after_legacy_id: int | None = None,
         limit: int = MAX_DIGEST_ROWS,
-        legacy_ids: Iterable[int] | None = None,
+        legacy_ids: Sequence[int] | None = None,
     ) -> DigestPage:
         self.requests.append(
             {"after_legacy_id": after_legacy_id, "legacy_ids": None if legacy_ids is None else sorted(legacy_ids)}
@@ -145,7 +149,7 @@ class _DigestSession:
         return response
 
 
-RESULT = {
+RESULT: dict[str, Any] = {
     "legacy_id": 5,
     "team_id": 2,
     "kind": "slack",
@@ -257,7 +261,7 @@ class TestReconcile(BaseTest):
         )
         rollout_patch.start()
         self.addCleanup(rollout_patch.stop)
-        self.slept: list[float] = []
+        self.candidates: list[int] = []
 
     def _row(self, team: Team | None = None, **fields: Any) -> Integration:
         created = Integration.objects.create(
@@ -277,13 +281,14 @@ class TestReconcile(BaseTest):
         project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=organization)
         return Team.objects.create(id=project.id, project=project, organization=organization)
 
-    def _reconcile(self, *, on_sleep: Callable[[], None] | None = None, **options: Any) -> ReconcileReport:
-        def sleep(seconds: float) -> None:
-            self.slept.append(seconds)
-            if on_sleep:
-                on_sleep()
-
-        return reconcile_kind("slack", client=self.service, sleep=sleep, **options)  # type: ignore[arg-type]
+    def _reconcile(
+        self, *, between: Callable[[], object] | None = None, page_size: int = 200, **options: Any
+    ) -> ReconcileReport:
+        scan = scan_kind("slack", client=self.service, page_size=page_size)
+        self.candidates = scan.candidates
+        if between:
+            between()
+        return confirm_kind("slack", scan.candidates, scan.counts, client=self.service, page_size=page_size, **options)
 
     @staticmethod
     def _nonzero(report: ReconcileReport) -> dict[Category, int]:
@@ -355,47 +360,70 @@ class TestReconcile(BaseTest):
 
         assert self._nonzero(report) == {category: 1}
         if category in (Category.MATCH, Category.NOT_ENROLLED):
-            assert (report.findings, self.slept) == ([], [])
+            assert (report.findings, self.candidates) == ([], [])
         else:
             assert [(finding.legacy_id, finding.category) for finding in report.findings] == [(row.id, category)]
-            assert self.slept == [90]
+            assert self.candidates == [row.id]
 
     def test_confirm_pass_drops_a_mismatch_that_settles(self) -> None:
         settled = self._row()
         lasting = self._row()
 
-        report = self._reconcile(settle_seconds=5, on_sleep=lambda: self._mirror(settled))
+        report = self._reconcile(between=lambda: self._mirror(settled))
 
         assert self._nonzero(report) == {Category.MATCH: 1, Category.MISSING_IN_SERVICE: 1}
         assert [finding.legacy_id for finding in report.findings] == [lasting.id]
-        assert self.slept == [5]
         assert self.service.requests[-1] == {"after_legacy_id": None, "legacy_ids": [settled.id, lasting.id]}
 
     def test_confirm_pass_keeps_the_new_category_of_a_row_that_changed(self) -> None:
         row = self._row()
         self._mirror(row, source_version=row.row_version - 1)
 
-        report = self._reconcile(on_sleep=lambda: self._mirror(row, created_by_id=None))
+        report = self._reconcile(between=lambda: self._mirror(row, created_by_id=None))
 
         assert [finding.category for finding in report.findings] == [Category.METADATA]
 
     def test_confirm_pass_counts_a_row_gone_from_both_stores_as_match(self) -> None:
         row = self._row()
 
-        report = self._reconcile(on_sleep=lambda: Integration.objects.filter(id=row.id).delete())
+        report = self._reconcile(between=lambda: Integration.objects.filter(id=row.id).delete())
 
         assert (self._nonzero(report), report.findings) == ({Category.MATCH: 1}, [])
 
-    def test_pages_both_stores(self) -> None:
+    def test_pages_both_stores_in_bounded_chunks(self) -> None:
         rows = [self._row() for _ in range(8)]
-        for row in rows[:5]:
+        for row in [*rows[:5], *rows[6:]]:
             self._mirror(row)
+        Integration.objects.filter(id=rows[1].id).delete()
 
         report = self._reconcile(page_size=2)
 
-        assert self._nonzero(report) == {Category.MATCH: 5, Category.MISSING_IN_SERVICE: 3}
-        assert sorted(finding.legacy_id for finding in report.findings) == [row.id for row in rows[5:]]
-        assert [request["after_legacy_id"] for request in self.service.requests[:-1]] == [None, rows[1].id, rows[3].id]
+        # The third service page holds rows 4 and 6. Its Django rows come in two chunks, [4, 5] and [6].
+        assert self._nonzero(report) == {
+            Category.MATCH: 6,
+            Category.ORPHAN_IN_SERVICE: 1,
+            Category.MISSING_IN_SERVICE: 1,
+        }
+        assert sorted((finding.legacy_id, finding.category) for finding in report.findings) == [
+            (rows[1].id, Category.ORPHAN_IN_SERVICE),
+            (rows[5].id, Category.MISSING_IN_SERVICE),
+        ]
+        assert [request["after_legacy_id"] for request in self.service.requests[:4]] == [
+            None,
+            rows[1].id,
+            rows[3].id,
+            rows[6].id,
+        ]
+
+    def test_caps_the_candidates_of_a_run(self) -> None:
+        rows = [self._row() for _ in range(3)]
+
+        with patch("posthog.integrations.mirror.reconcile.MAX_CANDIDATES", 2):
+            report = self._reconcile()
+
+        assert self.candidates == [rows[0].id, rows[1].id]
+        assert self._nonzero(report) == {Category.MISSING_IN_SERVICE: 3}
+        assert [finding.legacy_id for finding in report.findings] == self.candidates
 
     @parameterized.expand(
         [
@@ -428,7 +456,6 @@ class TestReconcile(BaseTest):
         assert sum(report.repairs.values()) == len(expected)
         if expected:
             self.service.requests.clear()
-            self.slept.clear()
             assert self._nonzero(self._reconcile()) == {Category.MATCH: 1}
 
     def test_force_without_repair_raises(self) -> None:
@@ -468,14 +495,37 @@ class TestReconcile(BaseTest):
         [body] = self.stub.mirror_bodies
         assert (body["origin"], body["force"]) == (sent or origin or "write", bool(origin))
 
-    def test_task_pushes_the_counts(self) -> None:
+    @parameterized.expand([("candidates", True, 45), ("no_candidates", False, 0)])
+    def test_task_queues_the_confirm_pass_after_the_settle_delay(
+        self, _name: str, missing: bool, countdown: int
+    ) -> None:
+        self._mirror(self._row())
+        missing_row = self._row() if missing else None
+
+        with (
+            patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
+            patch.object(confirm_integrations_kind, "apply_async") as confirm,
+        ):
+            reconcile_integrations_kind.apply(kwargs={"kind": "slack", "repair": True, "settle_seconds": 45})
+
+        assert confirm.call_args.kwargs == {
+            "kwargs": {
+                "kind": "slack",
+                "candidates": [missing_row.id] if missing_row else [],
+                "counts": {"match": 1},
+                "repair": True,
+                "force": False,
+            },
+            "countdown": countdown,
+        }
+
+    def test_tasks_push_the_counts(self) -> None:
         self._mirror(self._row())
         self._row()
 
         with (
             _captured_registry() as registry,
             patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
-            patch("posthog.integrations.mirror.reconcile.time.sleep"),
         ):
             reconcile_integrations_kind.apply(kwargs={"kind": "slack"})
 
@@ -487,7 +537,11 @@ class TestReconcile(BaseTest):
         assert (sample(Category.MATCH), sample(Category.MISSING_IN_SERVICE), sample(Category.CONTENT)) == (1, 1, 0)
 
     @parameterized.expand(
-        [("kind", reconcile_integrations_kind, {"kind": "slack"}), ("hourly", reconcile_enrolled_integration_kinds, {})]
+        [
+            ("kind", reconcile_integrations_kind, {"kind": "slack"}),
+            ("confirm", confirm_integrations_kind, {"kind": "slack", "candidates": [1], "counts": {}}),
+            ("hourly", reconcile_enrolled_integration_kinds, {}),
+        ]
     )
     def test_tasks_do_nothing_without_a_service_url(self, _name: str, task: Any, kwargs: dict[str, Any]) -> None:
         self._row()
@@ -495,13 +549,23 @@ class TestReconcile(BaseTest):
         with (
             override_settings(CREDENTIALS_SERVICE_URL=""),
             patch("posthog.integrations.mirror.reconcile.DigestClient") as client,
-            patch.object(reconcile_integrations_kind, "delay") as delay,
+            patch.object(reconcile_integrations_kind, "apply_async") as queued,
         ):
             task.apply(kwargs=kwargs)
 
-        assert (client.call_count, delay.call_count) == (0, 0)
+        assert (client.call_count, queued.call_count) == (0, 0)
 
-    def test_hourly_task_reconciles_each_enrolled_kind(self) -> None:
+    @parameterized.expand(
+        [
+            ("definitions_not_loaded", None, ["hubspot", "slack"]),
+            ("payload_kinds", [{"true": '{"kinds": ["slack", "salesforce"]}', "b": {"kinds": ["github"]}}], None),
+            ("payload_all_kinds", [{"true": {"kinds": ["*"]}}], None),
+            ("flag_inactive", [], []),
+        ]
+    )
+    def test_hourly_task_reconciles_each_enrolled_kind(
+        self, name: str, payloads: list[dict[str, Any]] | None, expected: list[str] | None
+    ) -> None:
         other = self._other_team()
         third = self._other_team()
         self._row(kind="slack")
@@ -509,12 +573,28 @@ class TestReconcile(BaseTest):
         self._row(team=other, kind="hubspot")
         self._row(team=third, kind="linear")
         self.enrolled[other.id] = frozenset({ALL_KINDS})
+        definitions = None
+        if payloads is not None:
+            definitions = [
+                {"key": "integrations-service-dual-write", "active": bool(payloads), "filters": {"payloads": payload}}
+                for payload in payloads or [{}]
+            ]
+        if expected is None:
+            expected = sorted(known_kinds()) if name == "payload_all_kinds" else ["github", "salesforce", "slack"]
 
-        with patch.object(reconcile_integrations_kind, "delay") as delay:
+        with (
+            override_settings(PROM_PUSHGATEWAY_ADDRESS="pushgateway.test:9091"),
+            patch("posthog.integrations.rollout.posthoganalytics.feature_flag_definitions", return_value=definitions),
+            patch.object(reconcile_integrations_kind, "apply_async") as queued,
+            patch("posthog.integrations.mirror.reconcile.delete_from_gateway") as deleted,
+        ):
             reconcile_enrolled_integration_kinds.apply()
 
-        assert enrolled_kinds() == ["hubspot", "slack"]
-        assert [call.kwargs for call in delay.call_args_list] == [{"kind": "hubspot"}, {"kind": "slack"}]
+        assert [(call.kwargs["kwargs"]["kind"], call.kwargs["countdown"]) for call in queued.call_args_list] == [
+            (kind, index * 30) for index, kind in enumerate(expected)
+        ]
+        deleted_jobs = {call.kwargs["job"] for call in deleted.call_args_list}
+        assert deleted_jobs == {f"integrations_mirror_reconcile_{kind}" for kind in set(known_kinds()) - set(expected)}
 
 
 class TestReconcileCommand(SimpleTestCase):
@@ -554,3 +634,15 @@ class TestReconcileCommand(SimpleTestCase):
             call_command("reconcile_integrations_with_service", "--kind", "slack", *arguments)
 
         assert delay.call_args.kwargs == {"kind": "slack", **expected}
+
+    def test_accepts_a_kind_that_a_product_registers(self) -> None:
+        registered = sorted(set(known_kinds()) - {kind.value for kind in IntegrationKind})
+        assert registered
+
+        with (
+            override_settings(CREDENTIALS_SERVICE_URL=URL),
+            patch.object(reconcile_integrations_kind, "delay") as delay,
+        ):
+            call_command("reconcile_integrations_with_service", "--kind", registered[0])
+
+        assert delay.call_args.kwargs["kind"] == registered[0]

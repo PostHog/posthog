@@ -72,7 +72,8 @@ def mirror_row(
     ):
         # The stored copy of the key holder is out of date: it changed or lost the key in Django.
         holder = read_snapshot(team_id=team_id, kind=row.kind, legacy_id=result.conflicting_legacy_id)
-        repaired = _send(client, team_id, holder, MirrorOrigin.REPAIR)
+        # A forced repair forces the holder too: its stale copy can have the same version.
+        repaired = _send(client, team_id, holder, MirrorOrigin.REPAIR, force)
         if repaired.retryable:
             return repaired
         result = _send(client, team_id, row, origin, force)

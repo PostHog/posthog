@@ -257,22 +257,28 @@ Nothing calls it yet.
 It pages `POST /v1/integrations/mirror/digests` with a new random 32-byte salt for each request, and computes the same salted digest of each Django row.
 No config, secret or digest leaves either store, and the logs carry ids and categories only.
 A mismatch counts only when a second read, `--settle-seconds` later (default 90), still shows it.
+The second read runs in its own Celery task with a countdown, so no worker waits out the delay.
+A run confirms at most 10,000 mismatches.
+It counts the rest under their first category, unconfirmed.
+Use the backfill for a kind with more missing rows.
 
-| Category             | Meaning                                                        | Repair                                 |
-| -------------------- | -------------------------------------------------------------- | -------------------------------------- |
-| `match`              | Same version and content, or deleted in both stores            |                                        |
-| `missing_in_service` | The Django row has no copy                                     | Mirror the row                         |
-| `service_behind`     | The copy has an older version                                  | Mirror the row                         |
-| `orphan_in_service`  | The copy is live, and the Django row is gone                   | Mirror the delete                      |
-| `content`            | Same version, different digest                                 | Mirror with `force`, only on `--force` |
-| `metadata`           | The team, the creator or the deleted flag differ               | None                                   |
-| `service_ahead`      | The copy has a newer version than Django                       | None. Alert, never repair              |
-| `digest_error`       | The service cannot read the secret, or Django cannot digest it | None                                   |
-| `not_enrolled`       | The team does not dual write the kind                          | Ignored                                |
+| Category             | Meaning                                                                         | Repair                                 |
+| -------------------- | ------------------------------------------------------------------------------- | -------------------------------------- |
+| `match`              | Same version and content, or deleted in both stores                             |                                        |
+| `missing_in_service` | The Django row has no copy                                                      | Mirror the row                         |
+| `service_behind`     | The copy has an older version                                                   | Mirror the row                         |
+| `orphan_in_service`  | The copy is live, and the Django row is gone                                    | Mirror the delete                      |
+| `content`            | Same version, different digest                                                  | Mirror with `force`, only on `--force` |
+| `metadata`           | The team or the deleted flag differ, or the creator differs at the same version | None                                   |
+| `service_ahead`      | The copy has a newer version than Django                                        | None. Alert, never repair              |
+| `digest_error`       | The service cannot read the secret, or Django cannot digest it                  | None                                   |
+| `not_enrolled`       | The team does not dual write the kind                                           | Ignored                                |
 
 A repair enqueues `mirror_integration_row` with origin `repair`.
 A retried repair keeps origin `repair`; only a write becomes `retry`.
-An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile for each kind that at least one team dual writes.
+An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile for each kind that a payload of the rollout flag names, 30 seconds apart.
+Without loaded flag definitions, it takes the kinds that at least one team with a Django row of that kind dual writes.
+It removes the pushed counts of the kinds it no longer reconciles.
 To repair, run `python manage.py reconcile_integrations_with_service --kind <kind> --repair [--force]`.
 The command only enqueues the Celery task, because toolbox pods cannot sign service requests.
 Each run pushes `integrations_mirror_reconcile_rows{kind, category}` to the Pushgateway, and repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
