@@ -6,9 +6,14 @@ import { useWizardCommand } from '../shared/useWizardCommand'
 import { WizardHog } from '../shared/wizardHog'
 import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 
-export function WelcomeWizardCallout(): JSX.Element {
-    const { wizardCommand } = useWizardCommand()
+export function WelcomeWizardCallout(): JSX.Element | null {
+    const { wizardCommand, isCloudOrDev } = useWizardCommand()
     const { reportInstallCopied } = useActions(onboardingWelcomeLogic)
+
+    // The wizard only targets cloud and dev instances.
+    if (!isCloudOrDev) {
+        return null
+    }
 
     return (
         <div
@@ -28,7 +33,7 @@ export function WelcomeWizardCallout(): JSX.Element {
                 copyLabel="Wizard command"
                 ariaLabel="Copy wizard command"
                 decoration="rainbow"
-                onCopy={() => reportInstallCopied('command')}
+                onCopy={() => reportInstallCopied('wizard_command')}
             />
         </div>
     )

@@ -476,6 +476,7 @@ export const FEATURE_FLAGS = {
     NOTEBOOK_APP_BUILDER: 'notebook-app-builder', // owner: #team-data-tools
     NOTEBOOK_SANDBOX_FREE_COMPUTE: 'notebook-sandbox-free-compute', // owner: #team-data-tools, shows the notebook sandbox rate crossed out at $0.00 / h
     NOTEBOOK_SHARING: 'notebook-sharing', // owner: @reecejones #team-platform-features
+    OAUTH_CONNECT_SETUP_STEP: 'oauth-connect-setup-step', // owner: @MattBro #team-growth, evaluated on the organization group at OAuth consent, where the exposure is recorded; the welcome page only peeks it to repeat the setup options in test. multivariate=control,test
     OPEN_INBOX_BUTTON: 'open-inbox-button', // owner: #team-growth multivariate=control,test, shows a "Check your Gmail inbox"-style link on the verify email page and the login code step; gate on === 'test'
     OWNER_ONLY_BILLING: 'owner-only-billing', // owner: @pawelcebula #team-billing
     PAGE_REPORTS_AVERAGE_PAGE_VIEW: 'page-reports-average-page-view', // owner: @jordanm-posthog #team-analytics
@@ -650,7 +651,6 @@ export const FEATURE_FLAGS = {
     WEB_ANALYTICS_TILE_SKELETONS: 'web-analytics-tile-skeletons', // owner: @jordanm-posthog #team-analytics
     WEB_ANALYTICS_TILE_TOGGLES: 'web-analytics-tile-toggles', // owner: @lricoy #team-analytics
     WEB_GITLAB_INTEGRATION: 'web-gitlab-integration', // owner: #team-desktop
-    WELCOME_HOG_SETUP: 'welcome-hog-setup', // owner: @MattBro #team-growth, evaluated on the organization group; the welcome page offers hog setup and a coding agent prompt in test, and the Wizard command otherwise. multivariate=control,test
     WIZARD_ONBOARDING_CLOUD_RUNS_ENABLED: 'wizard-onboarding-cloud-runs-enabled',
     WIZARD_UI_ENABLED: 'wizard-ui-enabled', // owner: @fercgomes #team-growth — gates the /wizard/runs interface and its sidebar entry
     WORKFLOW_ADD_TO_STATIC_COHORT_ACTION: 'workflow-add-to-static-cohort-action', // owner: #team-workflows

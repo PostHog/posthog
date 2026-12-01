@@ -6,14 +6,19 @@ import { LemonButton } from '@posthog/lemon-ui'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { CommandBlock } from 'lib/components/CommandBlock/CommandBlock'
+import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 
 import { HOG_SETUP_COMMAND } from './hogSetupCommand'
 import { onboardingWelcomeLogic } from './onboardingWelcomeLogic'
 
 const LaptopHog = pngHoggie(workmaxxingPng)
 
-export function WelcomeHogSetupCallout(): JSX.Element {
-    const { copyHogSetupPrompt, reportInstallCopied } = useActions(onboardingWelcomeLogic)
+export function WelcomeSetupReminder(): JSX.Element {
+    const { copyHogSetupPrompt, reportInstallCopied, reportSetupReminderShown } = useActions(onboardingWelcomeLogic)
+
+    useOnMountEffect(() => {
+        reportSetupReminderShown()
+    })
 
     return (
         <div
@@ -47,7 +52,7 @@ export function WelcomeHogSetupCallout(): JSX.Element {
                         copyLabel="hog setup command"
                         ariaLabel="Copy hog setup command"
                         size="sm"
-                        onCopy={() => reportInstallCopied('command')}
+                        onCopy={() => reportInstallCopied('hog_command')}
                     />
                 </div>
             </div>
