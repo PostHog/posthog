@@ -918,7 +918,8 @@ export const loginLogic = kea<loginLogicType>([
         },
     })),
     urlToAction(({ actions }) => ({
-        '/login': (_, { error_code, error_detail, message, code_verification_pending, email }) => {
+        '/login': (_, searchParams) => {
+            const { error_code, error_detail, message, code_verification_pending, email } = searchParams
             if (code_verification_pending) {
                 // The IdP round trip returns here with a code already emailed; continue that login.
                 actions.setCodeVerificationRequired(typeof email === 'string' ? email : '', null)
@@ -927,12 +928,19 @@ export const loginLogic = kea<loginLogicType>([
 
             if (error_code) {
                 actions.setGeneralError(error_code, error_detail)
-                router.actions.replace('/login', {})
             }
 
             if (message) {
                 lemonToast.info(message)
-                const { message: _, ...otherParams } = router.values.searchParams
+            }
+
+            if (error_code || message) {
+                const {
+                    error_code: _errorCode,
+                    error_detail: _errorDetail,
+                    message: _message,
+                    ...otherParams
+                } = searchParams
                 router.actions.replace('/login', otherParams)
             }
         },

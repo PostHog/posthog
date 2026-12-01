@@ -82,6 +82,18 @@ describe('verifyEmailLogic', () => {
         expect(router.values.searchParams).toEqual({ next: '/insights' })
     })
 
+    it.each([
+        ['a same-origin next', '/oauth/authorize?client_id=x', '?next=%2Foauth%2Fauthorize%3Fclient_id%3Dx'],
+        ['a next on another host', 'https://evil.example.com/x', ''],
+    ])('links back to login and signup with %s', async (_name, next, expectedSearch) => {
+        router.actions.push('/verify_email/abc-123', { next })
+
+        await expectLogic(logic).toMatchValues({
+            loginUrl: `${urls.login()}${expectedSearch}`,
+            signupUrl: `${urls.signup()}${expectedSearch}`,
+        })
+    })
+
     it('shows why a resend failed when the email provider refuses the address', async () => {
         jest.spyOn(lemonToast, 'error')
         const detail = "We can't send email to this address, so we can't send you a verification code."

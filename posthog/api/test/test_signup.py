@@ -1008,13 +1008,30 @@ class TestSignupAPI(APIBaseTest):
         self.assertRedirects(response, expected_location)  # page where user will create a new org
         self.assertEqual(response["Cross-Origin-Opener-Policy"], expected_coop)
 
+    @parameterized.expand(
+        [
+            ("without_next", {}, "/login?error_code=no_new_organizations"),
+            (
+                "with_next",
+                {"next": "/oauth/authorize?client_id=x"},
+                "/login?error_code=no_new_organizations&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx",
+            ),
+        ]
+    )
     @mock.patch("social_core.backends.base.BaseAuth.request")
     @mock.patch("posthog.api.authentication.get_instance_available_sso_providers")
     @pytest.mark.skip_on_multitenancy
-    def test_api_social_login_cannot_create_second_organization(self, mock_sso_providers, mock_request):
+    def test_api_social_login_cannot_create_second_organization(
+        self,
+        _name: str,
+        begin_params: dict[str, str],
+        expected_location: str,
+        mock_sso_providers: mock.MagicMock,
+        mock_request: mock.MagicMock,
+    ) -> None:
         mock_sso_providers.return_value = {"gitlab": True}
         Organization.objects.create(name="Test org")
-        response = self.client.get(reverse("social:begin", kwargs={"backend": "gitlab"}))
+        response = self.client.get(reverse("social:begin", kwargs={"backend": "gitlab"}), begin_params)
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertNotIn("/login?error_code", response.headers["Location"])
 
@@ -1024,9 +1041,7 @@ class TestSignupAPI(APIBaseTest):
 
         response = self.client.get(url, follow=True)
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # because `follow=True`
-        self.assertRedirects(
-            response, "/login?error_code=no_new_organizations"
-        )  # show the user an error; operation not permitted
+        self.assertRedirects(response, expected_location)  # show the user an error; operation not permitted
 
     def run_test_for_allowed_domain(
         self,

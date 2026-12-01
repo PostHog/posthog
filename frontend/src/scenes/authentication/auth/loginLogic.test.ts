@@ -67,6 +67,29 @@ describe('loginLogic', () => {
         }
     })
 
+    describe('an error the server redirects back with', () => {
+        let logic: ReturnType<typeof loginLogic.build>
+
+        beforeEach(() => {
+            initKeaTests()
+            logic = loginLogic()
+            logic.mount()
+        })
+
+        afterEach(() => {
+            logic.unmount()
+        })
+
+        it('shows the error and keeps next in the URL', () => {
+            router.actions.push(
+                '/login?error_code=oauth_cancelled&error_detail=Cancelled&next=%2Foauth%2Fauthorize%3Fclient_id%3Dx'
+            )
+
+            expect(logic.values.generalError).toEqual({ code: 'oauth_cancelled', detail: 'Cancelled' })
+            expect(router.values.searchParams).toEqual({ next: '/oauth/authorize?client_id=x' })
+        })
+    })
+
     describe('parseLoginRedirectURL', () => {
         let logic: ReturnType<typeof loginLogic.build>
 

@@ -3,6 +3,7 @@ import posthog from 'posthog-js'
 
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { loginLogic } from 'scenes/authentication/auth/loginLogic'
+import { pendingOAuthConnectionProperties } from 'scenes/authentication/shared/authStepViewed'
 
 import { PreflightStatus } from '~/types'
 
@@ -147,6 +148,7 @@ function captureFailure(step: LoginFailureStep, code: string, preflight: Preflig
         error_code: code || 'unknown',
         region: preflight?.region,
         ...precheckProperties(),
+        ...pendingOAuthConnectionProperties(),
     })
 }
 
