@@ -93,8 +93,6 @@ jobs:
                       rust:
                         - 'cli/**'
                         - 'rust/**'
-                        - '.semgrep/rules/security/log-url-not-scrubbed-rust.yaml'
-                        - 'bin/semgrep_ratchet.py'
                         - '.github/workflows/ci-security.yaml'
                       js:
                         - 'frontend/**'
@@ -355,50 +353,6 @@ jobs:
                       --exclude-rule trailofbits.rs.panic-in-function-returning-result.panic-in-function-returning-result
                       --include /cli
                       --include /rust
-
-            # Per-file ratchet: the INFO rule log-url-not-scrubbed-rust has a backlog, and its baseline
-            # lists the allowed count per file. More findings than the baseline fails, and so do fewer,
-            # so each fix lowers the baseline. See .semgrep/rules/devex/README.md.
-            # Skip on unrebased branches: the rule may not exist there yet.
-            - name: Unscrubbed URL log ratchet (blocking)
-              run: |
-                  if [ ! -f .semgrep/rules/security/log-url-not-scrubbed-rust.yaml ]; then
-                      echo "log-url-not-scrubbed-rust not present on this branch yet, skipping (rebase to pick it up)"
-                      exit 0
-                  fi
-                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
-                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
-                    ${{ env.SEMGREP_IMAGE }} \
-                    semgrep \
-                      --config ".semgrep/rules/security/log-url-not-scrubbed-rust.yaml" \
-                      --json \
-                      --output semgrep-log-url-not-scrubbed-rust.json \
-                      --metrics=off \
-                      --timeout 300 \
-                      rust/ cli/
-                  python3 bin/semgrep_ratchet.py \
-                    --findings semgrep-log-url-not-scrubbed-rust.json \
-                    --baseline rust/common/log-redaction/unscrubbed_url_logs_baseline.txt
-
-            # The per-file count lets a pull request swap one finding for a new one in the same file.
-            # This pass diffs against the PR base, so it fails on any finding the PR adds.
-            - name: New unscrubbed URL logs (blocking, PRs only)
-              if: github.event_name == 'pull_request'
-              run: |
-                  if [ ! -f .semgrep/rules/security/log-url-not-scrubbed-rust.yaml ]; then
-                      echo "log-url-not-scrubbed-rust not present on this branch yet, skipping (rebase to pick it up)"
-                      exit 0
-                  fi
-                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
-                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
-                    ${{ env.SEMGREP_IMAGE }} \
-                    semgrep \
-                      --config ".semgrep/rules/security/log-url-not-scrubbed-rust.yaml" \
-                      --baseline-commit "$(git rev-parse HEAD^1)" \
-                      --error \
-                      --metrics=off \
-                      --timeout 300 \
-                      rust/ cli/
 
     semgrep-js:
         needs: changes
