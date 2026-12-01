@@ -103,7 +103,7 @@ class TestShortioSource:
         statistics = (
             [{"lnk_a": 0, "lnk_z": 3}, {"lnk_b": 12}]
             if endpoint == "link_clicks"
-            else [{"clickStatistics": []}, {"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 12}]}]
+            else [{"clicksStatistics": []}, {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 12}]}]
         )
         result = _driver().run(
             endpoint,
@@ -280,13 +280,44 @@ class TestShortioSource:
             assert result.raised is None
         assert result.rows == []
 
-    def test_domain_by_interval_walks_all_domains(self) -> None:
+    @parameterized.expand(
+        [
+            ("documented_key", {"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}, {"clickStatistics": []}),
+            (
+                "live_key_wins",
+                {
+                    "clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}],
+                    "clickStatistics": [{"x": "old", "y": 1}],
+                },
+                {"clicksStatistics": [], "clickStatistics": [{"x": "old", "y": 1}]},
+            ),
+            (
+                "datasets",
+                {"clicksStatistics": {"datasets": [{"data": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}]}},
+                {"clicksStatistics": {"datasets": [{"data": []}]}},
+            ),
+            (
+                "empty_datasets",
+                {"clicksStatistics": {"datasets": [{"data": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}]}},
+                {"clicksStatistics": {"datasets": []}},
+            ),
+            ("null", {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}, {"clicksStatistics": None}),
+            (
+                "parent_id_wins",
+                {"clicksStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4, "domain_id": 99}]},
+                {"clicksStatistics": []},
+            ),
+        ]
+    )
+    def test_domain_by_interval_walks_all_domains(
+        self, _name: str, first_domain: dict[str, object], second_domain: dict[str, object]
+    ) -> None:
         result = _driver().run(
             "domain_by_interval",
             [
                 ScriptedResponse(json=[{"id": 1}, {"id": 2}]),
-                ScriptedResponse(json={"clickStatistics": [{"x": "2026-01-01T00:00:00Z", "y": 4}]}),
-                ScriptedResponse(json={"clickStatistics": []}),
+                ScriptedResponse(json=first_domain),
+                ScriptedResponse(json=second_domain),
             ],
         )
 
@@ -300,6 +331,24 @@ class TestShortioSource:
             for request in result.requests[1:]
         )
         assert result.rows == [{"domain_id": 1, "x": "2026-01-01T00:00:00Z", "y": 4}]
+
+    @parameterized.expand(
+        [
+            ("no_key", ScriptedResponse(json={"message": "Invalid request"})),
+            ("string_value", ScriptedResponse(json={"clicksStatistics": "invalid"})),
+            ("null_body", ScriptedResponse(body=b"null")),
+            ("no_datasets", ScriptedResponse(json={"clicksStatistics": {"labels": [], "data": []}})),
+            ("two_datasets", ScriptedResponse(json={"clicksStatistics": {"datasets": [{"data": []}, {"data": []}]}})),
+            ("dataset_not_object", ScriptedResponse(json={"clicksStatistics": {"datasets": ["x"]}})),
+            ("point_not_object", ScriptedResponse(json={"clicksStatistics": [["2026-01-01T00:00:00Z", 4]]})),
+        ]
+    )
+    def test_domain_by_interval_rejects_unknown_shapes(self, _name: str, response: ScriptedResponse) -> None:
+        result = _driver().run("domain_by_interval", [ScriptedResponse(json=[{"id": 1}]), response])
+
+        assert isinstance(result.raised, ValueError)
+        assert "unknown shape" in str(result.raised)
+        assert result.rows == []
 
     @parameterized.expand(
         [
