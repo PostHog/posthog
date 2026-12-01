@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("replay_vision", "0162_untrack_replayscanner_sweep_columns"),
+        ("replay_vision", "0163_drop_replayobservationanchorsimilarity_table"),
     ]
 
     operations = [

@@ -71,6 +71,7 @@ import {
     UserType,
 } from '~/types'
 
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { EXPERIMENT_MIN_EXPOSURES_FOR_RESULTS, NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
 import {
@@ -86,13 +87,16 @@ import {
     type ExperimentHealthFinding,
     type ExperimentHealthFindingActionKind,
     type ExperimentHealthFindingOpenKind,
+    type ExperimentHealthFindingRating,
     type ExperimentHealthUi,
     captureExperimentHealthChecked,
     captureExperimentHealthCheckExpanded,
     captureExperimentHealthOverviewOpened,
     captureExperimentHealthChecksOpened,
     captureExperimentHealthFindingActedOn,
+    captureExperimentHealthFindingNoteSent,
     captureExperimentHealthFindingOpened,
+    captureExperimentHealthFindingRated,
     captureExperimentHealthFindingShown,
     captureExperimentHealthRechecked,
     experimentHealthUi,
@@ -123,16 +127,6 @@ import { holdoutsLogic } from 'products/experiments/frontend/scenes/holdoutsLogi
 import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 import {
-    alignMetricsWithExposure,
-    getWarehouseNativeExposure,
-} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
-
-import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
-import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
-import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
-import { getDefaultMetricTitle } from './MetricsView/shared/utils'
-import { modalsLogic } from './modalsLogic'
-import {
     type ExperimentSavedMetric,
     type ExperimentUpdatePayload,
     type ExperimentUpdateRequest,
@@ -144,7 +138,16 @@ import {
     toConcurrencyPayload,
     toFlagVariantsInput,
     withoutProjectedFlagConfig,
-} from './utils'
+} from 'products/experiments/frontend/utils'
+import {
+    alignMetricsWithExposure,
+    getWarehouseNativeExposure,
+} from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
+
+import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
+import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
+import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
+import { modalsLogic } from './modalsLogic'
 
 export const FORM_MODES = {
     create: 'create',
@@ -791,12 +794,26 @@ export interface experimentLogicActions {
         actionKind: ExperimentHealthFindingActionKind
         finding: ExperimentHealthFinding
     }
+    reportHealthFindingNoteSent: (
+        finding: ExperimentHealthFinding,
+        note: string
+    ) => {
+        finding: ExperimentHealthFinding
+        note: string
+    }
     reportHealthFindingOpened: (
         finding: ExperimentHealthFinding,
         openKind: ExperimentHealthFindingOpenKind
     ) => {
         finding: ExperimentHealthFinding
         openKind: ExperimentHealthFindingOpenKind
+    }
+    reportHealthFindingRated: (
+        finding: ExperimentHealthFinding,
+        rating: ExperimentHealthFindingRating
+    ) => {
+        finding: ExperimentHealthFinding
+        rating: ExperimentHealthFindingRating
     }
     reportHealthFindingShown: (finding: ExperimentHealthFinding) => {
         finding: ExperimentHealthFinding
@@ -1118,6 +1135,11 @@ export const experimentLogic = kea<experimentLogicType>([
             finding: ExperimentHealthFinding,
             actionKind: ExperimentHealthFindingActionKind
         ) => ({ finding, actionKind }),
+        reportHealthFindingRated: (finding: ExperimentHealthFinding, rating: ExperimentHealthFindingRating) => ({
+            finding,
+            rating,
+        }),
+        reportHealthFindingNoteSent: (finding: ExperimentHealthFinding, note: string) => ({ finding, note }),
         reportHealthChecksOpened: (openedFrom: ExperimentHealthChecksOpenedFrom) => ({ openedFrom }),
         reportHealthCheckExpanded: (check: HealthPanelCheck) => ({ check }),
         reportHealthOverviewOpened: true,
@@ -1626,6 +1648,12 @@ export const experimentLogic = kea<experimentLogicType>([
         },
         reportHealthFindingActedOn: ({ finding, actionKind }) => {
             captureExperimentHealthFindingActedOn(values.experiment, finding, values.healthUi, actionKind)
+        },
+        reportHealthFindingRated: ({ finding, rating }) => {
+            captureExperimentHealthFindingRated(values.experiment, finding, values.healthUi, rating)
+        },
+        reportHealthFindingNoteSent: ({ finding, note }) => {
+            captureExperimentHealthFindingNoteSent(values.experiment, finding, values.healthUi, note)
         },
         reportHealthCheckExpanded: ({ check }) => {
             captureExperimentHealthCheckExpanded(values.experiment, check, values.healthUi)

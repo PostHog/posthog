@@ -129,8 +129,8 @@ export interface scoutDetailActionsLogicActions {
     setRunNoteOpen: (open: boolean) => {
         open: boolean
     }
-    skillOpened: () => {
-        value: true
+    skillOpened: (mode: 'edit' | 'view') => {
+        mode: 'edit' | 'view'
     }
 }
 
@@ -206,7 +206,8 @@ export const scoutDetailActionsLogic = kea<scoutDetailActionsLogicType>([
         openDialog: (dialog: ScoutDialog) => ({ dialog }),
         closeDialog: true,
         confirmDelete: true,
-        skillOpened: true,
+        // The Instructions tab's ways out to the skill store: reading the skill there, or editing it.
+        skillOpened: (mode: 'view' | 'edit') => ({ mode }),
     }),
     reducers({
         dialog: [
@@ -331,11 +332,12 @@ export const scoutDetailActionsLogic = kea<scoutDetailActionsLogicType>([
                 captureScoutAction({ actionType: 'open_settings', surface: 'scout_detail', skillName: props.skillName })
             }
         },
-        skillOpened: () => {
+        skillOpened: ({ mode }) => {
             captureScoutAction({
                 actionType: 'open_skill_in_posthog',
                 surface: 'scout_detail',
                 skillName: props.skillName,
+                extra: { mode },
             })
         },
     })),

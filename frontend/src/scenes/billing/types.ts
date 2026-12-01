@@ -3,6 +3,7 @@ export enum BillingGaugeItemKind {
     CurrentUsage = 'current_usage',
     ProjectedUsage = 'projected_usage',
     BillingLimit = 'billing_limit',
+    IncludedUsage = 'included_usage',
 }
 
 export type BillingGaugeItemType = {
@@ -10,6 +11,7 @@ export type BillingGaugeItemType = {
     text: string | JSX.Element
     prefix?: string
     value: number
+    tooltip?: string
 }
 
 export type BillingSectionId = 'overview' | 'usage' | 'spend' | 'alerts'

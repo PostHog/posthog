@@ -1,10 +1,11 @@
 import { useActions, useValues } from 'kea'
-import { useEffect, useRef } from 'react'
+import { Suspense, useEffect, useRef } from 'react'
 
 import { IconArrowLeft } from '@posthog/icons'
 import { LemonButton, LemonSkeleton, LemonTabs } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -30,10 +31,15 @@ import { ScoutReportCard } from './ScoutReportCard'
 import { ScoutRunFilterPills, ScoutRunHistorySection } from './ScoutRunHistorySection'
 import { ScoutTrials } from './trials/ScoutTrials'
 
+// The reader brings the skill logics and renderers with it, so it loads only when someone opens the tab.
+const ScoutInstructionsPanel = lazyWithRetry(() =>
+    import('./instructions/ScoutInstructionsPanel').then((module) => ({ default: module.ScoutInstructionsPanel }))
+)
+
 /**
  * One scout's page, at `/inbox/scouts/:skillName`. The header says whether the scout is worth
  * keeping on; tabs below it hold what it produced (Reports, Runs, Signals) and what it carries
- * (Told, Learned). Configuration lives behind the header's settings modal — this page is for
+ * (Instructions, Told, Learned). Configuration lives behind the header's settings modal — this page is for
  * reading the scout, not adjusting it.
  *
  * Tabs rather than stacked sections because the sections restated each other's numbers and an
@@ -186,6 +192,7 @@ export function ScoutDetailView({ skillName }: { skillName: string }): JSX.Eleme
             // zero beside a panel that says the fetch failed.
             label: `Signals ${countLabel(signalCount > 0 ? signalCount : windowEmittedCount, olderHistoryMayExist.signals)}`,
         },
+        { key: 'instructions' as ScoutDetailTab, label: 'Instructions', 'data-attr': 'scout-detail-instructions-tab' },
         { key: 'told' as ScoutDetailTab, label: `Told ${toldCount}` },
         { key: 'learned' as ScoutDetailTab, label: `Learned ${learnedCount}` },
         canAccessTrials && {
@@ -236,6 +243,10 @@ export function ScoutDetailView({ skillName }: { skillName: string }): JSX.Eleme
                     <ScoutTrials configId={config.id} />
                 ) : tab === 'signals' ? (
                     <ScoutSignalsPanel skillName={skillName} />
+                ) : tab === 'instructions' ? (
+                    <Suspense fallback={<LemonSkeleton className="h-64 w-full rounded" />}>
+                        <ScoutInstructionsPanel config={config} />
+                    </Suspense>
                 ) : tab === 'told' ? (
                     <ScoutNotesPanel skillName={skillName} />
                 ) : tab === 'learned' ? (

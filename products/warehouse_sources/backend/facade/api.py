@@ -19,7 +19,7 @@ exception is ``soft_delete_tables``: consumers may not iterate the model to call
 """
 
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -96,6 +96,7 @@ __all__ = [
     "get_source",
     "list_sources",
     "list_source_health",
+    "redact_source_error_messages",
     "list_revenue_sources",
     "list_revenue_source_settings",
     "get_schema",
@@ -371,6 +372,27 @@ def list_source_health(team_id: int) -> list[contracts.ExternalDataSourceHealth]
             ),
         )
         for row in source_rows
+    ]
+
+
+def redact_source_error_messages(team_id: int, messages: Sequence[tuple[UUID, str | None]]) -> list[str | None]:
+    """Mask credentials in error messages, each paired with the id of the source that raised it.
+
+    The result keeps the input order. A message of a source whose credentials cannot be read is replaced
+    whole, since it cannot be masked. The stored secrets of each source load once for all of its messages.
+    """
+    from products.warehouse_sources.backend.logic.source_secrets import (  # noqa: PLC0415
+        redact_error_message,
+        source_secret_values_by_source,
+    )
+
+    source_ids = {source_id for source_id, message in messages if message}
+    secrets = source_secret_values_by_source(_ExternalDataSource.objects.filter(team_id=team_id, id__in=source_ids))
+    return [
+        redact_error_message(message, secrets[source_id])
+        if source_id in secrets
+        else message and UNMASKABLE_SOURCE_ERROR
+        for source_id, message in messages
     ]
 
 

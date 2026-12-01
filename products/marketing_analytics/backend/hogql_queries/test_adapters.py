@@ -1,7 +1,7 @@
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import ClassVar, Union, cast
 
@@ -54,6 +54,7 @@ from products.marketing_analytics.backend.hogql_queries.adapters.tiktok_ads impo
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
+    ExternalDataSchema,
     ExternalDataSource,
 )
 from products.warehouse_sources.backend.facade.testing import create_data_warehouse_table_from_csv
@@ -2329,13 +2330,28 @@ class TestMarketingAnalyticsAdapters(ClickhouseTestMixin, BaseTest):
                 "campaign",
                 MarketingAnalyticsDrillDownLevel.CAMPAIGN,
                 "campaign",
-                {"Signup funnel": 30.0, "Checkout": 4.0, "Traffic": 0.0},
+                True,
+                {"Signup funnel": 28.0, "Checkout": 9.0, "Traffic": 0.0},
+            ),
+            (
+                "campaign_without_adset_stats",
+                MarketingAnalyticsDrillDownLevel.CAMPAIGN,
+                "campaign",
+                False,
+                {"Signup funnel": 0.0, "Checkout": 4.0, "Traffic": 0.0},
             ),
             (
                 "ad_group",
                 MarketingAnalyticsDrillDownLevel.AD_GROUP,
                 "ad_group_name",
-                {"Signup started": 20.0, "Workspace created": 8.0, "Checkout viewed": 4.0, "Link clicks": 0.0},
+                True,
+                {
+                    "Signup started": 20.0,
+                    "Workspace created": 8.0,
+                    "Checkout viewed": 6.0,
+                    "Cart started": 3.0,
+                    "Link clicks": 0.0,
+                },
             ),
         ]
     )
@@ -2344,17 +2360,10 @@ class TestMarketingAnalyticsAdapters(ClickhouseTestMixin, BaseTest):
         _name: str,
         level: MarketingAnalyticsDrillDownLevel,
         name_column: str,
+        with_adset_stats: bool,
         expected_conversions: dict[str, float],
     ) -> None:
-        config = MetaAdsConfig(
-            campaign_table=self._setup_csv_table("meta_custom_event_campaigns").table,
-            stats_table=self._setup_csv_table("meta_custom_event_campaign_stats").table,
-            adset_table=self._setup_csv_table("meta_custom_event_adsets").table,
-            adset_stats_table=self._setup_csv_table("meta_custom_event_adset_stats").table,
-            source_type="MetaAds",
-            source_id="meta_ads",
-        )
-        adapter = MetaAdsAdapter(config=config, context=replace(self.context, drill_down_level=level))
+        adapter = self._meta_custom_event_adapter(level, with_adset_stats=with_adset_stats)
 
         query = adapter.build_query()
         assert query is not None
@@ -2364,6 +2373,69 @@ class TestMarketingAnalyticsAdapters(ClickhouseTestMixin, BaseTest):
         name_index = result.columns.index(name_column)
         conversions_index = result.columns.index("reported_conversion")
         assert {row[name_index]: row[conversions_index] for row in result.results} == expected_conversions
+
+    def test_meta_ads_campaign_materialization_counts_custom_events_of_its_adsets_per_day(self) -> None:
+        adapter = self._meta_custom_event_adapter(MarketingAnalyticsDrillDownLevel.CAMPAIGN, with_adset_stats=True)
+        query = adapter.build_materialization_query("meta_ads")
+        assert query is not None
+        bound = replace_placeholders(
+            query,
+            {
+                "time_window_min": ast.Constant(value=datetime(2024, 1, 17, tzinfo=UTC)),
+                "time_window_max": ast.Constant(value=datetime(2024, 1, 18, tzinfo=UTC)),
+            },
+        )
+        result = execute_hogql_query(cast(ast.SelectQuery, bound), self.team)
+
+        assert result.columns is not None
+        name_index = result.columns.index("campaign_name")
+        conversions_index = result.columns.index("reported_conversions")
+        assert {row[name_index]: row[conversions_index] for row in result.results} == {
+            "Signup funnel": 12.0,
+            "Checkout": 2.0,
+        }
+
+    @parameterized.expand([("with_adset_stats", True), ("without_adset_stats", False)])
+    def test_meta_ads_campaign_costs_count_as_synced_when_adset_stats_finish(
+        self, _name: str, with_adset_stats: bool
+    ) -> None:
+        campaign_stats_synced_at = datetime(2024, 1, 18, 1, tzinfo=UTC)
+        adset_stats_synced_at = datetime(2024, 1, 18, 3, tzinfo=UTC)
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="meta_ads", connection_id="meta_ads", source_type="MetaAds"
+        )
+        for name, csv_key, synced_at in [
+            ("campaign_stats", "meta_custom_event_campaign_stats", campaign_stats_synced_at),
+            ("adset_stats", "meta_custom_event_adset_stats", adset_stats_synced_at),
+        ]:
+            ExternalDataSchema.objects.create(
+                team=self.team,
+                source=source,
+                name=name,
+                table=self._setup_csv_table(csv_key).table,
+                sync_type_config={"last_full_run_at": synced_at.isoformat()},
+            )
+
+        adapter = self._meta_custom_event_adapter(MarketingAnalyticsDrillDownLevel.CAMPAIGN, with_adset_stats)
+
+        assert adapter.cost_data_synced_at() == (
+            adset_stats_synced_at if with_adset_stats else campaign_stats_synced_at
+        )
+
+    def _meta_custom_event_adapter(
+        self, level: MarketingAnalyticsDrillDownLevel, with_adset_stats: bool
+    ) -> MetaAdsAdapter:
+        config = MetaAdsConfig(
+            campaign_table=self._setup_csv_table("meta_custom_event_campaigns").table,
+            stats_table=self._setup_csv_table("meta_custom_event_campaign_stats").table,
+            adset_table=self._setup_csv_table("meta_custom_event_adsets").table,
+            adset_stats_table=(
+                self._setup_csv_table("meta_custom_event_adset_stats").table if with_adset_stats else None
+            ),
+            source_type="MetaAds",
+            source_id="meta_ads",
+        )
+        return MetaAdsAdapter(config=config, context=replace(self.context, drill_down_level=level))
 
     def test_snapchat_ads_offset_start_time_reaches_live_and_precomputed_costs(self):
         campaign_info = self._setup_csv_table("snapchat_campaigns")

@@ -80,6 +80,78 @@ async function capture(root: HTMLElement, type?: `image/${ImageFormat}`, signal?
     }
 }
 
+const TAB_TITLE_HEIGHT = 64
+// Safari's canvas limits, the strictest of the major browsers; past them the image cannot be drawn or encoded.
+const MAX_CANVAS_SIDE = 16384
+const MAX_CANVAS_AREA = 16777216
+const TAB_TITLE_FONT = '600 32px system-ui, sans-serif'
+
+/** Stacks one image per tab into one, each under its tab's title. */
+async function stackTabImages(tabs: { title: string; image: Blob }[], type: `image/${ImageFormat}`): Promise<Blob> {
+    const bitmaps = await Promise.all(tabs.map(({ image }) => createImageBitmap(image)))
+    const canvas = document.createElement('canvas')
+    const width = Math.max(...bitmaps.map((bitmap) => bitmap.width))
+    const height = bitmaps.reduce((sum, bitmap) => sum + TAB_TITLE_HEIGHT + bitmap.height, 0)
+    const scale = Math.min(
+        1,
+        MAX_CANVAS_SIDE / width,
+        MAX_CANVAS_SIDE / height,
+        Math.sqrt(MAX_CANVAS_AREA / (width * height))
+    )
+    canvas.width = Math.floor(width * scale)
+    canvas.height = Math.floor(height * scale)
+    const context = canvas.getContext('2d')
+    if (!context) {
+        throw new Error('The browser could not draw the image.')
+    }
+    context.scale(scale, scale)
+    const style = getComputedStyle(document.body)
+    context.fillStyle = style.backgroundColor || '#fff'
+    context.fillRect(0, 0, width, height)
+    context.font = TAB_TITLE_FONT
+    context.textBaseline = 'middle'
+    let top = 0
+    bitmaps.forEach((bitmap, index) => {
+        context.fillStyle = style.color || '#000'
+        context.fillText(tabs[index].title, 32, top + TAB_TITLE_HEIGHT / 2)
+        top += TAB_TITLE_HEIGHT
+        context.drawImage(bitmap, 0, top)
+        top += bitmap.height
+        bitmap.close()
+    })
+    return new Promise((resolve, reject) =>
+        canvas.toBlob(
+            (blob) => (blob ? resolve(blob) : reject(new Error('The browser could not draw the image.'))),
+            type
+        )
+    )
+}
+
+/**
+ * Shows each tab in turn, captures it once its tiles load, then downloads them stacked as one image and opens it in a
+ * new browser tab. `showTab` switches the tab on screen; the caller puts the person's tab back afterwards.
+ */
+export async function downloadBoardImage(
+    root: HTMLElement,
+    title: string,
+    tabs: { id: string; title: string }[],
+    showTab: (id: string) => void,
+    format: ImageFormat
+): Promise<void> {
+    const type = `image/${format}` as const
+    const images: { title: string; image: Blob }[] = []
+    for (const tab of tabs) {
+        showTab(tab.id)
+        images.push({ title: tab.title, image: await capture(root, type) })
+    }
+    const blob = await stackTabImages(images, type)
+    downloadFile(new File([blob], `${slugify(title) || 'dashboard'}.${format}`, { type: blob.type }))
+    const url = URL.createObjectURL(blob)
+    window.open(url, '_blank', 'noopener')
+    // The new tab has read the image by then, and the object URL would otherwise live as long as this page.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
 export async function downloadDashboardImage(root: HTMLElement, title: string, format: ImageFormat): Promise<void> {
     const blob = await capture(root, `image/${format}`)
     downloadFile(new File([blob], `${slugify(title) || 'dashboard'}.${format}`, { type: blob.type }))
@@ -106,6 +178,7 @@ export function imageActions({
     making,
     download,
     copy,
+    downloadAll,
 }: {
     downloadLabel: string
     copyLabel: string
@@ -114,27 +187,32 @@ export function imageActions({
     making: boolean
     download: (format: ImageFormat) => void
     copy: () => void
+    /** Adds `Download dashboard as`, which draws every tab into one image. */
+    downloadAll?: (format: ImageFormat) => void
 }): MenuAction[] {
     const waiting = making ? { disabledReason: 'Making the image', loading: true as const } : { disabledReason: null }
-    const dataAttr = `${dataAttrPrefix}-download-image`
-    const actions: MenuAction[] = [
-        {
-            key: 'download',
-            label: downloadLabel,
-            dataAttr,
-            group: 'view',
-            needsLoaded: true,
-            ...waiting,
-            submenu: IMAGE_FORMATS.filter(({ format }) => canWriteImage(format)).map(({ format, label }) => ({
-                key: format,
-                label,
-                section: 'Image',
-                dataAttr: `${dataAttr}-${format}`,
-                disabledReason: waiting.disabledReason,
-                onSelect: () => download(format),
-            })),
-        },
-    ]
+    const downloadEntry = (
+        key: string,
+        label: string,
+        dataAttr: string,
+        onFormat: (format: ImageFormat) => void
+    ): MenuAction => ({
+        key,
+        label,
+        dataAttr,
+        group: 'view',
+        needsLoaded: true,
+        ...waiting,
+        submenu: IMAGE_FORMATS.filter(({ format }) => canWriteImage(format)).map(({ format, label: formatLabel }) => ({
+            key: format,
+            label: formatLabel,
+            section: 'Image',
+            dataAttr: `${dataAttr}-${format}`,
+            disabledReason: waiting.disabledReason,
+            onSelect: () => onFormat(format),
+        })),
+    })
+    const actions: MenuAction[] = []
     if (canCopyImageToClipboard()) {
         actions.push({
             key: 'copy',
@@ -145,6 +223,17 @@ export function imageActions({
             ...waiting,
             onSelect: copy,
         })
+    }
+    actions.push(downloadEntry('download', downloadLabel, `${dataAttrPrefix}-download-image`, download))
+    if (downloadAll) {
+        actions.push(
+            downloadEntry(
+                'download-all-tabs',
+                'Download dashboard as',
+                `${dataAttrPrefix}-download-all-tabs`,
+                downloadAll
+            )
+        )
     }
     return actions
 }

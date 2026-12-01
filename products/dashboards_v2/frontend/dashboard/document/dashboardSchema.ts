@@ -89,7 +89,11 @@ export const dashboardTabSchema = z.union([gridTabSchema, linkTabSchema])
  * kind's own settings, such as which property it filters on. The value picked is not saved: each viewer picks their own.
  */
 export const dashboardFilterSchema = z.object({
-    id: z.string().min(1),
+    // `$time` holds the picked time range among filter values: see `TIME_FILTER_ID`.
+    id: z
+        .string()
+        .min(1)
+        .refine((id) => id !== '$time', 'A filter id cannot be $time'),
     type: z.string().min(1),
     label: z.string().optional(),
     config: z.unknown(),
