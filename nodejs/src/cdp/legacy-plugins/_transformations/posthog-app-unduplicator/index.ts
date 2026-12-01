@@ -13,6 +13,7 @@ for (let i = 0; i < 256; ++i) {
 }
 
 function stringifyUUID(arr: Buffer) {
+    // SPDX-License-Identifier: MIT (https://github.com/uuidjs/uuid)
     // Copyright (c) 2010-2020 Robert Kieffer and other contributors
     return (
         byteToHex[arr[0]] +
