@@ -13,7 +13,6 @@ export type PatternsMeta = LegacyDestinationPluginMeta & {
     }
 }
 
-// Plugin method that runs on plugin load
 export async function setupPlugin({ config, global }: PatternsMeta): Promise<void> {
     if (config.allowedEventTypes) {
         let allowedEventTypes = config.allowedEventTypes.split(',')
@@ -23,7 +22,6 @@ export async function setupPlugin({ config, global }: PatternsMeta): Promise<voi
     return Promise.resolve()
 }
 
-// Plugin method to export events
 export const onEvent = async (event: ProcessedPluginEvent, { config, global, fetch }: PatternsMeta): Promise<void> => {
     if (global.allowedEventTypesSet) {
         if (!global.allowedEventTypesSet.has(event.event)) {

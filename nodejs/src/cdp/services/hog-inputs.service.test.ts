@@ -128,7 +128,6 @@ describe('Hog Inputs', () => {
                 inputs: {},
             }
 
-            // Body with null values that should be preserved
             const inputWithNulls = {
                 body: {
                     value: {
@@ -139,10 +138,8 @@ describe('Hog Inputs', () => {
                 },
             }
 
-            // Call formatInput directly to test that it handles null values
             const result = await formatHogInput(inputWithNulls, globals)
 
-            // Verify that null values are preserved
             expect(result.body.value.person).toBeNull()
             expect(result.body.value.userId).toBeNull()
             expect(result.body.value.event).toBe('{event}')
@@ -150,19 +147,16 @@ describe('Hog Inputs', () => {
 
         it('names a missing global in the error and keeps every other VM message out', async () => {
             const globals = createHogExecutionGlobals({ inputs: {} } as any) as any
-            // {distinct_id}: GET_GLOBAL on a name the globals do not have.
             const missingGlobal = ['_H', 1, 32, 'distinct_id', 1, 1]
             await expect(formatHogInput(missingGlobal, globals, 'field')).rejects.toThrow(
                 'Could not execute bytecode for input field: field: Global variable not found: distinct_id'
             )
-            // dateDiff('bogus', 1, 1): the VM quotes its argument, which can be a secret input.
             const quotesArgument = ['_H', 1, 32, 'bogus', 33, 1, 33, 1, 2, 'dateDiff', 3]
             const thrown = await formatHogInput(quotesArgument, globals, 'field').then(
                 () => undefined,
                 (error) => error
             )
             expect(thrown.message).toMatch(/^Could not execute bytecode for input field: field$/)
-            // The kind travels for the classifier; the quoted argument does not, even through a serialized cause chain.
             expect(thrown.cause).toMatchObject({ kind: 'data' })
             expect(inspect(thrown)).not.toContain('bogus')
         })
@@ -193,7 +187,6 @@ describe('Hog Inputs', () => {
         it.each([
             ['an unsupported filter', '{{ event.event | where_exp: "i", "i" }}', 'contract', 'contract', undefined],
             ['a syntax error', '{% if %}', 'contract', 'contract', undefined],
-            // The same template renders for a well-formed URL, so this failure belongs to the event.
             [
                 'a malformed URL meeting url_decode',
                 '{{ event.properties.url | url_decode }}',
@@ -257,7 +250,6 @@ describe('Hog Inputs', () => {
 
             const result = await formatHogInput(complexInput, globals)
 
-            // Verify all null and undefined values are properly preserved
             expect(result.body.value.data.first).toBeNull()
             expect(result.body.value.data.second).toBeUndefined()
             expect(result.body.value.data.third.nested).toBeNull()
@@ -878,7 +870,6 @@ describe('Hog Inputs', () => {
             const error = await hogInputsService.buildInputs(hogFunction, globals).catch((e) => e)
 
             expect(error.message).toContain("The integration for input 'oauth' no longer exists.")
-            // Anything but `config` parks the event and blocks DLQ replay on a failure no replay can fix.
             expect(classifyHogError(error, { runtimeContract: 'any' })).toBe('config')
         })
 

@@ -33,9 +33,7 @@ describe('downsampling.template', () => {
 
         const keptAt = async (percentage: number): Promise<boolean> => Boolean(await run({ percentage }, globals))
 
-        // Two runs at the same percentage agree (no randomness in stable mode).
         expect(await keptAt(50)).toBe(await keptAt(50))
-        // Once kept at some percentage, still kept at a higher one.
         if (await keptAt(50)) {
             expect(await keptAt(90)).toBe(true)
         }
@@ -45,7 +43,6 @@ describe('downsampling.template', () => {
         const globals = tester.createGlobals({
             event: { event: 'not_sampled', distinct_id: 'user-1', properties: {} },
         })
-        // 0 percent would drop it, but it is not in the triggering list, so it is kept.
         const result = await run({ percentage: 0, triggeringEvents: 'only_this_one' }, globals)
         expect(result).toBeTruthy()
     })

@@ -1,10 +1,3 @@
-/**
- * Legacy test utilities from the deprecated @posthog/plugin-scaffold package (v1.4.4).
- * Only used by legacy plugin tests.
- *
- * These utilities are loosely typed (returning `any`) to match the behavior of the
- * original untyped JavaScript module.
- */
 import { parseJSON } from '~/common/utils/json-parse'
 
 export function createEvent(changes: Record<string, any> = {}): any {

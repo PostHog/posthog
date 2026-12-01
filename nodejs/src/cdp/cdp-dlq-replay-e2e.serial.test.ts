@@ -32,8 +32,6 @@ import { HogFunctionType } from './types'
 
 const ActualKafkaProducerWrapper = jest.requireActual('~/common/kafka/producer').KafkaProducerWrapper
 
-// Truncated bytecode: resolving this input throws, the way a narrowed builtin arity did. Stamped
-// against another runtime, so the failure is ours and gets parked.
 const BROKEN_INPUTS: HogFunctionType['inputs'] = {
     url: { order: 0, value: 'https://example.com', bytecode: ['_H', 1, 2], bytecode_contract: 'stale' },
 }
@@ -54,10 +52,6 @@ describe('CDP dead-letter replay', () => {
     beforeEach(async () => {
         MockKafkaProducerWrapper.create = jest.fn((...args) => ActualKafkaProducerWrapper.create(...args))
 
-        // The dead-letter topic is per test. It is not deleted between runs, so a shared one would
-        // hand each run the records every earlier run parked and there would be nothing to assert.
-        // Both topics are per test. Topics are not deleted between runs, so a shared one would
-        // hand each run everything every earlier run produced and there would be nothing to assert.
         dlqTopic = createKafkaTestTopicName(KAFKA_CDP_EVENTS_DLQ)
         eventsTopic = createKafkaTestTopicName(KAFKA_EVENTS_JSON)
         readCount = 0
@@ -81,12 +75,6 @@ describe('CDP dead-letter replay', () => {
         await closeHub(hub)
     })
 
-    /**
-     * Starts the real events consumer against this test's own events topic.
-     *
-     * Its own topic and group, so the events one test produces are not read by another, and so a
-     * group that has never committed still sees a record produced after it connects.
-     */
     const startEventsConsumer = async (queues: { hogQueue: JobQueue; hogflowQueue: JobQueue }): Promise<void> => {
         eventsConsumer = new CdpEventsConsumer(
             hub,
@@ -98,13 +86,6 @@ describe('CDP dead-letter replay', () => {
         await eventsConsumer.start()
     }
 
-    /**
-     * Produces an event and waits for the consumer to park it.
-     *
-     * Nothing here calls the consumer's own methods. The record has to arrive because the consumer
-     * read the event, failed to build it, and wrote the record itself, which is the half of the
-     * loop these tests would otherwise take on trust.
-     */
     const parkEvent = async (expected = 1, properties?: Record<string, unknown>): Promise<Message[]> => {
         const event = createIncomingEvent(team.id, properties ? { properties: JSON.stringify(properties) } : {})
         await kafkaProducer.produce({
@@ -116,7 +97,6 @@ describe('CDP dead-letter replay', () => {
         return await readDlqRecords(expected)
     }
 
-    /** Stands in for the forward fix: the same function, with inputs that now resolve. */
     const repairInputs = async (fn: HogFunctionType): Promise<void> => {
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
@@ -126,7 +106,6 @@ describe('CDP dead-letter replay', () => {
         )
     }
 
-    /** Reads the parked records back off the topic, waiting until the consumer has produced them. */
     const readDlqRecords = async (expected = 1): Promise<Message[]> => {
         const consumer = new KafkaConsumer(
             {
@@ -147,7 +126,6 @@ describe('CDP dead-letter replay', () => {
         return messages
     }
 
-    /** Stands in for the forward fix on the filter side. */
     const repairFilters = async (fn: HogFunctionType): Promise<void> => {
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
@@ -172,16 +150,13 @@ describe('CDP dead-letter replay', () => {
             type: 'destination',
         })
 
-        // --- park -------------------------------------------------------------------------
         const sourceQueue = createMockJobQueue()
         await startEventsConsumer({ hogQueue: sourceQueue, hogflowQueue: sourceQueue })
 
         await parkEvent()
 
-        // The healthy function delivered on the first pass. That is what the replay must not repeat.
         expect(sourceQueue.queueInvocations).toHaveBeenCalledWith([expect.objectContaining({ functionId: healthy.id })])
 
-        // --- fix, then replay -------------------------------------------------------------
         await repairInputs(broken)
 
         const replayQueue = createMockJobQueue()
@@ -197,7 +172,6 @@ describe('CDP dead-letter replay', () => {
             ])
         }, 30000)
 
-        // Only the parked function was rebuilt: every invocation the replay queued is that one.
         const replayed = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
         expect(replayed.map((invocation: any) => invocation.functionId)).toEqual([broken.id])
         expect(replayed[0].queueMetadata).toMatchObject({ replayed_from_dlq: true })
@@ -205,10 +179,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it('sends the delivery for real: parked, fixed, replayed, and the destination is called', async () => {
-        // Everything else here stops once an invocation is queued. This one runs the invocation
-        // through cyclotron as well, so the whole loop is covered: the event fails to build, the
-        // bytes land on a real topic, a real consumer group reads them back, the invocation is
-        // rebuilt, and the destination is actually called.
         const broken = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -224,10 +194,8 @@ describe('CDP dead-letter replay', () => {
 
         await parkEvent()
 
-        // Nothing was delivered: the only destination on this event could not be built.
         expect(mockFetch).not.toHaveBeenCalled()
 
-        // The forward fix, then the replay, with cyclotron running to execute what it queues.
         await repairInputs(broken)
         cyclotronWorker = new CdpCyclotronWorker(hub, createCdpConsumerDeps(hub, kafkaProducer), kafkaQueue)
         await cyclotronWorker.start()
@@ -246,9 +214,6 @@ describe('CDP dead-letter replay', () => {
     }, 60000)
 
     it('rebuilds one event once when both its records arrive in the same batch', async () => {
-        // Batch size is the deployment's, so two records for one event can land together. Without
-        // the union the second record's targets overwrite the first's: one destination is never
-        // replayed and the event is rebuilt twice, queueing the other one twice.
         const brokenFilter = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_INPUTS_EXAMPLES.simple_fetch,
@@ -285,9 +250,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it('does not re-send a destination when only the workflow pipeline threw', async () => {
-        // Both pipelines run against the same event. If destinations build and queue while the
-        // workflow pipeline throws, the record names no id — and without the kind on it a replay
-        // would rebuild the destinations that already delivered.
         const healthy = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_INPUTS_EXAMPLES.simple_fetch,
@@ -298,8 +260,6 @@ describe('CDP dead-letter replay', () => {
         const sourceQueue = createMockJobQueue()
         await startEventsConsumer({ hogQueue: sourceQueue, hogflowQueue: sourceQueue })
 
-        // Only the workflow side throws, so the destination is built and delivered as normal. The
-        // executor rather than the pipeline, so the pipeline's own catch is what handles it.
         jest.spyOn(eventsConsumer!['hogFlowExecutor'], 'buildHogFlowInvocations').mockRejectedValue(
             new Error('workflow builder walked off a cliff')
         )
@@ -307,7 +267,6 @@ describe('CDP dead-letter replay', () => {
         const records = await parkEvent()
         expect(records).toHaveLength(1)
 
-        // The destination built and delivered on the first pass, while the workflow side threw.
         expect(sourceQueue.queueInvocations).toHaveBeenCalledWith([expect.objectContaining({ functionId: healthy.id })])
 
         const replayQueue = createMockJobQueue()
@@ -317,15 +276,11 @@ describe('CDP dead-letter replay', () => {
         })
         await replayConsumer.replayBatch(records)
 
-        // The record names hog_flow, so the destination that already delivered is not rebuilt.
         const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
         expect(queued.map((invocation: any) => invocation.functionId)).not.toContain(healthy.id)
     })
 
     it('blocks instead of committing when the destination still fails to build', async () => {
-        // The fix is not deployed yet. A filter or input that throws is handled per function, so
-        // the rebuild comes back as an empty invocation list and no error — the worker has to read
-        // that as a failed replay, or it commits past a delivery that never happened.
         const broken = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -338,7 +293,6 @@ describe('CDP dead-letter replay', () => {
         await startEventsConsumer({ hogQueue: sourceQueue, hogflowQueue: sourceQueue })
         const records = await parkEvent()
 
-        // No repair. Replaying now must not consume the record.
         const replayQueue = createMockJobQueue()
         replayConsumer = new CdpDlqReplayConsumer(hub, createCdpConsumerDeps(hub, kafkaProducer), {
             hogQueue: replayQueue,
@@ -348,9 +302,6 @@ describe('CDP dead-letter replay', () => {
         await expect(replayConsumer.replayBatch(records)).rejects.toThrow('still fail to build')
         expect(replayQueue.queueInvocations).not.toHaveBeenCalled()
 
-        // With the fix applied the same records go through, so the block was about the bug and not
-        // about the records being unreadable. A second worker, because the first cached the
-        // function as it was before the repair.
         await repairInputs(broken)
         await replayConsumer.stop()
         const fixedQueue = createMockJobQueue()
@@ -363,8 +314,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it('parks a workflow that cannot build, then replays it onto the workflow queue', async () => {
-        // Every other case here is a destination. A workflow is the other source kind, and its
-        // invocations go to a different queue, so nothing else covers that wiring.
         const flow = await insertHogFlow(
             hub.postgres,
             new FixtureHogFlowBuilder()
@@ -390,7 +339,6 @@ describe('CDP dead-letter replay', () => {
             'repair-hog-flow-trigger'
         )
 
-        // Separate queues, so the assertion is about which one the workflow landed on.
         const hogQueue = createMockJobQueue()
         const hogflowQueue = createMockJobQueue()
         replayConsumer = new CdpDlqReplayConsumer(hub, createCdpConsumerDeps(hub, kafkaProducer), {
@@ -404,7 +352,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it('parks bytes it cannot read, and blocks on them until a version can', async () => {
-        // The one step whose records are unreadable by construction: that is why they were parked.
         await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_INPUTS_EXAMPLES.simple_fetch,
@@ -424,7 +371,6 @@ describe('CDP dead-letter replay', () => {
         const records = await readDlqRecords()
         const headers = Object.assign({}, ...(records[0].headers ?? []).map((h: any) => h))
         expect(headers.dlq_step.toString()).toBe('parse')
-        // Nothing was built, so a replay is not restricted to either pipeline.
         expect(headers.dlq_kinds.toString()).toBe('')
 
         const replayQueue = createMockJobQueue()
@@ -433,15 +379,11 @@ describe('CDP dead-letter replay', () => {
             hogflowQueue: replayQueue,
         })
 
-        // Still unreadable to this version, so the batch fails and the offset stays put.
         await expect(replayConsumer.replayBatch(records)).rejects.toThrow()
         expect(replayQueue.queueInvocations).not.toHaveBeenCalled()
     })
 
     it('drains records that were parked long before it ever joined the topic', async () => {
-        // The deployment sits at zero replicas, so records always land before the worker connects.
-        // Reading from the start of the topic is what makes scaling it up drain the backlog rather
-        // than sit at the tip reporting a clean run.
         const fn = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -452,11 +394,9 @@ describe('CDP dead-letter replay', () => {
 
         const sourceQueue = createMockJobQueue()
         await startEventsConsumer({ hogQueue: sourceQueue, hogflowQueue: sourceQueue })
-        // Awaited, so the record is on the topic before the worker ever connects.
         await parkEvent()
         await repairInputs(fn)
 
-        // Only now does the worker start, the way scaling from zero does.
         const drainQueue = createMockJobQueue()
         replayConsumer = new CdpDlqReplayConsumer(hub, createCdpConsumerDeps(hub, kafkaProducer), {
             hogQueue: drainQueue,
@@ -470,8 +410,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it('crashes on a record that still fails, commits nothing, and replays it once the fix is out', async () => {
-        // The consumer loop rejecting is what takes the process down, and Kubernetes restarts it into
-        // the same record until the fix ships. That crash loop is the intended way to block.
         const broken = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -493,7 +431,6 @@ describe('CDP dead-letter replay', () => {
         await expect((replayConsumer['kafkaConsumer'] as any).consumerLoop).rejects.toThrow('still fail to build')
         expect(blockedQueue.queueInvocations).not.toHaveBeenCalled()
 
-        // The restart after the fix reads the same record, so the crash committed nothing.
         await repairInputs(broken)
         await replayConsumer.stop()
         const fixedQueue = createMockJobQueue()
@@ -511,8 +448,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it('sends nothing again after a restart, only what was parked since', async () => {
-        // The committed offsets are the only record of what was sent. Without them every scale-up
-        // would send the whole topic again.
         const broken = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -535,7 +470,6 @@ describe('CDP dead-letter replay', () => {
         await waitForExpect(() => expect(firstQueue.queueInvocations).toHaveBeenCalled(), 30000)
         await replayConsumer.stop()
 
-        // A record parked while the consumer was down, so the next run has something to read.
         const later = { ...parseJSON(first.value!.toString()), uuid: randomUUID() }
         await kafkaProducer.produce({
             topic: dlqTopic,
@@ -562,8 +496,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it("passes over a record whose source now fails for the owner's reasons", async () => {
-        // A data or limit failure fails the same way on every attempt. Blocking on it would wedge the
-        // consumer on a record no fix of ours can clear.
         const fn = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -576,7 +508,6 @@ describe('CDP dead-letter replay', () => {
         await startEventsConsumer({ hogQueue: sourceQueue, hogflowQueue: sourceQueue })
         const records = await parkEvent(1, { payload: '{' })
 
-        // Our bug is fixed, but the owner has since added a filter that cannot parse this event.
         await repairInputs(fn)
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
@@ -602,8 +533,6 @@ describe('CDP dead-letter replay', () => {
     }
 
     it('skips a record whose team no longer exists instead of blocking on it', async () => {
-        // No fix brings a deleted team back, so blocking would wedge the worker until someone moved
-        // the offset by hand.
         const fn = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,
@@ -636,7 +565,6 @@ describe('CDP dead-letter replay', () => {
     })
 
     it('counts an event whose named destination was turned off before the replay', async () => {
-        // The offset commits either way. Without this count a drained topic reads as all delivered.
         const fn = await insertHogFunction(hub.postgres, team.id, {
             ...HOG_EXAMPLES.simple_fetch,
             ...HOG_FILTERS_EXAMPLES.no_filters,

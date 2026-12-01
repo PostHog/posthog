@@ -45,7 +45,6 @@ describe('CdpLegacyEventsConsumer', () => {
         const fixedTime = DateTime.fromObject({ year: 2025, month: 1, day: 1 }, { zone: 'UTC' })
         jest.spyOn(Date, 'now').mockReturnValue(fixedTime.toMillis())
 
-        // Create a plugin in the database with onEvent capability
         const { rows: pluginRows } = await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `INSERT INTO posthog_plugin (organization_id, name, plugin_type, is_global, url, config_schema, from_json, from_web, created_at, updated_at, is_preinstalled, capabilities)
@@ -83,7 +82,6 @@ describe('CdpLegacyEventsConsumer', () => {
             throw new Error('Customer.io plugin was not created')
         }
 
-        // Create a plugin config with actual config values
         const pluginConfigData = {
             name: 'Customer.io Plugin',
             team_id: team.id,
@@ -115,7 +113,6 @@ describe('CdpLegacyEventsConsumer', () => {
 
         pluginConfig = { ...pluginConfigData, id: pluginConfigRows[0].id, plugin } as LightweightPluginConfig
 
-        // Verify the plugin config was created with capability check
         const { rows } = await hub.postgres.query(
             PostgresUse.COMMON_READ,
             `SELECT
@@ -321,21 +318,18 @@ describe('CdpLegacyEventsConsumer', () => {
 
     describe('getLegacyPluginHogFunctionInvocations', () => {
         it('should load hog functions and create invocations', async () => {
-            // This test validates the full flow
             const invocations = await consumer['getLegacyPluginHogFunctionInvocations'](invocation)
 
             expect(invocations).toBeTruthy()
             expect(invocations.length).toBeGreaterThan(0)
             expect(invocations[0].invocation.hogFunction.template_id).toBe('plugin-customerio-plugin')
 
-            // Check that the loader was called and cached
             const cachedConfigs = consumer['pluginConfigsLoader'].getCache()[team.id.toString()]
             expect(cachedConfigs).toBeTruthy()
             expect(cachedConfigs?.length).toBeGreaterThan(0)
         })
 
         it('should handle teams with no plugin configs', async () => {
-            // Create invocation for a team that doesn't exist
             const emptyInvocation = {
                 ...invocation,
                 project: {
@@ -349,7 +343,6 @@ describe('CdpLegacyEventsConsumer', () => {
         })
 
         it('should load attachments and include them in hog function inputs', async () => {
-            // Insert an attachment for the plugin config
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `INSERT INTO posthog_pluginattachment (plugin_config_id, key, contents, content_type, file_size, file_name)
@@ -365,16 +358,13 @@ describe('CdpLegacyEventsConsumer', () => {
                 'insertPluginAttachment'
             )
 
-            // Clear cache to force reload
             consumer['pluginConfigsLoader'].clear()
 
-            // Get invocations
             const invocations = await consumer['getLegacyPluginHogFunctionInvocations'](invocation)
 
             expect(invocations).toBeTruthy()
             expect(invocations.length).toBeGreaterThan(0)
 
-            // Check that the attachment was loaded into inputs
             const hogFunction = invocations[0].invocation.hogFunction
             expect(hogFunction.inputs).toBeTruthy()
             expect(hogFunction.inputs?.mappings).toBeTruthy()
@@ -383,7 +373,6 @@ describe('CdpLegacyEventsConsumer', () => {
                 event2: 'action2',
             })
 
-            // Verify other inputs are still present
             expect(hogFunction.inputs?.customerioSiteId?.value).toBe('1234567890')
             expect(hogFunction.inputs?.customerioToken?.value).toBe('cio-token')
         })
@@ -393,7 +382,6 @@ describe('CdpLegacyEventsConsumer', () => {
         it('should create invocations that can be executed by the legacy plugin executor', async () => {
             jest.spyOn(customerIoPlugin, 'onEvent')
 
-            // Execute the invocation with the legacy plugin executor
             invocation.event.event = '$identify'
 
             mockFetch.mockResolvedValue({
@@ -412,7 +400,6 @@ describe('CdpLegacyEventsConsumer', () => {
                 dump: () => Promise.resolve(),
             })
 
-            // Get invocations from the consumer - these are just logged, not executed
             const invocations = await consumer['getLegacyPluginHogFunctionInvocations'](invocation)
             expect(invocations).toBeTruthy()
             expect(invocations.length).toBeGreaterThan(0)
@@ -420,14 +407,12 @@ describe('CdpLegacyEventsConsumer', () => {
             const hogFunctionInvocation = invocations[0].invocation
             expect(hogFunctionInvocation.hogFunction.template_id).toBe('plugin-customerio-plugin')
 
-            // Verify the invocation structure is correct by executing it manually
             const result = await legacyPluginExecutor.execute(hogFunctionInvocation)
 
             expect(result.finished).toBe(true)
             expect(result.error).toBeUndefined()
             expect(customerIoPlugin.onEvent).toHaveBeenCalledTimes(1)
 
-            // Verify the event passed to the plugin
             expect(
                 forSnapshot(jest.mocked(customerIoPlugin.onEvent!).mock.calls[0][0], {
                     overrides: { team_id: '<REPLACED-TEAM-ID>' },
@@ -449,12 +434,10 @@ describe('CdpLegacyEventsConsumer', () => {
                 }
             `)
 
-            // Verify fetch was called (setup + 2 calls from onEvent)
             expect(mockFetch).toHaveBeenCalledTimes(3)
         })
 
         it('should properly handle object attachments without converting them to "[object Object]"', async () => {
-            // Insert an attachment with a complex object
             const attachmentObject = {
                 event1: 'action1',
                 event2: 'action2',
@@ -479,26 +462,21 @@ describe('CdpLegacyEventsConsumer', () => {
                 'insertComplexAttachment'
             )
 
-            // Clear cache to force reload
             consumer['pluginConfigsLoader'].clear()
 
-            // Get invocations
             const invocations = await consumer['getLegacyPluginHogFunctionInvocations'](invocation)
 
             expect(invocations).toBeTruthy()
             expect(invocations.length).toBeGreaterThan(0)
 
-            // Verify that the inputs contain the actual object, not "[object Object]"
             const inputs = invocations[0].invocation.state.globals.inputs as Record<string, any>
 
             expect(inputs.complexMapping).toBeDefined()
             expect(typeof inputs.complexMapping).not.toBe('string')
             expect(inputs.complexMapping).toEqual(attachmentObject)
 
-            // Verify it's not the string "[object Object]"
             expect(inputs.complexMapping).not.toBe('[object Object]')
 
-            // Verify other string inputs are still strings
             expect(typeof inputs.customerioSiteId).toBe('string')
             expect(inputs.customerioSiteId).toBe('1234567890')
         })
@@ -506,21 +484,17 @@ describe('CdpLegacyEventsConsumer', () => {
 
     describe('LazyLoader caching', () => {
         it('should cache hog functions and batch requests', async () => {
-            // Clear any existing cache
             consumer['pluginConfigsLoader'].clear()
 
-            // Make multiple requests in parallel
             const results = await Promise.all([
                 consumer['pluginConfigsLoader'].get(team.id.toString()),
                 consumer['pluginConfigsLoader'].get(team.id.toString()),
                 consumer['pluginConfigsLoader'].get(team.id.toString()),
             ])
 
-            // All should return the same result
             expect(results[0]).toEqual(results[1])
             expect(results[1]).toEqual(results[2])
 
-            // Check cache is populated
             const cachedHogFunctions = consumer['pluginConfigsLoader'].getCache()[team.id.toString()]
             expect(cachedHogFunctions).toBeTruthy()
             expect(cachedHogFunctions?.length).toBeGreaterThan(0)
@@ -628,8 +602,6 @@ describe('CdpLegacyEventsConsumer', () => {
             await consumer.processEvent(invocation)
 
             await migrate()
-            // A fresh consumer stands in for the reload that pubsub triggers in production, which
-            // invalidates the hog function manager's caches as well as this consumer's own
             const migratedConsumer = new CdpLegacyEventsConsumer(hub, createCdpConsumerDeps(hub))
             await migratedConsumer.processEvent(invocation)
 
@@ -686,7 +658,6 @@ describe('CdpLegacyEventsConsumer', () => {
                 const messages = [createKafkaMessage(createIncomingEvent(team.id, {}))]
 
                 await expect(handleBatch(messages)).rejects.toBe(lookupError)
-                // The other side's parse can still be running when the batch fails. It must not send afterwards.
                 await Promise.allSettled(parses.flatMap((parse) => parse.mock.results.map((result) => result.value)))
                 expect(sendWebhooks).not.toHaveBeenCalled()
                 expect(runPlugins).not.toHaveBeenCalled()
@@ -712,8 +683,6 @@ describe('CdpLegacyEventsConsumer', () => {
                 bad: (teamId: number): Message => createKafkaMessage(createIncomingEvent(teamId, { properties: '{' })),
             },
             {
-                // The team lookup sends a team_id that is not a number to its token query, which Postgres
-                // rejects when the text holds a NUL byte.
                 name: 'an event whose team_id is a string with a NUL byte',
                 bad: (teamId: number): Message =>
                     createKafkaMessage({ ...createIncomingEvent(teamId, {}), team_id: `${teamId}\u0000` }),
@@ -761,7 +730,6 @@ describe('CdpLegacyEventsConsumer', () => {
             { switches: 'off', pluginRuns: true },
         ])('trusts the header over the body only with the switches $switches', async ({ switches, pluginRuns }) => {
             await startWithSwitches(switches === 'on')
-            // The header names a team without a plugin, the body names the team with one.
             const mismatched = createKafkaMessage(createIncomingEvent(team.id, {}), {
                 headers: [{ team_id: String(otherTeam.id) }],
             })
@@ -775,7 +743,6 @@ describe('CdpLegacyEventsConsumer', () => {
         it('leaves the body unread when the header names a team with no legacy plugin and no webhook', async () => {
             await startWithSwitches(true)
             register.getSingleMetric('cdp_function_parse_error')?.reset()
-            // Reading this body would count a parse error, so none counted means neither side read it.
             const unreadable = {
                 ...createKafkaMessage({}, { headers: [{ team_id: String(otherTeam.id) }] }),
                 value: Buffer.from('{'),

@@ -157,9 +157,6 @@ describe('the property flattener', () => {
     })
 
     test('flattens many nested sibling objects in linear time', async () => {
-        // This plugin runs synchronously on the ingestion consumer, so flattening must stay
-        // linear in the number of properties. The bound is wide enough to not flake in CI
-        // while still failing on a quadratic accumulator.
         const properties: Record<string, any> = {}
         for (let i = 0; i < 10_000; i++) {
             properties[`key${i}`] = { nested: i }

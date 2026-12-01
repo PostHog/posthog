@@ -45,7 +45,6 @@ describe('CdpCyclotronWorkerEmail', () => {
         ['counts a workflow run the intake consumer queued marked, on the hogflow worker', 'hogflow', true, [1, 0]],
     ] as const)('%s', async (_desc, queue, marked, expectedTriggeredPerRun) => {
         const { team } = await createTestTeamFixture(hub.postgres)
-        // The delay parks the run, so the second dequeue is a reschedule of the same job.
         const hogFlow: HogFlow = await insertHogFlow(
             hub.postgres,
             new FixtureHogFlowBuilder()
@@ -87,7 +86,6 @@ describe('CdpCyclotronWorkerEmail', () => {
             const [result] = await worker.processInvocations([job])
             expect(result.finished).toBe(false)
             triggeredPerRun.push(triggered(result))
-            // The job queue persists the result's state as JSON, and the next dequeue reads it back.
             job = { ...job, state: parseJSON(JSON.stringify(result.invocation.state)) }
         }
 

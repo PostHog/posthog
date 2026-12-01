@@ -11,8 +11,6 @@ export interface EventSink {
     salesforcePath: string
     propertiesToInclude: string
     method: string
-    // NOTE: originally fieldMappings was not included, it should always be included now,
-    // but is optional for backwards compatibility
     fieldMappings?: FieldMappings
 }
 
@@ -32,7 +30,7 @@ export const parseEventSinkConfig = (config: SalesforcePluginConfig): EventToSin
     return eventMapping
 }
 
-const CACHE_TTL = 60 * 60 * 5 // in seconds
+const CACHE_TTL = 60 * 60 * 5
 
 export interface SalesforcePluginConfig {
     salesforceHost: string
@@ -66,7 +64,6 @@ const validateEventSinkConfig = (config: SalesforcePluginConfig): void => {
             }
         })
     } else {
-        // if no eventMapping is provided then we still need to receive eventsToInclude
         if (!config.eventsToInclude) {
             throw new Error('If you are not providing an eventEndpointMapping then you must provide events to include.')
         }
@@ -76,7 +73,6 @@ const validateEventSinkConfig = (config: SalesforcePluginConfig): void => {
             )
         }
     }
-    // don't send v1 and v2 mapping
     if (eventMapping !== null && !!config.eventsToInclude?.trim()) {
         throw new Error('You should not provide both eventsToInclude and eventMapping.')
     }
@@ -267,8 +263,6 @@ function statusOk(res: FetchResponse, logger: SalesforceMeta['logger']): boolean
     return String(res.status)[0] === '2'
 }
 
-// we allow `any` since we don't know what type the properties are, and `unknown` is too restrictive here
-
 function getNestedProperty(properties: Record<string, any>, path: string): any {
     return path.split('.').reduce((acc, part) => acc[part], properties)
 }
@@ -284,7 +278,6 @@ export function getProperties(
         return {}
     }
 
-    // if no propertiesToInclude is set then all properties are allowed
     const propertiesAllowList = !!propertiesToInclude?.trim().length
         ? propertiesToInclude.split(',').map((e) => e.trim())
         : Object.keys(properties)

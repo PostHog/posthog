@@ -105,7 +105,6 @@ describe('CdpDeadLetterService', () => {
     })
 
     it('parks only the failures we can fix, and says which class parked them', async () => {
-        // The owner's classes would fill the queue with events no rebuild can change.
         const service = createService()
         service.recordBuildFailures(defaultGlobals, [
             failure({ sourceId: 'ours', errorClass: 'drift' }),
@@ -164,8 +163,6 @@ describe('CdpDeadLetterService', () => {
         expect(produce.mock.calls[0][1].headers).toMatchObject({
             dlq_step: 'parse',
             dlq_reason: 'Unexpected end of JSON input',
-            // No team and no functions: a replay rebuilds everything the team has, because nothing
-            // was built the first time.
             dlq_team_id: '',
             dlq_hog_function_ids: '',
             dlq_hog_flow_ids: '',
@@ -239,10 +236,7 @@ describe('CdpDeadLetterService', () => {
     })
 
     it.each<{ name: string; step: DeadLetterStep; failing: number; batchSize: number }>([
-        // A ratio says nothing about one message. Breaking here would stall the partition on the
-        // very event this path exists to park.
         { name: 'a lone unexpected failure in a batch of one', step: 'process', failing: 1, batchSize: 1 },
-        // Three meets the floor, but three of forty is under the ratio.
         { name: 'three lookup failures in a batch of forty', step: 'lookup', failing: 3, batchSize: 40 },
     ])('parks $name rather than breaking', async ({ step, failing, batchSize }) => {
         const service = createService()
@@ -255,8 +249,6 @@ describe('CdpDeadLetterService', () => {
     })
 
     it('counts events, not failures, when two pipelines both throw on the same event', async () => {
-        // The function and flow pipelines each record against one event, so counting entries let
-        // two bad events reach the floor of three and stall a partition early.
         const service = createService()
         const messages = [message('event-1', 10), message('event-2', 11)]
         const second = globalsFor(2, 'event-2')
@@ -289,13 +281,9 @@ describe('CdpDeadLetterService', () => {
     })
 
     it.each<{ name: string; steps: DeadLetterStep[] }>([
-        // One broken builtin legitimately breaks every function in a batch. Those records are
-        // exactly what the replay needs, so the ratio must not apply to them.
         { name: 'filter and input failures', steps: ['filter', 'inputs', 'inputs'] },
         { name: 'parse failures', steps: ['parse', 'parse', 'parse'] },
     ])('still parks a whole batch of $name', async ({ steps }) => {
-        // Sized to clear the breaker on every axis: three events is the floor, and three of four
-        // messages is past the ratio. Counting these would fail the batch here.
         const service = createService()
         const messages = batchOf(4)
         steps.forEach((step, index) => recordFailure(service, step, messages[index]))
@@ -306,8 +294,6 @@ describe('CdpDeadLetterService', () => {
     })
 
     it('gives each team its own record when two events collide on the same client-supplied ID', async () => {
-        // Event IDs come from the client, so two teams can send the same one on a topic that
-        // carries every team. Nothing here keys on the ID, so there is nothing to collide.
         const service = createService()
         const teamA = globalsFor(2, 'shared')
         const teamB = globalsFor(3, 'shared')
@@ -346,7 +332,6 @@ describe('CdpDeadLetterService', () => {
     })
 
     it('fails the batch when a failure has no source message left to park', async () => {
-        // Nothing to write means nothing to replay, so advancing past the event loses it.
         const service = createService()
         const untracked = globalsFor(2, 'event-untracked')
         service.recordBuildFailures(untracked, [failure()])
@@ -356,8 +341,6 @@ describe('CdpDeadLetterService', () => {
     })
 
     it('parks every failure it accepted, across steps, events and sources', async () => {
-        // The one invariant that matters: nothing recorded may quietly fail to reach the topic.
-        // Counts the records rather than inspecting them, so a new step cannot slip through.
         const service = createService()
         const second = globalsFor(7, 'event-2')
         const messages = [message('event-1', 10), message('event-2', 11), message('event-3', 12)]
@@ -371,7 +354,6 @@ describe('CdpDeadLetterService', () => {
 
         await service.produceForBatch(messages)
 
-        // event-1 inputs, event-2 filter, event-2 process, event-3 parse.
         expect(produce).toHaveBeenCalledTimes(4)
         const steps = produce.mock.calls.map((call) => call[1].headers.dlq_step).sort()
         expect(steps).toEqual(['filter', 'inputs', 'parse', 'process'])

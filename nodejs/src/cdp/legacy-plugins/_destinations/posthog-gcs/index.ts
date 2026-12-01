@@ -29,10 +29,10 @@ interface GCSCredentials {
 interface TableRow {
     uuid: string
     event: string
-    properties: string // Record<string, any>
-    elements: string // Record<string, any>
-    people_set: string // Record<string, any>
-    people_set_once: string // Record<string, any>
+    properties: string
+    elements: string
+    people_set: string
+    people_set_once: string
     distinct_id: string
     team_id: number
     ip: string
@@ -46,7 +46,6 @@ function transformEventToRow(fullEvent: ProcessedPluginEvent): TableRow {
     let ingestedProperties = properties
     let elements = []
 
-    // only move prop to elements for the $autocapture action
     if (event === '$autocapture' && properties?.['$elements']) {
         const { $elements, ...props } = properties
         ingestedProperties = props
@@ -111,7 +110,6 @@ export const onEvent = async (event: ProcessedPluginEvent, { global, logger }: g
         const { uuid, event, properties, elements, people_set, people_set_once, distinct_id, team_id, ip, timestamp } =
             rows[i]
 
-        // order is important
         csvString += `${uuid},${event},${properties},${elements},${people_set},${people_set_once},${distinct_id},${team_id},${ip},${timestamp}`
 
         if (i !== rows.length - 1) {
@@ -126,7 +124,6 @@ export const onEvent = async (event: ProcessedPluginEvent, { global, logger }: g
 
     const fileName = `${day}/${dayTime}-${suffix}.csv`
 
-    // some minor hackiness to upload without access to the filesystem
     const dataStream = new PassThrough()
     const gcFile = global.bucket.file(fileName)
 

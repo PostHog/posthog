@@ -6,8 +6,6 @@ import { isValidTeamId } from '~/common/utils/team-manager'
 export type RecipientGetArgs = {
     teamId: number
     identifier: string
-    /** The identifier is an email address, which matches a preference stored in any case. Push distinct IDs and
-     * phone numbers leave this off, because they are case-sensitive even when they contain `@`. */
     anyCase?: boolean
 }
 
@@ -20,12 +18,8 @@ const fromKey = (key: string): RecipientGetArgs => {
 
 export type PreferenceStatus = 'OPTED_IN' | 'OPTED_OUT' | 'NO_PREFERENCE'
 
-// Reserved key in the preferences JSON for open/click tracking consent, alongside the '$all'
-// unsubscribe key. Mirrors EMAIL_TRACKING_PREFERENCE_ID in
-// products/messaging/backend/models/message_preferences.py.
 export const EMAIL_TRACKING_PREFERENCE_ID = '$email_tracking'
 
-// Type for the query result from the database
 type MessageRecipientPreferenceRow = {
     id: string
     team_id: number
@@ -76,9 +70,6 @@ export class RecipientsManagerService {
         return { ...exact, ...anyCase }
     }
 
-    /**
-     * Get preference status for a specific category
-     */
     public getPreference(recipient: RecipientManagerRecipient, categoryId: string): PreferenceStatus {
         return recipient.preferences[categoryId] ?? 'NO_PREFERENCE'
     }
@@ -87,15 +78,10 @@ export class RecipientsManagerService {
         return recipient.preferences['$all'] ?? 'NO_PREFERENCE'
     }
 
-    // Consent for open/click tracking, distinct from messaging opt-out: a recipient can keep
-    // receiving emails while refusing to have their opens/clicks tracked.
     public getEmailTrackingPreference(recipient: RecipientManagerRecipient): PreferenceStatus {
         return recipient.preferences[EMAIL_TRACKING_PREFERENCE_ID] ?? 'NO_PREFERENCE'
     }
 
-    /**
-     * Opt out one or more recipients from all marketing messaging by upserting the $all preference to OPTED_OUT.
-     */
     public async optOut(teamId: number, identifiers: string[]): Promise<void> {
         if (identifiers.length === 0) {
             return
@@ -103,7 +89,6 @@ export class RecipientsManagerService {
 
         const preferences = JSON.stringify({ $all: 'OPTED_OUT' })
 
-        // Build a single INSERT with multiple VALUES rows
         const valueClauses: string[] = []
         const params: (number | string)[] = []
         for (let i = 0; i < identifiers.length; i++) {
@@ -127,7 +112,6 @@ export class RecipientsManagerService {
 
         await this.postgres.query(PostgresUse.COMMON_WRITE, queryString, params, 'optOutRecipients')
 
-        // Clear the cache so subsequent reads pick up the new preferences
         this.clear()
     }
 
@@ -142,8 +126,6 @@ export class RecipientsManagerService {
 
         logger.debug('[RecipientsManager]', 'Fetching recipients', { recipientArgs })
 
-        // An email address matches whatever case it was stored in, so an opt-out saved as `User@Example.com` also
-        // stops a send to `user@example.com`. Other identifiers, such as a push distinct ID, match exactly.
         const matchKey = (teamId: number, identifier: string): string =>
             toKey({ teamId, identifier: anyCase ? identifier.toLowerCase() : identifier })
         const conditions = recipientArgs
@@ -167,7 +149,6 @@ export class RecipientsManagerService {
             FROM posthog_messagerecipientpreference
             WHERE ${conditions} AND deleted = false`
 
-        // Flatten the parameters: [teamId1, identifier1, teamId2, identifier2, ...]
         const params = recipientArgs.flatMap((recipient) => [recipient.teamId, recipient.identifier])
 
         const response = await this.postgres.query<MessageRecipientPreferenceRow>(
@@ -194,7 +175,6 @@ export class RecipientsManagerService {
             if (!rows?.length) {
                 continue
             }
-            // The spelling the send names wins. Between other spellings, the latest change wins.
             const ordered = [...rows].sort(
                 (a, b) =>
                     Number(a.identifier === args.identifier) - Number(b.identifier === args.identifier) ||
@@ -203,7 +183,6 @@ export class RecipientsManagerService {
             const chosen = ordered[ordered.length - 1]
             const merged: Record<string, string> = Object.assign({}, ...ordered.map((row) => row.preferences))
 
-            // Convert raw preferences object to typed preferences
             const typedPreferences: Record<string, PreferenceStatus> = {}
             for (const [categoryId, status] of Object.entries(merged)) {
                 if (['OPTED_IN', 'OPTED_OUT', 'NO_PREFERENCE'].includes(status)) {

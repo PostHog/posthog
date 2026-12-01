@@ -2,7 +2,6 @@ import { HogFunctionInvocationGlobals } from '../../../types'
 import { TemplateTester } from '../../test/test-helpers'
 import { template } from './bot-detection.template'
 
-// TODO we shouldn't need these, our invocation code should use the template defaults correctly
 const DEFAULT_INPUTS = {
     userAgent: '$raw_user_agent',
     customBotPatterns: '',

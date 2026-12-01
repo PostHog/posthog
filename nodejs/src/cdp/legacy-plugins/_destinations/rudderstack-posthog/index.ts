@@ -38,7 +38,6 @@ const constants = {
     channel: 's2s',
 }
 
-// TODO: handle "context.channel" better
 const generic = {
     'context.os.name': 'properties.$os',
     'context.browser': 'properties.$browser',
@@ -87,8 +86,6 @@ function set(target: any, path: any, value: any) {
     for (let i = 0; i < len; i++) {
         const prop = keys[i]
 
-        // Only the payload's own properties are built here, so skip an inherited key and
-        // ignore an inherited value when deciding whether to create a new level below.
         if (prop === '__proto__') {
             return
         }
@@ -114,7 +111,6 @@ function isObject(val: any) {
     return val !== null && (typeof val === 'object' || typeof val === 'function')
 }
 
-// Ref: https://github.com/jonschlinkert/get-value
 function get(target: any, path: any, options?: any) {
     if (!isObject(options)) {
         options = { default: options }
@@ -260,25 +256,19 @@ export async function onEvent(event: ProcessedPluginEvent, { global, fetch }: Ru
 
 function constructRudderPayload(event: ProcessedPluginEvent) {
     const rudderPayload = {}
-    // add const value props
     constructPayload(rudderPayload, event, constants, true)
 
-    // add generic props
     constructPayload(rudderPayload, event, generic)
 
-    // get specific event props
     const eventName = get(event, 'event')
     const { type, mapping } = eventToMapping[eventName as keyof typeof eventToMapping]
         ? eventToMapping[eventName as keyof typeof eventToMapping]
         : eventToMapping['default']
 
-    //set Rudder payload type
     set(rudderPayload, 'type', type)
 
-    // set Rudder event props
     constructPayload(rudderPayload, event, mapping)
 
-    // add all pther posthog keys under props not starting with $ to Rudder payload properties
     Object.keys(event.properties).forEach((propKey) => {
         if (propKey.slice(0, 1) != '$' && event.properties[propKey] != undefined && event.properties[propKey] != null) {
             set(rudderPayload, `properties.${propKey}`, event.properties[propKey])

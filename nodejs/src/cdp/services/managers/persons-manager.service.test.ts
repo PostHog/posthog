@@ -285,8 +285,6 @@ describe('PersonsManagerService', () => {
 
     describe('forceFresh', () => {
         it('re-reads a cached person, so a write made after it was cached is visible', async () => {
-            // A hogflow run enrolling just after a person write evaluates its first wait against this
-            // read. Serving the pre-write cache entry there parks the run with nothing left to wake it.
             const cachedRead = await manager.getCyclotronPerson(TEAM_1, 'distinct_id_A_1', 'distinct_id')
             expect(cachedRead?.properties).toEqual({ foo: '1' })
 

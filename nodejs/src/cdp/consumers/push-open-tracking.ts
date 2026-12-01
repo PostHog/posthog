@@ -1,14 +1,7 @@
 import type { MinimalAppMetric } from '../types'
 
-// Push opens arrive as this captured event, emitted by the mobile SDKs when a user taps a
-// notification. Its `$notification_*` properties carry the ids stamped into the push payload at send.
 export const PUSH_NOTIFICATION_OPENED_EVENT = '$push_notification_opened'
 
-// Build the `push_opened` app-metric for one $push_notification_opened event, or null if it should not
-// count. The event is client-emitted (spoofable), so it only counts when its $notification_workflow_id
-// resolves to a hog flow on the *same* team that captured the event — a spoofed event can't inflate
-// another team's metrics. Attribution mirrors the send metric (parentRunId ?? workflowId /
-// actionId ?? invocationId) so Sent and Opened divide into a rate under the same app_source_id.
 export function buildPushOpenedMetric(
     properties: Record<string, unknown>,
     teamId: number,

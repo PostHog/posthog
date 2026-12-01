@@ -18,7 +18,6 @@ export class CohortMembershipLookupTimeoutError extends Error {
     readonly isRetriable = true
 }
 
-// Bounds pool-acquire stalls and network black holes that a statement timeout cannot cover
 export const DEFAULT_LOOKUP_TIMEOUT_MS = 1000
 
 export class PostgresCohortMembershipRepository implements CohortMembershipRepository {
@@ -41,7 +40,6 @@ export class PostgresCohortMembershipRepository implements CohortMembershipRepos
             )
         )
 
-        // BIGINT columns come back from pg as strings
         return result.rows.map((row) => Number(row.cohort_id))
     }
 
@@ -54,7 +52,6 @@ export class PostgresCohortMembershipRepository implements CohortMembershipRepos
         const result = await this.withTimeout(
             this.postgres.query<{ in_cohort: boolean; caught_up: boolean | null }>(
                 PostgresUse.BEHAVIORAL_COHORTS_RW,
-                // Compared in SQL because pg parses the '-infinity' sentinel to a non-date value.
                 `SELECT in_cohort,
                         CASE WHEN $4::timestamp IS NULL OR version = '-infinity' THEN NULL
                              ELSE version >= $4::timestamp END AS caught_up
@@ -72,13 +69,9 @@ export class PostgresCohortMembershipRepository implements CohortMembershipRepos
 
     private withTimeout<T>(queryPromise: Promise<T>): Promise<T> {
         return new Promise<T>((resolve, reject) => {
-            // The timer and the query race. The query's handlers stay registered after the timer
-            // wins and fire when it settles late, so this flag stops the loser from recording a
-            // second outcome and double-counting the lookup in the metric.
             let settled = false
             const timer = setTimeout(() => {
                 settled = true
-                // Swallow the losing query's settlement so it can't become an unhandled rejection
                 queryPromise.catch(() => undefined)
                 cohortMembershipLookupsCounter.labels('timeout').inc()
                 reject(new CohortMembershipLookupTimeoutError(this.lookupTimeoutMs))

@@ -34,7 +34,6 @@ describe('CDP Internal Events Consumer', () => {
             ...hogFunction,
             type: 'internal_destination',
         })
-        // Trigger the reload that django would do
         processor['hogFunctionManager']['onHogFunctionsReloaded'](teamId, [item.id])
         return item
     }
@@ -253,7 +252,6 @@ describe('CDP Internal Events Consumer', () => {
         })
 
         it('should only load internal_destination hog functions (filters out destination type)', async () => {
-            // Insert a `destination` type function for the same team
             await _insertHogFunction(hub.postgres, team.id, {
                 ...HOG_EXAMPLES.simple_fetch,
                 ...HOG_INPUTS_EXAMPLES.simple_fetch,
@@ -261,7 +259,6 @@ describe('CDP Internal Events Consumer', () => {
                 type: 'destination',
             })
 
-            // Insert an internal_destination function — should be the only one picked up
             const internalFn = await insertHogFunction({
                 ...HOG_EXAMPLES.simple_fetch,
                 ...HOG_INPUTS_EXAMPLES.simple_fetch,
@@ -457,9 +454,6 @@ describe('CDP Internal Events Consumer', () => {
         })
 
         it('should not start an event-triggered workflow', async () => {
-            // Internal events share this topic with error tracking and activity log signals. An
-            // event-triggered workflow expects those from analytics capture, so widening eligibility
-            // to 'event' would fire every one of them.
             await _insertHogFlow(hub.postgres, buildHogFlow(team.id, { type: 'event' }))
 
             const globals = await processor._parseKafkaBatch([createKafkaMessage(slackMessage(team.id))])
@@ -472,9 +466,6 @@ describe('CDP Internal Events Consumer', () => {
             ['PostHog posted the message', 'A0POSTHOG', 0],
             ['another app posted the message', 'A0OTHER', 1],
         ])('starts a workflow only when it did not post the message: %s', async (_name, appId, expected) => {
-            // A workflow that replies in Slack sees its own reply arrive back on this topic. The
-            // guard is part of eligibility, not the trigger's stored filters, so a workflow created
-            // through the API or MCP still has it.
             const integration = await insertIntegration(hub.postgres, team.id, {
                 id: team.id,
                 kind: 'slack',
@@ -507,9 +498,6 @@ describe('CDP Internal Events Consumer', () => {
         ])(
             'starts a github workflow only when the delivery is not our own write: %s',
             async (_name, ownApp, expected) => {
-                // A workflow that comments back on an issue sees its own comment arrive on this topic.
-                // The guard is part of eligibility, not the trigger's stored filters, so a workflow
-                // created through the API or MCP still has it.
                 await _insertHogFlow(hub.postgres, buildHogFlow(team.id, githubTrigger))
 
                 const globals = await processor._parseKafkaBatch([
@@ -522,8 +510,6 @@ describe('CDP Internal Events Consumer', () => {
         )
 
         it('should parse a message for a team that has a hog flow but no hog functions', async () => {
-            // The parse step must retain a team that has a flow but no internal destination, or it
-            // would discard the event before the flow pipeline sees it.
             await _insertHogFlow(hub.postgres, buildHogFlow(team.id, { type: 'internal-event' }))
 
             const globals = await processor._parseKafkaBatch([createKafkaMessage(slackMessage(team.id))])

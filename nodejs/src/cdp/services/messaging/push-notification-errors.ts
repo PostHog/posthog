@@ -2,36 +2,25 @@ import { LogEntryLevel } from '../../types'
 
 export type PushPlatform = 'fcm' | 'apns'
 
-// A normalized, provider-agnostic reason a push send didn't land. Kept to a small, bounded set so it
-// can safely label ops metrics, and so the workflow logs can explain *why* a push failed in plain
-// language instead of dumping a raw FCM/APNs error payload at the user.
 export type PushFailureReason =
-    | 'unregistered' // the token is dead: app uninstalled or token rotated (permanent)
-    | 'invalid_token' // the token is malformed or not valid for this app/topic
-    | 'auth_error' // the integration's credentials were rejected by the provider
-    | 'rate_limited' // the provider is throttling this project/topic
-    | 'invalid_payload' // the provider rejected the message contents
-    | 'provider_error' // a transient server-side failure at the provider (5xx)
-    | 'network_error' // the request never reached the provider
+    | 'unregistered'
+    | 'invalid_token'
+    | 'auth_error'
+    | 'rate_limited'
+    | 'invalid_payload'
+    | 'provider_error'
+    | 'network_error'
     | 'unknown'
 
 export type NormalizedPushError = {
     reason: PushFailureReason
-    // The raw provider code (FCM errorCode/status or APNs reason), for debugging. Undefined if none was returned.
     code?: string
-    // Whether this means the device token should be removed from the person (a permanent, dead token).
     unregistered: boolean
-    // Whether the send is worth retrying: transient provider/network problems are, config/content ones aren't.
     retriable: boolean
-    // Log severity: config problems the user must fix are errors; transient/expected ones are warnings.
     level: LogEntryLevel
-    // A plain-language explanation for the workflow logs.
     message: string
 }
 
-// Thrown by a channel send when it fails. Carries the normalized reason, severity, retriability, and the
-// provider's Retry-After (when given) so the caller can log once at the right level, label metrics, and
-// decide whether to reschedule the whole invocation, without re-deriving any of it or double-logging.
 export class PushSendError extends Error {
     constructor(
         message: string,
@@ -49,7 +38,6 @@ export class PushSendError extends Error {
 
 const PLATFORM_LABEL: Record<PushPlatform, string> = { fcm: 'FCM', apns: 'APNs' }
 
-// Config problems a user must fix surface as errors; transient or self-resolving ones as warnings.
 const REASON_LEVEL: Record<PushFailureReason, LogEntryLevel> = {
     unregistered: 'warn',
     invalid_token: 'error',
@@ -61,9 +49,6 @@ const REASON_LEVEL: Record<PushFailureReason, LogEntryLevel> = {
     unknown: 'error',
 }
 
-// Only transient provider/network problems are worth retrying. Config and content problems (bad
-// credentials, invalid token, rejected payload) will fail the same way on every attempt, and an
-// unregistered token is handled by pruning rather than retrying.
 const REASON_RETRIABLE: Record<PushFailureReason, boolean> = {
     unregistered: false,
     invalid_token: false,
@@ -75,7 +60,6 @@ const REASON_RETRIABLE: Record<PushFailureReason, boolean> = {
     unknown: false,
 }
 
-// The user-facing sentence for each reason. Written to guide the next action, not just state the fault.
 function reasonMessage(platform: PushPlatform, reason: PushFailureReason): string {
     const provider = PLATFORM_LABEL[platform]
     switch (reason) {
@@ -109,8 +93,6 @@ function build(platform: PushPlatform, reason: PushFailureReason, code: string |
     }
 }
 
-// FCM v1 returns `{ error: { status, message, details: [{ errorCode }] } }`. The per-message `errorCode`
-// in details is the most specific signal; fall back to the canonical `error.status`, then the HTTP status.
 export function normalizeFcmError(
     status: number | undefined,
     body: unknown,
@@ -126,9 +108,6 @@ export function normalizeFcmError(
     const canonical: string | undefined = typeof error?.status === 'string' ? error.status : undefined
     const code = errorCode ?? canonical
 
-    // Only treat this as a dead token when FCM itself says so (the UNREGISTERED errorCode, or the
-    // NOT_FOUND canonical status). A bare HTTP 404 with no FCM error body can come from a proxy or a
-    // misconfigured endpoint, and pruning on that would permanently drop a still-valid device token.
     if (errorCode === 'UNREGISTERED' || canonical === 'NOT_FOUND') {
         return build('fcm', 'unregistered', code)
     }
@@ -150,8 +129,6 @@ export function normalizeFcmError(
     return build('fcm', 'unknown', code)
 }
 
-// APNs returns `{ reason: "..." }` (and a `410` status for unregistered tokens). The reason string is
-// the authoritative signal; the HTTP status backs it up for throttling and server errors.
 export function normalizeApnsError(
     status: number | undefined,
     body: unknown,

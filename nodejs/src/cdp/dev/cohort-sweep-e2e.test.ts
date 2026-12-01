@@ -15,8 +15,6 @@ import { Hub } from '~/types'
 import { CdpCohortMembershipConsumer } from '../consumers/cdp-cohort-membership.consumer'
 import { COHORT_PARTITION_COUNT } from '../services/cohort-membership/sweeper.service'
 
-// Drives the whole chain against the running dev stack: real Kafka topics, the real membership
-// consumer, the real marker consumer, and the real sweep loop. Lives under dev/ so CI skips it.
 jest.setTimeout(180_000)
 
 describe('cohort membership mark and sweep, end to end', () => {
@@ -35,7 +33,6 @@ describe('cohort membership mark and sweep, end to end', () => {
         await closeHub(hub)
     })
 
-    /** Reads the membership topic from its start with a group of its own until `until` passes. */
     const readMembershipTopic = async (until: (messages: Message[]) => void): Promise<Message[]> => {
         const reader = new KafkaConsumer(
             {
@@ -69,8 +66,6 @@ describe('cohort membership mark and sweep, end to end', () => {
         hub = await createHub()
         await resetBehavioralCohortsDatabase(hub.postgres)
 
-        // Someone who matched before the cohort was edited. No live transition ever arrives for
-        // them, so without a sweep this row claims membership forever.
         await hub.postgres.query(
             PostgresUse.BEHAVIORAL_COHORTS_RW,
             `INSERT INTO cohort_membership (team_id, cohort_id, person_id, in_cohort, version)
@@ -79,7 +74,6 @@ describe('cohort membership mark and sweep, end to end', () => {
             'seedStaleRow'
         )
 
-        // The sweep publishes its floors through this producer too, so they reach the real topic.
         producer = await KafkaProducerWrapper.create(hub.KAFKA_CLIENT_RACK)
 
         consumer = new CdpCohortMembershipConsumer(
@@ -110,7 +104,6 @@ describe('cohort membership mark and sweep, end to end', () => {
         })
         await producer.flush()
 
-        // The processor produces a marker only after its partition's membership rows are acked.
         await waitForExpect(async () => {
             const applied = await hub.postgres.query(
                 PostgresUse.BEHAVIORAL_COHORTS_RW,
@@ -139,8 +132,6 @@ describe('cohort membership mark and sweep, end to end', () => {
         }
         await producer.flush()
 
-        // Both checks sit in the same wait: the rows go before the ledger is marked done, so
-        // asserting the ledger separately would race the sweep's own last statement.
         await waitForExpect(async () => {
             const members = await hub.postgres.query(
                 PostgresUse.BEHAVIORAL_COHORTS_RW,
@@ -185,8 +176,6 @@ describe('cohort membership mark and sweep, end to end', () => {
         expect(floors.map(valueOf)).toEqual(
             floors.map(() => expect.objectContaining({ threshold: SNAPSHOT_VERSION, partitions: captured.length }))
         )
-        // A reader of the topic applies the floor once it holds every copy, which is safe only
-        // because each copy sits after the run's rows in its partition.
         const row = messages.find((message) => valueOf(message).person_id === stillMember)
         const floorInRowPartition = floors.find((message) => message.partition === row?.partition)
         expect(floorInRowPartition?.offset).toBeGreaterThan(row?.offset ?? Infinity)

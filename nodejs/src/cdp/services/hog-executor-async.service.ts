@@ -61,11 +61,6 @@ export interface HogExecutorAsyncConfig {
     internalApiBaseUrl: string
 }
 
-/**
- * Every capability the async functions can reach is required - an async executor missing one is a
- * misconfiguration, not a supported mode, and would only surface as a runtime throw deep inside a
- * customer's function. Callers that don't need any of them want HogExecutorService directly.
- */
 export interface HogExecutorAsyncDependencies {
     teamManager: TeamManager
     conversationsTicketsJwt: ScopedServiceJwt
@@ -79,22 +74,9 @@ export interface HogExecutorAsyncDependencies {
 export type HogExecutorExecuteAsyncOptions = HogExecutorExecuteOptions & {
     maxAsyncFunctions?: number
     maxFetchRetries?: number
-    // Set only by the editor's test panel ("Run test"), marking this invocation as a test send. Two
-    // effects: emails run inline via EmailService instead of routing to the email queue (the test
-    // endpoint executes in-process and never enqueues to cyclotron, so routing would leave the job
-    // unworked), and messaging channels skip metrics/assets so a test doesn't pollute the workflow's
-    // Metrics and Assets tabs.
     isTest?: boolean
 }
 
-/**
- * Hog execution plus everything a function needs to suspend and resume: fetches, emails, push
- * notifications, and the queue routing between the workers that service them.
- *
- * The synchronous Hog core is exposed as `hogExecutor` rather than re-wrapped, so callers reach
- * `buildInputsWithGlobals` / `buildHogFunctionInvocations` / `getSensitiveValues` on the thing that
- * actually owns them.
- */
 export class HogExecutorAsyncService {
     constructor(
         public readonly hogExecutor: HogExecutorService,
@@ -110,11 +92,6 @@ export class HogExecutorAsyncService {
         let asyncFunctionCount = 0
         const maxAsyncFunctions = options?.maxAsyncFunctions ?? 1
 
-        // Shared with inline async handlers (see AsyncFunctionContext.consumeInlineAsyncBudget):
-        // they do real network I/O without ever setting queueParameters, so the queued-type
-        // counting below never sees them. Without this they could run unbounded up to the VM's
-        // own step cap, each holding this worker slot for the full retry round instead of
-        // rescheduling like a queued fetch does.
         const consumeInlineAsyncBudget = (): void => {
             asyncFunctionCount++
             if (asyncFunctionCount > maxAsyncFunctions) {
@@ -136,25 +113,12 @@ export class HogExecutorAsyncService {
                 asyncFunctionCount++
 
                 if (result && asyncFunctionCount > maxAsyncFunctions) {
-                    // We don't want to block the consumer too much hence we have a limit on async functions
                     logger.debug('🦔', `[HogExecutor] Max async functions reached: ${maxAsyncFunctions}`)
                     break
                 }
 
-                // Queue-aware routing: each worker can execute some actions inline
-                // and routes others to a specialized queue. The email worker sends
-                // emails inline but routes fetches back to hogflow. The hogflow
-                // worker does fetches inline but routes emails to the email queue.
-                //
-                // Future: once we add an execution time budget, the email worker
-                // will also handle fetches inline. The only reason to reschedule
-                // back to hogflow will be when overall execution time exceeds the
-                // budget, to avoid blocking the queue.
                 if (queueParamsType === 'fetch') {
                     if (isEmailQueue(invocation.queue)) {
-                        // Intermediate results clone away queueMetadata (createInvocationResult
-                        // drops it unless the target queue is passed explicitly), so read the
-                        // stash through the entry invocation too — it still carries the row's copy.
                         result = this.routeToQueue(
                             nextInvocation,
                             nextInvocation.queueMetadata?.originQueue ??
@@ -176,33 +140,20 @@ export class HogExecutorAsyncService {
                         this.keepPushRetryInEmailQueueOrder(result, invocation)
                     }
                 } else if (queueParamsType === 'email') {
-                    // Route to the email queue unless this is a test run: tests execute in-process and
-                    // never enqueue, so routing would leave the job unworked.
                     const routeToEmailQueue = !isEmailQueue(invocation.queue) && !options?.isTest
                     if (routeToEmailQueue) {
-                        // Stash the entry invocation's priority as the origin, not nextInvocation's:
-                        // an earlier execute()/executeFetch() in this loop cloned the invocation and
-                        // reset its queuePriority to 0, so reading nextInvocation here would restore 0
-                        // on return and jump the run to the front of the origin queue.
                         result = this.routeEmailToQueue(nextInvocation, invocation.queuePriority)
                     } else {
-                        // A flow already on the email queue sends inline, so this send never went
-                        // through routeEmailToQueue's classification. Refresh the priority from
-                        // the current action's metadata so a throttle retry re-queues under this
-                        // send's class rather than the previous email action's.
                         if (isEmailQueue(invocation.queue)) {
                             nextInvocation.queueMetadata = invocation.queueMetadata
                             nextInvocation.queuePriority = getEmailQueuePriority(nextInvocation.hogFunction.metadata)
                         }
-                        // isTest is forwarded so a test send stays out of the email's engagement tracking.
                         result = await this.deps.emailService.executeSendEmail(nextInvocation, options?.isTest ?? false)
                     }
                 } else {
                     throw new Error(`Unknown queue type: ${queueParamsType}`)
                 }
             } else {
-                // Finish execution, carrying forward previous execResult
-                // Tricky: We don't pass metrics in previousResult as they're accumulated in the local metrics array
                 const { metrics: _m, logs: _l, ...previousResultWithoutMetrics } = result || {}
                 result = await this.execute(
                     nextInvocation,
@@ -215,7 +166,6 @@ export class HogExecutorAsyncService {
             logs.push(...result.logs)
             metrics.push(...result.metrics)
 
-            // If we have finished _or_ something has been scheduled to run later _or_ the job was routed to a different queue then we break the loop
             if (result.finished || result.invocation.queueScheduledAt || result.invocation.queue !== invocation.queue) {
                 break
             }
@@ -235,16 +185,10 @@ export class HogExecutorAsyncService {
         return result
     }
 
-    /**
-     * A single Hog step with async functions available: the program can call `fetch`, `sendEmail`
-     * and friends, and its handler leaves the queue parameters the resumed run needs.
-     */
     async execute(
         invocation: CyclotronJobInvocationHogFunction,
         options: HogExecutorExecuteOptions = {},
         previousResult: HogExecutorPreviousResult = {},
-        // Callers outside executeWithAsyncFunctions' loop (e.g. the source-webhooks consumer)
-        // run at most one async step per execute() call already, so a no-op budget is safe there.
         consumeInlineAsyncBudget: () => void = () => {}
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
         return this.hogExecutor.execute(
@@ -268,11 +212,6 @@ export class HogExecutorAsyncService {
                     if (!handler) {
                         throw new Error(`Unknown async function '${name}'`)
                     }
-                    // Async handlers are responsible for ensuring the resumed VM stack contains
-                    // their return value before it next runs - either by pushing directly onto
-                    // result.invocation.state.vmState.stack (synchronous handlers) or by deferring
-                    // the push to executeFetch / executeSendEmail (queueing handlers). See the
-                    // RETURN-VALUE CONTRACT comment in cdp/async-functions/example.ts.
                     await handler.execute(
                         args,
                         {
@@ -293,11 +232,6 @@ export class HogExecutorAsyncService {
         )
     }
 
-    /**
-     * Routes an email send to the dedicated email queue instead of sending inline.
-     * The email worker will pick this up, send via SES, and return the job to the
-     * original queue so the workflow can continue.
-     */
     private routeEmailToQueue(
         invocation: CyclotronJobInvocationHogFunction,
         originPriority: number
@@ -307,10 +241,6 @@ export class HogExecutorAsyncService {
             invocation,
             {
                 queue: 'email',
-                // The email queue dequeues transactional-class sends ahead of bulk ones;
-                // originPriority is stashed so routeToQueue can restore the pre-email
-                // priority when the job returns to its origin queue, keeping the email
-                // classes out of the hogflow queue's ordering.
                 queuePriority: EMAIL_QUEUE_PRIORITY[priorityClass],
                 queueParameters: invocation.queueParameters,
                 queueMetadata: {
@@ -354,8 +284,6 @@ export class HogExecutorAsyncService {
             invocation,
             {
                 queue: targetQueue as CyclotronJobInvocationHogFunction['queue'],
-                // Restore the priority the job had before routeEmailToQueue reclassified
-                // it, so an email-class value never orders jobs on the origin queue.
                 queuePriority: originPriority,
                 queueParameters: invocation.queueParameters,
                 queueMetadata: undefined,
@@ -367,8 +295,6 @@ export class HogExecutorAsyncService {
     private async loadIntegrationTokenReplacements(hogFunction: HogFunctionType): Promise<[string, string][]> {
         const integrationInputs = await this.deps.hogInputsService.loadIntegrationInputs(hogFunction)
         return Object.values(integrationInputs).flatMap(({ value }): [string, string][] => {
-            // integration_multi inputs resolve to an array of integrations (e.g. push channels)
-            // and do not take part in the single access-token placeholder substitution.
             if (Array.isArray(value) || !value?.access_token_raw) {
                 return []
             }
@@ -423,8 +349,6 @@ export class HogExecutorAsyncService {
 
         let signedHeaders = headers
 
-        // Secret headers are merged before signing so that the signatures cover them, and they are never written
-        // back to queueParameters, so every attempt resolves them again from the hog function.
         if (params.secret_headers_input) {
             const resolved = resolveSecretHeaders(params.secret_headers_input, invocation.hogFunction)
             if (!resolved.ok) {
@@ -433,12 +357,6 @@ export class HogExecutorAsyncService {
             signedHeaders = overrideHeaders(signedHeaders, resolved.headers)
         }
 
-        // Bound event-forwarding loops: a fetch back into this project's own ingestion
-        // endpoint re-enters the pipeline and can re-trigger this same function. The
-        // ingest-URL check gates the team lookup so external fetches (the common case) pay
-        // nothing, and the whole block fails open - the guard must never break a destination
-        // it was only meant to protect. It runs after the secret headers merge, where a capture v1
-        // token may sit, and before signing, because the signatures cover the body it rewrites.
         if (isPostHogIngestUrl(params.url)) {
             try {
                 const team = await this.deps.teamManager.getTeam(invocation.teamId)
@@ -451,14 +369,10 @@ export class HogExecutorAsyncService {
                         team,
                     })
                 ) {
-                    // Depth is counted per function id, so this destination is bounded only
-                    // by how many times IT has re-fed itself - an event that merely passed
-                    // through other functions can never trip the guard for it.
                     const functionId = invocation.hogFunction.id
                     const depth = getSelfLoopDepth(invocation.state.globals.event?.properties, functionId)
 
                     if (depth >= SELF_LOOP_MAX_DEPTH) {
-                        // This destination has re-fed itself to the cap - break it.
                         selfLoopGuardCounter.inc({ mode: 'enforce', action: 'blocked' })
                         addLog(
                             'error',
@@ -480,7 +394,6 @@ export class HogExecutorAsyncService {
                         result.finished = true
                         return result
                     }
-                    // Under the cap - stamp this destination's next hop and proceed.
                     selfLoopGuardCounter.inc({ mode: 'enforce', action: 'allowed_with_counter' })
                     params.body = injectSelfLoopDepth(params.body, functionId, depth + 1)
                 }
@@ -492,21 +405,8 @@ export class HogExecutorAsyncService {
             }
         }
 
-        // AWS SigV4 signatures expire after ~5 minutes. Sign immediately before the
-        // fetch (every attempt — including retries) so a request that sat in the
-        // backoff queue or whose first attempt timed out cannot reach AWS with a
-        // stale signature. Signing artifacts (Authorization, X-Amz-Date) are
-        // regenerated here and never persisted back to queueParameters. Credential
-        // resolution + missing-input handling live in `aws-sigv4.ts` — see
-        // `resolveAwsSigV4Credentials` for the encrypted_inputs/inputs lookup order.
         const sentBody = ['GET', 'HEAD'].includes(method) ? '' : (params.body ?? '')
 
-        // Standard Webhooks signatures embed a timestamp the receiver checks
-        // against a tolerance window (5 minutes in the reference libraries), so they
-        // are computed immediately before each attempt
-        // and never persisted back to queueParameters. The `webhook-id` the
-        // receiver dedupes on is the exception: it comes from the queue payload,
-        // which the retry path preserves, so it stays constant across attempts.
         if (params.standard_webhooks) {
             const resolved = resolveStandardWebhooksKey(params.standard_webhooks, invocation.hogFunction)
             if (!resolved.ok) {
@@ -587,9 +487,6 @@ export class HogExecutorAsyncService {
 
             const canRetry = isFetchResponseRetriable(fetchResponse, fetchError)
             const maxRetries = options?.maxFetchRetries ?? this.config.fetchRetries
-            // `canRetry` only says the failure class is retriable. On the last attempt it is still
-            // true while no retry follows, so the customer-facing log has to gate on the same
-            // condition the scheduling below does.
             const willRetry = canRetry && result.invocation.state.attempts < maxRetries
 
             let message = `HTTP fetch failed on attempt ${result.invocation.state.attempts} with status code ${
@@ -623,7 +520,6 @@ export class HogExecutorAsyncService {
             }
         }
 
-        // Reset the attempts as we are done
         result.invocation.state.attempts = 0
 
         let body: unknown = undefined
@@ -633,9 +529,7 @@ export class HogExecutorAsyncService {
             if (typeof body === 'string') {
                 try {
                     body = parseJSON(body)
-                } catch {
-                    // Pass through the error
-                }
+                } catch {}
             }
         } catch (e) {
             addLog(
@@ -647,13 +541,6 @@ export class HogExecutorAsyncService {
             body = undefined
         }
 
-        // Keep the status 500 fallback so template guards like `if (res.status
-        // >= 400) throw` still fire on a client-side abort and prevent
-        // subsequent fetches in multi-step templates from running against
-        // broken assumptions. Populate body with the real client-side error
-        // name and message so the terminal log stops reading as "status 500"
-        // with an empty body and instead tells the customer what actually
-        // happened (connect timeout, socket abort, DNS failure, etc.).
         const hogVmResponse: {
             status: number
             body: unknown
@@ -662,7 +549,6 @@ export class HogExecutorAsyncService {
             body: body ?? (fetchError ? `${fetchError.name}: ${fetchErrorDetail(fetchError)}` : undefined),
         }
 
-        // Finally we create the response object as the VM expects
         result.invocation.state.vmState!.stack.push(hogVmResponse)
         result.execResult = hogVmResponse
 

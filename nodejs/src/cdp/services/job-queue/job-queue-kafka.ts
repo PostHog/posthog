@@ -1,8 +1,3 @@
-/**
- * NOTE: We are often experimenting with different job queue implementations.
- * To make this easier this class is designed to abstract the queue as much as possible from
- * the underlying implementation.
- */
 import { DateTime } from 'luxon'
 import { Message } from 'node-rdkafka'
 import { compress, uncompress } from 'snappy'
@@ -46,9 +41,6 @@ export class CyclotronJobQueueKafka implements JobQueue {
         this.stateOpener = new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
     }
 
-    /**
-     * Helper to only start the producer related code (e.g. when not a consumer)
-     */
     public async startAsProducer() {
         if (this.kafkaProducer) {
             return
@@ -67,7 +59,6 @@ export class CyclotronJobQueueKafka implements JobQueue {
         const groupId = `cdp-cyclotron-${this.queue}-consumer`
         const topic = cyclotronTopic(this.queue)
 
-        // NOTE: As there is only ever one consumer per process we use the KAFKA_CONSUMER_ vars as with any other consumer
         this.kafkaConsumer = createKafkaConsumer({ groupId, topic, callEachBatchWhenEmpty: true, ...consumerOverrides })
 
         const crashGuard = buildCrashGuard?.({
@@ -109,8 +100,6 @@ export class CyclotronJobQueueKafka implements JobQueue {
 
         const producer = this.getKafkaProducer()
 
-        // Pre-serialize all messages eagerly so the produce closures below only
-        // capture lightweight strings instead of full invocation objects (globals, vmState, etc.)
         const messages = this.sanitizer.sanitizeInvocations(invocations).map((x) => {
             const jsonString = JSON.stringify(serializeInvocation(x))
             cdpJobSizeKb.labels('kafka').observe(jsonString.length / 1024)
@@ -133,7 +122,6 @@ export class CyclotronJobQueueKafka implements JobQueue {
                 cdpJobSizeCompressedKb.labels('kafka').observe(value.length / 1024)
 
                 const headers: Record<string, string> = {
-                    // NOTE: Later we should remove hogFunctionId as it is no longer used
                     hogFunctionId: msg.functionId,
                     functionId: msg.functionId,
                     teamId: msg.teamId.toString(),
@@ -160,7 +148,6 @@ export class CyclotronJobQueueKafka implements JobQueue {
         )
     }
 
-    // Kafka jobs don't need explicit dequeue — they're just dropped
     public async dequeueInvocations(_invocations: CyclotronJobInvocation[]): Promise<void> {}
     public async heartbeatInvocations(_invocations: CyclotronJobInvocation[]): Promise<void> {}
 
@@ -180,7 +167,6 @@ export class CyclotronJobQueueKafka implements JobQueue {
     }
 
     public async queueInvocationResults(invocationResults: CyclotronJobInvocationResult[]) {
-        // With kafka we are essentially re-queuing the work to the target topic if it isn't finished
         const invocations: CyclotronJobInvocation[] = []
         for (const res of invocationResults) {
             if (!res.finished) {
@@ -217,12 +203,11 @@ export class CyclotronJobQueueKafka implements JobQueue {
                 throw new Error('Bad message: ' + JSON.stringify(message))
             }
 
-            // Try to decompress, otherwise just use the value as is
             const decompressedValue = await uncompress(rawValue).catch(() => rawValue)
             const parsed = migrateKafkaCyclotronInvocation(parseJSON(decompressedValue.toString()))
             const invocation: CyclotronJobInvocation = openSealedState(parsed, parsed, this.stateOpener)
 
-            invocation.queueSource = 'kafka' // NOTE: We always set this here, as we know it came from kafka
+            invocation.queueSource = 'kafka'
             invocations.push(invocation)
         }
 
@@ -237,14 +222,10 @@ export class CyclotronJobQueueKafka implements JobQueue {
     }
 }
 
-// NOTE: https://github.com/PostHog/posthog/pull/32588 modified the job format to move more things to the generic "state" value
-// This function migrates any legacy jobs to the new format. We can remove this shortly after full release.
 export function migrateKafkaCyclotronInvocation(invocation: CyclotronJobInvocation): CyclotronJobInvocation {
-    // Type casting but keeping as a reference
     const unknownInvocation = invocation as Record<string, any>
 
     if ('hogFunctionId' in unknownInvocation) {
-        // Must be the old format
         unknownInvocation.functionId = unknownInvocation.hogFunctionId
         unknownInvocation.state = {}
         delete unknownInvocation.hogFunctionId
@@ -267,7 +248,6 @@ export function migrateKafkaCyclotronInvocation(invocation: CyclotronJobInvocati
 }
 
 export function serializeInvocation(invocation: CyclotronJobInvocation): CyclotronJobInvocation {
-    // NOTE: We are copying the object to ensure it is clean of any spare params
     return {
         id: invocation.id,
         teamId: invocation.teamId,

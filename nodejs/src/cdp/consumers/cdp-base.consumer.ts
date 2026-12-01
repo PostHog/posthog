@@ -121,7 +121,6 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         this.segmentDestinationExecutorService = services.segmentDestinationExecutorService
         this.outputs = services.outputs
 
-        // Base-only services
         this.hogMasker = new HogMaskerService(services.redis, services.valkeyShadow.writer)
         this.groupsManager = new GroupsManagerService(deps.teamManager, deps.groupRepository)
         this.pluginDestinationExecutorService = new LegacyPluginExecutorService(deps.postgres, deps.geoipService)
@@ -135,7 +134,6 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         }
     }
 
-    /** The team, or null when it has no hog function of these types and no hog flow. */
     protected async loadTeamWithHogFunctionsOrFlows(
         teamId: TeamId,
         hogTypes: HogFunctionTypeType[]
@@ -163,19 +161,12 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         )
     }
 
-    public async start(): Promise<void> {
-        // Outputs are resolved in the constructor via `createCdpCoreServices` — no
-        // per-consumer producer lifecycle. The outer server owns producer shutdown
-        // through `cdpProducerRegistry.disconnectAll()`.
-    }
+    public async start(): Promise<void> {}
 
     public async stop(): Promise<void> {
         logger.info('🔁', `${this.name} - stopping`)
         this.isStopping = true
-        // Billing records live only in memory until they are sent, so a graceful stop drains them.
         await this.cdpUsageReporter.shutdown()
-        // Release the per-consumer conversion-watcher pool created in createCdpCoreServices, so
-        // graceful shutdown frees its cyclotron connections like the other cyclotron pools do.
         await this.invocationResultsService.stop()
         logger.info('👍', `${this.name} - stopped!`)
     }

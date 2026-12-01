@@ -101,8 +101,6 @@ describe('HogFlowInvocationPipeline', () => {
 
         rateLimitGroupedMock = (pipeline as any).hogRateLimiter.rateLimitGrouped as jest.Mock
         rateLimitGroupedMock.mockResolvedValue([])
-        // Both pools return the same result while reads still come from the primary, so the
-        // mirror shares the primary's mock rather than drifting to a stale default.
         ;(pipeline as any).hogRateLimiterMirror.rateLimitGrouped = rateLimitGroupedMock
     })
 
@@ -165,7 +163,6 @@ describe('HogFlowInvocationPipeline', () => {
     })
 
     it('drops quota-limited invocations', async () => {
-        // hogflow quota helper short-circuits when billable_action_types is empty
         const inv = makeHogFlowInvocation('flow-1', { billable_action_types: ['function_email'] })
         hogFlowExecutor.buildHogFlowInvocations.mockResolvedValue({
             invocations: [inv],

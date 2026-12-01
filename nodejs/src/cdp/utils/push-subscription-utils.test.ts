@@ -57,7 +57,6 @@ describe('getDevicePushSubscriptions', () => {
         Object.fromEntries(tokens.map((t) => [deviceSubscriptionKey(appId, t), encryptedFields.encrypt(t)]))
 
     it('returns every device registered for the app', () => {
-        // The bug this fixes: a second device on the same app used to replace the first.
         const properties = store('my-project', 'token-phone', 'token-tablet')
 
         const tokens = getDevicePushSubscriptions(properties, 'my-project', encryptedFields).map((s) => s.token)
@@ -66,7 +65,6 @@ describe('getDevicePushSubscriptions', () => {
     })
 
     it('still reads a device stored under the pre-per-device key', () => {
-        // Devices registered before this change keep that key until they register again.
         const properties = {
             '$device_push_subscription_my-project': encryptedFields.encrypt('legacy-token'),
             ...store('my-project', 'new-token'),
@@ -96,8 +94,6 @@ describe('getDevicePushSubscriptions', () => {
     })
 
     it('carries every key holding one token, so pruning removes them together', () => {
-        // A device stored under both shapes: removing only one leaves the other to fail on the next
-        // send and be pruned then, so the person keeps a dead token for an extra notification.
         const token = 'token-phone'
         const properties = {
             '$device_push_subscription_my-project': encryptedFields.encrypt(token),
@@ -144,7 +140,6 @@ describe('getDevicePushSubscriptions', () => {
     })
 
     it('derives the same key the registration endpoint writes', () => {
-        // Both sides hash the raw token; if they drift, a registration lands on a key sends never read.
         expect(deviceSubscriptionKey('my-project', 'device-token-abc123')).toBe(
             '$device_push_subscription_my-project:7d8d408df65cffa5'
         )

@@ -55,7 +55,6 @@ describe('replay policy', () => {
     })
 
     it('targets only the kind that threw when a record names a kind but no source', () => {
-        // The pipeline that did not throw already queued its invocations for this event.
         const record = readDeadLetterRecord(message({ dlq_step: 'process', dlq_kinds: 'hog_flow' }))!
 
         expect(replayTargetIds(record)).toBeNull()
@@ -77,8 +76,6 @@ describe('replay policy', () => {
     })
 
     it('throws on bytes that will not parse, rather than reporting nothing to replay', () => {
-        // The worker blocks on a record it cannot rebuild. Returning null here would read as
-        // "nothing to do" and commit the offset past an event that was never replayed.
         expect(() => readParkedEvent(message({ dlq_step: 'parse' }, '{"broken'))).toThrow()
     })
 

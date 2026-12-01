@@ -90,7 +90,6 @@ async function createHubspotContact(
         for (const mapping of additionalPropertyMappings.split(',')) {
             const [postHogProperty, hubSpotProperty] = mapping.split(':')
             if (postHogProperty && hubSpotProperty) {
-                // special case to convert an event's timestamp to the format Hubspot uses them
                 if (postHogProperty === 'sent_at' || postHogProperty === 'created_at') {
                     const d = new Date(eventSendTime)
                     d.setUTCHours(0, 0, 0, 0)

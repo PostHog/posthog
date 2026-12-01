@@ -10,11 +10,6 @@ import { UUID_RE, callInternalApi } from './internal-api-call'
 
 const TICKET_ACTIONS = 'ticket workflow actions'
 
-/**
- * Calls the JWT-only internal ticket route (products/conversations/backend/api/internal.py).
- * The token pins the invocation's own team plus this one ticket; Django refuses it anywhere
- * else (#82564).
- */
 async function callInternalTicketApi(
     context: AsyncFunctionContext,
     result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
@@ -27,17 +22,12 @@ async function callInternalTicketApi(
         retriableStatuses?: number[]
     }
 ): Promise<void> {
-    // Reaches the operator verbatim in the workflow logs. Keep it free of square brackets,
-    // which the log viewer parses as entity chips and would swallow.
     if (!context.conversationsTicketsJwt.enabled) {
         throw new Error(
             `This PostHog deployment has no CONVERSATIONS_TICKETS_JWT_SECRET configured, so ${TICKET_ACTIONS} ` +
                 `can't authenticate. Set the same value for the web service and the CDP worker.`
         )
     }
-    // The ticket id becomes a URL segment and a token claim, so only a UUID may pass — Hog
-    // code controls this value. Lowercased because Django's <uuid:> converter and the claim
-    // comparison only accept the canonical form.
     if (!UUID_RE.test(ticketId)) {
         throw new Error(`[HogFunction] - ticket_id must be a UUID, got '${ticketId}'`)
     }
@@ -58,7 +48,6 @@ function firstCustomerMessageQuery(opts: Record<string, any> | undefined): strin
         return ''
     }
     const query = '?include_first_customer_message_text=true'
-    // Django clamps the range itself. This bound only keeps a huge number out of exponent notation.
     return hasLength ? `${query}&first_customer_message_max_bytes=${Math.trunc(Math.min(maxBytes, 100_000))}` : query
 }
 
@@ -104,8 +93,6 @@ registerAsyncFunction('postHogGetTicket', {
                 message_count: 0,
                 last_message_at: null,
                 last_message_text: null,
-                // The real ticket API omits this field unless the caller opts in, so only include
-                // it here when the workflow asked for it, keeping a mocked preview true to runtime.
                 ...(firstCustomerMessageQuery(args[0]) ? { first_customer_message_text: null } : {}),
                 unread_team_count: 0,
                 unread_customer_count: 0,
@@ -136,11 +123,6 @@ registerAsyncFunction('postHogUpdateTicket', {
             throw new Error("[HogFunction] - postHogUpdateTicket call missing 'ticket_id' property")
         }
 
-        // Present only when running inside a HogFlow (spread onto the synthesized invocation);
-        // forward the workflow id so the ticket activity log can attribute and link to it. Only
-        // the id is sent — the display name is resolved from the workflow on the frontend so it
-        // can't be spoofed through this header. Typed as an optional HogFlow so a rename of its
-        // id shape breaks compilation here.
         const hogFlow = (context.invocation as { hogFlow?: HogFlow }).hogFlow
         const hogFlowHeaders: Record<string, string> = hogFlow?.id ? { 'X-PostHog-Hog-Flow-Id': hogFlow.id } : {}
 

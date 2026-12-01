@@ -7,10 +7,6 @@ import { type CyclotronJobInvocation, type CyclotronJobQueueKind, queueToStore }
 import type { EncryptedFields } from '../../utils/encryption-utils'
 import type { CyclotronV2DequeuedJob, CyclotronV2JobInit } from './types'
 
-/**
- * State blob stored in the single `state` BYTEA column.
- * Mirrors the Kafka serialization: everything in one JSON object.
- */
 export type SerializedJobState = {
     state: CyclotronJobInvocation['state']
     queueParameters?: CyclotronJobInvocation['queueParameters']
@@ -32,7 +28,6 @@ const SEALED_PATHS = [
     ['queueParameters'],
 ]
 
-/** Moves the content fields of an invocation into a `sealed` token, and leaves the invocation in memory unchanged. */
 export function sealInvocation(invocation: CyclotronJobInvocation, sealer: StateSealer): CyclotronJobInvocation {
     const fields = SEALED_PATHS.filter((path) => get(invocation, path) !== undefined).map(
         (path): [string[], unknown] => [path, get(invocation, path)]
@@ -42,25 +37,15 @@ export function sealInvocation(invocation: CyclotronJobInvocation, sealer: State
     }
     const content: SealedContent = { teamId: invocation.teamId, id: invocation.id, fields }
     return {
-        // lodash reads each element of one array argument as a deep path, which its types do not express.
         ...omit(invocation, SEALED_PATHS as unknown as string[]),
         sealed: sealer.encrypt(JSON.stringify(content)),
     } as CyclotronJobInvocation
 }
 
-/**
- * The plaintext of a `sealed` token. Each field is a path from the top of the stored object, such as
- * ['state', 'variables'], so a reader opens fields that a newer writer seals without knowing them in advance.
- */
 type SealedContent = { teamId: number; id: string; fields: [string[], unknown][] }
 
 type Sealable = { state: Record<string, any> | null; sealed?: string; stateUnreadable?: true }
 
-/**
- * Puts the fields of a `sealed` token back into the state. A token that no key opens, or one that was sealed for
- * another team or job, leaves only the plaintext fields and marks the state unreadable, so the worker fails the run
- * and records it, and never runs it without its content.
- */
 export function openSealedState<T extends Sealable>(
     stored: T,
     job: { id: string; teamId: number },
@@ -83,9 +68,7 @@ export function openSealedState<T extends Sealable>(
             }
             return opened as T
         }
-    } catch {
-        // A reader with no keys throws, and so does content that is not a list of fields.
-    }
+    } catch {}
     logger.error('Could not open sealed V2 job state', { jobId: job.id, teamId: job.teamId })
     return { ...opened, stateUnreadable: true } as T
 }
@@ -152,7 +135,6 @@ export function extractActionId(invocation: CyclotronJobInvocation): string | nu
     return (invocation as LookupColumnSource).state?.currentAction?.id || null
 }
 
-// A wait's cohort lookup retry keeps its backoff; the stored match still applies when the retry runs.
 export function acceptsPendingWake(invocation: CyclotronJobInvocation): boolean {
     const inv = invocation as LookupColumnSource
     const actionId = extractActionId(invocation)
@@ -210,7 +192,6 @@ export type JobRow = Pick<
 > &
     Partial<Pick<CyclotronV2DequeuedJob, 'lockId' | 'pendingWake'>>
 
-/** Without an opener the invocation holds only the plaintext fields, which is enough for a reader that does not run the job. */
 export function v2JobToInvocation(job: JobRow, opener?: StateOpener): CyclotronJobInvocation {
     const parsed = decodeJobState(job, opener)
 

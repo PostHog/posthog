@@ -110,7 +110,7 @@ describe('url-masking.template', () => {
             {
                 urlProperties: {
                     $current_url: 'email',
-                    $referrer: 'email', // $referrer doesn't exist in properties
+                    $referrer: 'email',
                 },
                 maskWith: '[REDACTED]',
             },

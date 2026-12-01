@@ -8,14 +8,6 @@ import { instrumentFn } from '../../common/tracing/tracing-utils'
 const DEFAULT_TIMEOUT_MS = 2000
 const mismatchWarningLogged = new Set<string>()
 
-/**
- * CDP features whose Redis calls also run against Valkey.
- *
- * Writes always go to both stores. Reads come from Redis until a feature is named in
- * `CDP_VALKEY_READ_FEATURES`, which flips that feature — and only that feature — over to
- * Valkey. Listed roughly in the order they are safe to flip: the entries near the top
- * back caches and metrics, the ones near the bottom decide whether an invocation runs.
- */
 export const MIRROR_FEATURES = [
     'hog-flow-duplicate-observer',
     'hog-function-rate-limiter',
@@ -26,28 +18,18 @@ export const MIRROR_FEATURES = [
 
 export type MirrorFeature = (typeof MIRROR_FEATURES)[number]
 
-/** `<feature>.<operation>`; the operation half is free-form and only feeds metrics and logs. */
 export type MirrorLabel = `${MirrorFeature}.${string}`
 
 type Store = 'redis' | 'valkey'
 
 const mirrorOperationsTotal = new Counter({
     name: 'cdp_valkey_mirror_operations_total',
-    // `source` is the store the feature reads from, so `failed` means the *other* store's call failed.
     help: 'CDP Redis/Valkey dual-store operations by operation, read source and outcome.',
     labelNames: ['operation', 'source', 'outcome'],
 })
 
-// Process-wide because the helpers below are free functions called from a dozen services that
-// have no other reason to carry config. Set once per process from `createCdpCoreServices`.
 let valkeyReadFeatures: ReadonlySet<MirrorFeature> = new Set()
 
-/**
- * Parses the comma-separated `CDP_VALKEY_READ_FEATURES` value. `*` selects every feature.
- *
- * Throws on an unrecognised name: a typo would otherwise leave reads quietly on Redis while
- * the deploy looks like it migrated the feature.
- */
 export function parseValkeyReadFeatures(raw: string): Set<MirrorFeature> {
     const names = raw
         .split(',')
@@ -83,17 +65,6 @@ export function readSourceFor(label: MirrorLabel): Store {
 
 type SecondaryOutcome<T> = { status: 'completed'; value: T } | { status: 'failed' }
 
-/**
- * Runs the non-read store's call so it can never affect the primary code path.
- *
- * - Real cancellation comes from `commandTimeout` on the shadow ioredis client
- *   (set in `createCdpValkeyShadowPools`), which aborts at the protocol level.
- *   The race below is a backstop — it stops the helper from awaiting beyond
- *   `timeoutMs` even if the underlying client misbehaves.
- * - Catches any error or timeout and logs it, so it never rejects.
- * - Wrapped in `instrumentFn` so latency / errors surface in tracing under
- *   the `cdp.mirror.<label>` key.
- */
 async function runSecondary<T>(
     label: MirrorLabel,
     source: Store,
@@ -125,7 +96,6 @@ async function runSecondary<T>(
     })
 }
 
-/** Splits the two calls into the one whose result we use and the one we only observe. */
 function order<T>(
     label: MirrorLabel,
     redisCall: () => Promise<T>,
@@ -137,12 +107,6 @@ function order<T>(
         : { source, primary: redisCall, secondary: valkeyCall }
 }
 
-/**
- * Runs a read against both stores in parallel, returning the result from whichever store this
- * feature currently reads from and recording whether the other returned equivalent data.
- *
- * The read source's errors propagate to the caller; the other store's are swallowed.
- */
 export async function dualRead<T>(
     label: MirrorLabel,
     redisCall: () => Promise<T>,
@@ -157,9 +121,6 @@ export async function dualRead<T>(
     const [primaryResult, secondaryResult] = await Promise.all([primaryPromise, secondaryPromise])
 
     if (secondaryResult.status === 'completed') {
-        // `isEquivalent` is caller-supplied and indexes into the secondary payload, so a shape
-        // the comparator does not expect throws here — outside runSecondary's guard. Treat
-        // that as a mismatch rather than letting it reject the primary result.
         let outcome: 'matched' | 'mismatched'
         try {
             outcome = isEquivalent(primaryResult, secondaryResult.value) ? 'matched' : 'mismatched'
@@ -177,13 +138,6 @@ export async function dualRead<T>(
     return primaryResult
 }
 
-/**
- * Writes to both stores in parallel.
- *
- * Failures on the store this feature reads from propagate to the caller, because they change
- * what the next read decides. Failures on the other store are logged and counted only — that
- * data is not being read, so a gap in it cannot affect behaviour.
- */
 export async function dualWrite(
     label: MirrorLabel,
     redisCall: () => Promise<unknown>,

@@ -19,9 +19,6 @@ export class WaitUntilTimeWindowHandler implements ActionHandler {
     }: ActionHandlerOptions<Extract<HogFlowAction, { type: 'wait_until_time_window' }>>): ActionHandlerResult {
         const nextTime = waitUntilTimeOrAbort(action, invocation)
 
-        // Same as the delay handler: while still waiting for the window, park WITHOUT advancing
-        // currentAction, so the job doesn't look like it has reached the next step (which the
-        // subscription matcher could wake early). Advance only once the window has opened.
         if (nextTime) {
             return { scheduledAt: nextTime }
         }
@@ -35,7 +32,7 @@ function isValidDay(date: DateTime, dateConfig: Action['config']['day']): boolea
         return true
     }
 
-    const day = date.weekday // 1 = Monday, 7 = Sunday
+    const day = date.weekday
     const currentDay = DAY_NAMES[day - 1]
 
     if (dateConfig === 'weekday') {
@@ -87,8 +84,6 @@ export const getWaitUntilTime = (
     const config = action.config
 
     if (config.time === 'any') {
-        // Any time on a valid day: if today is valid the window is already open, so return null to
-        // advance now. Returning null is the only signal to advance — the handler re-parks otherwise.
         return isValidDay(now, config.day) ? null : getNextValidDay(now, config.day)
     }
 
@@ -99,10 +94,6 @@ export const getWaitUntilTime = (
     const startToday = now.set({ hour: startHours, minute: startMinutes, second: 0, millisecond: 0 })
     const endToday = now.set({ hour: endHours, minute: endMinutes, second: 0, millisecond: 0 })
 
-    // A window whose end is not strictly after its start wraps past midnight (e.g. 23:00 -> 01:00).
-    // It is open in two pieces: the evening piece [start, midnight) opened today, and the
-    // early-morning piece [midnight, end] opened the previous day - so day validity for the morning
-    // piece is checked against yesterday, the day the window actually started.
     const wrapsMidnight = endToday <= startToday
 
     const isOpen = wrapsMidnight
@@ -114,7 +105,6 @@ export const getWaitUntilTime = (
         return null
     }
 
-    // Not open: park at the next start of the window on a valid day.
     let nextStart = startToday
     if (nextStart <= now || !isValidDay(nextStart, config.day)) {
         nextStart = getNextValidDay(now, config.day).set({

@@ -117,7 +117,6 @@ describe('IntegrationManagerService', () => {
             expect(await manager.getMany([7])).toEqual({ '7': null })
         })
 
-        // The loader TTL is 60s plus up to 12s of jitter.
         it.each<[string, number | undefined, number, number]>([
             ['an expiry before the TTL', 10_000, 10_000, 10_001],
             ['an expiry in the past', -1, -1, 0],
@@ -269,7 +268,6 @@ describe('IntegrationManagerService', () => {
             expect(record.integration.sensitive_config).toEqual(
                 hub.encryptedFields.decryptObject(sensitiveConfig, { ignoreDecryptionErrors: true })
             )
-            // jsonb does not keep key order.
             expect(record.decryptFailures).toHaveLength(3)
             expect(record.decryptFailures).toEqual(
                 expect.arrayContaining([
@@ -292,12 +290,10 @@ describe('IntegrationManagerService', () => {
         })
 
         it('updates cached integration data when integration changes', async () => {
-            // First check - initial state
             const item = await manager.get(integrations[0].id)
             expect(item?.config).toEqual({ team: 'foobar' })
             expect(item?.sensitive_config).toEqual({ access_token: 'token', not_encrypted: 'not-encrypted' })
 
-            // Update the integration in the database
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `UPDATE posthog_integration
@@ -310,7 +306,6 @@ describe('IntegrationManagerService', () => {
 
             manager['onIntegrationsReloaded']([integrations[0].id])
 
-            // Verify the database update worked
             const updatedIntegration = await hub.postgres.query(
                 PostgresUse.COMMON_READ,
                 `SELECT config, sensitive_config FROM posthog_integration WHERE id = $1`,
@@ -318,15 +313,12 @@ describe('IntegrationManagerService', () => {
                 'fetchUpdatedIntegration'
             )
 
-            // assert the integration was updated
             expect(updatedIntegration.rows[0].config).toEqual({ team: 'updated-team' })
             expect(hub.encryptedFields.decrypt(updatedIntegration.rows[0].sensitive_config.access_token)).toEqual(
                 'updated-token'
             )
 
-            // Trigger integration reload
             manager['onIntegrationsReloaded']([integrations[0].id])
-            // Check if the cached data was updated
             const reloadedIntegrations = await manager.get(integrations[0].id)
             expect(reloadedIntegrations?.config).toEqual({ team: 'updated-team' })
             expect(reloadedIntegrations?.sensitive_config).toEqual({

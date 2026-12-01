@@ -1,8 +1,6 @@
 import { LegacyDestinationPlugin } from '../../types'
 import { onEvent } from './index'
 
-// NOTE: This is a deprecated plugin and should never be shown to new users
-
 export const pacePlugin: LegacyDestinationPlugin = {
     onEvent,
     template: {

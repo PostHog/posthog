@@ -284,8 +284,6 @@ describe('NativeDestinationExecutorService', () => {
                 retryAfterAt + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS
             )
 
-            // second fetch call
-
             const invocationResults2 = await service.execute(result.invocation)
 
             expect(invocationResults2.finished).toBe(false)
@@ -311,8 +309,6 @@ describe('NativeDestinationExecutorService', () => {
                 retryAfterAt + defaultConfig.CDP_FETCH_BACKOFF_BASE_MS
             )
 
-            // third fetch call
-
             const invocationResults3 = await service.execute(invocationResults2.invocation)
 
             expect(invocationResults3.finished).toBe(true)
@@ -331,7 +327,5 @@ describe('NativeDestinationExecutorService', () => {
                 teamId: 1,
             })
         })
-
-        // TODO: write tests for multiple fetches and the throwHttpErrors flag
     })
 })

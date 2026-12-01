@@ -23,7 +23,6 @@ export interface AudienceSnapshotResponse {
     status: 'resolving' | 'ready' | 'failed'
     audience_size: number | null
     error: string | null
-    // Absent from a Django that predates it.
     skipped_test_account_filters?: string[]
 }
 
@@ -40,11 +39,10 @@ const counterAudienceFetchTimeout = new Counter({
     labelNames: ['endpoint'],
 })
 
-// Bucket edges sit around the fetch budget; instrumented_function_duration_seconds jumps from 25.6s to 102.4s.
 const histogramAudienceFetchDuration = new Histogram({
     name: 'cdp_batch_hog_flow_audience_fetch_duration_seconds',
     help: 'Wall time of one audience fetch for a batch hog flow, from request to response body read',
-    labelNames: ['endpoint', 'outcome'], // success | timeout | error
+    labelNames: ['endpoint', 'outcome'],
     buckets: [1, 2, 5, 10, 20, 30, 40, 50, 60, 90, 120],
 })
 
@@ -54,13 +52,6 @@ export type AudienceFetchEndpoint =
     | 'audience_snapshot'
     | 'audience_snapshot_page'
 
-/**
- * An audience fetch used its full CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS budget.
- * The client aborted the request. The query behind the endpoint keeps running server-side
- * until the HogQL execution cap, so a timeout means the query is too slow, and not that
- * Django is unreachable. The two failures need different operator action, so they get
- * different error types.
- */
 export class AudienceFetchTimeoutError extends Error {
     override name = 'AudienceFetchTimeoutError'
 
@@ -75,22 +66,12 @@ export class AudienceFetchTimeoutError extends Error {
     }
 }
 
-/**
- * Service for querying persons via Django internal API for batch HogFlow processing.
- * Calls internal endpoints authenticated with INTERNAL_API_SECRET.
- * Endpoints: /internal/hog_flows/user_blast_radius, /internal/hog_flows/account_audience and the batch job audience snapshot endpoints
- */
 export class HogFlowBatchPersonQueryService {
     constructor(
         private internalFetchService: InternalFetchService,
         private audienceFetchTimeoutMs: number
     ) {}
 
-    /**
-     * Raise the error the caller sees for a transport failure. A timeout gets its own error
-     * type and its own counter, because the audience query is too slow for the budget. Any
-     * other transport error keeps its original type.
-     */
     private failFetch(
         endpoint: AudienceFetchEndpoint,
         urlPath: string,
@@ -157,7 +138,6 @@ export class HogFlowBatchPersonQueryService {
 
         histogramAudienceFetchDuration.labels({ endpoint, outcome: 'success' }).observe(durationMs / 1000)
         if (durationMs * 2 > this.audienceFetchTimeoutMs) {
-            // The histogram has no team label; the urlPath here does.
             logger.warn('Slow audience fetch', {
                 endpoint,
                 urlPath,
@@ -168,15 +148,11 @@ export class HogFlowBatchPersonQueryService {
         return parseJSON(text) as T
     }
 
-    /**
-     * Get count of users affected by filters
-     */
     async getBlastRadius(
         team: Team,
         filters: Pick<HogFunctionFilters, 'properties' | 'filter_test_accounts'>,
         groupTypeIndex?: number
     ): Promise<BlastRadiusResponse> {
-        // The /internal endpoints aren't exposed publicly and require INTERNAL_API_SECRET for authentication
         const urlPath = `/api/projects/${team.id}/internal/hog_flows/user_blast_radius` as const
 
         try {
@@ -192,7 +168,6 @@ export class HogFlowBatchPersonQueryService {
         }
     }
 
-    /** The first call starts resolving the run's whole audience; later calls only report its status. */
     async requestAudienceSnapshot(
         team: Team,
         batchJobId: string,
@@ -234,9 +209,6 @@ export class HogFlowBatchPersonQueryService {
         }
     }
 
-    /**
-     * Page a customer analytics account audience (external ids), cursor-paginated.
-     */
     async getAccountAudiencePage(
         team: Team,
         filters: unknown,

@@ -489,8 +489,6 @@ return {
                 'Used only when strategy is "custom". Supports placeholders {day}, {ip}, {host}, {ua}, {path}, {project_id} (literal string substitution, not Hog evaluation; unknown placeholders are left as-is). The salt secret is intentionally not exposed as a placeholder. The result is prefixed with "http_log_". Empty value or all-empty substitutions fall back to rotating_salt.',
             secret: false,
             required: false,
-            // Templating disabled so {placeholder} braces are not interpreted as Hog
-            // expressions at the input layer. Substitution happens inside the Hog code.
             templating: false,
         },
     ],

@@ -13,7 +13,7 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
 
     beforeEach(() => {
         jest.useFakeTimers()
-        jest.setSystemTime(new Date('2025-01-01T12:00:00.000Z')) // Wednesday at noon UTC
+        jest.setSystemTime(new Date('2025-01-01T12:00:00.000Z'))
 
         const hogFlow = new FixtureHogFlowBuilder()
             .withWorkflow({
@@ -40,13 +40,13 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
         })
 
         it('should schedule immediately if current time is within window', () => {
-            jest.setSystemTime(new Date('2025-01-01T15:00:00.000Z')) // Middle of window
+            jest.setSystemTime(new Date('2025-01-01T15:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(null)
         })
 
         it('should schedule for tomorrow if time window has passed', () => {
-            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z')) // After time window
+            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(
                 DateTime.utc().plus({ days: 1 }).set({ hour: 14, minute: 0, second: 0, millisecond: 0 })
@@ -54,41 +54,41 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
         })
 
         it('should advance immediately for "any" time on a valid day', () => {
-            action.config.time = 'any' // day is 'any', so today is always valid -> window is open now
+            action.config.time = 'any'
             expect(getWaitUntilTime(action)).toBeNull()
         })
 
         it('should wait for the next valid day for "any" time when today is not valid', () => {
-            jest.setSystemTime(new Date('2025-01-01T10:00:00.000Z')) // a Wednesday
+            jest.setSystemTime(new Date('2025-01-01T10:00:00.000Z'))
             action.config.time = 'any'
             action.config.day = 'weekend'
             const result = getWaitUntilTime(action)
             expect(result).not.toBeNull()
-            expect([6, 7]).toContain(result!.weekday) // Saturday or Sunday
+            expect([6, 7]).toContain(result!.weekday)
         })
 
         it('should handle time window spanning midnight', () => {
             action.config.time = ['23:00', '01:00']
-            jest.setSystemTime(new Date('2025-01-01T22:00:00.000Z')) // Before window
+            jest.setSystemTime(new Date('2025-01-01T22:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(DateTime.utc().set({ hour: 23, minute: 0, second: 0, millisecond: 0 }))
         })
 
         it('should advance immediately in the evening half of a window spanning midnight', () => {
             action.config.time = ['23:00', '01:00']
-            jest.setSystemTime(new Date('2025-01-01T23:30:00.000Z')) // Inside, before midnight
+            jest.setSystemTime(new Date('2025-01-01T23:30:00.000Z'))
             expect(getWaitUntilTime(action)).toBeNull()
         })
 
         it('should advance immediately in the morning half of a window spanning midnight', () => {
             action.config.time = ['23:00', '01:00']
-            jest.setSystemTime(new Date('2025-01-02T00:30:00.000Z')) // Inside, after midnight
+            jest.setSystemTime(new Date('2025-01-02T00:30:00.000Z'))
             expect(getWaitUntilTime(action)).toBeNull()
         })
 
         it('should wait for tonight when a window spanning midnight is not currently open', () => {
             action.config.time = ['23:00', '01:00']
-            jest.setSystemTime(new Date('2025-01-01T02:00:00.000Z')) // After last night's window, before tonight's
+            jest.setSystemTime(new Date('2025-01-01T02:00:00.000Z'))
             expect(getWaitUntilTime(action)).toEqual(
                 DateTime.utc().set({ hour: 23, minute: 0, second: 0, millisecond: 0 })
             )
@@ -97,7 +97,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
         it('anchors the morning half of a midnight-spanning window to the day it opened', () => {
             action.config.day = ['wednesday']
             action.config.time = ['23:00', '01:00']
-            // Thursday 00:30 is still inside the window that opened Wednesday 23:00
             jest.setSystemTime(new Date('2025-01-02T00:30:00.000Z'))
             expect(getWaitUntilTime(action)).toBeNull()
         })
@@ -105,14 +104,13 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
         it('handles the morning half of a spanning window in a non-UTC timezone', () => {
             action.config.timezone = 'America/New_York'
             action.config.time = ['23:00', '01:00']
-            jest.setSystemTime(new Date('2025-01-15T05:30:00.000Z')) // 00:30 in New York
+            jest.setSystemTime(new Date('2025-01-15T05:30:00.000Z'))
             expect(getWaitUntilTime(action)).toBeNull()
         })
 
         it('handles the morning half of a spanning window on a DST fall-back night', () => {
             action.config.timezone = 'America/New_York'
             action.config.time = ['23:00', '01:00']
-            // 2025-11-02 is the US fall-back date; 04:30 UTC is 00:30 in New York, inside the window
             jest.setSystemTime(new Date('2025-11-02T04:30:00.000Z'))
             expect(getWaitUntilTime(action)).toBeNull()
         })
@@ -120,7 +118,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
         it('handles the evening half of a spanning window on a DST spring-forward night', () => {
             action.config.timezone = 'America/New_York'
             action.config.time = ['23:00', '01:00']
-            // 2025-03-09 is the US spring-forward date; 03:30 UTC on the 10th is 23:30 on the 9th in New York
             jest.setSystemTime(new Date('2025-03-10T03:30:00.000Z'))
             expect(getWaitUntilTime(action)).toBeNull()
         })
@@ -133,7 +130,7 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
 
         it('should handle time window with minutes when current time is within window', () => {
             action.config.time = ['14:30', '15:45']
-            jest.setSystemTime(new Date('2025-01-01T15:00:00.000Z')) // Middle of window
+            jest.setSystemTime(new Date('2025-01-01T15:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(null)
         })
@@ -142,7 +139,7 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
     describe('day restrictions', () => {
         it('should handle weekday restriction', () => {
             action.config.day = 'weekday'
-            jest.setSystemTime(new Date('2025-01-04T17:00:00.000Z')) // Saturday
+            jest.setSystemTime(new Date('2025-01-04T17:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(
                 DateTime.utc().plus({ days: 2 }).set({ hour: 14, minute: 0, second: 0, millisecond: 0 })
@@ -151,7 +148,7 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
 
         it('should handle weekend restriction', () => {
             action.config.day = 'weekend'
-            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z')) // Wednesday
+            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(
                 DateTime.utc().plus({ days: 3 }).set({ hour: 14, minute: 0, second: 0, millisecond: 0 })
@@ -160,7 +157,7 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
 
         it('should handle specific days', () => {
             action.config.day = ['monday', 'wednesday', 'friday']
-            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z')) // Wednesday
+            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(
                 DateTime.utc().plus({ days: 2 }).set({ hour: 14, minute: 0, second: 0, millisecond: 0 })
@@ -172,7 +169,7 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             ['wednesday', 7],
         ] as const)('schedules the next %s, %i days away', (day, days) => {
             action.config.day = [day]
-            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z')) // Wednesday, after the window
+            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(
                 DateTime.utc().plus({ days }).set({ hour: 14, minute: 0, second: 0, millisecond: 0 })
@@ -181,7 +178,7 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
 
         it('should handle consecutive days', () => {
             action.config.day = ['monday', 'tuesday', 'wednesday']
-            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z')) // Wednesday
+            jest.setSystemTime(new Date('2025-01-01T17:00:00.000Z'))
             const result = getWaitUntilTime(action)
             expect(result).toEqual(
                 DateTime.utc().plus({ days: 5 }).set({ hour: 14, minute: 0, second: 0, millisecond: 0 })
@@ -193,7 +190,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
         it('should respect timezone setting', () => {
             action.config.timezone = 'America/New_York'
             const result = getWaitUntilTime(action)
-            // Compare to UTC for easier understanding
             expect(DateTime.utc().setZone('America/New_York').toISO()).toMatchInlineSnapshot(
                 `"2025-01-01T07:00:00.000-05:00"`
             )
@@ -202,9 +198,8 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
 
         it('should handle timezone with DST', () => {
             action.config.timezone = 'America/New_York'
-            jest.setSystemTime(new Date('2025-07-01T12:00:00.000Z')) // Summer time
+            jest.setSystemTime(new Date('2025-07-01T12:00:00.000Z'))
             const result = getWaitUntilTime(action)
-            // Compare to UTC for easier understanding
             expect(DateTime.utc().setZone('America/New_York').toISO()).toMatchInlineSnapshot(
                 `"2025-07-01T08:00:00.000-04:00"`
             )
@@ -240,7 +235,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             action.config.timezone = 'Asia/Tokyo'
 
             const result = getWaitUntilTime(action)
-            // Compare to UTC for easier understanding
             expect(DateTime.utc().setZone('Asia/Tokyo').toISO()).toMatchInlineSnapshot(
                 `"2025-01-01T21:00:00.000+09:00"`
             )
@@ -262,7 +256,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             const person = createPerson({ $geoip_time_zone: 'America/New_York' })
 
             const result = getWaitUntilTime(action, person)
-            // Person is in New York (UTC-5), so 14:00 EST
             expect(result!.toISO()).toMatchInlineSnapshot(`"2025-01-01T14:00:00.000-05:00"`)
         })
 
@@ -273,7 +266,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             const person = createPerson({})
 
             const result = getWaitUntilTime(action, person)
-            // Falls back to London timezone
             expect(result!.toISO()).toMatchInlineSnapshot(`"2025-01-01T14:00:00.000+00:00"`)
         })
 
@@ -284,7 +276,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             const person = createPerson({})
 
             const result = getWaitUntilTime(action, person)
-            // Falls back to Chicago timezone
             expect(result!.toISO()).toMatchInlineSnapshot(`"2025-01-01T14:00:00.000-06:00"`)
         })
 
@@ -294,7 +285,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             const person = createPerson({ $geoip_time_zone: 'America/New_York' })
 
             const result = getWaitUntilTime(action, person)
-            // Should use Los Angeles, ignoring person timezone
             expect(result!.toISO()).toMatchInlineSnapshot(`"2025-01-01T14:00:00.000-08:00"`)
         })
 
@@ -304,7 +294,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             const person = createPerson({ $geoip_time_zone: null })
 
             const result = getWaitUntilTime(action, person)
-            // Falls back to Tokyo timezone
             expect(result!.toISO()).toMatchInlineSnapshot(`"2025-01-02T14:00:00.000+09:00"`)
         })
 
@@ -313,7 +302,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             action.config.fallback_timezone = 'Europe/Paris'
 
             const result = getWaitUntilTime(action, undefined)
-            // Falls back to Paris timezone
             expect(result!.toISO()).toMatchInlineSnapshot(`"2025-01-01T14:00:00.000+01:00"`)
         })
 
@@ -323,7 +311,6 @@ describe('HogFlowActionRunnerWaitUntilTimeWindow', () => {
             const person = createPerson({ $geoip_time_zone: 'Invalid/Not_A_Timezone' })
 
             const result = getWaitUntilTime(action, person)
-            // Falls back to Berlin timezone since person timezone is invalid
             expect(result!.toISO()).toMatchInlineSnapshot(`"2025-01-01T14:00:00.000+01:00"`)
         })
     })

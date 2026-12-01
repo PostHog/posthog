@@ -119,7 +119,7 @@ if (res.status >= 400) {
             type: 'string',
             label: 'Reddit Ads account ID',
             description:
-                'The ID of the Reddit Ads account that the conversion event belongs to. Your account ID may or may not contain the t2_ prefix.', // this is copied verbatim from https://ads-api.reddit.com/docs/v2/#section/Best-practices
+                'The ID of the Reddit Ads account that the conversion event belongs to. Your account ID may or may not contain the t2_ prefix.',
             default: '',
             secret: false,
             required: true,
@@ -144,7 +144,7 @@ if (res.status >= 400) {
                 screen_dimensions:
                     "{{'width': person.properties.$screen_width, 'height': person.properties.$screen_height}}",
                 user_agent: '{person.properties.$raw_user_agent}',
-                ip: '{sha256Hex(event.properties.$ip)}', // use event properties here, as $ip is not a person property
+                ip: '{sha256Hex(event.properties.$ip)}',
             },
             secret: false,
             required: false,

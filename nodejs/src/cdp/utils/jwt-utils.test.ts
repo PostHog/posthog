@@ -16,7 +16,6 @@ describe('JWT', () => {
             const token = jwtUtil.sign(payload, PosthogJwtAudience.SUBSCRIPTION_PREFERENCES)
             expect(typeof token).toBe('string')
             const verified = jwtUtil.verify(token, PosthogJwtAudience.SUBSCRIPTION_PREFERENCES)
-            // jwt.verify returns the payload with extra fields (iat, etc)
             expect((verified as any).foo).toBe('bar')
             expect((verified as any).n).toBe(42)
         })

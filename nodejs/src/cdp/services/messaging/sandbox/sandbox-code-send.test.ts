@@ -284,7 +284,6 @@ describe('a transactional email sent from code on the sandbox sender', () => {
             .filter(([topic]) => topic === hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC)
             .map(([topic, , value], offset) => ({ topic, value, key: null, partition: 0, offset, size: 0 }) as Message)
 
-    // The intake consumer's insert, onto the fake cyclotron, so each send reaches the workers as it does in production.
     const consumeIntake = async (): Promise<void> => {
         const messages = intakeRecords().slice(consumedIntake)
         consumedIntake += messages.length
@@ -297,7 +296,6 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                         (
                             await hogflowQueue.queueInvocationsIdempotently(
                                 inputs.map(({ job, fingerprint, reply }) => ({
-                                    // The fake copies jobs through JSON, which a DateTime does not survive.
                                     invocation: {
                                         ...v2JobToInvocation(
                                             {

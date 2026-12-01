@@ -44,11 +44,9 @@ export interface HogFunctionInvocationPipelineDeps {
     quotaLimiting: QuotaLimiting
     redis: RedisV2
     valkeyShadow: CdpValkeyShadowPools
-    /** Absent for consumers that have no dead-letter topic; their build failures stay metrics-only. */
     deadLetterService?: InvocationFailureSink
 }
 
-// The one rule for billing and the destinations quota, so an unbilled invocation (an alert notification) is never quota-dropped.
 function isBilledHogFunction(hogFunction: HogFunctionType): boolean {
     return hogFunction.type === 'destination'
 }
@@ -59,12 +57,6 @@ export interface BuildHogFunctionInvocationsOptions {
     invocationFilterFn?: (fn: HogFunctionType, globals: HogFunctionInvocationGlobals) => boolean
 }
 
-/**
- * Encapsulates the pipeline that turns event globals into hog function invocations:
- * load functions → execute filters → watcher state → rate limit → quota → masking → metrics.
- *
- * Consumers compose this service rather than inheriting it.
- */
 export class HogFunctionInvocationPipeline {
     private hogRateLimiter: KeyedRateLimiterService
     private hogRateLimiterMirror: KeyedRateLimiterService
@@ -90,10 +82,6 @@ export class HogFunctionInvocationPipeline {
         return (await this.buildInvocationsWithRelease(invocationGlobals, opts)).invocations
     }
 
-    /**
-     * Also returns the masker's `release`. Masking claims are written before the caller queues the invocations,
-     * so a caller that retries after a failed queue must release them, or the retry masks every invocation.
-     */
     @instrumented('cdpConsumer.handleEachBatch.queueMatchingFunctions')
     public async buildInvocationsWithRelease(
         invocationGlobals: HogFunctionInvocationGlobals[],
@@ -130,17 +118,9 @@ export class HogFunctionInvocationPipeline {
 
                         return invocations
                     } catch (error) {
-                        // Anything the per-function handling did not expect: a filter global that
-                        // cannot be built, a bug in the builder itself. Without this the whole batch
-                        // fails and the partition stalls on one event, forever, until someone
-                        // deploys a fix. Retriable errors still fail the batch, because a dependency
-                        // being down is not the event's fault.
                         if (error?.isRetriable === true) {
                             throw error
                         }
-                        // Swallowing the event is only safe once it is parked. A consumer with no
-                        // dead-letter service, or one running with the flag off, fails the batch
-                        // instead, which is what kept the event before any of this existed.
                         if (!this.deps.deadLetterService?.recordProcessFailure(globals, error, 'hog_function')) {
                             throw error
                         }
@@ -184,7 +164,6 @@ export class HogFunctionInvocationPipeline {
                     const rateLimit = rateLimits[index][1]
                     if (rateLimit.isRateLimited) {
                         counterRateLimited.labels({ kind: 'hog_function', function_id: item.functionId }).inc()
-                        // NOTE: We don't return here as we are just monitoring this feature currently
                     }
                 } catch (e) {
                     captureException(e)
@@ -255,7 +234,6 @@ export class HogFunctionInvocationPipeline {
 
         const triggeredInvocationsMetrics: MinimalAppMetric[] = []
 
-        // Track unique events that have been billed (billing is per-event, not per-destination)
         const billedEventUuids = new Set<string>()
 
         notMaskedInvocations.forEach((item) => {
@@ -267,7 +245,6 @@ export class HogFunctionInvocationPipeline {
                 count: 1,
             })
 
-            // Bill once per triggering event, not per destination
             if (isBilledHogFunction(item.hogFunction)) {
                 const eventUuid = item.state?.globals?.event?.uuid
                 if (eventUuid && !billedEventUuids.has(eventUuid)) {

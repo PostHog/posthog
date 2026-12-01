@@ -20,7 +20,6 @@ describe('RunIntake', () => {
         jest.useRealTimers()
     })
 
-    // A batch frees a recipient's slot on `publishesSettled()`, so a publish that outlives its ack deadline must still reach it.
     it('hands the settlement a publish that is still running after its ack deadline', async () => {
         jest.useFakeTimers()
         let ack: () => void = () => {}

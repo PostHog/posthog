@@ -8,8 +8,6 @@ import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filterin
 import { createHogExecutionGlobals } from './fixtures'
 
 export const insertHogFlow = async (postgres: PostgresRouter, hogFlow: HogFlow): Promise<HogFlow> => {
-    // This is only used for testing so we need to override some values
-
     const res = await insertRow(postgres, 'posthog_hogflow', {
         ...hogFlow,
         description: '',
@@ -52,8 +50,6 @@ export const createExampleHogFlowInvocation = (
     _context: Partial<HogFlowInvocationContext> = {},
     _person: Partial<CyclotronPerson> | undefined = undefined
 ): CyclotronJobInvocationHogFlow => {
-    // Add the source of the trigger to the globals
-
     const context = createHogFlowInvocationContext(_context)
 
     const person: CyclotronPerson = {

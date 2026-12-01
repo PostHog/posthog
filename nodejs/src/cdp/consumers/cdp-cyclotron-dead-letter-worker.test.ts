@@ -55,7 +55,6 @@ describe('CdpCyclotronDeadLetterWorker', () => {
         await closeHub(hub)
     })
 
-    // The dead letter queue reads the invocation back without its function, which is what the worker gets.
     const queued = (): CyclotronJobInvocationHogFunction => {
         const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
         return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction

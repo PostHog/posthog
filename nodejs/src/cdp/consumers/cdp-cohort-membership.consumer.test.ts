@@ -19,8 +19,6 @@ import { CdpCohortMembershipConsumer, isCohortMembershipControlRecord } from './
 describe('CdpCohortMembershipConsumer', () => {
     let hub: Hub
     let consumer: CdpCohortMembershipConsumer
-    // Never started: it exercises the flag-on persistence paths directly, without a marker
-    // consumer connection.
     let sweepConsumer: CdpCohortMembershipConsumer
     let teamId: number
     let cluster: string
@@ -37,8 +35,6 @@ describe('CdpCohortMembershipConsumer', () => {
             deps
         )
         teamId = Number.parseInt(new UUIDT().toString().replaceAll('-', '').slice(-7), 16)
-        // Progress rows key on (cluster, partition) and nothing truncates between tests, so a
-        // unique cluster isolates each test from parallel workers and from prior runs.
         cluster = `test-cluster-${new UUIDT().toString()}`
         consumer['membershipCluster'] = cluster
         sweepConsumer['membershipCluster'] = cluster
@@ -52,9 +48,6 @@ describe('CdpCohortMembershipConsumer', () => {
     })
 
     it.each([
-        // The flag ordering (version writes on first and off last, sweep on last and off first)
-        // is enforced nowhere else: a pod that swept while writing without versions would delete
-        // rows its own upserts left carrying a stale stamp.
         [
             'its own write path skips versions',
             { COHORT_MEMBERSHIP_VERSION_WRITES_ENABLED: false },
@@ -152,7 +145,6 @@ describe('CdpCohortMembershipConsumer', () => {
         })
 
         it('should handle complete person lifecycle: enter -> leave -> re-enter cohort', async () => {
-            // Step 1: Person enters the cohort
             const enterEvent = createCohortMembershipEvent({
                 person_id: personId1,
                 cohort_id: 456,
@@ -178,7 +170,6 @@ describe('CdpCohortMembershipConsumer', () => {
 
             await new Promise((resolve) => setTimeout(resolve, 10))
 
-            // Step 2: Person leaves the cohort
             const leaveEvent = createCohortMembershipEvent({
                 person_id: personId1,
                 cohort_id: 456,
@@ -206,7 +197,6 @@ describe('CdpCohortMembershipConsumer', () => {
 
             await new Promise((resolve) => setTimeout(resolve, 10))
 
-            // Step 3: Person re-enters the cohort
             const reEnterEvent = createCohortMembershipEvent({
                 person_id: personId1,
                 cohort_id: 456,
@@ -235,10 +225,6 @@ describe('CdpCohortMembershipConsumer', () => {
 
         it.each([
             ['keeping last in Kafka order for equal versions', false, {}, {}, false],
-            // The version-aware pick only exists on the version-writes path. With the flag off
-            // there is no SQL guard for it to agree with, so Kafka order must win even when the
-            // stamps run backwards: anything else would change the write shape on deploy, before
-            // any flag flips.
             [
                 'keeping last in Kafka order even for a lower version while version writes are off',
                 false,
@@ -246,8 +232,6 @@ describe('CdpCohortMembershipConsumer', () => {
                 { last_updated: '2026-05-26 12:00:00.000000' },
                 false,
             ],
-            // The SQL guard only ever sees the batch's surviving entry, so the in-memory pick has
-            // to agree with last-writer-wins: a newer version beats a later offset.
             [
                 'keeping the highest version regardless of order with version writes on',
                 true,
@@ -255,8 +239,6 @@ describe('CdpCohortMembershipConsumer', () => {
                 { last_updated: '2026-05-26 12:00:00.000000' },
                 true,
             ],
-            // A versionless change applies unconditionally in SQL, so it also has to win the
-            // in-batch pick, even against a versioned entry earlier in Kafka order.
             [
                 'keeping a later versionless change over an earlier versioned one with version writes on',
                 true,
@@ -351,7 +333,6 @@ describe('CdpCohortMembershipConsumer', () => {
             })
         })
 
-        // The producer's format, which is fixed-width so that string order is chronological.
         const OLDER_VERSION = '2026-05-26 12:00:00.000000'
         const VERSION = '2026-05-26 12:34:56.789123'
         const NEWER_VERSION = '2026-05-26 13:00:00.000000'
@@ -393,9 +374,6 @@ describe('CdpCohortMembershipConsumer', () => {
             ['an equal version is applied', VERSION, VERSION, false, VERSION],
             ['a newer version is applied', VERSION, NEWER_VERSION, false, NEWER_VERSION],
             ['any version beats a versionless row', undefined, OLDER_VERSION, false, OLDER_VERSION],
-            // A change that lost its version (sanitized off-format stamp) is still a membership
-            // transition: it must apply while leaving the row's stamp in place, instead of losing
-            // to every stamped row and no-opping.
             ['a versionless change applies without moving the version', VERSION, undefined, false, VERSION],
         ])(
             'should apply last-writer-wins on replay: %s',
@@ -457,7 +435,6 @@ describe('CdpCohortMembershipConsumer', () => {
             await sweepConsumer['handleBatch']([
                 reconcileRow(personId1, NEWER_VERSION),
                 reconcileRow(personId2, VERSION),
-                // A live transition rides the same topic and must not count as an assertion.
                 createKafkaMessage(
                     createCohortMembershipEvent({
                         person_id: personId3,
@@ -503,10 +480,6 @@ describe('CdpCohortMembershipConsumer', () => {
                 },
             ])
 
-            // A reconcile assertion that lost its version still applies to its row while keeping
-            // the row's old stamp, so it has to collapse the run's minimum to the sentinel
-            // (rendered as NULL by to_char): otherwise the run's own sweep would delete the
-            // person it just asserted.
             await sweepConsumer['handleBatch']([
                 createKafkaMessage(
                     createCohortMembershipEvent({
@@ -549,7 +522,6 @@ describe('CdpCohortMembershipConsumer', () => {
                 { partition: 7, next_offset: '6' },
             ])
 
-            // A rebalance can replay from an older committed offset; the gate must not walk back.
             await sweepConsumer['handleBatch']([rowOnPartition(3, 0)])
 
             expect(await readProgress()).toEqual([
@@ -564,7 +536,6 @@ describe('CdpCohortMembershipConsumer', () => {
                     createCohortMembershipEvent({ person_id: personId, cohort_id: 456, team_id: teamId }),
                     { topic: KAFKA_COHORT_MEMBERSHIP_CHANGED, partition, offset }
                 )
-            // Last on its partition, so only its own offset can move that partition's progress to 12.
             const floor = createKafkaMessage(createSweepFloorRecord({ team_id: teamId, cohort_id: 456 }), {
                 topic: KAFKA_COHORT_MEMBERSHIP_CHANGED,
                 partition: 3,
@@ -588,8 +559,6 @@ describe('CdpCohortMembershipConsumer', () => {
         })
 
         it('should keep the pre-sweep write shape while version writes are off', async () => {
-            // The migrations are a prerequisite of the version-writes flip, not of the deploy, so
-            // a flag-off batch must not touch the version column or the sweep tables.
             const runId = new UUIDT().toString()
             const message = createKafkaMessage(
                 createCohortMembershipEvent({
@@ -646,8 +615,6 @@ describe('CdpCohortMembershipConsumer', () => {
         })
 
         it('should contain a marker batch failure instead of taking the consumer down', async () => {
-            // The marker batch's offsets commit either way, and a throw would escape to the
-            // consumer loop and stop membership ingestion with it.
             sweepConsumer['sweeper'] = {
                 parseMarkers: () => {
                     throw new Error('marker path failure')
@@ -666,8 +633,6 @@ describe('CdpCohortMembershipConsumer', () => {
             }
             sweepConsumer['kafkaConsumer'] = stubConsumer as any
 
-            // With no progress rows for this cluster there is no floor to validate the metadata
-            // against, so any truncated list would pass as the full set: capture fails closed.
             stubConsumer.getPartitionsForTopic.mockResolvedValue([{ id: 0 }, { id: 1 }])
             await expect(sweepConsumer['captureMembershipWatermarks']()).rejects.toThrow(
                 'No recorded consumer progress'
@@ -679,9 +644,6 @@ describe('CdpCohortMembershipConsumer', () => {
                 { partition: 2, nextOffset: 9 },
             ])
 
-            // Three partitions have durable consumer progress on this cluster, so a broker
-            // answering with two is a partial list, and capturing it would let the gate pass while
-            // the missing partition still holds unconsumed snapshot rows.
             await expect(sweepConsumer['captureMembershipWatermarks']()).rejects.toThrow('Partial partition metadata')
 
             stubConsumer.getPartitionsForTopic.mockResolvedValue([{ id: 0 }, { id: 1 }, { id: 2 }])
@@ -696,8 +658,6 @@ describe('CdpCohortMembershipConsumer', () => {
             const stubConsumer = { committedOffsets: jest.fn() }
             sweepConsumer['kafkaConsumer'] = stubConsumer as any
 
-            // -1001 is rdkafka's "no committed offset" sentinel; another topic's offsets must not
-            // leak into the membership gate.
             stubConsumer.committedOffsets.mockResolvedValue([
                 { topic: KAFKA_COHORT_MEMBERSHIP_CHANGED, partition: 0, offset: 5 },
                 { topic: KAFKA_COHORT_MEMBERSHIP_CHANGED, partition: 1, offset: -1001 },
@@ -759,8 +719,6 @@ describe('CdpCohortMembershipConsumer', () => {
         })
 
         it('should not record consumer progress when the batch write fails', async () => {
-            // A non-integer cohort_id passes schema validation but Postgres rejects it, so the
-            // membership write fails while the progress write on its own would have succeeded.
             const message = createKafkaMessage(
                 createCohortMembershipEvent({ person_id: personId1, team_id: teamId, cohort_id: 1.5 }),
                 { topic: KAFKA_COHORT_MEMBERSHIP_CHANGED, partition: 9, offset: 42 }

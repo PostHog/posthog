@@ -11,7 +11,6 @@ export class CyclotronV2JanitorService {
     }
 
     async start(): Promise<void> {
-        // Validates the DB connection and starts the cleanup interval
         await this.janitor.start()
     }
 

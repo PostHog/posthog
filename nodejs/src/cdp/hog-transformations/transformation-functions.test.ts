@@ -8,7 +8,6 @@ import { MAX_USER_AGENT_LENGTH, flattenProperties, parseUserAgent } from './tran
 const CHROME_UA =
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
-// The Rust HogVM binding asserts the same cases against its port, so both implementations agree.
 const USER_AGENT_CASES: { label: string; userAgent: string; expected: ReturnType<typeof parseUserAgent> }[] = parseJSON(
     readFileSync(join(__dirname, '../../../../rust/common/hogvm/node/tests/static/user_agent_cases.json'), 'utf8')
 )
@@ -27,22 +26,16 @@ describe('transformation-functions', () => {
         })
 
         it('returns null past the length bound without parsing', () => {
-            // Repeated `Chrom` tokens are the adversarial shape: detect-browser backtracks
-            // quadratically on them, so an unbounded value would stall the whole worker.
             const hostile = 'Chrom'.repeat((100 * 1024) / 5)
 
             const start = process.hrtime.bigint()
             expect(parseUserAgent(hostile)).toBeNull()
             const durationMs = Number(process.hrtime.bigint() - start) / 1e6
 
-            // Generous next to the ~1800ms an unbounded parse of this value costs, but tight enough
-            // to fail if the value ever reaches detect-browser again.
             expect(durationMs).toBeLessThan(100)
         })
 
         it('parses a hostile value at the accepted maximum length quickly', () => {
-            // The adversarial `Chrom` pattern at exactly the accepted maximum still reaches
-            // detect-browser, so the bound must be low enough that even this stays cheap.
             const hostileAtMax = 'Chrom'.repeat(Math.floor(MAX_USER_AGENT_LENGTH / 5))
 
             const start = process.hrtime.bigint()
@@ -102,15 +95,12 @@ describe('transformation-functions', () => {
         })
 
         it('falls back to the default separator when the configured one is too long', () => {
-            // A huge separator would otherwise be copied into every flattened key.
             const result = flattenProperties({ a: { b: 1 } }, 'x'.repeat(200)) as Record<string, any>
 
             expect(result.a__b).toBe(1)
         })
 
         it('bounds total key bytes when a long property name sits above many leaves', () => {
-            // A ~5000-char name over 2000 leaves would produce ~10MB of key strings; the byte
-            // budget truncates before every leaf is flattened.
             const longName = 'p'.repeat(5000)
             const leaves = Array.from({ length: 2000 }, (_, i) => ({ x: i }))
 

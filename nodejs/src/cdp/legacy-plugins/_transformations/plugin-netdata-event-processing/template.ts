@@ -1,8 +1,6 @@
 import { LegacyTransformationPlugin } from '../../types'
 import { processEvent } from './dist'
 
-// NOTE: This is a deprecated plugin and should never be shown to new users
-
 export const pluginNetdataEventProcessing: LegacyTransformationPlugin = {
     processEvent,
     template: {

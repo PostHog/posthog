@@ -29,7 +29,6 @@ import { createInvocationResult } from '../utils/invocation-utils'
 const pluginExecutionDuration = new Histogram({
     name: 'cdp_segment_execution_duration_ms',
     help: 'Processing time and success status of plugins',
-    // We have a timeout so we don't need to worry about much more than that
     buckets: [0, 10, 20, 50, 100, 200],
 })
 
@@ -45,7 +44,6 @@ export type SegmentPluginMeta = {
     logger: LegacyPluginLogger
 }
 
-// The module doesn't export this so we redeclare it here
 export interface ModifiedResponse<T = unknown> extends Omit<Response, 'headers'> {
     content: string
     data: unknown extends T ? undefined | unknown : T
@@ -54,7 +52,6 @@ export interface ModifiedResponse<T = unknown> extends Omit<Response, 'headers'>
     }
 }
 
-// Guards against recursing into a cyclic or pathologically deep payload
 const MAX_OMIT_EMPTY_VALUES_DEPTH = 10
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
@@ -65,10 +62,6 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
     return prototype === Object.prototype || prototype === null
 }
 
-/**
- * Recursively drops keys whose value is null, undefined or an empty string.
- * Only plain objects are traversed so things like Date instances survive intact.
- */
 const omitEmptyValues = (value: unknown, depth = 0): unknown => {
     if (depth >= MAX_OMIT_EMPTY_VALUES_DEPTH) {
         return value
@@ -124,7 +117,6 @@ const convertFetchResponse = <Data = unknown>(response: FetchResponse, text: str
                 controller.close()
             },
         }),
-        // NOTE: The majority of items below aren't used but we need to simulate their response type
         clone: () => modifiedResponse as unknown as Response,
         bodyUsed: false,
         arrayBuffer: () => {
@@ -148,10 +140,6 @@ const convertFetchResponse = <Data = unknown>(response: FetchResponse, text: str
     return modifiedResponse
 }
 
-/**
- * NOTE: This is a consumer to take care of segment plugins.
- */
-
 export class SegmentDestinationExecutorService {
     constructor(private serverConfig: CdpFetchConfig) {}
 
@@ -159,17 +147,13 @@ export class SegmentDestinationExecutorService {
         invocation: CyclotronJobInvocationHogFunction
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation)
-        // Debug logs dump the resolved inputs and request options, which carry integration secrets and
-        // credential headers. The logs reach the test API response and stored function logs.
         const sensitiveValues = getSensitiveValues(invocation.hogFunction, invocation.state.globals.inputs ?? {})
         const addLog = createAddLogFunction(result.logs, sensitiveValues)
 
-        // Upsert the tries count on the metadata
         const metadata = (invocation.queueMetadata as { tries: number }) || { tries: 0 }
         metadata.tries = metadata.tries + 1
         result.invocation.queueMetadata = metadata
 
-        // Indicates if a retry is possible. Once we have peformed 1 successful non-GET request, we can't retry.
         let retriesPossible = true
         let retryAfterMs: number | undefined
 
@@ -187,7 +171,6 @@ export class SegmentDestinationExecutorService {
             const isTestFunction = invocation.hogFunction.name.includes(CDP_TEST_ID)
             const start = performance.now()
 
-            // All segment options are done as inputs
             const config = invocation.state.globals.inputs
 
             if (config.debug_mode) {
@@ -229,8 +212,6 @@ export class SegmentDestinationExecutorService {
                     if (options?.json) {
                         let jsonData = options.json
 
-                        // For the pipedrive activities endpoint, we need to omit the id field if it's null or an empty string
-                        // https://devcommunity.pipedrive.com/t/getting-bad-request-for-all-post-and-put-at-activities/345
                         if (
                             endpoint.endsWith('.pipedrive.com/api/v1/activities') &&
                             jsonData &&
@@ -286,12 +267,10 @@ export class SegmentDestinationExecutorService {
                     })
 
                     if (isTestFunction && options?.method?.toUpperCase() !== 'GET') {
-                        // For testing we mock out all non-GET requests
                         addLog('info', 'Fetch called but mocked due to test function', {
                             url: endpoint,
                             options: fetchOptions,
                         })
-                        // Simulate a mini bit of fetch delay
                         await new Promise((resolve) => setTimeout(resolve, 200))
                         return convertFetchResponse(
                             {
@@ -330,8 +309,6 @@ export class SegmentDestinationExecutorService {
                         ) {
                             retriesPossible = false
                         }
-                        // Only the copies that get surfaced are masked. The destination's own code
-                        // still receives the raw body below, so it can branch on what came back.
                         const reportableResponseText = redactSensitiveValues(
                             fetchResponseText ?? 'unknown',
                             sensitiveValues
@@ -346,7 +323,6 @@ export class SegmentDestinationExecutorService {
 
                         retryAfterMs = parseRetryAfterMs(fetchResponse)
 
-                        // If it's retriable and we have retries left, we can trigger a retry, otherwise we just pass through to the function
                         if (retriesPossible || (options?.throwHttpErrors ?? true)) {
                             throw new SegmentFetchError(
                                 `Error executing function on event ${
@@ -357,8 +333,6 @@ export class SegmentDestinationExecutorService {
                     }
 
                     if (method !== 'GET') {
-                        // If we have got to this point with anything other than a GET request, we can't retry for the risk of duplicating data
-                        // as retries apply to the entire invocation, not just the http request.
                         retriesPossible = false
                     }
 
@@ -396,12 +370,9 @@ export class SegmentDestinationExecutorService {
                 }
             }
         } catch (e) {
-            // A destination's own error can quote a credential. The error reaches the test API response
-            // and the stored invocation result.
             e = redactError(e, sensitiveValues)
             if (e instanceof SegmentFetchError) {
                 if (retriesPossible) {
-                    // We have retries left so we can trigger a retry
                     result.finished = false
                     result.invocation.queuePriority = metadata.tries
                     result.invocation.queueScheduledAt = getNextRetryTime(

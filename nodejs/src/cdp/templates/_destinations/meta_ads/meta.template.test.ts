@@ -187,8 +187,6 @@ describe('meta ads template', () => {
     })
 
     describe('fbc click ID', () => {
-        // The event is fixed at 2025-01-01T00:00:00Z, so a click stamped 89 days earlier is inside
-        // Meta's 90-day window and one stamped 91 days earlier is outside it.
         const eventMs = DateTime.fromISO('2025-01-01T00:00:00Z').toMillis()
         const dayMs = 24 * 60 * 60 * 1000
 
@@ -314,7 +312,6 @@ describe('meta ads template', () => {
             expect(response.error).toBeUndefined()
             const body = parseJSON((response.invocation.queueParameters as { body: string }).body)
             expect(body.data[0].user_data.fbc).toEqual(expected)
-            // A candidate the template rejects must cost only the fbc field, never the whole send.
             expect(body.data[0].user_data.em).toBeDefined()
         })
     })

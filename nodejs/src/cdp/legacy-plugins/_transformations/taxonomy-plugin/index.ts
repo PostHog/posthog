@@ -64,7 +64,7 @@ const defaultTransformation = (str: string, matchPattern: RegExp, sep: string) =
         (substr) => sep + (substr.length === 1 ? substr.toLowerCase() : substr[1].toLowerCase())
     )
     if (parsedStr[0] === sep) {
-        return parsedStr.slice(1) // Handle PascalCase
+        return parsedStr.slice(1)
     }
     return parsedStr
 }

@@ -10,7 +10,6 @@ import { GroupType, HogFunctionInvocationGlobals } from '../../types'
 export type GroupsMap = Record<string, GroupType>
 export type GroupsCache = Record<Team['id'], GroupsMap>
 
-// groupType -> groupTypeIndex for a single team
 type GroupTypeMapping = Record<string, number>
 
 const toGroupPropertiesKey = (teamId: number, groupTypeIndex: number, groupKey: string): string =>
@@ -35,13 +34,13 @@ export class GroupsManagerService {
     ) {
         this.groupTypesLoader = new LazyLoader({
             name: 'groups_manager_types',
-            refreshAgeMs: 10 * 60 * 1000, // 10 minutes - group types rarely change
+            refreshAgeMs: 10 * 60 * 1000,
             loader: async (teamIds) => this.fetchGroupTypes(teamIds),
         })
 
         this.groupPropertiesLoader = new LazyLoader({
             name: 'groups_manager_properties',
-            refreshAgeMs: 60 * 1000, // 1 minute
+            refreshAgeMs: 60 * 1000,
             loader: async (keys) => this.fetchGroupPropertiesBatch(keys),
         })
     }
@@ -51,16 +50,11 @@ export class GroupsManagerService {
         this.groupPropertiesLoader.clear()
     }
 
-    /**
-     * Loads groups for a given team and event, returning the groups record.
-     * Can be used directly when a full globals object isn't available (e.g. hogflow worker).
-     */
     public async getGroupsForEvent(
         teamId: number,
         eventProperties: Record<string, any>,
         projectUrl: string
     ): Promise<Record<string, GroupType>> {
-        // Early return - if there are no $groups on the event then we don't need to do anything
         const groupsProperty = eventProperties['$groups']
         if (typeof groupsProperty !== 'object' || groupsProperty === null || Object.keys(groupsProperty).length === 0) {
             return {}
@@ -115,20 +109,11 @@ export class GroupsManagerService {
         return groups
     }
 
-    /**
-     * Enriches a single globals context with group type info and properties.
-     *
-     * Designed to be called per-item. When multiple calls happen concurrently
-     * (e.g. via Promise.all), the LazyLoader batches the underlying DB queries.
-     */
     public async addGroupsToGlobals(globals: HogFunctionInvocationGlobals): Promise<void> {
         if (globals.groups) {
             return
         }
 
-        // A malformed invocation can arrive with globals present but missing project/event
-        // (e.g. partial state rehydration). Skip enrichment rather than dereferencing them —
-        // an unguarded throw here becomes an unhandled rejection that crash-loops the worker.
         if (!globals.project || !globals.event) {
             globals.groups = {}
             return

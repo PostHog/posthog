@@ -52,8 +52,6 @@ export async function compileHog(hog: string): Promise<HogBytecode> {
             )
         }
 
-        // We invoke ./bin/hoglang from the root of the directory like bin/hoglang compile <file.hog> [output.hoge]
-        // We need to write and read from a temp file
         const uuid = new UUIDT().toString()
         const tempFile = path.join(tmpdir(), `hog-${uuid}.hog`)
         await writeFile(tempFile, hog)

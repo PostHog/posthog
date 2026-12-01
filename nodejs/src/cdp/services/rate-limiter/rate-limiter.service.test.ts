@@ -20,8 +20,6 @@ describe('RateLimiterService', () => {
 
     beforeEach(async () => {
         hub = await createHub()
-        // Reuse the local CDP Redis for tests — same wire protocol, same atomicity.
-        // In production this points at the dedicated SES rate-limiter Valkey.
         redis = createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
                 ? {
@@ -52,7 +50,6 @@ describe('RateLimiterService', () => {
 
     it('returns 0 when the bucket is drained', async () => {
         await limiter.claimUpTo({ key: KEY, requested: 50, capacity: 50, refillPerSecond: 100 })
-        // Second claim immediately after — refill in 0ms is negligible, ~0 tokens available
         const granted = await limiter.claimUpTo({
             key: KEY,
             requested: 50,
@@ -63,9 +60,7 @@ describe('RateLimiterService', () => {
     })
 
     it('grants partial when fewer tokens are available than requested', async () => {
-        // First, drain 40 of 50.
         await limiter.claimUpTo({ key: KEY, requested: 40, capacity: 50, refillPerSecond: 0 })
-        // refillPerSecond=0 keeps the residual at exactly 10 tokens.
         const granted = await limiter.claimUpTo({
             key: KEY,
             requested: 50,
@@ -77,7 +72,6 @@ describe('RateLimiterService', () => {
 
     it('refills tokens over time', async () => {
         await limiter.claimUpTo({ key: KEY, requested: 50, capacity: 50, refillPerSecond: 100 })
-        // Wait 200ms — at 100 tokens/sec, ~20 tokens should refill.
         await new Promise((resolve) => setTimeout(resolve, 200))
         const granted = await limiter.claimUpTo({
             key: KEY,
@@ -85,14 +79,11 @@ describe('RateLimiterService', () => {
             capacity: 50,
             refillPerSecond: 100,
         })
-        // Allow a wide margin — real-time-based, can vary on busy CI.
         expect(granted).toBeGreaterThanOrEqual(10)
         expect(granted).toBeLessThanOrEqual(30)
     })
 
     it('atomically serializes concurrent claims so the sum never exceeds capacity', async () => {
-        // Two pods racing for the same bucket. Single Lua script per call → Valkey
-        // serializes them, so the sum-of-grants is bounded by the bucket capacity.
         const N = 5
         const claims = await Promise.all(
             Array.from({ length: N }, () =>
@@ -101,13 +92,11 @@ describe('RateLimiterService', () => {
         )
         const total = claims.reduce((a, b) => a + b, 0)
         expect(total).toBe(50)
-        // Exactly one caller got the full bucket; the rest got 0.
         expect(claims.filter((c) => c > 0)).toHaveLength(1)
     })
 
     it('caps tokens at capacity even after long idle', async () => {
         await limiter.claimUpTo({ key: KEY, requested: 50, capacity: 50, refillPerSecond: 1000 })
-        // Wait long enough that uncapped accrual would exceed capacity.
         await new Promise((resolve) => setTimeout(resolve, 100))
         const granted = await limiter.claimUpTo({
             key: KEY,
@@ -119,8 +108,6 @@ describe('RateLimiterService', () => {
     })
 
     describe('metric emission', () => {
-        // Counters are module-scoped globals — use deltas (after − before) per
-        // test so we don't have to reset shared state between runs.
         const readCounter = async (labels: Record<string, string>): Promise<number> => {
             const metric = register.getSingleMetric('cdp_rate_limiter_claim_total')
             if (!metric) {
@@ -146,7 +133,6 @@ describe('RateLimiterService', () => {
         })
 
         it('increments granted_partial when the grant is less than the request', async () => {
-            // Drain to 2 tokens, then ask for 5.
             await limiter.claimUpTo({ key: KEY, requested: 8, capacity: 10, refillPerSecond: 0 })
 
             const labels = { limiter: 'ses-rate-limiter', result: 'granted_partial' }
@@ -160,7 +146,6 @@ describe('RateLimiterService', () => {
         })
 
         it('increments denied when the bucket is empty', async () => {
-            // Drain the bucket fully.
             await limiter.claimUpTo({ key: KEY, requested: 10, capacity: 10, refillPerSecond: 0 })
 
             const labels = { limiter: 'ses-rate-limiter', result: 'denied' }
@@ -174,7 +159,6 @@ describe('RateLimiterService', () => {
         })
 
         it('increments valkey_error when the Lua call throws', async () => {
-            // Synthetic broken pool — useClient rejects on every call.
             const brokenValkey = {
                 useClient: jest.fn().mockRejectedValue(new Error('connection lost')),
                 usePipeline: jest.fn(),
@@ -190,7 +174,6 @@ describe('RateLimiterService', () => {
                 capacity: 10,
                 refillPerSecond: 0,
             })
-            // Fail-closed: thrown error → 0 granted.
             expect(granted).toBe(0)
 
             const after = await readCounter(labels)
@@ -207,7 +190,6 @@ describe('RateLimiterService', () => {
                 600_000
             )
             expect(claim).toEqual({ granted: true, retryAfterMs: null, reserved: false })
-            // The remainder is all that is left to claim.
             expect(await limiter.claimUpTo({ key: AON_KEY, requested: 50, capacity: 50, refillPerSecond: 0 })).toBe(20)
         })
 
@@ -237,19 +219,13 @@ describe('RateLimiterService', () => {
         })
 
         it('consumes nothing on denial, so retries cannot starve the bucket', async () => {
-            // The bucket cannot cover the request, so the claim must leave the pool untouched.
-            // Without that, a rescheduled multi-recipient send would burn the refill on every
-            // retry while never sending.
             const req = { key: `${AON_KEY}/denied`, requested: 30, capacity: 10, refillPerSecond: 0 }
             const claim = await limiter.claimAllOrNothing(req, 600_000)
-            // refillPerSecond 0 means the missing tokens never accrue, so no horizon is reported.
             expect(claim).toEqual({ granted: false, retryAfterMs: null, reserved: false })
             expect(await limiter.claimUpTo({ ...req, requested: 10 })).toBe(10)
         })
 
         it('reports on denial how long until the missing tokens accrue', async () => {
-            // Cold start: the bucket holds exactly its capacity of 10, so the request for 30 is
-            // missing 20 tokens. At 2 tokens/s that is 10 seconds.
             const claim = await limiter.claimAllOrNothing(
                 { key: `${AON_KEY}/horizon`, requested: 30, capacity: 10, refillPerSecond: 2 },
                 600_000
@@ -263,7 +239,6 @@ describe('RateLimiterService', () => {
                 usePipeline: jest.fn(),
             } as unknown as RedisV2
             const brokenLimiter = new RateLimiterService(brokenValkey, { name: 'broken-limiter' })
-            // A null horizon is how the caller tells an unreachable limiter from a reached cap.
             const claim = await brokenLimiter.claimAllOrNothing(
                 { key: AON_KEY, requested: 5, capacity: 50, refillPerSecond: 1 },
                 600_000
@@ -316,9 +291,6 @@ describe('RateLimiterService', () => {
         })
 
         it('hands successive denials distinct, later slots', async () => {
-            // Drain the bucket so every claim below is a full denial. At 2 tokens/s each
-            // reservation advances the slot cursor by 500ms, so three denied callers park
-            // at three different times instead of all retrying against the next token.
             await limiter.claimUpTo({ ...req, requested: 2 })
 
             const first = await limiter.claimOrReserve(req, 60_000)
@@ -327,19 +299,13 @@ describe('RateLimiterService', () => {
 
             expect(first.granted).toBe(0)
             expect(first.retryAfterMs).toBeGreaterThan(0)
-            // Strictly later each time; the spacing is ~500ms minus wall-clock elapsed
-            // between calls, so bound it loosely rather than exactly.
             expect(second.retryAfterMs!).toBeGreaterThan(first.retryAfterMs!)
             expect(third.retryAfterMs!).toBeGreaterThan(second.retryAfterMs!)
             expect(third.retryAfterMs!).toBeLessThanOrEqual(1_500)
-            // All three got their own slot, so each can park on it exactly.
             expect([first.reserved, second.reserved, third.reserved]).toEqual([true, true, true])
         })
 
         it('charges the first denial only for the tokens the bucket is short of', async () => {
-            // One token takes 4s to refill. Drain the bucket, wait 1s so a quarter of a
-            // token is back, then get denied. The slot must only cover what is still
-            // missing (~3s), not the full 4s: the quarter token is credit already earned.
             const partialReq = { key: `${RESERVE_KEY}/partial`, requested: 1, capacity: 1, refillPerSecond: 0.25 }
             await limiter.claimUpTo(partialReq)
             await new Promise((resolve) => setTimeout(resolve, 1_000))
@@ -348,15 +314,11 @@ describe('RateLimiterService', () => {
 
             expect(denial.granted).toBe(0)
             expect(denial.reserved).toBe(true)
-            // A slow test runner only makes the slot shorter (more refill happened).
-            // Charging the full interval would report 4s and fail this bound.
             expect(denial.retryAfterMs).toBeGreaterThan(0)
             expect(denial.retryAfterMs).toBeLessThanOrEqual(3_000)
         })
 
         it('stops advancing the cursor at the horizon', async () => {
-            // One 1s slot fits the 1s horizon. The first denial takes it; everyone after
-            // just gets "come back in 1s" with no slot, so the cursor cannot run away.
             const slowReq = { key: `${RESERVE_KEY}/capped`, requested: 1, capacity: 1, refillPerSecond: 1 }
             await limiter.claimUpTo({ ...slowReq })
 
@@ -367,8 +329,6 @@ describe('RateLimiterService', () => {
             expect(first.retryAfterMs).toBeLessThanOrEqual(1_000)
             expect(second.retryAfterMs).toBe(1_000)
             expect(third.retryAfterMs).toBe(1_000)
-            // Only the first got a slot. The other two share one wake time and are told so,
-            // which is the caller's cue to spread its own wake.
             expect([first.reserved, second.reserved, third.reserved]).toEqual([true, false, false])
         })
     })

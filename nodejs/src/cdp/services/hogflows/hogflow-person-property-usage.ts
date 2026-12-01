@@ -8,7 +8,6 @@ const PERSON_PROPERTY_REGEXES = [
     /\bperson\.properties\s*\[\s*['"]([^'"\]]+)['"]\s*\]/g,
 ]
 
-// Operation.STRING and Operation.GET_GLOBAL in @posthog/hogvm, a const enum that isolatedModules cannot import
 const STRING = 32
 const GET_GLOBAL = 1
 
@@ -19,7 +18,6 @@ export function personPropertiesInTemplates(config: { inputs?: unknown; mappings
     return [...referenced]
 }
 
-/** Matches the chain encoding [STRING, key, STRING, 'properties', STRING, 'person', GET_GLOBAL, length]. */
 export function personPropertiesInBytecode(bytecode: unknown): string[] {
     if (!Array.isArray(bytecode)) {
         return []
@@ -67,7 +65,6 @@ export async function loadMissingPersonProperties(
     if (loaded?.person) {
         invocation.person = loaded.person
         invocation.filterGlobals = loaded.filterGlobals
-        // The result carries a shallow clone, so it needs the same person.
         result.invocation.person = loaded.person
         result.invocation.filterGlobals = loaded.filterGlobals
     }

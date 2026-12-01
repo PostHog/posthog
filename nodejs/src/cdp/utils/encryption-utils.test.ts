@@ -51,11 +51,6 @@ describe('Encrypted fields', () => {
         })
 
         describe('two-step key rotation', () => {
-            // Apps are not guaranteed to redeploy simultaneously, so rotation is done in two steps:
-            //   step 1: [OLD] -> [OLD, NEW]      NEW added for decryption; OLD still encrypts
-            //   step 2: [OLD, NEW] -> [NEW, OLD] NEW now encrypts; OLD kept for decryption
-            // Safety invariant: within each step's mixed-version window, every running app can
-            // decrypt whatever any other running app writes.
             const OLD = 'o'.repeat(32)
             const NEW = 'n'.repeat(32)
             const PLAINTEXT = 'super-secret-value'

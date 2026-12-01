@@ -15,8 +15,6 @@ describe('message-parsing', () => {
 
     describe('skipIfMalformed', () => {
         it('reports a thrown non-Error as a reason a person can read', () => {
-            // A thrown string carries no `message`. An undefined reason fails the dead-letter produce, so
-            // the partition stalls on the very message the record exists to keep.
             const onError = jest.fn()
 
             const result = skipIfMalformed(
@@ -46,8 +44,6 @@ describe('message-parsing', () => {
             expect(readTeamIdHeader(withHeaders(headers))).toBe(expected)
         })
 
-        // A value that is not a usable team id must not become one. Returning it would make the
-        // consumer load another team's destinations for this event, or none at all.
         it.each<[string, Headers | undefined]>([
             ['no headers at all', undefined],
             ['no team_id header', [{ productTrack: 'general' }]],

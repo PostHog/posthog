@@ -273,7 +273,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             })
             const invocation3 = createSerializedHogFlowInvocation(hogFlows[1], {
                 event: {
-                    distinct_id: 'distinct_A_1', // Same distinct_id but different hog flow
+                    distinct_id: 'distinct_A_1',
                     properties: {
                         foo: 'bar3',
                     },
@@ -281,7 +281,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             })
             const invocation4 = createSerializedHogFlowInvocation(hogFlows[1], {
                 event: {
-                    distinct_id: 'missing_person', // Missing person
+                    distinct_id: 'missing_person',
                     properties: {
                         foo: 'bar4',
                     },
@@ -311,7 +311,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 }
             }
 
-            // Check all hog functions were loaded
             expect(results.map(toMinimalCompare)).toMatchInlineSnapshot(`
                 [
                   {
@@ -374,10 +373,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
         })
 
         it('does not resolve a person for a row-scoped trigger, even when distinct_id matches one', async () => {
-            // github-event (like slack-message and the warehouse triggers) is row-scoped: the
-            // delivery is the unit of work, and its "distinct_id" is a GitHub login or Slack user
-            // id, not a PostHog person. Resolving it anyway would attach whichever person happens
-            // to share that distinct_id - here, one that genuinely exists - to an unrelated run.
             const personManagerSpy = jest.spyOn(processor['personsManager'] as any, 'fetchPersonsByDistinctIds')
             const invocation = createSerializedHogFlowInvocation(hogFlows[3], {
                 event: { distinct_id: 'distinct_A_1', properties: { repository: 'PostHog/posthog' } } as any,
@@ -416,7 +411,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 invocation,
             ])) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>[]
 
-            // The send is still recorded against the person, but the template can't read what they hold.
             expect(results[0].invocation.person).toMatchObject({
                 id: 'dd3d6f80-60ad-45c3-bd61-e2300f2ba7e1',
                 properties: {},
@@ -441,7 +435,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
         it('should resolve person by personId when distinct_id is empty (batch invocations)', async () => {
             const personUuid = 'dd3d6f80-60ad-45c3-bd61-e2300f2ba7f0'
 
-            // Batch invocations set distinct_id: '' and use personId instead
             const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
                 event: {
                     distinct_id: '',
@@ -467,18 +460,11 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 invocations
             )) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>[]
 
-            // invocation1 (distinct_A_1) resolves to Person A 1 — its UUID is written back into
-            // state.personId, so a later re-park keeps person_id even if re-resolution transiently misses.
-            // clickhouse_person wakes match on person_id only, so this is what lets a person-property
-            // change wake the wait without relying on the polling backstop.
             expect(results[0].invocation.state.personId).toBe('dd3d6f80-60ad-45c3-bd61-e2300f2ba7e1')
-            // invocation4 (missing_person) resolves to nothing — no person_id to persist.
             expect(results[3].invocation.state.personId).toBeUndefined()
         })
 
         it('supplies a refreshPerson hook that re-reads uncached and rebuilds the filter globals', async () => {
-            // A wait step calls this before its first evaluation. Without it the wait evaluates the
-            // person the dequeue cached, and a run that parks on a stale read has nothing left to wake it.
             const results = (await processor.processInvocations([
                 createSerializedHogFlowInvocation(hogFlows[2], {
                     event: { distinct_id: 'distinct_A_1', properties: {} } as any,
@@ -675,7 +661,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 } as any,
             })
 
-            // First batch: process invocation1 while workflow is active
             const results1 = (await processor.processInvocations([
                 invocation1,
             ])) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>[]
@@ -683,20 +668,14 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect(results1).toHaveLength(1)
             expect(results1[0].invocation.filterGlobals?.properties?.foo).toBe('bar1')
 
-            // Now disable the workflow (simulate user archiving it)
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `UPDATE posthog_hogflow SET status = 'archived' WHERE id = $1`,
                 [hogFlow.id],
                 'disableHogFlow'
             )
-
-            // Mark the hogflow for refresh so it fetches fresh data
             ;(processor['hogFlowManager'] as any)['lazyLoader'].markForRefresh(hogFlow.id)
 
-            // Second batch: invocation2 wakes under a disabled workflow. It must terminate
-            // through the result pipeline (terminal row, metric, log): a silent queue-side
-            // flip would leave the run showing 'running' in the Invocations UI forever.
             const results2 = await processor.processInvocations([invocation2])
 
             expect(results2).toHaveLength(1)
@@ -713,9 +692,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                     count: 1,
                 }),
             ])
-            // The flow must ride along on the canceled result: the monitoring services key the
-            // terminal lifecycle row off its presence, so without it the row keys `hog_function`,
-            // never collapses the `running` row, and the run stays stuck at `running` in the UI.
             expect((results2[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(hogFlow.id)
         })
 
@@ -741,7 +717,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                     properties: { foo: 'bar1' },
                 } as any,
             })
-            invocation.functionId = new UUIDT().toString() // flow no longer exists
+            invocation.functionId = new UUIDT().toString()
             invocation.cancelRequestedAt = DateTime.now()
 
             const results = await processor.processInvocations([invocation])
@@ -753,9 +729,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect(results[0].metrics).toEqual([
                 expect.objectContaining({ metric_name: 'canceled', metric_kind: 'other', count: 1 }),
             ])
-            // Even with no flow to load, the canceled result must still carry the flow id so the
-            // invocation keys the terminal lifecycle row as `hog_flow` (not `hog_function`) and
-            // collapses the earlier `running` row instead of leaving the run stuck at `running`.
             expect((results[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(invocation.functionId)
         })
     })

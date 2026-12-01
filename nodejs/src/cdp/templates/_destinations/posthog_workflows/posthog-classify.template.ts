@@ -35,11 +35,7 @@ return response.body
             label: 'Model',
             required: false,
             default: 'jev',
-            choices: [
-                { label: 'Jev', value: 'jev' },
-                // Hidden until OpenAI's processing of workflow context is signed off. Enable it with the backend model.
-                // { label: 'GPT-6 Luna', value: 'gpt-6-luna' },
-            ],
+            choices: [{ label: 'Jev', value: 'jev' }],
             description: 'The model that picks the category.',
         },
         {
@@ -47,7 +43,6 @@ return response.body
             type: 'string',
             label: 'Question',
             required: true,
-            // Event data goes in the context, so it can never become part of the instructions.
             templating: false,
             description: 'What the model should decide, for example "Which team should handle this ticket?"',
         },

@@ -115,8 +115,6 @@ describe('close template', () => {
         expect(updateParams.url).toBe('https://api.close.com/api/v1/contact/cont_123/')
         expect(updateParams.method).toBe('PUT')
         expect(updateParams.headers).toEqual(EXPECTED_HEADERS)
-        // only the explicitly mapped fields, and no "emails" key - a PUT would
-        // replace the contact's existing emails
         expect(parseBody(updateRequest.invocation)).toEqual({
             name: 'Max AI',
             title: 'Hedgehog in Residence',

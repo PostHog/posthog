@@ -6,13 +6,9 @@ import { CyclotronV2JobInit } from '../services/cyclotron-v2/types'
 
 export const INTAKE_MESSAGE_VERSION = 1
 
-// Leaves room under the topics' 2 MB max.message.bytes for the key, the headers and the record overhead.
 export const INTAKE_MESSAGE_MAX_BYTES = 1.5 * 1024 * 1024
-// The consumer's lifecycle row walks the state recursively, so a message nested past this would throw on every
-// redelivery of its batch and block the partition. No real send or webhook payload nests this deep.
 export const INTAKE_MESSAGE_MAX_DEPTH = 256
 
-// Iterative, so the check itself cannot overflow the stack on the input it guards against.
 const nestsDeeperThan = (value: unknown, maxDepth: number): boolean => {
     const pending: [unknown, number][] = [[value, 0]]
     while (pending.length > 0) {
@@ -35,20 +31,15 @@ export type RunKind = (typeof RUN_KINDS)[number]
 
 export type IntakeDeadLetterReason = 'not_json' | 'schema_invalid'
 
-// Each field is held to its cyclotron column, because a value the row refuses fails the whole insert batch.
 const PG_INT_MAX = 2 ** 31 - 1
 const PG_SMALLINT_MAX = 2 ** 15 - 1
-// Any hex UUID, as Postgres takes. Run ids from UUIDT set no RFC version or variant bits, so z.uuid() refuses them.
 const pgUuid = z.guid()
 const pgText = z.string().refine((value) => !value.includes('\u0000'), { message: 'text cannot hold a NUL character' })
-// A B-tree index entry holds at most 2704 bytes. This leaves room for the other columns of the widest index that
-// holds a text column, (function_id, action_id, scheduled).
 const INDEXED_TEXT_MAX_BYTES = 2600
 const pgIndexedText = pgText.refine((value) => Buffer.byteLength(value) <= INDEXED_TEXT_MAX_BYTES, {
     message: `an indexed column holds at most ${INDEXED_TEXT_MAX_BYTES} bytes`,
 })
 
-// Objects stay loose, so a consumer still reads a message that a newer producer of the same version extends.
 const IntakeJobStateSchema = z.looseObject({
     state: z
         .looseObject({
@@ -71,7 +62,6 @@ const IntakeJobSchema = z.looseObject({
     distinctId: pgIndexedText.nullable(),
     personId: pgIndexedText.nullable(),
     actionId: pgIndexedText.nullable(),
-    // The same JSON the cyclotron row stores as bytes, kept as an object so the message stays readable.
     state: IntakeJobStateSchema.nullable(),
 })
 
@@ -79,11 +69,8 @@ const IntakeMessageSchema = z.looseObject({
     v: z.literal(INTAKE_MESSAGE_VERSION),
     kind: z.enum(RUN_KINDS),
     teamId: z.number().int().positive().max(PG_INT_MAX),
-    // Present when the caller sent an idempotency key. The key and its scope stay with the route.
     fingerprint: pgText.min(1).optional(),
-    // What a keyed retry replays once the consumer has claimed the run, such as its attachment totals.
     reply: z.record(z.string(), z.unknown()).optional(),
-    // Set on a shadow copy, whose run the route already inserted.
     shadow: z.literal(true).optional(),
     job: IntakeJobSchema,
 })
@@ -107,7 +94,6 @@ export type EncodedIntakeMessage = {
 export type EncodeResult =
     | { status: 'encoded'; message: EncodedIntakeMessage }
     | { status: 'too_large'; bytes: number }
-    // A value the cyclotron row refuses. Producing it would only dead-letter it.
     | { status: 'invalid' }
 
 export type DecodeResult =
@@ -173,8 +159,6 @@ export function decodeIntakeMessage(value: Buffer | null | undefined): DecodeRes
         : { status: 'dead_letter', reason: 'schema_invalid' }
 }
 
-// A keyless run claims on its own random run id, so a redelivered message replays it. Its fingerprint is the run id,
-// and the route must claim a keyless run with the same fingerprint, or the consumer reads its claim as a mismatch.
 export function claimFingerprint(runId: string, fingerprint?: string): string {
     return fingerprint ?? runId.toLowerCase()
 }

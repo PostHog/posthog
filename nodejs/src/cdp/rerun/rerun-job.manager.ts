@@ -19,20 +19,10 @@ export interface RerunJobManagerConfig {
     idleTimeoutMs?: number
     depthLimit?: number
     backgroundDepthCheck?: boolean
-    /** Mirror of the Django serializer cap (HOG_INVOCATION_RERUN_MAX_COUNT env var). */
     maxCount: number
     runStartPagingTeams?: string
 }
 
-/**
- * Thin wrapper around `CyclotronV2Manager` for creating rerun wrapper jobs.
- *
- * Kept separate from `CyclotronJobQueuePostgresV2` (which marshals the
- * `CyclotronJobInvocation` shape) because the rerun job's `state` blob is a
- * `RerunJobState`, not an invocation. The consumer (`CdpRerunWorkerConsumer`)
- * pulls jobs from the same `cyclotron_jobs` table via its own `CyclotronV2Worker`
- * scoped to `queueName='rerun'`.
- */
 export class RerunJobManager {
     private manager: CyclotronV2Manager
     private pagesByRunStart: (teamId: number) => boolean
@@ -59,19 +49,12 @@ export class RerunJobManager {
         await this.manager.disconnect()
     }
 
-    /**
-     * Create a new rerun wrapper job. Returns the cyclotron job id —
-     * downstream callers (the Django API, eventually a status-poll endpoint)
-     * use it to look up progress.
-     */
     async enqueue(
         teamId: number,
         functionKind: RerunFunctionKind,
         functionId: string,
         request: RerunRequest
     ): Promise<string> {
-        // Both bounds are required. Window can't exceed the ClickHouse TTL on
-        // hog_invocation_results — older data is already gone via part drop.
         const start = new Date(request.filter.window_start)
         const end = new Date(request.filter.window_end)
         if (isNaN(start.getTime()) || isNaN(end.getTime())) {
@@ -96,8 +79,6 @@ export class RerunJobManager {
             progress: {
                 queued: 0,
                 skipped: 0,
-                // Keyset cursor on (scheduled_at, invocation_id). undefined =>
-                // start from the top of the window.
                 cursor: undefined,
                 done: false,
             },
@@ -107,8 +88,6 @@ export class RerunJobManager {
         await this.manager.createJob({
             id: jobId,
             teamId,
-            // function_id on the job row lets the janitor's by-function metrics
-            // group rerun jobs alongside the invocations they spawn.
             functionId,
             queueName: RERUN_QUEUE_NAME,
             state: Buffer.from(JSON.stringify(state)),

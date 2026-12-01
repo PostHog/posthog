@@ -196,30 +196,22 @@ describe('HogWatcher', () => {
         )
 
         it('should calculate costs per individual timing not based on total duration', async () => {
-            // Create a result with multiple timings that would have different costs
-            // if calculated individually vs. summed together
             const result = createResult({
                 id: 'id1',
                 finished: true,
                 kind: 'async_function',
             }) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
 
-            // Replace the default timing with multiple timings
             result.invocation.state.timings = [
-                { kind: 'async_function', duration_ms: 90 }, // Below threshold, should have minimal cost
-                { kind: 'async_function', duration_ms: 90 }, // Below threshold, should have minimal cost
-                { kind: 'async_function', duration_ms: 90 }, // Below threshold, should have minimal cost
+                { kind: 'async_function', duration_ms: 90 },
+                { kind: 'async_function', duration_ms: 90 },
+                { kind: 'async_function', duration_ms: 90 },
             ]
-
-            // If using individual timings (correct): each timing has a small cost
-            // If using total duration (incorrect): 300ms total would have a higher cost
 
             await watcher.observeResults([result])
             const state = await watcher.getPersistedState(hogFunctionId)
 
-            // Expected: each 100ms timing has minimal cost since it's below the lower threshold
-            // This is checking that we're not summing them into a 300ms duration
-            const expectedIndividualCost = 0 // Three 100ms timings each have minimal/zero cost
+            const expectedIndividualCost = 0
             const totalCost = hub.CDP_WATCHER_BUCKET_SIZE - state.tokens
 
             expect(totalCost).toEqual(expectedIndividualCost)
@@ -230,9 +222,6 @@ describe('HogWatcher', () => {
 
             await watcher.observeResults(lotsOfResults)
 
-            // V3 lua floor-drains on overdraft, so the persisted pool lands at 0.
-            // The state machine is driven by the rate-limiter return (tokens=-1 on the
-            // denied per-input results inside observeResults), so `state: 3` (disabled).
             expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                 {
                   "state": 3,
@@ -269,7 +258,7 @@ describe('HogWatcher', () => {
 
         describe('onStateChange', () => {
             it('should trigger state change events', async () => {
-                await watcher.clearLock(hogFunctionId) // For testing the logic
+                await watcher.clearLock(hogFunctionId)
                 await watcher.observeResults(Array(10).fill(createResult({ duration: 1000, kind: 'hog' })))
                 expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                     {
@@ -279,7 +268,7 @@ describe('HogWatcher', () => {
                 `)
                 expect(onStateChangeSpy).toHaveBeenCalledTimes(0)
 
-                await watcher.clearLock(hogFunctionId) // For testing the logic
+                await watcher.clearLock(hogFunctionId)
                 await watcher.observeResults(Array(10).fill(createResult({ duration: 1000, kind: 'hog' })))
                 expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                     {
@@ -287,14 +276,14 @@ describe('HogWatcher', () => {
                       "tokens": 6200,
                     }
                 `)
-                expect(onStateChangeSpy).toHaveBeenCalledTimes(1) // New state change
+                expect(onStateChangeSpy).toHaveBeenCalledTimes(1)
                 expect(onStateChangeSpy).toHaveBeenLastCalledWith({
                     hogFunction,
                     state: HogWatcherState.degraded,
                     previousState: HogWatcherState.healthy,
                 })
 
-                await watcher.clearLock(hogFunctionId) // For testing the logic
+                await watcher.clearLock(hogFunctionId)
                 await watcher.observeResults(Array(10).fill(createResult({ duration: 1000, kind: 'hog' })))
                 expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                     {
@@ -302,20 +291,17 @@ describe('HogWatcher', () => {
                       "tokens": 4300,
                     }
                 `)
-                expect(onStateChangeSpy).toHaveBeenCalledTimes(1) // NO New state change
+                expect(onStateChangeSpy).toHaveBeenCalledTimes(1)
 
-                await watcher.clearLock(hogFunctionId) // For testing the logic
+                await watcher.clearLock(hogFunctionId)
                 await watcher.observeResults(Array(100).fill(createResult({ duration: 1000, kind: 'hog' })))
-                // Final batch overdraws; V3 lua floor-drains the available tokens, so the
-                // stored pool lands at 0. State transition fires from the rate limiter
-                // return (tokens=-1 on the denied per-input tail).
                 expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                     {
                       "state": 3,
                       "tokens": 0,
                     }
                 `)
-                expect(onStateChangeSpy).toHaveBeenCalledTimes(2) // New state change
+                expect(onStateChangeSpy).toHaveBeenCalledTimes(2)
                 expect(onStateChangeSpy).toHaveBeenLastCalledWith({
                     hogFunction,
                     state: HogWatcherState.disabled,
@@ -328,8 +314,6 @@ describe('HogWatcher', () => {
                 watcher = new HogWatcherService(hub.teamManager, watcherConfig, redis)
                 onStateChangeSpy = jest.spyOn(watcher as any, 'onStateChange') as jest.SpyInstance
                 await watcher.observeResults(Array(1000).fill(createResult({ duration: 1000, kind: 'hog' })))
-                // Cold-start denial: V3 lua floor-drains to 0. State transition fires
-                // from the rate-limiter return (tokens=-1 on denied per-input results).
                 expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                     {
                       "state": 2,
@@ -349,8 +333,6 @@ describe('HogWatcher', () => {
 
             it('should not automatically transition out of disabled', async () => {
                 await watcher.observeResults(Array(1000).fill(createResult({ duration: 1000, kind: 'hog' })))
-                // V3 lua floor-drains on overdraft → pool=0. State persists at 3
-                // (disabled) because state writes are independent of pool writes.
                 expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                     {
                       "state": 3,
@@ -358,7 +340,6 @@ describe('HogWatcher', () => {
                     }
                 `)
                 advanceTime(1000)
-                // Refill from 0 at refillRate=10 over 1s.
                 expect(await watcher.getPersistedState(hogFunctionId)).toMatchInlineSnapshot(`
                     {
                       "state": 3,
@@ -385,9 +366,9 @@ describe('HogWatcher', () => {
                     pipeline.get(`@posthog-test/hog-watcher-2/state-lock/${hogFunctionId}`)
                     pipeline.ttl(`@posthog-test/hog-watcher-2/state-lock/${hogFunctionId}`)
                 })
-                expect(res?.[0]?.[1]).toEqual('1') // The value
-                expect(res?.[1]?.[1]).toBeGreaterThan(hub.CDP_WATCHER_STATE_LOCK_TTL - 5) // The ttl
-                expect(res?.[1]?.[1]).toBeLessThan(hub.CDP_WATCHER_STATE_LOCK_TTL + 5) // The ttl
+                expect(res?.[0]?.[1]).toEqual('1')
+                expect(res?.[1]?.[1]).toBeGreaterThan(hub.CDP_WATCHER_STATE_LOCK_TTL - 5)
+                expect(res?.[1]?.[1]).toBeLessThan(hub.CDP_WATCHER_STATE_LOCK_TTL + 5)
             })
 
             it('should not transition to a different state if forcefully set', async () => {
@@ -425,7 +406,6 @@ describe('HogWatcher', () => {
             await watcher.getPersistedState(unknownId)
             await watcher.getPersistedState(unknownId)
 
-            // Verify no key was created — reads should be side-effect-free
             const exists = await redis.useClient({ name: 'test-check' }, async (client) => {
                 return await client.exists(`${BASE_REDIS_KEY}/tokens/${unknownId}`)
             })
@@ -436,45 +416,37 @@ describe('HogWatcher', () => {
             await watcher.observeResults([createResult({ duration: 10000, kind: 'async_function' })])
             expect((await watcher.getPersistedState(hogFunctionId)).tokens).toBeLessThan(10000)
 
-            // Advance time by a very large amount — tokens should cap at bucketSize, not overflow
             advanceTime(1_000_000_000)
             const state = await watcher.getPersistedState(hogFunctionId)
             expect(state.tokens).toEqual(watcherConfig.bucketSize)
         })
 
         it('should handle pool existing without ts in Redis', async () => {
-            // Write pool directly without ts to simulate corrupted state
             await redis.useClient({ name: 'test-setup' }, async (client) => {
                 await client.hset(`${BASE_REDIS_KEY}/tokens/${hogFunctionId}`, 'pool', '5000')
             })
 
             const state = await watcher.getPersistedState(hogFunctionId)
-            // With no ts, timeDiff is 0, so no refill — tokens should be the raw pool value
             expect(state.tokens).toEqual(5000)
         })
 
         it('should handle ts existing without pool in Redis', async () => {
-            // Write ts directly without pool to simulate corrupted state
             await redis.useClient({ name: 'test-setup' }, async (client) => {
                 await client.hset(`${BASE_REDIS_KEY}/tokens/${hogFunctionId}`, 'ts', Math.round(now / 1000))
             })
 
             const state = await watcher.getPersistedState(hogFunctionId)
-            // With no pool, should return bucketSize (healthy default)
             expect(state.tokens).toEqual(watcherConfig.bucketSize)
         })
 
         it('should return consistent results between write and read paths', async () => {
-            // Write costs via observeResults (uses evalsha Lua script)
             await watcher.observeResults([
                 createResult({ duration: 5000, kind: 'async_function' }),
                 createResult({ duration: 5000, kind: 'async_function' }),
             ])
 
-            // Read immediately via getPersistedState (uses hget)
             const state = await watcher.getPersistedState(hogFunctionId)
 
-            // Tokens should be reduced but function still healthy
             expect(state.tokens).toBeLessThan(watcherConfig.bucketSize)
             expect(state.tokens).toBeGreaterThan(0)
             expect(state.state).toEqual(HogWatcherState.healthy)
@@ -605,8 +577,6 @@ describe('HogWatcher', () => {
         })
 
         it('should fall back to the writer when the reader throws on getAllFunctionStates', async () => {
-            // Seed enough cost to trigger a state transition - that's what writes the
-            // state key that getAllFunctionStates SCANs for.
             await watcher.observeResults(Array(10000).fill(createResult({ duration: 25000, kind: 'async_function' })))
 
             const failingReader = makeFailingReader(new Error('reader unavailable'))
@@ -637,7 +607,6 @@ describe('HogWatcher', () => {
     })
 
     describe('observeAggregatedResults', () => {
-        // Cost curve with the default config: lower=50ms, upper=550ms, cost=100.
         it('charges no cost when the aggregate duration is below the lower bound', async () => {
             await watcher.observeAggregatedResults([{ hogFunction, totalDurationMs: 50 }])
             const state = await watcher.getPersistedState(hogFunctionId)
@@ -651,7 +620,6 @@ describe('HogWatcher', () => {
         })
 
         it('scales cost with total VM time past the upper bound', async () => {
-            // (1050 - 50) / (550 - 50) = 2 → twice the max single-message cost
             await watcher.observeAggregatedResults([{ hogFunction, totalDurationMs: 1050 }])
             const state = await watcher.getPersistedState(hogFunctionId)
             expect(watcherConfig.bucketSize - state.tokens).toEqual(200)
@@ -663,11 +631,10 @@ describe('HogWatcher', () => {
                 { hogFunction, totalDurationMs: 300 },
             ])
             const state = await watcher.getPersistedState(hogFunctionId)
-            expect(watcherConfig.bucketSize - state.tokens).toEqual(100) // 50 + 50
+            expect(watcherConfig.bucketSize - state.tokens).toEqual(100)
         })
 
         it('marks a function degraded once its bucket drops to the threshold', async () => {
-            // cost 2000 leaves tokens at 8000 = 80% of the bucket → degraded
             await watcher.observeAggregatedResults([{ hogFunction, totalDurationMs: 10050 }])
             const state = await watcher.getPersistedState(hogFunctionId)
             expect(state.tokens).toEqual(8000)

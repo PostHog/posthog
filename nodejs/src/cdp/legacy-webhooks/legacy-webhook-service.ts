@@ -101,7 +101,6 @@ export class LegacyWebhookService {
 
         await Promise.all(
             messages.map(async (message) => {
-                // Few teams have webhooks, so most bodies are never needed.
                 const headerTeamId = this.skipByTeamHeader ? readTeamIdHeader(message) : null
                 if (headerTeamId !== null && !this.actionMatcher.hasWebhooks(headerTeamId)) {
                     return
@@ -118,7 +117,6 @@ export class LegacyWebhookService {
                     return
                 }
 
-                // Outside skipIfMalformed: a lookup error fails the batch, so the consumer reads the batch again.
                 if (
                     !this.actionMatcher.hasWebhooks(clickHouseEvent.team_id) ||
                     !(await this.teamManager.hasAvailableFeature(clickHouseEvent.team_id, 'zapier'))
@@ -176,9 +174,6 @@ function convertToPostIngestionEvent(event: RawKafkaEvent): PostIngestionEvent {
 }
 
 function convertToHookPayload(event: PostIngestionEvent): HookPayload['data'] {
-    // It is only at this point that we need the elements list for the full event
-    // NOTE: It is possible that nobody uses it in which case we could remove this for performance but
-    // currently we have no way of being sure so we keep it in
     mutatePostIngestionEventWithElementsList(event)
 
     return {

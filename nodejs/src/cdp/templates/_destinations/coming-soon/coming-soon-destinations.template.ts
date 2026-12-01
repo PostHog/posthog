@@ -1,4 +1,3 @@
-// Assuming this path is correct from your initial file
 import { HogFunctionTemplate } from '~/cdp/types'
 
 interface DestinationConfig {
@@ -8,10 +7,7 @@ interface DestinationConfig {
     category: string[]
 }
 
-// This array will contain your definitions.
-// 'description' is NOT included here as it will be generated.
 const destinationDefinitions: DestinationConfig[] = [
-    // A/B Testing & Feature Experimentation
     {
         name: 'Apptimize',
         id: 'coming-soon-apptimize',
@@ -67,7 +63,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['A/B Testing & Feature Experimentation'],
     },
 
-    // Advertising
     {
         name: 'AdRoll',
         id: 'coming-soon-adroll',
@@ -117,7 +112,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Advertising'],
     },
 
-    // Analytics
     {
         name: 'AdLearn',
         id: 'coming-soon-adlearn',
@@ -293,7 +287,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Analytics'],
     },
 
-    // Attribution Platforms
     {
         name: 'Adjust',
         id: 'coming-soon-adjust',
@@ -355,7 +348,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Attribution Platforms'],
     },
 
-    // Authentication Platforms
     {
         name: 'Castle',
         id: 'coming-soon-castle',
@@ -369,7 +361,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Authentication Platforms'],
     },
 
-    // Automation
     {
         name: 'PipeDream',
         id: 'coming-soon-pipedream',
@@ -383,7 +374,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Automation'],
     },
 
-    // Business Messaging
     {
         name: 'Drift',
         id: 'coming-soon-drift',
@@ -403,7 +393,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Business Messaging'],
     },
 
-    // CRM
     {
         name: 'Custify',
         id: 'coming-soon-custify',
@@ -429,7 +418,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['CRM'],
     },
 
-    // Consent Management Platform
     {
         name: 'Axeptio',
         id: 'coming-soon-axeptio',
@@ -437,7 +425,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Consent Management Platform'],
     },
 
-    // Customer Data Platforms
     {
         name: 'Amperity',
         id: 'coming-soon-amperity',
@@ -451,7 +438,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Customer Data Platforms'],
     },
 
-    // Customer Service
     {
         name: 'Aircall',
         id: 'coming-soon-aircall',
@@ -549,7 +535,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Customer Service'],
     },
 
-    // Data Ingestion
     {
         name: 'Amazon Event Bridge',
         id: 'coming-soon-amazon-event-bridge',
@@ -569,7 +554,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Data Ingestion'],
     },
 
-    // Data Warehouse
     {
         name: 'Azure Data Lake',
         id: 'coming-soon-azure-data-lake',
@@ -607,7 +591,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Data Warehouse'],
     },
 
-    // Databases & Object Storage
     {
         name: 'Azure Blob Storage',
         id: 'coming-soon-azure-blob-storage',
@@ -639,7 +622,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Databases & Object Storage'],
     },
 
-    // DevOps
     {
         name: 'App Center',
         id: 'coming-soon-app-center',
@@ -647,7 +629,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['DevOps'],
     },
 
-    // ETL Platforms
     {
         name: 'Stitch Data',
         id: 'coming-soon-stitch-data',
@@ -655,7 +636,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['ETL Platforms'],
     },
 
-    // Error Reporting & Monitoring
     {
         name: 'BugSnag',
         id: 'coming-soon-bugsnag',
@@ -699,7 +679,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Error Reporting & Monitoring'],
     },
 
-    // Event Messaging
     {
         name: 'Confluent Cloud',
         id: 'coming-soon-confluent-cloud',
@@ -707,7 +686,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Event Messaging'],
     },
 
-    // Heatmap Recording
     {
         name: 'Crazy Egg',
         id: 'coming-soon-crazy-egg',
@@ -739,7 +717,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Heatmap Recording'],
     },
 
-    // Incident Management
     {
         name: 'SIGNL4',
         id: 'coming-soon-signl4',
@@ -747,7 +724,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Incident Management'],
     },
 
-    // Marketing
     {
         name: 'Ambassador',
         id: 'coming-soon-ambassador',
@@ -953,7 +929,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Marketing'],
     },
 
-    // Productivity
     {
         name: 'Google Sheets',
         id: 'coming-soon-google-sheets',
@@ -967,7 +942,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Productivity'],
     },
 
-    // SIEM
     {
         name: 'Datadog SIEM',
         id: 'coming-soon-datadog-siem',
@@ -993,7 +967,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['SIEM'],
     },
 
-    // Serverless
     {
         name: 'AWS Lambda',
         id: 'coming-soon-aws-lambda',
@@ -1013,7 +986,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Serverless'],
     },
 
-    // Streaming Platforms
     {
         name: 'Roku',
         id: 'coming-soon-roku',
@@ -1021,7 +993,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Streaming Platforms'],
     },
 
-    // Surveys
     {
         name: 'Delighted',
         id: 'coming-soon-delighted',
@@ -1035,7 +1006,6 @@ const destinationDefinitions: DestinationConfig[] = [
         category: ['Surveys'],
     },
 
-    // User Engagement Platforms
     {
         name: 'Leanplum',
         id: 'coming-soon-leanplum',
@@ -1056,8 +1026,6 @@ const destinationDefinitions: DestinationConfig[] = [
     },
 ]
 
-// Use .map() to generate the full HogFunctionTemplate objects
-// The common properties are now defined directly within the map.
 export const allComingSoonTemplates: HogFunctionTemplate[] = destinationDefinitions.map((def) => ({
     ...def,
     description: `Send events to ${def.name}.`,

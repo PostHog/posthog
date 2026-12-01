@@ -15,12 +15,8 @@ const ticketMessage = (message: string): string =>
     `{notEmpty(${message}) ? concat('\`\`\`\\n', replaceAll(${message}, '\`', '\\''), '\\n\`\`\`') : ''}\n`
 const SESSION_REPLAY_URL = "concat(project.url, '/replay/', encodeURLComponent(event.properties.$session_id))"
 
-// Keep in step with the tracker entries in frontend/src/scenes/hog-functions/sub-templates/sub-templates.ts
-// and with products/error_tracking/skills/authoring-error-tracking-alerts/references/block-templates.md.
 export const ERROR_TRACKING_TICKET_TITLE = `{substring(replaceAll(notEmpty(${EXCEPTION_MESSAGE}) ? concat(${EXCEPTION_TYPE}, ': ', ${EXCEPTION_MESSAGE}) : ${EXCEPTION_TYPE}, '\\n', ' '), 1, 120)}`
 
-// A Markdown list because GitLab joins consecutive plain lines into one paragraph. Values sit in code so
-// that client-sent text cannot render links, images or @mentions in the tracker.
 export const ERROR_TRACKING_TICKET_DESCRIPTION = [
     ticketMessage(EXCEPTION_MESSAGE),
     ticketLine('Browser', "trim(concat(event.properties.$browser, ' ', event.properties.$browser_version))"),

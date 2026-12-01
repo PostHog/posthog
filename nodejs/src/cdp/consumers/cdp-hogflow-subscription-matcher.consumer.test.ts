@@ -125,12 +125,8 @@ interface QueryCall {
 class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
     public calls: QueryCall[] = []
     public findRows: MockRow[] = []
-    // Conversion watchers are a separate table with its own lookup; default empty so the wake-path
-    // fixtures below aren't also served to it.
     public watcherRows: MockRow[] = []
-    // null = every requested row is claimed; an array narrows it to those ids.
     public claimedWatcherIds: string[] | null = null
-    // workflows_hogflowconversiongoal rows, as the main database returns them.
     public goalRows: {
         id: string
         team_id: number
@@ -150,8 +146,6 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
 
     constructor(config: Record<string, unknown> = {}) {
         const pubSubHandlers: Record<string, (message: any) => void> = {}
-        // Non-empty URL satisfies the constructor's fail-fast guard; the real Pool (mocked
-        // via jest.mock('pg')) is immediately replaced below with a fixture-dispatching fake.
         super(
             {
                 CYCLOTRON_NODE_DATABASE_URL: 'postgres://test',
@@ -165,7 +159,6 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
                     query: jest.fn(
                         async (_target: unknown, config: { text: string; query_timeout?: number }, params: any[]) => {
                             this.calls.push({ sql: config.text, params })
-                            // As pg does: a query past its timeout rejects, and one queued for a connection has no timeout yet.
                             await Promise.race([
                                 this.goalsReadGate,
                                 new Promise((_, reject) => {
@@ -185,17 +178,13 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
             } as any
         )
         this.pubSubHandlers = pubSubHandlers
-        // Wire a fake pool that dispatches queries to predefined fixtures.
         const dispatch = (sql: string, params: any[]): Promise<{ rows: any[]; rowCount: number }> => {
             if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
                 return Promise.resolve({ rows: [], rowCount: 0 })
             }
             this.calls.push({ sql, params })
-            // ISO strings, as the hub's Postgres type parsers return timestamps in production.
             const farFuture = '2100-01-01T00:00:00.000Z'
             if (sql.startsWith('DELETE FROM conversion_watchers')) {
-                // Deleting the row IS the claim, so only rows this DELETE removed may be counted.
-                // `claimedWatcherIds` models another instance having won some of them first.
                 const claimed = this.watcherRows
                     .map((r: any) => ({ id: r.id }))
                     .filter((r) => this.claimedWatcherIds === null || this.claimedWatcherIds.includes(r.id))
@@ -247,18 +236,14 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
             },
         }
         ;(this as any).config = { SITE_URL: 'http://localhost:8000' }
-        // Stub hogFlowManager
         ;(this as any).hogFlowManager = {
             getHogFlowsForTeams: jest.fn().mockResolvedValue({}),
             getHogFlowsForTeam: jest.fn().mockResolvedValue([]),
         }
-        // CdpConsumerBase is mocked out in these tests, so the monitoring service it normally
-        // provides is absent. Stub it so the matcher can queue/flush the `conversion` app metric.
         ;(this as any).hogFunctionMonitoringService = {
             queueAppMetric: jest.fn(),
             flush: jest.fn().mockResolvedValue(undefined),
         }
-        // Likewise stub the captured-events service used to emit $workflows_conversion events.
         ;(this as any).invocationResultsService = {
             capturedEventsService: {
                 queueEvent: jest.fn().mockResolvedValue(undefined),
@@ -292,8 +277,6 @@ class MatcherUnderTest extends CdpHogflowSubscriptionMatcherConsumer {
         await (this as any).wakeMatchingWorkflows(invocationGlobals, source ?? 'events', () => now, 1)
     }
 
-    // start() arms the goals refresh interval, and only stop() clears it. CI runs the whole shard --runInBand,
-    // so a leaked one keeps firing for the rest of the run, long after the mocks it calls have been reset.
     public clearPinnedGoalsTimer(): void {
         clearInterval((this as any).pinnedGoalsRefreshTimer)
     }
@@ -386,7 +369,6 @@ const cohortMembershipEvent = (): HogFunctionInvocationGlobals =>
         person: { id: 'person-uuid-1', properties: {}, name: '', url: '' },
     })
 
-// person.properties.email == null, which an empty person satisfies.
 const personEmailIsNotSetBytecode = ['_H', 1, 31, 32, 'email', 32, 'properties', 32, 'person', 1, 3, 11]
 
 const invalidTeamIds = [undefined, null, 'abc', 1.5, 3_000_000_000]
@@ -429,7 +411,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 const connect = jest.fn().mockResolvedValue(undefined)
                 ;(matcher as any).kafkaConsumer = { connect }
                 matcher.failGoalsRead = true
-                // Team 7's only goal flow is paused, so only its watcher shows it can still convert.
                 matcher.watcherRows = [{ id: 'watcher-7', team_id: 7 } as any]
                 if (!watchersReadable) {
                     const pool = (matcher as any).cyclotronPool
@@ -447,7 +428,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 expect(connect).toHaveBeenCalled()
                 expect(await parsed()).toBe(watchersReadable ? 1 : 0)
 
-                // Once a read succeeds, the goals alone decide, and team 7 has none.
                 matcher.failGoalsRead = false
                 await jest.advanceTimersByTimeAsync(30_000)
                 expect(await parsed()).toBe(0)
@@ -549,13 +529,10 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             await matcher.runWake([
                 makeGlobals({ person: undefined as any, event: { ...makeGlobals({}).event, distinct_id: '' } }),
             ])
-            // The watcher lookup still runs: a watcher's run may have finished long ago, so gating it
-            // on the team having a live actionable flow would restore the blind spot watchers remove.
             expect(matcher.calls.filter((c) => c.sql.includes('FROM cyclotron_jobs')).map((c) => c.sql)).toHaveLength(0)
         })
 
         it('passes both distinct_ids and person_ids to the lookup query', async () => {
-            // Need a qualifying hogflow on the team or the team-level early-out skips findParkedJobs.
             matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1' }) })
             await matcher.runWake([
                 makeGlobals({}),
@@ -568,19 +545,14 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 (c) => c.sql.includes('FROM cyclotron_jobs') && c.sql.includes('SELECT id, team_id, function_id')
             )!
             expect(lookup).not.toBeUndefined()
-            // Params are correlated (team, id) pairs: distinctTeamIds/distinctIds zip row-wise,
-            // and personTeamIds/personIds zip row-wise. Both events are team 1.
-            expect(lookup.params[0]).toEqual([1, 1]) // distinctTeamIds
-            expect(lookup.params[1]).toEqual(['user-1', 'user-2']) // distinctIds
-            expect(lookup.params[2]).toEqual([1, 1]) // personTeamIds
-            expect(lookup.params[3]).toEqual(['person-uuid-1', 'person-uuid-2']) // personIds
-            expect(lookup.params[4]).toEqual(['flow-1']) // functionIds
+            expect(lookup.params[0]).toEqual([1, 1])
+            expect(lookup.params[1]).toEqual(['user-1', 'user-2'])
+            expect(lookup.params[2]).toEqual([1, 1])
+            expect(lookup.params[3]).toEqual(['person-uuid-1', 'person-uuid-2'])
+            expect(lookup.params[4]).toEqual(['flow-1'])
         })
 
         it('does not constrain the lookup by queue_name so waits parked on any queue are found', async () => {
-            // A wait that follows an email step parks on the email queue, not hogflow. The lookup
-            // must not filter queue_name or it would silently miss those parked jobs; function_id
-            // already scopes the results to hogflow jobs.
             matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1' }) })
             await matcher.runWake([makeGlobals({})])
             const lookup = matcher.calls.find(
@@ -591,17 +563,11 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('correlates team_id with distinct_id so a cross-team pairing is never queried or woken', async () => {
-            // Bug scenario: event A is (team 1, alice), event B is (team 2, bob). A naive
-            // `team_id = ANY([1,2]) AND distinct_id = ANY([alice,bob])` query would also match
-            // a parked job at (team 1, bob) — a team/id combination that no event in the batch
-            // actually carried. The lookup must only ever ask for (team 1, alice) and (team 2, bob).
             matcher.setHogFlows({
                 'flow-1': makeHogFlow({ id: 'flow-1', team_id: 1 }),
                 'flow-2': makeHogFlow({ id: 'flow-2', team_id: 2 }),
             })
 
-            // Pretend the DB still returned the cross-team false positive (team 1, bob). The
-            // in-memory guard must reject it because no batch event was for (team 1, bob).
             matcher.findRows = [
                 {
                     id: 'job-cross',
@@ -628,8 +594,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 }),
             ])
 
-            // The correlated lookup params zip (team, distinct_id) row-wise: {(1,alice),(2,bob)}.
-            // (1,bob) must not appear — that's the cross-team combination that doesn't exist.
             const lookup = matcher.calls.find(
                 (c) => c.sql.includes('FROM cyclotron_jobs') && c.sql.includes('SELECT id, team_id, function_id')
             )!
@@ -637,10 +601,8 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             const pairs = lookup.params[0].map((teamId: number, i: number) => `${teamId}:${lookup.params[1][i]}`)
             expect(pairs).toEqual(['1:alice', '2:bob'])
             expect(pairs).not.toContain('1:bob')
-            // And the query is genuinely correlated (tuple form), not independent ANY/ANY.
             expect(lookup.sql).toContain('(team_id, distinct_id) IN (SELECT * FROM unnest($1::int[], $2::text[]))')
 
-            // The stray cross-team candidate is filtered in-memory → no job is woken.
             const update = matcher.calls.find((c) => c.sql.startsWith('UPDATE cyclotron_jobs'))
             expect(update).toBeUndefined()
         })
@@ -659,8 +621,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('skips cyclotron entirely when no team in the batch has a wait_until_condition or conversion goal', async () => {
-            // Default: no hogflows configured → team has nothing the matcher could wake.
-            // The cyclotron lookup must NOT fire.
             await matcher.runWake([makeGlobals({})])
             expect(
                 matcher.calls.find(
@@ -670,9 +630,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('wakes when the matching event is not the first event in the batch for a distinct_id', async () => {
-            // Two events for the same user in one batch. The first does not match the
-            // wait condition; the second does. The matcher must evaluate both, not just
-            // the first one it indexed.
             matcher.findRows = [
                 {
                     id: 'job-1',
@@ -795,9 +752,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('does not wake when the wait step has events without bytecode (fail-closed)', async () => {
-            // HogFlowSerializer compiles bytecode at save time; a row that reaches the
-            // matcher without bytecode is malformed and must not fall back to event-name
-            // matching, which would silently bypass property filters.
             matcher.findRows = [
                 {
                     id: 'job-1',
@@ -831,8 +785,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     person_id: null,
                 },
             ]
-            // State is missing currentAction, so the matcher cannot tag the wake as an
-            // event match. It must skip the job rather than misclassify it as a timeout.
             matcher.wakeRows = [{ ...matcher.findRows[0], state: stateBuffer({}) }]
             matcher.updateRowCount = 1
             matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1' }) })
@@ -854,9 +806,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     person_id: null,
                 },
             ]
-            // State missing currentAction: we cannot tag eventMatched, but the same incoming
-            // event also satisfies the workflow's exit-on-conversion goal, which is independent of
-            // currentAction - that wake must still happen.
             matcher.wakeRows = [{ ...matcher.findRows[0], state: stateBuffer({}) }]
             matcher.updateRowCount = 1
             matcher.setHogFlows({
@@ -884,7 +833,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             expect(update).not.toBeUndefined()
             const newState = parseJSON(update!.params[1][0].toString('utf-8')) as any
             expect(newState.state.conversionMatched).toBe(true)
-            // currentAction is missing in input state, so eventMatched must not have been set
             expect(newState.state.currentAction).toBeUndefined()
         })
 
@@ -976,14 +924,12 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
                 await matcher.runWake([makeGlobals({ event: { ...makeGlobals({}).event, event: 'wuc_cancelled' } })])
 
-                // exit_on_conversion wakes the job: a `SET scheduled = NOW()` UPDATE is issued.
                 const wake = matcher.calls.find(
                     (c) => c.sql.startsWith('UPDATE cyclotron_jobs') && c.sql.includes('SET scheduled = NOW()')
                 )
                 expect(wake).not.toBeUndefined()
                 const newState = parseJSON(wake!.params[1][0].toString('utf-8')) as any
                 expect(newState.state.conversionMatched).toBe(true)
-                // The same event also counts the run's conversion through its watcher, from one lookup when combined.
                 expect(matcher.queueAppMetricMock).toHaveBeenCalledWith(
                     expect.objectContaining({ metric_name: 'conversion', app_source_id: 'flow-1' }),
                     'hog_flow'
@@ -999,10 +945,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         )
 
         it('does not wake on a conversion match when the workflow does not exit on conversion', async () => {
-            // A conversion goal on an `exit_only_at_end` workflow is measurement-only: the conversion
-            // event must NOT wake/resume the job (which would run its next step early, e.g. cut a
-            // delay short). The conversion still counts once, persisted via a state-only UPDATE that
-            // leaves `scheduled` untouched.
             const flow = makeHogFlow({
                 id: 'flow-1',
                 exit_condition: 'exit_only_at_end',
@@ -1017,8 +959,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     ],
                 } as any,
             } as any)
-            // Event matches the conversion goal but not the wait step, so the only thing that could
-            // wake the job is the conversion — which must be suppressed for exit_only_at_end.
             matcher.findRows = [
                 {
                     id: 'job-c',
@@ -1035,22 +975,16 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
             await matcher.runWake([makeGlobals({ event: { ...makeGlobals({}).event, event: 'wuc_cancelled' } })])
 
-            // No wake: no `SET scheduled = NOW()` UPDATE is issued.
             const wake = matcher.calls.find(
                 (c) => c.sql.startsWith('UPDATE cyclotron_jobs') && c.sql.includes('SET scheduled = NOW()')
             )
             expect(wake).toBeUndefined()
-            // No state write either: with counting on the watcher there is no flag left to
-            // persist, so a measurement-only match must leave the parked job completely untouched.
             const stateOnly = matcher.calls.find((c) => c.sql.startsWith('UPDATE cyclotron_jobs'))
             expect(stateOnly).toBeUndefined()
             expect(matcher.queueAppMetricMock).not.toHaveBeenCalled()
         })
 
         it('does not re-count or update a conversion already counted this run (per-run dedup)', async () => {
-            // The parked job's state already carries conversionCounted: true (the run converted via a
-            // property change, or an earlier matcher pass). A matching conversion event must be a
-            // no-op: no metric, no UPDATE. The FOR UPDATE read sees the persisted flag and skips.
             const flow = makeHogFlow({
                 id: 'flow-1',
                 waitUntil: false,
@@ -1093,8 +1027,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('does not wake on an empty conversion "events" entry (always-true bytecode)', async () => {
-            // A conversion entry that targets neither events nor actions compiles to always-true
-            // bytecode and would otherwise mark every incoming event as a conversion.
             const flow = makeHogFlow({
                 id: 'flow-1',
                 conversion: { events: [{ filters: { bytecode: ['_H', 1, 29], events: [] } }] } as any,
@@ -1109,8 +1041,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     person_id: null,
                 },
             ]
-            // Wire the wake path so that IF the empty entry incorrectly matched, an UPDATE would
-            // be produced — otherwise this assertion would pass trivially.
             matcher.wakeRows = [{ ...matcher.findRows[0], state: stateBuffer({ currentAction: { id: 'wait_node' } }) }]
             matcher.updateRowCount = 1
             matcher.setHogFlows({ 'flow-1': flow })
@@ -1146,11 +1076,9 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     } as any),
                 })
                 const clock = jest.spyOn(performance, 'now')
-                // Each clock read costs 30ms, so the budget runs out partway through the one event.
                 let now = 0
                 clock.mockImplementation(() => (overBudget ? (now += 30) : 0))
 
-                // Event name doesn't match wuc_subscribed (waiter event) nor any conversion
                 await matcher.runWake([makeGlobals({ event: { ...makeGlobals({}).event, event: 'unrelated_event' } })])
                 clock.mockRestore()
 
@@ -1164,8 +1092,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         )
 
         it('does not wake on an empty "events to wait for" entry (always-true bytecode)', async () => {
-            // An events entry that references no events compiles to always-true bytecode and would
-            // otherwise wake the job on any incoming event, bypassing the property condition.
             matcher.findRows = [
                 {
                     id: 'job-1',
@@ -1176,8 +1102,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     person_id: null,
                 },
             ]
-            // Wire the wake path so that IF the empty entry incorrectly matched, an UPDATE would
-            // be produced — otherwise this assertion would pass trivially.
             matcher.wakeRows = [{ ...matcher.findRows[0], state: stateBuffer({ currentAction: { id: 'wait_node' } }) }]
             matcher.updateRowCount = 1
             matcher.setHogFlows({
@@ -1195,7 +1119,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                             name: 'Wait',
                             type: 'wait_until_condition',
                             config: {
-                                // Empty events entry: bytecode is TRUE (op 29), events list is empty.
                                 events: [{ filters: { bytecode: ['_H', 1, 29], events: [] } }],
                                 condition: { filters: null },
                                 max_wait_duration: '5m',
@@ -1213,8 +1136,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('does not wake on an empty property condition (always-true bytecode)', async () => {
-            // A condition with no properties compiles to always-true bytecode and would otherwise
-            // wake the job on any incoming event, bypassing the events the wait is configured for.
             matcher.findRows = [
                 {
                     id: 'job-1',
@@ -1257,7 +1178,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                                         },
                                     },
                                 ],
-                                // Empty property condition: bytecode is TRUE (op 29), no properties.
                                 condition: { filters: { bytecode: ['_H', 1, 29], properties: [] } },
                                 max_wait_duration: '5m',
                             },
@@ -1294,7 +1214,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
         it('skips wait step that is not a wait_until_condition (and no conversion match)', async () => {
             const flow = makeHogFlow({ id: 'flow-1' })
-            // Replace the wait node with a delay
             ;(flow.actions as any[])[1] = { id: 'delay_node', name: 'Delay', type: 'delay', config: {} }
             matcher.findRows = [
                 {
@@ -1315,8 +1234,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('returns no candidates when lookup query returns empty', async () => {
-            // Team has a qualifying hogflow, so the team-level early-out doesn't fire and we
-            // do hit cyclotron — but the lookup itself returns no rows, so no UPDATE follows.
             matcher.findRows = []
             matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1' }) })
 
@@ -1362,7 +1279,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             ]
             matcher.updateRowCount = 1
 
-            // flow-no-match waits on a different event name
             const noMatchFlow = makeHogFlow({ id: 'flow-no-match' })
             ;(noMatchFlow.actions as any[])[1].config.events[0].filters.bytecode = eventBytecode('something_else')
             ;(noMatchFlow.actions as any[])[1].config.events[0].filters.events[0].id = 'something_else'
@@ -1381,13 +1297,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('propagates processBatch failures through backgroundTask (no swallow)', async () => {
-            // Kafka offsets must not advance past a batch we couldn't match. Otherwise a
-            // transient cyclotron failure silently misses wakeups. The consumer-v2 fatalError
-            // gate then crashes the pod and replays — the SELECT is read-only and the UPDATE
-            // is guarded by `status = 'available'`, so replay is idempotent.
             const failure = new Error('connection refused')
-            // Need a qualifying hogflow so the team-level early-out doesn't skip the cyclotron
-            // call we want to see fail.
             matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1' }) })
             ;(matcher as any).cyclotronPool.query = jest.fn().mockRejectedValue(failure)
             ;(matcher as any)._parseKafkaBatch = jest.fn().mockResolvedValue([makeGlobals({})])
@@ -1407,7 +1317,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('does not load state for non-matching candidates (projection-only lookup)', async () => {
-            // Two candidates returned, only one matches the wait filter.
             matcher.findRows = [
                 {
                     id: 'job-match',
@@ -1451,14 +1360,12 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
             const stateLoad = matcher.calls.find((c) => c.sql.includes('SELECT id, state FROM cyclotron_jobs'))
             expect(stateLoad).not.toBeUndefined()
-            // wakeJobs is called with only the matching id; SELECT id, state pulls only that
             expect(stateLoad!.params[0]).toEqual(['job-match'])
         })
     })
 
     describe('_parseKafkaBatch', () => {
         beforeEach(() => {
-            // Team 1 has an actionable (wait_until_condition) flow so events reach conversion.
             matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1', team_id: 1 }) })
         })
 
@@ -1470,8 +1377,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         it.each(teamIdSources)(
             'keeps events with a distinct_id but no person_id, drops events with neither (team id from $source)',
             async ({ withSource }) => {
-                // A job can be parked by distinct_id alone (the lookup has a (team_id, distinct_id)
-                // branch), so an event carrying only a distinct_id must still flow into matching.
                 const result = await (matcher as any)._parseKafkaBatch(
                     [
                         rawEvent({ person_id: '', distinct_id: 'only-distinct' }),
@@ -1483,7 +1388,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 const distinctIds = result.map((g: HogFunctionInvocationGlobals) => g.event.distinct_id).sort()
                 expect(distinctIds).toEqual(['only-distinct', 'user-1'])
 
-                // The distinct-only event has no resolved person, which downstream indexing handles.
                 const distinctOnly = result.find(
                     (g: HogFunctionInvocationGlobals) => g.event.distinct_id === 'only-distinct'
                 )!
@@ -1492,8 +1396,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         )
 
         it('skips events whose team has no actionable flow before paying for getTeam + conversion', async () => {
-            // Team 2 has no wait_until_condition step and no event conversion goal, so its events
-            // must be dropped via the in-memory cache without ever calling getTeam or converting.
             const getTeam = (matcher as any).deps.teamManager.getTeam
             const noActionableFlowBefore = await skipCount('no_actionable_flow')
 
@@ -1505,10 +1407,8 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             ])
 
             expect(result.map((g: HogFunctionInvocationGlobals) => g.project.id)).toEqual([1, 1])
-            // getTeam is reached once for the actionable team, never for team 2.
             expect(getTeam).toHaveBeenCalledTimes(1)
             expect(getTeam).toHaveBeenCalledWith(1)
-            // Each skipped message still counts, though the team was checked once.
             expect(await skipCount('no_actionable_flow')).toBe(noActionableFlowBefore + 2)
         })
 
@@ -1585,8 +1485,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             expect(result).toHaveLength(1)
             const globals = result[0] as HogFunctionInvocationGlobals
             expect(globals.event.event).toBe('$person_updated')
-            // distinct_id is empty so indexBatch keys this only on person_id, never adding a spurious
-            // (team_id, distinct_id) lookup.
             expect(globals.event.distinct_id).toBe('')
             expect(globals.person?.id).toBe('person-uuid-1')
             expect(globals.person?.properties).toEqual({ plan: 'enterprise' })
@@ -1598,13 +1496,11 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             const result = await (matcher as any)._parsePersonBatch([
                 rawPerson({ is_deleted: 1 }),
                 rawPerson({ id: '' }),
-                rawPerson({ team_id: 2 }), // team 2 has no wait_until_condition flow
+                rawPerson({ team_id: 2 }),
                 rawPerson({}),
             ])
 
-            // Only the valid person for the actionable team survives.
             expect(result.map((g: HogFunctionInvocationGlobals) => g.person?.id)).toEqual(['person-uuid-1'])
-            // The firehose early-out means getTeam is only paid for the surviving person.
             expect(getTeam).toHaveBeenCalledTimes(1)
             expect(getTeam).toHaveBeenCalledWith(1)
         })
@@ -1634,12 +1530,11 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
         it('skips events with no identifiers and no-flow teams, but keeps a person-only event', async () => {
             const result = await (matcher as any)._parseInternalEventsBatch([
-                rawInternalEvent({ event: { distinct_id: '' } }), // no distinct_id and no person
-                rawInternalEvent({ team_id: 2 }), // team 2 has no actionable flow
+                rawInternalEvent({ event: { distinct_id: '' } }),
+                rawInternalEvent({ team_id: 2 }),
                 rawInternalEvent({ event: { distinct_id: '' }, person: { id: 'person-1', properties: {} } }),
             ])
 
-            // Only the person-only event for the actionable team survives — matched later by person_id.
             expect(result).toHaveLength(1)
             expect((result[0] as HogFunctionInvocationGlobals).person?.id).toBe('person-1')
         })
@@ -1662,8 +1557,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
         beforeEach(() => {
             matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1', team_id: 1 }) })
-            // Postgres rejects a team id outside int4 on every read. The valid messages here all use team 1.
-            // The mock rejects every other team id.
             const getHogFlowsForTeam = (matcher as any).hogFlowManager.getHogFlowsForTeam
             const flowsForTeam = getHogFlowsForTeam.getMockImplementation()
             getHogFlowsForTeam.mockImplementation((teamId: unknown) =>
@@ -1688,7 +1581,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     expectedInvalidTeamIdSkips: 1,
                 },
             ]),
-            // The schema already rejects a missing, null or string team_id.
             ...invalidTeamIds
                 .filter((teamId) => typeof teamId === 'number')
                 .flatMap((teamId) => [
@@ -1771,7 +1663,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 },
             },
             {
-                // handlePostgresError does not mark a statement timeout as retriable.
                 lookup: 'the hog flow lookup hits a statement timeout',
                 fail: (m: MatcherUnderTest): Error => {
                     const error = new Error('canceling statement due to statement timeout')
@@ -1791,8 +1682,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 const processBatch = jest.spyOn(matcher, 'processBatch')
                 const error = fail(matcher)
 
-                // The consumer stores a batch's offsets only after its handler resolves. A rejection
-                // leaves them uncommitted. The pod then reads the batch again after it restarts.
                 await expect(handleBatch([message])).rejects.toBe(error)
                 expect(processBatch).not.toHaveBeenCalled()
 
@@ -1832,12 +1721,11 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
         it('drops deletions, missing-id, versionless, invalid-team and malformed messages', () => {
             const result = (matcher as any)._parsePersonDistinctIdBatch([
-                rawMove({ is_deleted: 1 }), // distinct_id being deleted
-                rawMove({ person_id: '' }), // no person to point at
-                rawMove({ version: null }), // no version to order against
-                // The move lookups send team_id to int4 columns, which reject these on every read.
+                rawMove({ is_deleted: 1 }),
+                rawMove({ person_id: '' }),
+                rawMove({ version: null }),
                 ...invalidTeamIds.map((teamId) => rawMove({ team_id: teamId })),
-                { value: Buffer.from('not json') }, // malformed
+                { value: Buffer.from('not json') },
                 rawMove(),
             ])
             expect(result).toEqual([{ teamId: 1, distinctId: 'anon-did', newPersonId: 'survivor-uuid', version: 2 }])
@@ -1870,21 +1758,13 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
             const update = lastUpdate()
             expect(update).toBeDefined()
-            // params: [ids, person_ids, states]. The person_id column moves to the survivor...
             expect(update!.params[1]).toEqual(['survivor-uuid'])
             const newState = parseJSON((update!.params[2][0] as Buffer).toString('utf-8')) as any
-            // ...and so does the persisted state.personId, so a distinct_id-less re-resolution follows it.
             expect(newState.state.personId).toBe('survivor-uuid')
-            // The repoint also wakes the parked wait (scheduled = NOW()) so it re-checks against the
-            // merged person immediately, rather than depending on the poll tick — closes the race where
-            // the person-property update lands before this re-key. Dropping this hangs the wait.
             expect(update!.sql).toContain('scheduled = NOW()')
         })
 
         it('re-keys onto the highest-version survivor when a batch chains merges out of order', async () => {
-            // anon-did → A (v2) then → B (v3) in the same batch, but the array carries them B-then-A.
-            // Repoints aren't Kafka-keyed, so this ordering is real; the highest version must win or the
-            // wait re-keys onto intermediate A, whose person-stream updates can't wake it once the poll is gone.
             matcher.moveRows = [parkedWaitRow()]
             await matcher.processMoveBatch([
                 { teamId: 1, distinctId: 'anon-did', newPersonId: 'survivor-B', version: 3 },
@@ -1895,9 +1775,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('rejects an older repoint that arrives in a later batch than a newer one already applied', async () => {
-            // Cross-batch ordering: anon-did → B (v3) was applied in an earlier batch (persisted as
-            // personIdRepointVersion), then a delayed anon-did → A (v2) lands. The version watermark must
-            // reject it — otherwise the wait rewinds onto obsolete A and B's updates no longer wake it.
             matcher.moveRows = [
                 parkedWaitRow({
                     state: Buffer.from(
@@ -1913,9 +1790,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('skips a job parked on a delay step and scopes the lock to wait actions only', async () => {
-            // A job of the same wait-containing flow can sit on a delay step; rewriting its person_id off
-            // a repoint would be wrong. Two layers keep it safe: the SELECT is scoped to wait action_ids
-            // ($4), and the JS guard skips any row whose action isn't a wait_until_condition. Assert both.
             const flow = makeHogFlow({ id: 'flow-1', team_id: 1 })
             flow.actions.push({
                 id: 'delay_node',
@@ -1930,10 +1804,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 { teamId: 1, distinctId: 'anon-did', newPersonId: 'survivor-uuid', version: 2 },
             ])
 
-            // JS guard: the delay-parked job is left untouched.
             expect(lastUpdate()).toBeUndefined()
-            // SQL scoping: the lock/state fetch targets the wait step only — the delay/trigger/exit
-            // actions are excluded from the $4 action_id list.
             const select = matcher.calls.find((c) =>
                 c.sql.includes('SELECT id, team_id, distinct_id, function_id, action_id, state')
             )!
@@ -1941,11 +1812,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('anchors a wait that parked before its distinct_id had a person', async () => {
-            // The gap this closes: person wakes are keyed on person_id alone, so a wait parked with a null
-            // anchor is unwakeable by any person-property change and only the polling re-check advances it.
-            // The distinct_id's first mapping (version 0) is the one chance to give it an anchor.
-            // currentAction is populated so the rekeyWake assertion below exercises the gate rather than
-            // passing because there was no action to flag.
             matcher.moveRows = [
                 parkedWaitRow({
                     person_id: null,
@@ -1962,20 +1828,12 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             expect(update!.params[1]).toEqual(['first-person-uuid'])
             const newState = parseJSON((update!.params[2][0] as Buffer).toString('utf-8')) as any
             expect(newState.state.personId).toBe('first-person-uuid')
-            // Waking it here is the point: it re-checks against the now-resolvable person immediately, and
-            // re-parks with an anchor that later person updates can address.
             expect(update!.sql).toContain('scheduled = NOW()')
-            // Not attributed as a merge re-key: counterHogflowRekeyWake measures whether waking on a merge
-            // is wasted churn, so a first-mapping fill must stay out of that ratio.
             expect(newState.state.currentAction?.rekeyWake).toBeUndefined()
-            // Flagged as a matcher wake instead, which is what keeps the poll-only counter off it.
             expect(newState.state.currentAction?.anchorWake).toBe(true)
         })
 
         it('scopes a first mapping to jobs with no anchor, leaving anchored waits alone', async () => {
-            // A first mapping says "this distinct_id now has a person". That tells us nothing about a job
-            // already anchored elsewhere, so it must not rewrite one — and the null-anchor scope is also
-            // what keeps this off the insert firehose.
             matcher.moveRows = [parkedWaitRow({ person_id: null, state: Buffer.from(JSON.stringify({ state: {} })) })]
 
             await matcher.processMoveBatch([
@@ -1991,8 +1849,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('keeps a repoint able to rewrite an existing anchor', async () => {
-            // The complement of the scoping above: a merge must still move an anchored wait, so the
-            // null-anchor restriction has to apply to first mappings only.
             matcher.moveRows = [
                 parkedWaitRow({
                     state: Buffer.from(
@@ -2011,17 +1867,11 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             expect(select.sql).not.toContain('person_id IS NULL')
             const update = lastUpdate()!
             expect(update.params[1]).toEqual(['survivor-uuid'])
-            // And a merge still is attributed as a re-key wake, so the gate above didn't cost the
-            // merge-churn signal the counter exists to provide.
             const newState = parseJSON((update.params[2][0] as Buffer).toString('utf-8')) as any
             expect(newState.state.currentAction.rekeyWake).toBe(true)
         })
 
         it('scopes the watcher re-key so a first mapping only fills an empty anchor', async () => {
-            // The watcher path needs the same null-anchor scope the parked-job path has: a first mapping
-            // (version 0) may fill an empty watcher anchor but must not overwrite one a merge already set,
-            // so the re-key UPDATE gates the version-0 fill on `person_id IS NULL` and threads the move
-            // version through so the DB can tell a first mapping from a repoint.
             await matcher.processMoveBatch([
                 { teamId: 1, distinctId: 'anon-did', newPersonId: 'first-person-uuid', version: 0 },
             ])
@@ -2033,13 +1883,9 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('propagates a watcher re-key failure instead of swallowing it', async () => {
-            // The re-key must fail the batch like applyMoves and the read/wake path do, so the Kafka
-            // offset doesn't advance and the pod replays; the UPDATE is idempotent, so replay is safe.
-            // Swallowing the error would strand the batch's watchers on their pre-merge person.
             const failure = new Error('connection refused')
             ;(matcher as any).cyclotronPool.query = jest.fn().mockRejectedValue(failure)
 
-            // version 0 → no repoint applyMoves runs before the re-key, so the rejection is the re-key's.
             await expect(
                 matcher.processMoveBatch([
                     { teamId: 1, distinctId: 'anon-did', newPersonId: 'survivor-uuid', version: 0 },
@@ -2048,8 +1894,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
     })
 
-    // The full combination matrix lives here (mocked pg, ~ms each) rather than in the E2E suite:
-    // it exercises the same wake decision the matcher makes for every events/property/action shape.
     describe('conversion watchers', () => {
         const watcher = (overrides: Record<string, any> = {}): any => ({
             id: 'watcher-1',
@@ -2069,7 +1913,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             makeGlobals({ event: { ...makeGlobals({}).event, event: 'wuc_cancelled' } })
 
         beforeEach(() => {
-            // A flow change on team 1, so every event of team 1 is looked up.
             matcher.pubSubHandlers['reload-hog-flows']({ teamId: 1 })
         })
 
@@ -2126,7 +1969,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
             it.each([
                 {
-                    // The flow now converts on wuc_cancelled; a run enrolled before the edit still waits for wuc_upgraded.
                     name: 'an event that meets a goal only an earlier version of the flow had',
                     goals: [pinnedGoal('goal-flow-1', 'wuc_upgraded')],
                     flows: [goalFlow(1)],
@@ -2241,7 +2083,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 const gated = await matcherWithGoals(goals, [goalFlow(1)])
 
                 expect(await wake(gated, 'wuc_other')).toEqual(lookedUpPairs)
-                // Its goals are not held in memory.
                 expect((gated as any).pinnedGoalsByTeam.size).toBe(0)
             })
 
@@ -2343,7 +2184,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     distinct_id: 'user-1',
                     properties: expect.objectContaining({
                         $workflow_id: 'flow-1',
-                        // Joins the conversion to the enrollment that earned it.
                         $workflow_run_id: 'run-1',
                         $workflow_version: 1,
                         $workflow_conversion_type: 'event',
@@ -2353,8 +2193,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('counts only the watchers the delete actually claimed', async () => {
-            // Two instances can evaluate the same watcher in the same moment; the one whose DELETE
-            // removed the row owns the count. Counting an unclaimed row would double-count the run.
             matcher.watcherRows = [watcher(), watcher({ id: 'watcher-2', run_id: 'run-2' })]
             matcher.claimedWatcherIds = ['watcher-2']
 
@@ -2367,8 +2205,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('attributes a batch child conversion to its parent run', async () => {
-            // Batch runs report every other metric under the parent job, so a conversion filed under
-            // the flow id instead would be missing from the batch's own numbers.
             matcher.watcherRows = [watcher({ parent_run_id: 'batch-1' })]
 
             await matcher.runWake([cancelledEvent()])
@@ -2384,8 +2220,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('counts a property goal from a person-property change', async () => {
-            // Property goals are the half a ClickHouse query cannot reach, and they arrive on the
-            // person stream with no distinct_id — so they can only ever match by person_id.
             matcher.watcherRows = [
                 watcher({
                     distinct_id: null,
@@ -2402,15 +2236,10 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             ])
 
             expect(matcher.queueAppMetricMock).toHaveBeenCalledTimes(2)
-            // No billable event: a person-triggered run has no distinct_id, and a person-property
-            // change carries none, so there is nothing to attribute a capture event to. The metric
-            // counts, but anything reading conversions off the event stream misses these.
             expect(matcher.queueConversionEventMock).not.toHaveBeenCalled()
         })
 
         it('counts only event goals from a cohort membership change, and attributes them to the run', async () => {
-            // A membership change has no person properties, so a negative person filter such as "email is
-            // not set" would match the empty person, in a property goal or inside an event goal.
             matcher.watcherRows = [
                 watcher({
                     person_id: 'person-uuid-1',
@@ -2434,7 +2263,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
             const claim = matcher.calls.find((c) => c.sql.startsWith('DELETE FROM conversion_watchers'))
             expect(claim?.params).toEqual([['watcher-1']])
-            // The change has no distinct_id, so the conversion event takes the run's.
             expect(matcher.queueConversionEventMock).toHaveBeenCalledWith(
                 expect.objectContaining({
                     distinct_id: 'user-1',
@@ -2455,7 +2283,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
 
     describe('wake matrix: events / property / action combinations', () => {
         const ALWAYS_TRUE = ['_H', 1, 29]
-        // Real, serializer-compiled bytecode for event.properties.plan == 'growth'.
         const PROPERTY_BYTECODE = ['_H', 1, 32, 'growth', 32, 'plan', 32, 'properties', 1, 2, 11]
 
         const eventEntry = { filters: { bytecode: eventBytecode('wakeup_event'), events: [{ id: 'wakeup_event' }] } }
@@ -2470,8 +2297,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             },
         }
         const emptyCondition = { filters: { bytecode: ALWAYS_TRUE, properties: [] } }
-        // A real condition expressed through an events-shaped filter (no top-level `properties`).
-        // Guards the regression where the guard keyed on `properties` and skipped this as "empty".
         const eventShapedCondition = {
             filters: { bytecode: eventBytecode('special_event'), events: [{ id: 'special_event' }] },
         }
@@ -2492,7 +2317,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         }
 
         const cases: WakeCase[] = [
-            // ---- real combinations that SHOULD wake ----
             {
                 name: 'event only + matching event',
                 config: { events: [eventEntry] },
@@ -2553,7 +2377,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 event: () => wakeWith('special_event'),
                 woken: true,
             },
-            // ---- combinations that must NOT wake ----
             {
                 name: 'event only + unrelated event',
                 config: { events: [eventEntry] },
@@ -2590,7 +2413,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 event: unrelatedEvent,
                 woken: false,
             },
-            // ---- cohort membership changes ----
             {
                 name: 'cohort join entry + cohort membership change',
                 config: {
@@ -2608,7 +2430,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 woken: true,
             },
             {
-                // The change has no person properties, so a negative person filter would match it.
                 name: 'person property condition + cohort membership change',
                 config: {
                     condition: {
@@ -2640,10 +2461,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             },
         ]
 
-        // Follow-live contract: a parked job carries no copy of its wait condition - the matcher
-        // must evaluate the flow's live config on every event. Guards against a refactor that
-        // stamps the condition (or its bytecode) into job state at park time, which would make
-        // edits to a wait condition silently ignored for everyone already parked on it.
         it('after a wait-condition edit, only the new condition wakes a parked job', async () => {
             matcher.findRows = [
                 {
@@ -2657,8 +2474,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             ]
             matcher.wakeRows = [{ ...matcher.findRows[0], state: stateBuffer({ currentAction: { id: 'wait_node' } }) }]
             matcher.updateRowCount = 1
-            // The job parked while the wait subscribed to 'old_wake_event'; the flow has since
-            // been edited to wait for 'new_wake_event'
             matcher.setHogFlows({
                 'flow-1': makeHogFlow({
                     id: 'flow-1',
@@ -2709,7 +2524,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                     person_id: 'person-uuid-1',
                 },
             ]
-            // Wire the wake path so that IF the job is woken, an UPDATE is produced.
             matcher.wakeRows = [{ ...matcher.findRows[0], state: stateBuffer({ currentAction: { id: 'wait_node' } }) }]
             matcher.updateRowCount = 1
             matcher.setHogFlows({
@@ -2745,7 +2559,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
     })
 
     describe('person wakes the matcher cannot decide', () => {
-        // event.properties.plan == 'growth' - reads the event, which a person wake does not carry.
         const READS_EVENT_FILTERS = {
             bytecode: ['_H', 1, 32, 'growth', 32, 'plan', 32, 'properties', 1, 2, 11],
             properties: [{ key: 'plan', type: 'event', value: 'growth', operator: 'exact' }],
@@ -2758,7 +2571,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             bytecode: READS_EVENT_FILTERS.bytecode,
             properties: [...READS_EVENT_FILTERS.properties, ...READS_PERSON_FILTERS.properties],
         }
-        // variables.tier == 'gold'
         const READS_VARIABLE_FILTERS = {
             bytecode: ['_H', 1, 32, 'gold', 32, 'tier', 32, 'variables', 1, 2, 11],
             properties: [{ key: 'tier', type: 'workflow_variable', value: 'gold', operator: 'exact' }],
@@ -2806,8 +2618,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             })
 
         it('wakes a wait whose condition reads the person and the event, and leaves the decision to the worker', async () => {
-            // The synthetic person event carries no properties, so evaluating here would read the
-            // condition as false and strand the wait until its ceiling.
             parkOn(READS_EVENT_AND_PERSON_FILTERS)
 
             await matcher.runWake([personWake()], 'person')
@@ -2816,12 +2626,10 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             expect(update).toBeDefined()
             const written = parseJSON(update!.params[1][0].toString('utf-8'))
             expect(written.state.currentAction.recheckWake).toBe(true)
-            // Not a forced match: eventMatched would advance the run without evaluating the condition.
             expect(written.state.currentAction.eventMatched).toBeUndefined()
         })
 
         it('wakes a wait whose condition selects an event and reads the person', async () => {
-            // The synthetic person event never matches the selector, so only the worker can decide.
             parkOn({
                 ...READS_PERSON_FILTERS,
                 events: [{ id: 'signed_up', name: 'signed_up', type: 'events', order: 0 }],
@@ -2836,7 +2644,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
         })
 
         it('still decides a person-only condition itself', async () => {
-            // The matcher holds the person, so it evaluates and tags a real match.
             parkOn(READS_PERSON_FILTERS)
 
             await matcher.runWake([personWake()], 'person')
@@ -2853,7 +2660,6 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             ['a workflow variable', READS_VARIABLE_FILTERS],
             ['an action', { bytecode: READS_EVENT_FILTERS.bytecode, actions: [{ id: 7, type: 'actions', order: 0 }] }],
         ])('does not wake a wait whose condition reads only %s on a person change', async (_, filters) => {
-            // Nothing in the condition can change with the person, so a wake would only re-park.
             parkOn(filters)
 
             await matcher.runWake([personWake()], 'person')

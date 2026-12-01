@@ -29,8 +29,6 @@ import {
     PendingWake,
 } from './types'
 
-// Only a wake written after this dequeue counts; an older one belongs to an earlier visit to the step.
-// SET reads the pre-update row, so last_transition is still the dequeue time.
 const FRESH_PENDING_WAKE = `(pending_wake -> COALESCE($4::text, action_id) ->> 'at')::timestamptz >= last_transition`
 
 export interface RawJobRow {
@@ -66,9 +64,6 @@ function isChurning(row: RawJobRow): boolean {
     return row.transition_count >= CYCLOTRON_TRANSITION_CHURN_RATE_PER_HOUR * ageHours
 }
 
-// The loop swallows the error and retries, so without this counter a queue whose every
-// dequeue throws looks exactly like an idle queue. Exported for the rate-limited
-// subclass, which has its own loop and catch.
 export const consumerLoopErrorsCounter = new Counter({
     name: 'cdp_cyclotron_v2_consumer_loop_errors_total',
     help: 'Consumer loop iterations that threw, per queue. A sustained positive rate can indicate the queue is not being consumed.',
@@ -160,17 +155,6 @@ export const pollsCounter = new Counter({
     labelNames: ['queue', 'outcome'] as const,
 })
 
-/**
- * Insert N new jobs within an open transaction. Mirrors the bulk-insert shape
- * from `CyclotronV2Manager.bulkCreateJobs` but runs on a caller-provided
- * client so the inserts can be wrapped in the same transaction as a sibling
- * UPDATE (used by `bulkCreateAndCheckIn`).
- *
- * Intentionally narrower than manager.bulkCreateJobs: no `overwriteExisting`
- * path, no email-queue `dequeue_seq` computation (the resolver enqueues
- * children onto 'hogflow', not 'email'). Email re-routing happens later via
- * the worker's reschedule path which already handles dequeue_seq assignment.
- */
 async function insertNewJobsInTx(client: PoolClient, newJobs: CyclotronV2JobInit[]): Promise<string[]> {
     if (newJobs.length === 0) {
         return []
@@ -248,27 +232,12 @@ async function insertNewJobsInTx(client: PoolClient, newJobs: CyclotronV2JobInit
     return ids
 }
 
-/**
- * Update the current worker's job row to reflect the chosen disposition
- * (reschedule for next page / ack / fail). Mirrors the SQL shapes used by
- * the wrapper's `ack`, `fail`, and `reschedule` methods, but runs in a
- * caller-provided transaction so it can be atomic with sibling inserts.
- *
- * Throws if the UPDATE doesn't match exactly one row. The `WHERE lock_id`
- * filter can match zero rows if the janitor reassigns the lock between
- * dequeue and commit (stall-recovery race) — without this guard the child
- * inserts would commit while the self UPDATE silently no-ops, leaving the
- * cursor un-advanced for the new lock-holder to replay.
- */
 async function updateSelfInTx(
     client: PoolClient,
     jobId: string,
     lockId: string,
     disposition: CyclotronV2BulkCreateAndCheckInInput['selfDisposition']
 ): Promise<void> {
-    // Deliberate self-checkins zero janitor_touch_count for the same reason the
-    // wrapJob dispositions do — the poison budget counts CONSECUTIVE stalls, so a
-    // healthy batch-resolve release must not leave a stale touch count behind.
     if (disposition.kind === 'ack') {
         const result = await client.query(
             `UPDATE cyclotron_jobs
@@ -293,7 +262,6 @@ async function updateSelfInTx(
         assertSelfRowAffected(result.rowCount, jobId, 'fail')
         return
     }
-    // reschedule
     const scheduled = disposition.scheduledAt ?? new Date()
     const setClauses = [
         `status = 'available'`,
@@ -302,8 +270,6 @@ async function updateSelfInTx(
         `last_transition = NOW()`,
         `transition_count = LEAST(transition_count + 1, ${CYCLOTRON_COUNTER_MAX})`,
         `janitor_touch_count = 0`,
-        // A cancel requested while this worker held the job must not sleep the full
-        // next delay before it's observed, so it wakes immediately instead.
         `scheduled = CASE WHEN cancel_requested_at IS NOT NULL THEN LEAST($3::timestamptz, NOW()) ELSE $3::timestamptz END`,
         `pending_wake = NULL`,
     ]
@@ -359,8 +325,6 @@ export class CyclotronV2Worker {
             idleTimeoutMillis: config.pool.idleTimeoutMs ?? 30000,
         })
         this.assignEmailDequeueSeq = batchEmailDequeueSeqs(this.pool)
-        // One dropped query can fail a whole batch at once, such as every
-        // email slot reservation a team coalesced into it.
         this.releaseRetrySlots = new ReleaseRetrySlots(config.pool.maxConnections ?? 10)
         this.queueName = config.queueName
         this.batchMaxSize = config.batchMaxSize ?? 100
@@ -457,22 +421,6 @@ export class CyclotronV2Worker {
         })
     }
 
-    /**
-     * Cheap pre-check that returns how many jobs are currently dequeueable from
-     * this worker's queue, capped at `limit`. Used by rate-limited subclasses
-     * to size their token-bucket claim to "exactly what we plan to dequeue"
-     * instead of always claiming the bucket's full capacity — keeps unused
-     * tokens in the bucket when traffic is sparse and a single job per poll is
-     * what we end up dequeuing.
-     *
-     * Hits the same partial index as `dequeueJobs` (`idx_cyclotron_jobs_dequeue`,
-     * filtered on `status = 'available'`), so the query is sub-millisecond and
-     * strictly cheaper than the `UPDATE ... SKIP LOCKED` we'd otherwise run.
-     * A short race exists between this count and the subsequent dequeue —
-     * concurrent pods may grab some rows in the gap via `SKIP LOCKED` — so
-     * `dequeueJobs` can return fewer rows than counted. That's bounded by
-     * concurrency × poll rate and rate-limiter refill absorbs the slack.
-     */
     protected async countWork(limit: number): Promise<number> {
         const result = await this.pool.query<{ n: number }>(
             this.boundedPolls ? COUNT_WORK_SQL : LEGACY_COUNT_WORK_SQL,
@@ -487,36 +435,17 @@ export class CyclotronV2Worker {
             this.boundedPolls ? DEQUEUE_JOBS_SQL : LEGACY_DEQUEUE_JOBS_SQL,
             [this.config.queueName, limit, lockId]
         )
-        // UPDATE...RETURNING doesn't preserve the CTE's ORDER BY,
-        // so re-sort to maintain priority ordering within the batch
-        // TODO: Do we care about this in reality?
         return result.rows.sort(
             (a, b) => a.priority - b.priority || new Date(a.scheduled).getTime() - new Date(b.scheduled).getTime()
         )
     }
 
-    /**
-     * Fair dequeue: priority class leads the sort so transactional-class sends
-     * aren't stuck behind a broadcast backlog, then the precomputed
-     * `dequeue_seq` interleaves jobs across tenants within a class instead of
-     * being strict FIFO. The sort key is assigned at insert time (see
-     * `CyclotronV2Manager.bulkCreateJobs` and the helper
-     * `cyclotron_email_team_seq`); this method just reads them back in order.
-     *
-     * NULLS FIRST drains any pre-migration legacy rows ahead of new
-     * fair-ordered ones.
-     */
     protected async fairDequeueJobs(limit: number = this.batchMaxSize): Promise<RawJobRow[]> {
         const lockId = uuidv7()
         const result = await this.pool.query<RawJobRow>(
             this.boundedFairDequeue ? FAIR_DEQUEUE_JOBS_SQL : LEGACY_FAIR_DEQUEUE_JOBS_SQL,
             [this.config.queueName, limit, lockId]
         )
-        // Within-batch order is undefined (UPDATE...RETURNING doesn't preserve
-        // the CTE's ORDER BY), but the guarantee is *across* batches: the CTE
-        // picks the rows with the lowest priority, then the lowest dequeue_seq,
-        // so a transactional send never waits behind a marketing backlog and a
-        // small-tenant job never gets stuck behind a large-tenant one.
         return result.rows
     }
 
@@ -575,11 +504,6 @@ export class CyclotronV2Worker {
             return result.rowCount === 1
         }
 
-        // The retry runs outside the worker pool with the remaining heartbeat
-        // budget as its statement timeout, so Postgres cancels a retry that
-        // stalls, and a stalled retry never holds a client that dequeues,
-        // heartbeats and shutdown need. At most the pool's size of retries
-        // run at once; the rest wait for a slot until the deadline.
         const retryOnOwnConnection = async (attempt: ReleaseAttempt): Promise<{ rowCount: number | null }> => {
             const deadline = (releaseStartedAt ?? Date.now()) + releaseWriteHeartbeatLimitMs
             const freeSlot = await releaseRetrySlots.acquire(deadline - Date.now())
@@ -595,10 +519,6 @@ export class CyclotronV2Worker {
                 const query = { text, values, query_timeout: msLeft() }
                 return client.query<R>(query)
             }
-            // Every statement gets only what is left of the heartbeat limit, so the
-            // retry as a whole ends by then. PgBouncer rejects statement_timeout as a
-            // startup parameter, and a session SET would leak to the next client of
-            // its server connection, so it is set per transaction.
             const bounded: SqlRunner = {
                 query: async <R extends QueryResultRow>(text: string, values?: unknown[]) => {
                     await run(`SET LOCAL statement_timeout = ${msLeft()}`)
@@ -715,14 +635,7 @@ export class CyclotronV2Worker {
                     `last_heartbeat = NULL`,
                     `last_transition = NOW()`,
                     `transition_count = LEAST(transition_count + 1, ${CYCLOTRON_COUNTER_MAX})`,
-                    // A deliberate release means the worker is healthy, so the
-                    // poison budget counts CONSECUTIVE stalls — long-lived jobs
-                    // (e.g. wait_until_condition polls) don't accrue touches for
-                    // their whole life and get mistaken for poison pills.
                     `janitor_touch_count = 0`,
-                    // A cancel requested while this worker held the job must not
-                    // sleep the full next delay before it's observed, so it
-                    // wakes immediately instead.
                     `scheduled = CASE WHEN cancel_requested_at IS NOT NULL OR ($5::boolean AND ${FRESH_PENDING_WAKE}) THEN LEAST($3::timestamptz, NOW()) ELSE $3::timestamptz END`,
                     `pending_wake = CASE WHEN ${FRESH_PENDING_WAKE} THEN jsonb_build_object(COALESCE($4::text, action_id), pending_wake -> COALESCE($4::text, action_id)) ELSE NULL END`,
                 ]
@@ -759,14 +672,6 @@ export class CyclotronV2Worker {
                     setClauses.push(`priority = $${params.length}`)
                 }
 
-                // Cross-queue routing into a fair-dequeue queue: assign a fresh
-                // dequeue_seq so the row participates in fair ordering. Without
-                // this, hogflow → email re-routing lands the row with NULL dequeue_seq,
-                // which `NULLS FIRST` drains ahead of every fair-ordered row —
-                // defeating the per-team interleave for the most common email
-                // path. Skipped when the row was already on that queue,
-                // so existing fair-ordered rows keep their place after retry/
-                // reschedule without bumping the counter.
                 if (
                     options?.queueName !== undefined &&
                     options.queueName !== row.queue_name &&
@@ -850,21 +755,12 @@ export class CyclotronV2Worker {
             ): Promise<{ newJobIds: string[]; cancelRequested?: boolean }> {
                 releaseGuard('bulkCreateAndCheckIn')
 
-                // Validate new jobs up front, outside the TX, so a malformed
-                // input doesn't burn a connection slot mid-transaction.
                 const newJobs: CyclotronV2JobInit[] = input.newJobs.map((j) => CyclotronV2JobInitSchema.parse(j))
 
                 const client = await pool.connect()
                 try {
                     await client.query('BEGIN')
 
-                    // Cancel tombstone, checked inside the transaction. The FOR UPDATE takes the
-                    // self row's lock, so this serializes against cancelJobs' flag write: a flag
-                    // that committed first refuses the whole page here (nothing inserted), and a
-                    // page that locked first commits before the flag can land — the cancel
-                    // sweep's remaining-count then still sees its jobs. Without this check, a
-                    // page could commit after a cancel sweep counted zero remaining, leaving
-                    // jobs that never get flagged.
                     const selfRow = await client.query<{ cancel_requested_at: string | null }>(
                         `SELECT cancel_requested_at FROM cyclotron_jobs
                          WHERE id = $1 AND lock_id = $2
@@ -877,7 +773,6 @@ export class CyclotronV2Worker {
                     assertSelfRowAffected(selfRow.rowCount, row.id, 'precheck')
                     if (selfRow.rows[0].cancel_requested_at !== null) {
                         await client.query('ROLLBACK')
-                        // The job was never released — hand it back to the caller to dispose.
                         releaseStartedAt = null
                         return { newJobIds: [], cancelRequested: true }
                     }

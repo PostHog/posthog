@@ -24,7 +24,6 @@ describe('Pace: onEvent', () => {
     }
 
     test('all expected endpoint', async () => {
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 api_key: 'i-am-an-api-key',

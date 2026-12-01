@@ -38,8 +38,6 @@ describe('idempotency-keys', () => {
 
             await jest.advanceTimersByTimeAsync(1500)
             await call
-            // Without the pause, generic-pool retries the failed create thousands of times in this window.
-            // Only this pool's attempts count, because the suite's shared pool also creates connections.
             const attempts = create.mock.calls.filter(([connection]) => connection.name === 'pause-test')
             expect(attempts.length).toBeLessThanOrEqual(2)
 
@@ -55,7 +53,6 @@ describe('idempotency-keys', () => {
     it('closes the client of an unreachable store instead of reconnecting until the process stops', async () => {
         const disconnect = jest.spyOn(Redis.prototype, 'disconnect')
         try {
-            // Nothing listens on port 1. A client left open keeps reconnecting and counts each error.
             await expect(
                 createRedisClient('127.0.0.1', { port: 1, commandTimeout: 200 }, 'test', false)
             ).rejects.toThrow()

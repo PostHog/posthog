@@ -14,15 +14,9 @@ export interface CdpBillableInvocation {
         | 'workflow_emails_sent'
         | 'workflow_push_sent'
         | 'workflow_sms_sent'
-    /** Identity of the billed thing. A replay must produce the same value, or it bills twice. */
     recordId: string
 }
 
-/**
- * Deliberately independent of `app_metrics2`: it owns its own batching and flushing, so the app
- * metric a call site also emits can be deleted without touching billing. The timer bounds how
- * long a record waits; `shutdown()` is what keeps a graceful deploy lossless.
- */
 export class CdpUsageReporterService {
     private batch: UsageRecordBatch
     private timer: NodeJS.Timeout | null = null
@@ -44,12 +38,10 @@ export class CdpUsageReporterService {
         this.scheduleFlush()
     }
 
-    /** One pass, for the timer: an invocation reported mid-send waits for the next flush. */
     async flush(): Promise<void> {
         await this.send(() => this.batch.flush())
     }
 
-    /** For a consumer that is stopping: keeps flushing until nothing is left in memory. */
     async shutdown(): Promise<void> {
         await this.send(() => this.batch.drain())
     }
@@ -70,7 +62,6 @@ export class CdpUsageReporterService {
         if (this.timer || this.batch.size === 0) {
             return
         }
-        // Unreferenced so a pending flush never keeps the process alive on shutdown.
         this.timer = setTimeout(() => void this.flush(), this.flushIntervalMs)
         this.timer.unref()
     }

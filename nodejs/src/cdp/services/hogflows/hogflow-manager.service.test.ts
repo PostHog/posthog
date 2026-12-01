@@ -76,7 +76,6 @@ describe('HogFlowManager', () => {
         expect(items.map((item) => item.team_id)).toEqual([teamId1, teamId1])
 
         expect(
-            // The manager's queries are unordered, so sort before snapshotting.
             forSnapshot(
                 [...items].sort((a, b) => a.name.localeCompare(b.name)),
                 {
@@ -96,7 +95,6 @@ describe('HogFlowManager', () => {
             'testKey'
         )
 
-        // This is normally dispatched by django
         manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id])
 
         items = await manager.getHogFlowsForTeam(teamId1)
@@ -108,14 +106,12 @@ describe('HogFlowManager', () => {
     })
 
     describe('cache staleness bounds', () => {
-        // Own timeout: the polling window below plus DB round-trips can exceed the suite's 2s default
         it('picks up an edit without a reload notification once the background refresh age passes', async () => {
             const baseNow = Date.now()
             try {
                 let items = await manager.getHogFlowsForTeam(teamId1)
                 expect(items.find((item) => item.id === hogFlows[0].id)?.name).toBe('Test Hog Flow team 1')
 
-                // Edit WITHOUT dispatching the reload notification - the missed-publish case
                 await hub.postgres.query(
                     PostgresUse.COMMON_WRITE,
                     `UPDATE posthog_hogflow SET name='Renamed without notification', updated_at = NOW() WHERE id = $1`,
@@ -123,19 +119,13 @@ describe('HogFlowManager', () => {
                     'testKey'
                 )
 
-                // Still within the background refresh age: served from cache
                 items = await manager.getHogFlowsForTeam(teamId1)
                 expect(items.find((item) => item.id === hogFlows[0].id)?.name).toBe('Test Hog Flow team 1')
 
-                // Past the background age (30s + up to 24s jitter) but under the 2 min hard cap:
-                // this get serves stale and kicks off a non-blocking refresh
                 jest.spyOn(Date, 'now').mockReturnValue(baseNow + 60_000)
                 items = await manager.getHogFlowsForTeam(teamId1)
                 expect(items.find((item) => item.id === hogFlows[0].id)?.name).toBe('Test Hog Flow team 1')
 
-                // The background refresh lands and the edit becomes visible - self-healed with no
-                // markForRefresh. Guards against reverting to the LazyLoader defaults (5 min
-                // blocking-only refresh), which would leave this stale until well past 60s.
                 await waitForExpect(async () => {
                     const refreshed = await manager.getHogFlowsForTeam(teamId1)
                     expect(refreshed.find((item) => item.id === hogFlows[0].id)?.name).toBe(
@@ -276,8 +266,6 @@ describe('HogFlowManager', () => {
     })
 
     describe('email sending pause', () => {
-        // The pause only reaches the send choke point through the manager's column list, so a
-        // column left out of HOG_FLOW_FIELDS silently lets a paused workflow keep sending.
         it('carries the pause state and reaches the worker on a reload', async () => {
             let items = await manager.getHogFlowsForTeam(teamId1)
             expect(items.find((item) => item.id === hogFlows[0].id)?.email_sending_paused_at).toBeNull()
@@ -292,7 +280,6 @@ describe('HogFlowManager', () => {
                 [hogFlows[0].id],
                 'testKey'
             )
-            // Normally dispatched by the HogFlow post_save signal
             manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id])
 
             items = await manager.getHogFlowsForTeam(teamId1)
@@ -378,7 +365,6 @@ describe('HogFlowManager', () => {
                     .build()
             )
 
-            // The API stores secret inputs Fernet-encrypted, stripped out of the plaintext `actions`.
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `UPDATE posthog_hogflow SET encrypted_inputs = $2 WHERE id = $1`,
@@ -396,12 +382,10 @@ describe('HogFlowManager', () => {
             const action = loaded?.actions.find((a) => a.id === 'send_webhook')
             expect(action).not.toBeUndefined()
 
-            // Secret folded back in alongside the untouched plaintext input, keyed by action id.
             expect((action!.config as { inputs: Record<string, unknown> }).inputs).toEqual({
                 url: { value: 'https://example.com' },
                 api_key: { value: 'super-secret-key' },
             })
-            // The ciphertext blob never rides along on the in-memory flow.
             expect(loaded).not.toHaveProperty('encrypted_inputs')
         })
 
@@ -439,8 +423,6 @@ describe('HogFlowManager', () => {
             manager['onHogFlowsReloaded'](teamId1, [flow.id])
 
             const loaded = await manager.getHogFlow(flow.id)
-            // The source-webhook consumer builds its function from hogFlow.trigger, so the secret must
-            // land there too or a webhook trigger would run without its configured auth header.
             expect((loaded!.trigger as { inputs: Record<string, unknown> }).inputs).toEqual({
                 auth_header: { value: 'Bearer secret' },
             })
@@ -456,7 +438,6 @@ describe('HogFlowManager', () => {
                     .withWorkflow({
                         actions: {
                             trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
-                            // A row not yet re-saved since encryption shipped: the secret still sits in plaintext here...
                             send_webhook: {
                                 type: 'function',
                                 config: {
@@ -474,7 +455,6 @@ describe('HogFlowManager', () => {
                     .build()
             )
 
-            // ...and also in the encrypted column with the current value.
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `UPDATE posthog_hogflow SET encrypted_inputs = $2 WHERE id = $1`,
@@ -503,7 +483,6 @@ describe('HogFlowManager', () => {
                     .build()
             )
 
-            // Not valid Fernet ciphertext (e.g. key skew / corruption): decrypt throws internally.
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `UPDATE posthog_hogflow SET encrypted_inputs = $2 WHERE id = $1`,
@@ -512,7 +491,6 @@ describe('HogFlowManager', () => {
             )
             manager['onHogFlowsReloaded'](teamId1, [flow.id])
 
-            // The whole flow load must not throw - the flow is returned, just without its secrets.
             const loaded = await manager.getHogFlow(flow.id)
             expect(loaded).not.toBeNull()
             expect(loaded).not.toHaveProperty('encrypted_inputs')
@@ -528,7 +506,6 @@ describe('HogFlowManager', () => {
         ])(
             'leaves out a flow whose secrets cannot be merged when $name, and loads the rest of its batch',
             async ({ actions }) => {
-                // Served without its secrets, a webhook trigger would skip its auth header check.
                 const flow = await insertHogFlow(
                     hub.postgres,
                     new FixtureHogFlowBuilder()

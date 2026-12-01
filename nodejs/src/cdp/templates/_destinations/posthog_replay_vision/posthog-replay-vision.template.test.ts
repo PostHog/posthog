@@ -32,7 +32,6 @@ describe('posthog replay vision template', () => {
         })
 
         const token = (params.headers?.['Authorization'] ?? '').replace('Bearer ', '')
-        // The literal pins the cross-language contract: Django's dev default must match or local runs 401.
         // nosemgrep: javascript.jsonwebtoken.security.jwt-hardcode.hardcoded-jwt-secret
         const claims = jwt.verify(token, 'local-dev-workflow-vision-request-jwt', {
             audience: 'posthog:workflows:vision_request',

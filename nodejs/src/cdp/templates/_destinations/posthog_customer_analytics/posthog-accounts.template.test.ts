@@ -27,7 +27,6 @@ describe('posthog customer analytics account templates', () => {
             template: createAccountTemplate,
             inputs: { external_id: 'acme-1' },
             failurePrefix: 'Failed to create account (400):',
-            // A 200 means the account already existed — creation is a no-op.
             successLog: 'Account acme-1 already exists — skipped creation',
         },
         {

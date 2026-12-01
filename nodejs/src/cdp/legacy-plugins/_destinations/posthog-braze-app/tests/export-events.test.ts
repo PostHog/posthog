@@ -20,7 +20,6 @@ describe('Braze: export-events', () => {
     test('onEvent sends $set attributes and events to Braze', async () => {
         mockResponse({ message: 'success', attributes_processed: 1 })
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'US-03',
@@ -77,7 +76,6 @@ describe('Braze: export-events', () => {
                 ],
                 events: [
                     {
-                        // NOTE: $set properties are filtered out
                         properties: {
                             is_a_demo_user: true,
                         },
@@ -94,7 +92,6 @@ describe('Braze: export-events', () => {
     test('onEvent user properties not sent on empty userPropertiesToExport', async () => {
         mockResponse({ message: 'success', attributes_processed: 1 })
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'US-01',
@@ -161,7 +158,6 @@ describe('Braze: export-events', () => {
     test('onEvent user properties not sent on empty eventsToExportUserPropertiesFrom', async () => {
         mockResponse({ message: 'success', attributes_processed: 1 })
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'US-01',
@@ -228,7 +224,6 @@ describe('Braze: export-events', () => {
     test('onEvent user properties are passed for $identify event even if $identify is not reported', async () => {
         mockResponse({ message: 'success', attributes_processed: 1 })
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'EU-01',
@@ -291,7 +286,6 @@ describe('Braze: export-events', () => {
     test('onEvent user properties are not passed for non-whitelisted events', async () => {
         mockResponse({ message: 'success', attributes_processed: 1 })
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'US-01',
@@ -334,8 +328,6 @@ describe('Braze: export-events', () => {
     })
 
     test('Braze API error (e.g. 400) are not retried', async () => {
-        // NOTE: We only retry intermittent errors (e.g. 5xx), 4xx errors are most likely going to continue failing if retried
-
         const errorResponse = {
             errors: [
                 {
@@ -348,7 +340,6 @@ describe('Braze: export-events', () => {
 
         mockResponse(errorResponse, 400)
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'US-02',
@@ -399,7 +390,6 @@ describe('Braze: export-events', () => {
     test('Braze offline error (500 response)', async () => {
         mockResponse({ message: 'error' }, 500)
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'US-02',
@@ -450,7 +440,6 @@ describe('Braze: export-events', () => {
             throw new Error('Failed to connect')
         })
 
-        // Create a meta object that we can pass into the onEvent
         const meta = {
             config: {
                 brazeEndpoint: 'US-02',

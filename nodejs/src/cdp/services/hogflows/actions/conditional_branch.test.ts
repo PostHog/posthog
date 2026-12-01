@@ -51,9 +51,9 @@ describe('action.conditional_branch', () => {
                         config: {
                             conditions: [
                                 {
-                                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters, // Match for pageviews
+                                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters,
                                 },
-                            ], // Filled by tests
+                            ],
                         },
                     },
                     condition_1: {
@@ -102,8 +102,6 @@ describe('action.conditional_branch', () => {
             expect(result).toEqual({})
         })
 
-        // A wait arrives here already normalised into a conditional_branch, so its ceiling comes in
-        // as `repark` rather than off the action. A branch without one never parks.
         describe('wait logic', () => {
             const repark = (maxWaitDuration: string) => ({ maxWaitDuration })
 
@@ -134,7 +132,6 @@ describe('action.conditional_branch', () => {
     describe('matching events', () => {
         beforeEach(() => {
             invocation = createExampleHogFlowInvocation(hogFlow, {
-                // These values match the pageview_or_autocapture_filter
                 event: {
                     event: '$pageview',
                     properties: {
@@ -154,10 +151,10 @@ describe('action.conditional_branch', () => {
         it('should ignore conditions that do not match', async () => {
             action.config.conditions = [
                 {
-                    filters: HOG_FILTERS_EXAMPLES.elements_text_filter.filters, // No match
+                    filters: HOG_FILTERS_EXAMPLES.elements_text_filter.filters,
                 },
                 {
-                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters, // No match
+                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters,
                 },
             ]
 
@@ -170,10 +167,10 @@ describe('action.conditional_branch', () => {
         it('should execute the first matching branch when multiple conditions match', async () => {
             action.config.conditions = [
                 {
-                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters, // Match
+                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters,
                 },
                 {
-                    filters: HOG_FILTERS_EXAMPLES.no_filters.filters, // Also matches (always true)
+                    filters: HOG_FILTERS_EXAMPLES.no_filters.filters,
                 },
             ]
 
@@ -208,9 +205,6 @@ describe('action.conditional_branch', () => {
             }
         }
 
-        // Same shape the Python serializer emits: the authored properties plus compiled bytecode.
-        // Keeping the properties key matters: filters holding ONLY bytecode short-circuit to an
-        // unconditional match in filterFunctionInstrumented and never execute the VM.
         const cohortConditionFilters = (fn: 'inCohort' | 'notInCohort'): Record<string, any> => ({
             bytecode: ['_H', 1, 33, COHORT_ID, 32, 'cohort_ids', 1, 1, 2, fn, 2],
             properties: [{ key: 'id', type: 'cohort', value: COHORT_ID }],
@@ -222,7 +216,7 @@ describe('action.conditional_branch', () => {
         ): Promise<HogFlowAction | undefined> => {
             action.config.conditions = [
                 { filters: cohortConditionFilters(fn) },
-                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters }, // always-true fallthrough
+                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters },
             ]
             const handler = new ConditionalBranchHandler(repository)
             const result = await handler.execute({
@@ -250,11 +244,9 @@ describe('action.conditional_branch', () => {
         })
 
         it('does not query membership when an earlier non-cohort condition matches', async () => {
-            // The lookup is lazy: a run that never reaches the cohort condition must not depend on
-            // the behavioral cohorts DB, even when that DB is down.
             const repository = new FakeCohortMembershipRepository([], new Error('cohorts DB down'))
             action.config.conditions = [
-                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters }, // matches first
+                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters },
                 { filters: cohortConditionFilters('inCohort') },
             ]
             const handler = new ConditionalBranchHandler(repository)
@@ -273,7 +265,6 @@ describe('action.conditional_branch', () => {
             const repository = new FakeCohortMembershipRepository([COHORT_ID])
             action.config.conditions = [
                 {
-                    // properties.foo == 'inCohort' — the name appears as a string constant, not a call
                     filters: {
                         bytecode: ['_H', 1, 32, 'inCohort', 32, 'foo', 32, 'properties', 1, 2, 11],
                         properties: [{ key: 'foo', type: 'event', value: 'inCohort', operator: 'exact' }],
@@ -409,7 +400,7 @@ describe('action.conditional_branch', () => {
                             type: 'wait_until_condition',
                             config: {
                                 condition: {
-                                    filters: HOG_FILTERS_EXAMPLES.elements_text_filter.filters, // no match
+                                    filters: HOG_FILTERS_EXAMPLES.elements_text_filter.filters,
                                 },
                                 max_wait_duration: '10m',
                             },
@@ -426,7 +417,6 @@ describe('action.conditional_branch', () => {
                             type: 'branch',
                             index: 0,
                         },
-                        // The timeout edge, so a wait that reaches its ceiling unmatched has somewhere to go.
                         {
                             from: 'wait_until_condition',
                             to: 'matched_target',
@@ -454,8 +444,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('evaluates a first wait against the refreshed person, on the invocation and the result alike', async () => {
-            // The result carries a shallow clone, so both have to land on the fresh person: whichever
-            // one a later reader picks up must not still hold the person the dequeue cached.
             const freshPerson = { id: 'p1', properties: { email: 'written-after-caching@posthog.com' } }
             waitInvocation.refreshPerson = jest.fn().mockResolvedValue({
                 person: freshPerson,
@@ -472,7 +460,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('keeps the person it already had when the refresh comes back empty', async () => {
-            // The refresh adds freshness; it must not drop a person because one lookup found nothing.
             const before = waitInvocation.person
             waitInvocation.refreshPerson = jest
                 .fn()
@@ -486,8 +473,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('keeps the person it already had when the refresh fails, and stays parked', async () => {
-            // A failed read must not reach the executor's error handling: that follows the continue
-            // edge, which for a wait is the timeout edge, so the run would leave the wait early.
             const before = waitInvocation.person
             waitInvocation.refreshPerson = jest.fn().mockRejectedValue(new Error('person read failed'))
             const result = createInvocationResult<CyclotronJobInvocationHogFlow>(waitInvocation)
@@ -517,7 +502,6 @@ describe('action.conditional_branch', () => {
 
             expect(result.nextAction).toEqual(findActionById(waitInvocation.hogFlow, 'matched_target'))
             expect(result.result).toEqual({ eventMatched: true })
-            // All wake markers are cleared so a later timeout fire isn't misread as an event wake.
             expect(waitInvocation.state.currentAction!.eventMatched).toBe(false)
             expect(waitInvocation.state.currentAction!.eventMatchedEvent).toBeUndefined()
             expect(waitInvocation.state.currentAction!.eventMatchedEventUuid).toBeUndefined()
@@ -530,14 +514,11 @@ describe('action.conditional_branch', () => {
                 result: createInvocationResult(waitInvocation),
             })
 
-            // Condition does not match, so the step reschedules itself rather than advancing.
             expect(result.scheduledAt).toBeDefined()
             expect(result.nextAction).toBeUndefined()
         })
 
         it('does not fire immediately when the condition has no properties (always-true bytecode)', async () => {
-            // An empty property condition compiles to always-true bytecode. It must not match on
-            // entry and advance the wait; the step should park until an event wakes it or it times out.
             waitAction.config.condition = { filters: HOG_FILTERS_EXAMPLES.no_filters.filters }
 
             const result = await handler.execute({
@@ -551,7 +532,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('parks a wait for its whole max_wait_duration, with no periodic re-check', async () => {
-            // The matcher is the only thing that wakes a wait, so it parks once rather than on a timer.
             waitAction.config.max_wait_duration = '4h'
 
             const result = await handler.execute({
@@ -576,8 +556,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('counts a wait whose condition only matched once max_wait_duration elapsed', async () => {
-            // Nothing re-checks a wait any more, so a match at the ceiling means the condition became
-            // true earlier and no stream woke the run. That is the signal that replaces the poll.
             waitAction.config.condition = {
                 filters: {
                     bytecode: ['_H', 1, 32, 'test', 32, 'event', 1, 1, 11],
@@ -596,7 +574,6 @@ describe('action.conditional_branch', () => {
 
             expect(result.nextAction).toEqual(findActionById(waitInvocation.hogFlow, 'matched_target'))
             expect(await lateAdvanceCount()).toBe(1)
-            // Must name the flow, not the run: attributing the residual is the counter's whole job.
             expect(await lateAdvanceLabels()).toEqual({
                 team_id: waitInvocation.hogFlow.team_id,
                 hog_flow_id: waitInvocation.hogFlow.id,
@@ -604,7 +581,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('does not count a wait that matched before its ceiling', async () => {
-            // The ordinary case: a stream woke the run, or it matched on entry, well inside max_wait.
             waitAction.config.condition = {
                 filters: {
                     bytecode: ['_H', 1, 32, 'test', 32, 'event', 1, 1, 11],
@@ -625,9 +601,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('does not count a match woken by a sweep after the ceiling was shortened', async () => {
-            // The timing sweep moves `scheduled` with a bulk UPDATE and stamps no marker, so a run
-            // parked against a ceiling the author later cut wakes past the new one. That is an edit
-            // landing, not a wake the streams missed.
             waitAction.config.condition = {
                 filters: {
                     bytecode: ['_H', 1, 32, 'test', 32, 'event', 1, 1, 11],
@@ -706,7 +679,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('does not count a timeout, which takes the continue edge rather than matching', async () => {
-            // The default condition never matches, so reaching the ceiling is an ordinary timeout.
             waitInvocation.state.currentAction!.startedAtTimestamp = DateTime.utc().minus({ hours: 5 }).toMillis()
             waitAction.config.max_wait_duration = '4h'
 
@@ -720,8 +692,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('advances a recheck wake, consumes the flag, and does not count it as a missed wake', async () => {
-            // The matcher could not decide this condition and woke the job so the worker would. The
-            // worker's globals make it match, so the wake did its job.
             waitAction.config.condition = {
                 filters: {
                     bytecode: ['_H', 1, 32, 'test', 32, 'event', 1, 1, 11],
@@ -742,12 +712,10 @@ describe('action.conditional_branch', () => {
             expect(result.nextAction).toEqual(findActionById(waitInvocation.hogFlow, 'matched_target'))
             expect(await recheckWakeCount('advanced')).toBe(1)
             expect(waitInvocation.state.currentAction!.recheckWake).toBe(false)
-            // The matcher woke this run, so it is not a wake the streams missed.
             expect(await lateAdvanceCount()).toBe(0)
         })
 
         it('re-parks a recheck wake that still does not match, and consumes the flag', async () => {
-            // The default condition does not match, so the worker re-parks and the wake was wasted.
             waitInvocation.state.currentAction!.recheckWake = true
 
             const result = await handler.execute({
@@ -763,9 +731,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('records a rekey wake as advanced and consumes the one-shot flag when the merge makes the condition match', async () => {
-            // A merge re-keyed this parked wait onto the survivor and woke it (rekeyWake). The re-check
-            // now finds the condition true. Consuming the flag is what keeps the next re-check from
-            // re-emitting the outcome — without it a re-parked wake would inflate the churn metric.
             waitAction.config.condition = {
                 filters: {
                     bytecode: ['_H', 1, 32, 'test', 32, 'event', 1, 1, 11],
@@ -787,7 +752,6 @@ describe('action.conditional_branch', () => {
         })
 
         it('records a rekey wake as reparked and consumes the one-shot flag when the merge does not satisfy the wait', async () => {
-            // The default condition still does not match after the re-key, so waking was wasted churn.
             waitInvocation.state.currentAction!.rekeyWake = true
 
             const result = await handler.execute({

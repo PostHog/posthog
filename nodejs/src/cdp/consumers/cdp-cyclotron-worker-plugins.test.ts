@@ -22,9 +22,6 @@ import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
 jest.setTimeout(1000)
 
-/**
- * NOTE: The internal and normal events consumers are very similar so we can test them together
- */
 describe('CdpCyclotronWorkerPlugins', () => {
     let processor: CdpCyclotronWorker
     let hub: Hub
@@ -36,7 +33,6 @@ describe('CdpCyclotronWorkerPlugins', () => {
             ...hogFunction,
             type: 'destination',
         })
-        // Trigger the reload that django would do
         processor['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [item.id])
         return item
     }

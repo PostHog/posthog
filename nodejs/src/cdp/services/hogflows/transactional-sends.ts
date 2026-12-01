@@ -64,7 +64,6 @@ const refusalFailOpenCounter = new Counter({
     labelNames: ['reason'] as const,
 })
 
-// A keyed id holds no time, so a keyed send is dated by its trigger event, which every reschedule carries along.
 const createdAtOf = (messageId: string, event?: { timestamp?: unknown } | null): Date =>
     isKeyedMessageId(messageId) ? (messageCreatedAtOf(event) ?? new Date()) : uuidtCreatedAt(messageId)
 
@@ -85,9 +84,6 @@ type TransactionalEmailFingerprint = { current: string; alsoMatches: string[] }
 const claimedBySameRequest = (fingerprint: TransactionalEmailFingerprint, claimed: string | undefined): boolean =>
     claimed !== undefined && fingerprint.alsoMatches.includes(claimed)
 
-// Keyed, because the variables can hold a short login code that anyone who reads a store could guess offline from an
-// unkeyed hash. A record signed under any configured key still matches after a rotation. So does the unkeyed hash of a
-// record stored before keying, until the last such record expires.
 const fingerprintsOf = (encryptedFields: EncryptedFields, request: unknown[]): string[] => {
     const unkeyed = requestFingerprint(request)
     return [...encryptedFields.signatures(FINGERPRINT_PURPOSE, unkeyed), unkeyed]
@@ -134,8 +130,6 @@ const writeStatus = (
     void emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, update.messageId))
 }
 
-// The refusals that the email worker records as a skipped send when it finds the same problem. A quota limit and an
-// inactive workflow are not skipped sends, because the caller can send again after it waits or fixes the workflow.
 const isSkippedSendRefusal = (
     refusal: TransactionalSendRefusal
 ): refusal is TransactionalSendRefusal & EmailSkipReason =>
@@ -144,7 +138,6 @@ const isSkippedSendRefusal = (
     refusal === 'recipient_suppressed' ||
     refusal === 'recipient_unreachable'
 
-// The intake consumer counts the queued email and writes its status once it inserts the run, so a retry counts once.
 const producedResult = (
     produced: Produced,
     invocationId: string,
@@ -191,7 +184,6 @@ export type TransactionalSendsDeps = {
     quotaLimiting: QuotaLimiting
     attachmentUploads: AttachmentUploads
     refuseSandboxSends: (teamId: number, recipients: string[]) => Promise<(SandboxCodeSendRefusal | null)[]>
-    // When the refusal lookups' time runs out. A test settles it itself instead of waiting on the clock.
     refusalDeadline?: () => Promise<void>
 }
 
@@ -203,8 +195,6 @@ export type BatchAcceptance =
 
 type BatchChecks = { refusal: TransactionalSendRefusal | null; recipientRefusals: (TransactionalSendRefusal | null)[] }
 
-// What each lookup answered by the time the batch decides. A lookup still running when the refusal budget runs out
-// stays unset, and the email worker repeats it, while every answer that did arrive still refuses its recipient.
 type BatchLookups = {
     sandbox?: (SandboxCodeSendRefusal | null)[]
     suspended?: boolean
@@ -223,7 +213,6 @@ const checksOf = (lookups: BatchLookups, quotaLimited: boolean, recipients: numb
     if (quotaLimited) {
         return whole('quota_limited')
     }
-    // Each recipient gets the first refusal in the single send's order.
     const recipientRefusals = Array.from(
         { length: recipients },
         (_, i): TransactionalSendRefusal | null =>
@@ -233,7 +222,6 @@ const checksOf = (lookups: BatchLookups, quotaLimited: boolean, recipients: numb
     return { refusal: null, recipientRefusals }
 }
 
-// The id a keyed send's run gets, which a refusal names too, so the caller can read the send's status by it.
 export const transactionalEmailRunId = (teamId: number, idempotencyKey: string): string =>
     keyedRunId(teamId, RUN_SCOPE, idempotencyKey)
 
@@ -261,8 +249,6 @@ export type TransactionalSendResult =
 export class TransactionalSends {
     constructor(private readonly deps: TransactionalSendsDeps) {}
 
-    // Asked before any lookup can refuse the send, so a retry of an accepted send replays even after its workflow
-    // changed. Null means no claim answers for this request.
     async recall(
         teamId: number,
         hogFlowId: string,
@@ -292,7 +278,6 @@ export class TransactionalSends {
             return { outcome: 'idempotency_key_reused' }
         }
         const stored = (recalled.reply as QueuedReply | null) ?? undefined
-        // A claim made before it kept its reply falls back to what the matching request asked for.
         const scheduledAt =
             stored?.scheduledAt ??
             (requestedAt && requestedAt.getTime() > Date.now() ? requestedAt.toISOString() : null)
@@ -402,7 +387,6 @@ export class TransactionalSends {
                 senderKind,
             } satisfies QueuedReply
         }
-        // The route answers on the broker's ack and leaves the claim, the insert and the rows to the intake consumer.
         stages.start('intake_produce')
         const produced = await this.deps.runIntake.produce(run, settlement)
         return producedResult(produced, invocation.id, scheduledAt, attachmentTotals, senderKind)
@@ -561,12 +545,10 @@ export class TransactionalSends {
             (email) => this.deps.emailSuppression.isKnownSuppressed(teamId, email, { transactional: true }),
             lookups.suppressed
         )
-        // A DNS failure lets the recipient through.
         const unreachable = eachRecipient(
             (email) => this.deps.emailValidation.getRecipientSkipReason(teamId, email),
             lookups.unreachable
         )
-        // An earlier refusal returns before the later lookups are awaited, so their failures must not go unhandled.
         for (const lookup of [sandbox, suspension, quota, suppressed, unreachable] as Promise<unknown>[]) {
             lookup.catch(() => undefined)
         }
@@ -597,7 +579,6 @@ export class TransactionalSends {
             distinct_id: distinctId,
             timestamp: DateTime.now().toISO(),
             url: '',
-            // The email step's recipient reads this.
             properties: { to },
             elements_chain: '',
         }
@@ -625,13 +606,8 @@ export class TransactionalSends {
         if (senderKind) {
             invocation.state.senderKind = senderKind
         }
-        // The run skips the trigger pipeline that counts runs for event-triggered workflows, so the email
-        // worker counts it instead.
         invocation.state.triggerMetricPending = true
-        // The send's wait counts from here, so it includes any time the run spends on the intake topic.
         invocation.state.acceptedAt = new Date().toISOString()
-        // Straight to the email queue: the flow's only step is the email, so a hop through the
-        // workflow queue would only add latency to a password reset or a verification code.
         invocation.queue = 'email'
         invocation.queuePriority = EMAIL_QUEUE_PRIORITY[send?.category?.type === 'marketing' ? 'bulk' : 'fast']
         return invocation
@@ -651,8 +627,6 @@ export class TransactionalSends {
         )
     }
 
-    // In async mode a slow lookup fails open, because the email worker repeats those checks before it sends. The
-    // quota is the exception: the worker does not check it, so it is still checked when the others fail open.
     private async withinRefusalBudget<T>(
         teamId: number,
         hogFlow: HogFlow,
@@ -682,9 +656,6 @@ export class TransactionalSends {
         return failedOpen((await checkHogFlowQuotaLimits(hogFlow, teamId, this.deps.quotaLimiting)).isLimited)
     }
 
-    // The email worker skips a send for these reasons too, but only after the caller has its answer. Checking them
-    // here tells the caller that the email will not go out. The worker keeps its checks, because the state can
-    // change while the job waits on the queue.
     private async refusal(
         teamId: number,
         hogFlow: HogFlow,
@@ -700,9 +671,6 @@ export class TransactionalSends {
                 return sandboxRefusal
             }
         }
-        // The lookups run at the same time, and the checks below await them in order, so the first refusal in that
-        // order wins. The MX check's DNS lookup runs even when an earlier check refuses, which is acceptable because
-        // refusals are rare and the verdict is cached per domain.
         const suspension = this.deps.teamWorkflowsConfig.getEmailSendingSuspension(teamId)
         const suppressed = Promise.all(
             recipients.map((email) =>
@@ -710,11 +678,9 @@ export class TransactionalSends {
             )
         )
         const quota = checkHogFlowQuotaLimits(hogFlow, teamId, this.deps.quotaLimiting)
-        // A DNS failure lets the send through.
         const recipientSkipReasons = Promise.all(
             recipients.map((email) => this.deps.emailValidation.getRecipientSkipReason(teamId, email))
         )
-        // An earlier refusal returns before the later lookups are awaited, so their failures must not go unhandled.
         const lookups: Promise<unknown>[] = [suspension, suppressed, quota, recipientSkipReasons]
         for (const lookup of lookups) {
             lookup.catch(() => undefined)
@@ -784,7 +750,6 @@ export class ScheduledTransactionalSends {
             return { outcome: 'not_found' }
         }
         const now = new Date()
-        // A keyed id holds no time, so its bound is checked against the job's own creation, under the job's lock.
         const keyed = isKeyedMessageId(messageId)
         if (!keyed && requestedAt > now && requestedAt > latestDueAtOf(messageId)) {
             return { outcome: 'invalid_scheduled_at' }

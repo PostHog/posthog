@@ -9,9 +9,6 @@ const NEW_KEY = 'new-key'
 const OLD_KEY = 'old-key'
 const CONTRACT_KEY = 'contract-key'
 
-// Raw jsonwebtoken signer for forging tokens outside ScopedServiceJwt. The key flows through a
-// parameter (mirroring auth.test.ts's mintToken) so semgrep's hardcoded-credential constant
-// propagation doesn't flag the test fixture keys as real secrets.
 const signRaw = (claims: object, key: string, options: jwt.SignOptions): string => jwt.sign(claims, key, options)
 
 describe('ScopedServiceJwt', () => {
@@ -48,8 +45,6 @@ describe('ScopedServiceJwt', () => {
             const rotated = new ScopedServiceJwt(AUDIENCE, `${NEW_KEY},${OLD_KEY}`)
 
             expect(rotated.verify(oldOnly.mint({ team_id: 1 })).team_id).toBe(1)
-            // A token minted post-rotation must be signed with the new key, or dropping the
-            // old key from the list would invalidate fresh tokens.
             expect(newOnly.verify(rotated.mint({ team_id: 1 })).team_id).toBe(1)
         })
 
@@ -77,8 +72,6 @@ describe('ScopedServiceJwt', () => {
 
     describe('cross-language contract (must match posthog/scoped_service_jwt.py)', () => {
         it('accepts a token built the way the Python minter builds them', () => {
-            // Signed with the raw audience literal and the claim names the Python side emits
-            // (HS256, flat claims, team_id), so drift in either side's contract breaks this.
             const token = signRaw({ team_id: 123 }, CONTRACT_KEY, {
                 algorithm: 'HS256',
                 audience: 'posthog:workflows:reschedule_parked',

@@ -30,7 +30,6 @@ redis.call('SET', KEYS[1], total, 'EX', ARGV[3])
 return 1
 `
 
-// A hung Valkey must not hold the caller's request open.
 const VALKEY_TIMEOUT_MS = 1000
 
 export type EmailAttachmentsValkeyConfig = Pick<
@@ -42,7 +41,6 @@ export type EmailAttachmentsValkeyConfig = Pick<
 > &
     Pick<CommonConfig, 'REDIS_POOL_MIN_SIZE' | 'REDIS_POOL_MAX_SIZE'>
 
-/** Creates a connection to the Valkey that holds the daily upload byte budget. Returns null when the host is unset. */
 export function createEmailAttachmentsValkeyPool(config: EmailAttachmentsValkeyConfig): RedisV2 | null {
     const name = 'workflows-email-upload-budget'
     if (!config.CDP_EMAIL_ATTACHMENTS_VALKEY_HOST) {
@@ -57,15 +55,11 @@ export function createEmailAttachmentsValkeyPool(config: EmailAttachmentsValkeyC
                 port: config.CDP_EMAIL_ATTACHMENTS_VALKEY_PORT,
                 password: config.CDP_EMAIL_ATTACHMENTS_VALKEY_PASSWORD,
                 tls: config.CDP_EMAIL_ATTACHMENTS_VALKEY_TLS ? {} : undefined,
-                // The caller's timeout only stops the wait. This one aborts the command, so a hung
-                // Valkey cannot keep every pool connection borrowed.
                 commandTimeout: VALKEY_TIMEOUT_MS,
             },
             name,
-            // The counter is optional, so its outage must not stop cdp-api.
             exitOnRepeatedErrors: false,
         },
-        // No connection at boot, so cdp-api starts without the counter.
         poolMinSize: 0,
         poolMaxSize: config.REDIS_POOL_MAX_SIZE,
         acquireTimeoutMillis: VALKEY_TIMEOUT_MS,

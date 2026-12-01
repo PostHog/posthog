@@ -162,7 +162,6 @@ if (empty(schemaId)) {
 produceToWarehouseWebhooks(request.body, schemaId)
 `
 
-// Minimal template-like object for compileInputs (only needs inputs_schema)
 const stripeTemplateForInputs = { inputs_schema: STRIPE_INPUTS_SCHEMA } as any
 
 describe('DWH source webhooks', () => {
@@ -213,7 +212,6 @@ describe('DWH source webhooks', () => {
             stripeTemplateId = `${STRIPE_TEMPLATE_ID}-${team.id}`
             defaultTemplateId = `template-warehouse-source-default-${team.id}`
 
-            // Insert the warehouse source templates into the DB
             await insertHogFunctionTemplate(hub.postgres, {
                 id: stripeTemplateId,
                 name: 'Stripe warehouse source webhook',
@@ -404,7 +402,6 @@ describe('DWH source webhooks', () => {
                 body: { type: 'charge.succeeded', data: { object: { id: 'ch_1', object: 'charge' } } },
             })
 
-            // A 4xx here makes the provider retry for hours over a gap only the customer can close.
             expect(res.status).toEqual(200)
             expect(res.text).toEqual('Signing secret not configured, delivery dropped')
             expect(getDwhKafkaMessages()).toHaveLength(0)

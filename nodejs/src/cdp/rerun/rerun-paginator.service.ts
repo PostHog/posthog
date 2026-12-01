@@ -53,14 +53,10 @@ const counterRerunInvocationsSkipped = new Counter({
     labelNames: ['function_kind', 'reason'],
 })
 
-// ClickHouse's `DateTime64` parser only accepts 'YYYY-MM-DD HH:MM:SS[.fff]'.
-// The Django serializer (and our internal `scheduled_at` column representation)
-// uses ISO 8601 with `T` and `Z`. Convert before binding to query params.
 const toClickhouseDateTime = (value: string): string => {
     if (!value) {
         return value
     }
-    // Already in CH form? Leave it alone.
     if (!value.includes('T')) {
         return value
     }
@@ -77,8 +73,6 @@ interface Paging {
 }
 
 const PAGING: Record<RerunPagingMode, Paging> = {
-    // Every row of a run shares `first_scheduled_at`, so the window and cursor keep or drop whole runs.
-    // There is no `scheduled_at` bound, because a rescheduled row can land before the run's start.
     run_start: {
         keyColumn: 'first_scheduled_at',
         orderColumn: 'run_first_scheduled_at',
@@ -96,8 +90,6 @@ const pagingFor = (state: RerunJobState): Paging => PAGING[state.paging ?? 'last
 interface InvocationRow {
     invocation_id: string
     parent_run_id: string
-    // Prior rerun count for this invocation (argMax over version). Named to avoid
-    // shadowing the raw `attempts` column in the fetch query — see fetchPage.
     latest_attempts: number
     last_scheduled_at: string
     run_first_scheduled_at: string
@@ -105,56 +97,30 @@ interface InvocationRow {
 }
 
 export interface PageOutcome {
-    /** New job state after this page. The worker writes it back via reschedule(state) — or ack()s if done. */
     state: RerunJobState
 }
 
-/**
- * Re-enqueue targets keyed by rerun function kind. Mirrors the split in
- * cdp-events-consumer — hog functions go to kafka, hog flows to postgres-v2.
- * Keying by kind (rather than two positional queue args of similar shape)
- * stops the two backends from being swapped by mistake.
- */
 export interface RerunJobQueues {
     hog_function: JobQueue
     hog_flow: CyclotronJobQueuePostgresV2
 }
 
-/**
- * Context the worker passes alongside the parsed state on each page. Lets the
- * paginator stamp wrapper lifecycle rows with the right `invocation_id`
- * (= cyclotron job id) and a stable `scheduled_at` for the wrapper across pages.
- */
 export interface RerunJobContext {
     jobId: string
-    /** When the wrapper job was first created in cyclotron — anchor for the wrapper's `scheduled_at`. */
     createdAt: DateTime
 }
 
-/**
- * Processes a single page of work for a rerun wrapper job. Pure-ish — the
- * caller (the worker) handles the cyclotron-v2 ack/reschedule flow with the
- * returned state. Splitting the page-of-work logic out of the worker keeps
- * the cyclotron plumbing testable in isolation from the ClickHouse paging.
- */
 export class RerunPaginatorService {
     constructor(
         private clickhouse: ClickHouseClient,
         private hogFunctionManager: HogFunctionManagerService,
         private hogFlowManager: HogFlowManagerService,
         private invocationResultsRowsService: HogInvocationResultsService,
-        // Re-enqueue targets keyed by function kind — see RerunJobQueues.
         private jobQueues: RerunJobQueues,
         private monitoringService: HogFunctionMonitoringService,
-        // Mirror of the Django serializer cap (HOG_INVOCATION_RERUN_MAX_COUNT env var).
         private maxCount: number
     ) {}
 
-    /**
-     * Run one page of work for the given rerun job state. Returns the new
-     * state. `state.progress.done = true` means the worker should `ack()` the
-     * wrapper job; otherwise it should `reschedule({ state })` to continue.
-     */
     async processPage(teamId: number, state: RerunJobState, context: RerunJobContext): Promise<PageOutcome> {
         const { function_kind, function_id, progress } = state
 
@@ -162,15 +128,9 @@ export class RerunPaginatorService {
             const idPages = this.splitInvocationIds(state)
             const rows = await this.fetchPage(teamId, state, idPages?.page)
 
-            // Stop early if the user's max_count or our hard server cap is reached.
             const remainingBudget = this.remainingBudget(state)
             const toProcess = rows.slice(0, remainingBudget)
 
-            // A `last_row` page, or a row written without its run's first_scheduled_at, can miss the
-            // newer lifecycle rows a prior replay wrote, so the collapse can report 'failed' for an invocation that has since
-            // succeeded. Re-check the page against each invocation's latest status across
-            // all partitions; without this, replaying the same window twice re-fires side
-            // effects (emails, webhooks) for already-recovered runs.
             const staleStatusIds = await this.fetchStaleStatusInvocationIds(
                 teamId,
                 function_kind,
@@ -188,17 +148,8 @@ export class RerunPaginatorService {
 
             let conflictSkipped = 0
             if (queuedInvocations.length > 0) {
-                // Rerun re-uses the original invocation_id. A rerun job is
-                // scoped to a single function kind, so the whole page routes to
-                // one backend — hog → kafka, hog_flow → postgres-v2, the same
-                // split cdp-events-consumer uses.
                 let invocationsToEnqueue = queuedInvocations
                 if (function_kind === 'hog_flow') {
-                    // postgres-v2. `overwriteExisting` upserts ONLY when the
-                    // existing cyclotron row is in a terminal state. If a row
-                    // is still active, the v2 manager raises
-                    // CyclotronJobConflictError listing the conflicting ids —
-                    // skip those, still queue the rest.
                     try {
                         await this.jobQueues.hog_flow.queueInvocations(invocationsToEnqueue, {
                             overwriteExisting: true,
@@ -218,20 +169,10 @@ export class RerunPaginatorService {
                         for (let i = 0; i < conflictSkipped; i++) {
                             counterRerunInvocationsSkipped.labels(function_kind, 'still_in_flight').inc()
                         }
-                        // The conflicting invocations also queued a 'running'
-                        // lifecycle row above — drop them so we don't show a
-                        // stale running row for an invocation that didn't
-                        // actually re-enqueue.
                         invocationsToEnqueue = queuedInvocations.filter((i) => !conflictingIds.has(i.id))
                         this.invocationResultsRowsService.dropQueuedRowsFor(Array.from(conflictingIds))
                     }
                 } else {
-                    // kafka. There's no PK to reject a duplicate the way the
-                    // postgres-v2 path does, so re-enqueuing an invocation that
-                    // is still running would fire its side effects (webhook,
-                    // email) a second time. Skip any whose latest CH lifecycle
-                    // row is still 'running'. The 'running' rows we queued for
-                    // this page aren't flushed yet, so this reflects prior state.
                     const runningIds = await this.fetchRunningInvocationIds(
                         teamId,
                         function_kind,
@@ -258,10 +199,6 @@ export class RerunPaginatorService {
                 await this.invocationResultsRowsService.flush()
                 counterRerunInvocationsQueued.labels(function_kind).inc(invocationsToEnqueue.length)
 
-                // One debug log per re-enqueued invocation, keyed on its own
-                // `instance_id` so the line shows up on that invocation's
-                // expanded log panel — not on the wrapper's. Makes it obvious
-                // why the run shows up twice when scanning a function's logs.
                 const now = DateTime.now()
                 this.monitoringService.queueLogs(
                     invocationsToEnqueue.map((inv) => ({
@@ -288,19 +225,8 @@ export class RerunPaginatorService {
 
             counterRerunPageProcessed.labels(function_kind, rows.length === 0 ? 'empty' : 'ok').inc()
 
-            // Update the wrapper lifecycle row + emit a progress log so the
-            // Invocations tab reflects the running total without the user
-            // hitting Refresh between pages.
-            //
-            // Best-effort: the page's invocations are already committed to kafka
-            // or postgres-v2 by this point, so letting a lifecycle-write failure
-            // reach the catch below would count a page that did its work as a
-            // page error, hold the cursor back, and on a persistent write outage
-            // eventually mark a rerun failed that actually ran.
             const nextState: RerunJobState = {
                 ...state,
-                // Remove covered IDs from the state itself. A worker from before this change ignores any other
-                // position marker and would start over, sending these runs again.
                 request: idPages
                     ? { ...state.request, filter: { ...state.request.filter, invocation_ids: idPages.rest } }
                     : state.request,
@@ -324,37 +250,17 @@ export class RerunPaginatorService {
             })
             counterRerunPageProcessed.labels(function_kind, 'error').inc()
 
-            // Give up once a page has errored too many times in a row. Rethrow
-            // so the worker's handler fails the wrapper job terminally (and
-            // records a replayable failure row) rather than rescheduling. An
-            // unbounded retry loop would bump the SMALLINT `transition_count` on
-            // every reschedule until it overflows at 32767 — poisoning the row
-            // so even dequeue fails with `smallint out of range`.
             const consecutiveErrors = (progress.consecutive_errors ?? 0) + 1
             if (consecutiveErrors >= RERUN_MAX_CONSECUTIVE_PAGE_ERRORS) {
                 throw err
             }
 
-            // Below the cap: surface the error in job state but don't mark done,
-            // so the worker reschedules and retries the same page. Track the
-            // consecutive-error streak — a page that later succeeds resets it.
             const errorProgress = { ...progress, last_error: errMessage, consecutive_errors: consecutiveErrors }
             await this.writeWrapperUpdate(teamId, state, context, errorProgress, err)
             return { state: { ...state, progress: errorProgress } }
         }
     }
 
-    /**
-     * Write a wrapper lifecycle row + log line reflecting the result of one
-     * page. Status is `'running'` for in-flight pages, `'succeeded'` /
-     * `'failed'` for the final page. Errors flow into the lifecycle row's
-     * `error_kind` / `error_message` for failed terminal writes only — a
-     * recoverable per-page error gets logged but the row stays `running` so
-     * the worker can reschedule and try again.
-     *
-     * Public so the worker can write a terminal `failed` row from its catch
-     * handler when the whole wrapper is being given up on.
-     */
     async writeWrapperUpdate(
         teamId: number,
         state: RerunJobState,
@@ -411,11 +317,6 @@ export class RerunPaginatorService {
         await Promise.all([this.invocationResultsRowsService.flush(), this.monitoringService.flush()])
     }
 
-    /**
-     * Write the terminal `failed` wrapper lifecycle row from the worker's
-     * unrecoverable catch path. Logs the cause and flushes so the failure is
-     * visible immediately on the Invocations tab.
-     */
     async writeWrapperFailure(
         teamId: number,
         state: RerunJobState,
@@ -472,19 +373,11 @@ export class RerunPaginatorService {
         return budgetSpent || noMorePages
     }
 
-    /**
-     * Splits the ID list into this page and the rest. A page holds at most RERUN_PAGE_SIZE IDs, so it can't overflow
-     * the LIMIT, and it stays under ClickHouse's `http_max_field_value_size`.
-     *
-     * Returns undefined for a window-only job, and for a job that already holds a cursor: that job started before IDs
-     * were split, and starting over would send runs again that it already reran.
-     */
     private splitInvocationIds(state: RerunJobState): { page: string[]; rest: string[] } | undefined {
         const ids = state.request.filter.invocation_ids
         if (!ids?.length || state.progress.cursor) {
             return undefined
         }
-        // A repeated ID in a later page would rerun again, unlike a repeat inside one `IN` list.
         const uniqueIds = [...new Set(ids)]
         return { page: uniqueIds.slice(0, RERUN_PAGE_SIZE), rest: uniqueIds.slice(RERUN_PAGE_SIZE) }
     }
@@ -497,13 +390,6 @@ export class RerunPaginatorService {
         return { scheduled_at: pagingFor(state).cursorTime(last), invocation_id: last.invocation_id }
     }
 
-    /**
-     * Of the given hog-function invocation ids, return those whose latest
-     * lifecycle row is still `running`. The query keys on the table's primary
-     * prefix (team_id, function_kind, function_id, invocation_id) so it stays
-     * cheap without a partition bound. Used to avoid re-enqueuing an in-flight
-     * invocation on the kafka path, which has no conflict guard of its own.
-     */
     private async fetchRunningInvocationIds(
         teamId: number,
         functionKind: RerunFunctionKind,
@@ -541,12 +427,6 @@ export class RerunPaginatorService {
         return status?.length ? status : ['failed']
     }
 
-    /**
-     * Of the given invocation ids, return those whose latest lifecycle row —
-     * across ALL partitions, not just the request window — no longer matches
-     * the requested statuses (or is deleted). Same primary-prefix keying as
-     * `fetchRunningInvocationIds`, so it stays cheap without a partition bound.
-     */
     private async fetchStaleStatusInvocationIds(
         teamId: number,
         functionKind: RerunFunctionKind,
@@ -588,12 +468,6 @@ export class RerunPaginatorService {
     ): Promise<InvocationRow[]> {
         const filter = state.request.filter
         const requestedStatus = this.requestedStatus(state)
-        // The Django serializer accepts ISO 8601 ('2026-05-01T00:00:00Z'), but
-        // ClickHouse `DateTime64` only parses 'YYYY-MM-DD HH:MM:SS[.fff]'. Convert
-        // before passing as a query parameter. The bound params below are typed
-        // `DateTime64(6, 'UTC')` so the (tz-stripped) UTC wall-clock string is
-        // always interpreted as UTC — an untyped `DateTime64` would be parsed in
-        // the CH server timezone, shifting the window on non-UTC servers.
         const windowStart = toClickhouseDateTime(filter.window_start)
         const windowEnd = toClickhouseDateTime(filter.window_end)
         const cursorScheduledAt = state.progress.cursor?.scheduled_at
@@ -602,9 +476,6 @@ export class RerunPaginatorService {
 
         const { keyColumn, orderColumn } = pagingFor(state)
 
-        // Keyset pagination on (key, invocation_id). When the cursor
-        // is undefined we start from the top of the window. ClickHouse needs
-        // the tuple compared via a single AND-chained inequality.
         const cursor = state.progress.cursor
         const cursorClause =
             cursor && cursor.scheduled_at
@@ -613,15 +484,11 @@ export class RerunPaginatorService {
         const errorKindClause = filter.error_kind?.length
             ? 'AND argMax(error_kind, version) IN {error_kind:Array(String)}'
             : ''
-        // position() instead of LIKE so the needle requires no %/_ escaping. Case-insensitive so a
-        // needle copied from logs matches regardless of capitalization.
         const errorMessageClause = filter.error_message_contains
             ? 'AND positionCaseInsensitive(argMax(error_message, version), {error_message_contains:String}) > 0'
             : ''
         const maxAttemptsClause =
             filter.max_attempts !== undefined ? 'AND argMax(attempts, version) < {max_attempts:UInt8}' : ''
-        // `invocation_ids` is an OPTIONAL additional restriction layered on top
-        // of the time window, which is still required.
         const invocationIds = idsForPage ?? filter.invocation_ids ?? []
         const invocationIdsClause = invocationIds.length ? 'AND invocation_id IN {invocation_ids:Array(String)}' : ''
 
@@ -685,13 +552,8 @@ export class RerunPaginatorService {
     ): Promise<{ queued: number; skipped: number; queuedInvocations: CyclotronJobInvocation[] }> {
         const maxAttempts = state.request.filter.max_attempts
 
-        // Rehydrate the whole page concurrently — `addGroupsToGlobals` and the
-        // hog function manager are LazyLoader-backed and batch their DB lookups
-        // across concurrent callers, so a sequential loop would defeat that.
         const rehydrated = await Promise.all(
             rows.map(async (row): Promise<CyclotronJobInvocation | null> => {
-                // Stale rows stay in the page (the cursor advances over them) and count
-                // as skipped, so pagination never re-fetches them.
                 if (staleStatusIds.has(row.invocation_id)) {
                     counterRerunInvocationsSkipped.labels(state.function_kind, 'stale_status').inc()
                     return null
@@ -728,10 +590,6 @@ export class RerunPaginatorService {
             if (!invocation) {
                 continue
             }
-            // Rerun-start lifecycle row. is_retry/attempts are derived from
-            // `state.rerunAttempts` (set by rehydrateInvocation). The matching
-            // terminal row is written by the worker when the invocation
-            // finishes — same derivation, same is_retry=1.
             this.invocationResultsRowsService.queueLifecycleRow(invocation, 'running')
             queuedInvocations.push(invocation)
         }
@@ -763,10 +621,6 @@ export class RerunPaginatorService {
                 return null
             }
 
-            // Only re-enqueue types a cyclotron worker executes. Others (source webhooks,
-            // transformations, site_*) run elsewhere and would never drain from the hog
-            // queue, so a re-enqueued invocation wedges the partition. The API rejects these
-            // up front; this is the backstop for any rerun job that reaches the worker anyway.
             if (!RERUNNABLE_HOG_FUNCTION_TYPES.has(hogFunction.type)) {
                 logger.warn('⚠️', 'Skipping rerun of invocation with non-rerunnable function type', {
                     functionId,
@@ -777,16 +631,6 @@ export class RerunPaginatorService {
                 return null
             }
 
-            // The persisted globals are minimal — `inputs`, `groups` and
-            // `person` are all stripped. Re-enqueue as-is: the cyclotron worker
-            // rehydrates `groups`/`person` and the executor rebuilds `inputs`
-            // from the current hog function config, so the rerun runs against
-            // the latest config/secrets rather than a stored snapshot.
-            //
-            // Validate the shape before trusting it: a snapshot written by an
-            // older serializer (or otherwise drifted) can be missing
-            // project/event, which the worker dereferences unguarded — skip the
-            // row rather than re-enqueue a poison pill.
             const parsed = HogFunctionInvocationGlobalsSchema.safeParse(parsedGlobals)
             if (!parsed.success) {
                 logger.warn('⚠️', 'Skipping rerun of invocation with malformed persisted globals', {
@@ -800,22 +644,12 @@ export class RerunPaginatorService {
             const persistedGlobals = parsedGlobals as HogFunctionInvocationGlobalsWithInputs
 
             const invocation: CyclotronJobInvocationHogFunction = {
-                // Preserve invocation_id so lifecycle rows collapse under the
-                // ReplacingMergeTree on the same key.
                 id: row.invocation_id,
                 state: {
                     globals: persistedGlobals,
                     timings: [],
-                    // `attempts` is the fetch-retry counter and is reset to 0
-                    // for the rerun run. `rerunAttempts` (read from the
-                    // stored row's `attempts` column, which holds the prior
-                    // rerun count) drives `is_retry` and `attempts` on the
-                    // lifecycle rows.
                     attempts: 0,
                     rerunAttempts: (row.latest_attempts || 0) + 1,
-                    // Carry the original first-scheduled time forward — the
-                    // producer writes this verbatim on every retry's lifecycle
-                    // rows so ReplacingMergeTree doesn't collapse it away.
                     firstScheduledAt: row.run_first_scheduled_at,
                 },
                 teamId,
@@ -885,16 +719,6 @@ export class RerunPaginatorService {
                 hogFlow,
                 filterGlobals
             )
-            // The parked per-action hog function state is not replayable:
-            // `stripInputs` removed its `globals.inputs` (resolved secrets)
-            // before the row was written, and `buildHogFunctionInvocation`
-            // reuses a present `hogFunctionState` verbatim instead of
-            // re-rendering inputs — a message action resumed with it fails
-            // with "No recipient identifier found". Dropping it makes the
-            // action re-enter fresh, so inputs re-render against the current
-            // config, which is what a rerun intends anyway.
-            // Drop the cohort lookup and render timeout state too, so the rerun gets fresh retries and a
-            // stale cohortLookupFailed flag can't turn an unrelated error on that step into an abort.
             const {
                 hogFunctionState: _stripped,
                 awaitingResume: _awaitingResume,
@@ -917,28 +741,15 @@ export class RerunPaginatorService {
                 ...invocation.state!,
                 event: eventForFilter,
                 actionStepCount: persistedState.actionStepCount ?? 0,
-                // Absence must override the new-run default so legacy replays keep their original task keys.
                 customerTaskIdempotencyVersion: persistedState.customerTaskIdempotencyVersion,
                 variables: persistedState.variables ?? {},
-                // Restore where the flow had progressed to. The executor resumes
-                // from `currentAction` (via ensureCurrentAction); without it the
-                // flow restarts from the trigger and re-runs already-completed
-                // actions — re-sending emails that already went out. Carrying it
-                // forward makes replay of a partially-run flow (e.g. a poisoned
-                // wait_until_condition the janitor gave up on) resume safely.
-                // `personId` is carried for the same reason — the worker needs it
-                // to reload person data for batch/manual triggers on resume.
                 currentAction: persistedState.currentAction
                     ? (restoredCurrentAction as CyclotronJobInvocationHogFlow['state']['currentAction'])
                     : undefined,
                 personId: persistedState.personId,
-                // Later message steps check these before the per-worker preferences cache, which can predate them.
                 messageOptOuts: persistedState.messageOptOuts,
                 send: persistedState.send,
                 senderKind: persistedState.senderKind,
-                // Sticky rerun counter — mirror the hog function path so the
-                // lifecycle row producer can derive `attempts` / `is_retry`
-                // for flows too, and the `max_attempts` guard actually trips.
                 rerunAttempts: (row.latest_attempts || 0) + 1,
                 firstScheduledAt: row.run_first_scheduled_at,
             }

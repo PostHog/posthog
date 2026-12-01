@@ -138,7 +138,6 @@ describe('CdpCohortMembershipTriggerConsumer', () => {
     })
 
     it('skips a change with an out-of-range team_id as a parse error and keeps the rest of the batch', async () => {
-        // The dropped-changes alert counts parse errors. It does not count a skip with any other reason.
         const invalidTeamIdErrors = async (): Promise<number> =>
             (await counterParseError.get()).values.find((v) => v.labels.error === 'invalid_team_id')?.value ?? 0
         await insertHogFlow(hub.postgres, cohortFlow(42, 'entered'))

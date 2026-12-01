@@ -66,7 +66,6 @@ const restoreSavedEmailGuards = (
 
 const OPT_OUT_OF_MESSAGES_TEMPLATE_ID = 'template-posthog-opt-out-of-messages'
 
-/** The run's recorded opt-outs after a step that succeeded, adding the one an "Opt out of messages" step made. */
 export function messageOptOutsAfterStep(
     optOuts: MessageOptOutRecord[] | undefined,
     templateId: string,
@@ -96,15 +95,12 @@ type Action = Extract<HogFlowAction, { type: FunctionActionType }>
 
 type AwaitingResume = NonNullable<NonNullable<HogFlowInvocationContext['currentAction']>['awaitingResume']>
 
-// A template parks the step by returning `{ ..., 'await': { 'max_wait': '190m', 'label': 'task' } }`. When the
-// job already finished, `'result': {...}` in the request hands over its answer as a wake would, without parking.
 type AwaitRequest = { maxWait: Duration; label: string; settled: Record<string, unknown> | null }
 
 const AWAIT_DURATION_REGEX = /^(\d*\.?\d+)([dhms])$/
 const SECONDS_PER_UNIT: Record<string, number> = { d: 86400, h: 3600, m: 60, s: 1 }
 const AWAIT_MAX_WAIT_CEILING = Duration.fromObject({ hours: 24 })
 
-// A malformed request throws rather than returning null, so the step logs why it did not wait.
 const parseAwaitRequest = (execResult: unknown): AwaitRequest | null => {
     const request = (execResult as { await?: unknown } | undefined)?.await
     if (request === undefined || request === null) {
@@ -135,22 +131,18 @@ const parseAwaitRequest = (execResult: unknown): AwaitRequest | null => {
 
 const humanDuration = (duration: Duration): string => duration.rescale().toHuman()
 
-// Read off the raw resume result, before the variable cap, so a long warning is not cut.
 const readWarnings = (resumeResult: unknown): string[] => {
     const warnings = (resumeResult as { warnings?: unknown } | undefined)?.warnings
     return Array.isArray(warnings) ? warnings.filter((warning): warning is string => typeof warning === 'string') : []
 }
 
-// Unlabelled: how often a step degrades fleet-wide. Which flow and field goes to the warn log.
 export const RENDER_TIMEOUT_RETRY_DELAYS_SECONDS = [10, 60, 300]
 
-// Only 'failed' loses the message.
 const counterHogflowRenderTimeout = new Counter({
     name: 'cdp_hogflow_render_timeout_total',
     help: 'Workflow steps whose inputs ran out of render time, by outcome.',
     labelNames: ['outcome'],
 })
-// Exported at 0 from startup, so a failure before the pod's first scrape still counts.
 for (const outcome of ['retried', 'failed']) {
     counterHogflowRenderTimeout.inc({ outcome }, 0)
 }
@@ -160,8 +152,6 @@ const counterAwaitedStepResumedWithWarnings = new Counter({
     help: 'A parked step resumed and continued, but the product that ran the job reported a warning.',
 })
 
-// The product that ran the job reports what went wrong short of failing it, such as
-// an agent whose output misses a field. The step continues; the author reads the log.
 const logStepWarnings = (
     result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
     action: Action,
@@ -212,8 +202,6 @@ export class HogFunctionHandler implements ActionHandler {
         private recipientPreferencesService: RecipientPreferencesService,
         private emailValidationService: EmailValidationService,
         private hogFlowActionBillingType: HogFlowActionBillingType,
-        // Required, so that a caller which builds an email handler without it fails to compile. The
-        // handlers for other channels pass null.
         private emailStatusService: EmailStatusService | null,
         private usageReporter?: Pick<CdpUsageReporterService, 'reportBillableInvocation'>,
         private options: { awaitedStepsEnabled?: boolean } = {}
@@ -228,13 +216,10 @@ export class HogFunctionHandler implements ActionHandler {
         const action = withSendCategory(step, invocation.state.send)
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
         const awaiting = invocation.state.currentAction?.awaitingResume
-        // Resume before anything else: the dispatch already ran and was billed.
         if (awaiting) {
             return this.resumeAwaitedStep(invocation, action, result, awaiting)
         }
 
-        // Inputs are rendered once, on fresh entry into the action (continuations reuse the
-        // rendered state in hogFunctionState) - so this also fires at most once per step per run
         if (
             !invocation.state.currentAction?.hogFunctionState &&
             !invocation.state.currentAction?.frequencyCapHoldDeadlineAt &&
@@ -242,7 +227,6 @@ export class HogFunctionHandler implements ActionHandler {
         ) {
             observeMissingVariableReferences(invocation, action, result)
         }
-        // A hold wake and a render retry render the inputs again, so they need the property too.
         if (!invocation.state.currentAction?.hogFunctionState) {
             await loadMissingPersonProperties(invocation, result, () =>
                 personPropertiesInTemplates(action.config as { inputs?: unknown; mappings?: unknown })
@@ -272,7 +256,6 @@ export class HogFunctionHandler implements ActionHandler {
             result.parked = true
         }
 
-        // Add all logs
         functionResult.logs.forEach((log: MinimalLogEntry) => {
             result.logs.push({
                 level: log.level,
@@ -281,9 +264,7 @@ export class HogFunctionHandler implements ActionHandler {
             })
         })
 
-        // Collect captured PostHog events and metrics from the function execution
         result.capturedPostHogEvents = [...result.capturedPostHogEvents, ...functionResult.capturedPostHogEvents]
-        // Collect warehouse webhook payloads
         result.warehouseWebhookPayloads = [
             ...result.warehouseWebhookPayloads,
             ...functionResult.warehouseWebhookPayloads,
@@ -297,7 +278,6 @@ export class HogFunctionHandler implements ActionHandler {
             return { scheduledAt: functionResult.frequencyCapHold.until }
         }
 
-        // Pairs with message_frequency_cap_held, so a run can tell how many people are still held.
         if (wokeFromHold) {
             result.metrics.push({
                 team_id: invocation.teamId,
@@ -320,27 +300,15 @@ export class HogFunctionHandler implements ActionHandler {
                               !(sensitive && masterTrackingOff) && isClickTrackingEnabled(functionResult.invocation),
                       }
                     : {}
-            // Set the state of the function result on the substate of the flow for the next execution
             result.invocation.state.currentAction!.hogFunctionState = {
                 ...functionResult.invocation.state,
                 ...(sensitive ? { sensitive: true } : {}),
                 ...emailClickTrackingState,
             }
-            // Preserve queue routing and parameters from the function result
             result.invocation.queue = functionResult.invocation.queue
             result.invocation.queuePriority = functionResult.invocation.queuePriority
             result.invocation.queueParameters = functionResult.invocation.queueParameters
             result.invocation.queueMetadata = functionResult.invocation.queueMetadata
-            // Routing-only reschedule signature: the queue changed AND no explicit
-            // `queueScheduledAt` was set. That's the shape produced by `routeEmailToQueue`
-            // and `routeToQueue` in hog-executor.service.ts when moving a job between the
-            // hogflow and email queues — the next dequeue continues the same action on the
-            // new queue. Tag the action state so the executor can suppress the redundant
-            // "Resuming..." / "Workflow will pause until..." pair on the next dequeue.
-            //
-            // The queue-changed check is what keeps async pauses (fetches, SES throttle
-            // retries) out of this branch: both keep `queueScheduledAt` set OR leave the
-            // queue unchanged, so they don't satisfy both halves of the condition.
             const queueChanged = functionResult.invocation.queue !== invocation.queue
             if (queueChanged && !functionResult.invocation.queueScheduledAt) {
                 result.invocation.state.currentAction!.routingOnlyReschedule = true
@@ -358,7 +326,6 @@ export class HogFunctionHandler implements ActionHandler {
             )
         }
 
-        // Add billable_invocation metric only if the function actually executed (not skipped)
         if (!functionResult.skipped) {
             if (this.isBillable(functionResult)) {
                 trackHogFlowBillableInvocation(result, {
@@ -367,7 +334,6 @@ export class HogFunctionHandler implements ActionHandler {
                 })
 
                 if (!hogExecutorOptions?.isTest || !hogExecutorOptions.functions) {
-                    // actionStepCount holds across a retry of this step but changes on a loop revisit.
                     for (const usageKey of WORKFLOW_USAGE_KEYS[this.hogFlowActionBillingType]) {
                         this.usageReporter?.reportBillableInvocation({
                             teamId: invocation.teamId,
@@ -378,11 +344,6 @@ export class HogFunctionHandler implements ActionHandler {
                 }
             }
 
-            // Re-pin the attribution version to the one that actually sent. Live edits reach runs
-            // already in flight, so a run that entered on v2 can send its email after v3 is
-            // published — and the conversion belongs to the version whose message the person
-            // received, which is also the version `email_sent` was counted under. Leaving the
-            // run-start stamp here would split a rate across two versions.
             if (this.hogFlowActionBillingType === 'email') {
                 result.invocation.state.flowVersion = functionResult.invocation.state.renderedWorkflowVersion
             } else if (this.hogFlowActionBillingType === 'push') {
@@ -395,8 +356,6 @@ export class HogFunctionHandler implements ActionHandler {
             try {
                 awaitRequest = parseAwaitRequest(functionResult.execResult)
             } catch (error) {
-                // The template asked to wait but the request is unusable. Continue instead of parking
-                // on a guess, and say so in the run log.
                 result.logs.push({
                     level: 'warn',
                     timestamp: DateTime.now(),
@@ -406,9 +365,7 @@ export class HogFunctionHandler implements ActionHandler {
         }
         if (awaitRequest?.settled) {
             const { await: _await, ...dispatch } = functionResult.execResult as Record<string, unknown>
-            // Read before sizing, which can drop the warnings themselves.
             logStepWarnings(result, action, awaitRequest.settled)
-            // Sized like a woken step's answer, so it fits the variables the run already holds.
             return {
                 nextAction: findContinueAction(invocation),
                 result: capWorkflowStepResult(
@@ -430,7 +387,6 @@ export class HogFunctionHandler implements ActionHandler {
             )
         }
 
-        // A failed step keeps its variable untouched: execResult may still hold an earlier fetch response.
         return {
             nextAction: findContinueAction(invocation),
             result: functionResult.error ? undefined : functionResult.execResult,
@@ -470,14 +426,12 @@ export class HogFunctionHandler implements ActionHandler {
             label: awaitRequest.label,
             parkedAt: DateTime.now().toISO()!,
         }
-        // The stored variable only links the task when it holds the whole result, so link it here too.
         const taskToken = aiTaskLogToken(action, dispatch)
         result.logs.push({
             level: 'info',
             timestamp: DateTime.now(),
             message: `${actionIdForLogging(action)} Waiting for the ${awaitRequest.label} to finish (up to ${humanDuration(awaitRequest.maxWait)})${taskToken ? ` ${taskToken}` : ''}`,
         })
-        // Stored now so a step that later fails still leaves the ids for `on_error: continue`.
         return { scheduledAt: deadline, result: dispatch }
     }
 
@@ -525,11 +479,9 @@ export class HogFunctionHandler implements ActionHandler {
             observeAwaitedStepFinished('timed_out', awaiting)
             throw new Error(`Timed out waiting for the ${label} to finish`)
         }
-        // Woken early with nothing (clock skew): park again.
         return { scheduledAt: deadline }
     }
 
-    // These checks skip the send before the email service runs, so the email's status is recorded here.
     private recordSkippedEmail(
         invocation: CyclotronJobInvocationHogFunction,
         action: Action,
@@ -577,10 +529,6 @@ export class HogFunctionHandler implements ActionHandler {
                 )
         )
         if (skipReason) {
-            // Suppression and opt-out both short-circuit the send, but a customer reading the run
-            // log needs to know which one — the operator response is different (fix the recipient
-            // list vs. respect the unsubscribe). `email_suppressed` mirrors the metric name the
-            // send-time choke point in email.service.ts emits, so both entry points aggregate.
             const message =
                 skipReason === 'suppressed'
                     ? `Skipping send: recipient is on the suppression list.`
@@ -616,9 +564,6 @@ export class HogFunctionHandler implements ActionHandler {
             }
         }
 
-        // Predicted hard bounce (bad syntax / dead domain): skip before the send reaches
-        // SES so it never counts against our bounce rate. Runs after the opt-out check so
-        // an opted-out recipient never triggers a DNS lookup.
         const emailSkipReason = await instrumentFn(
             { key: 'hogFlow.action.hogFunction.emailValidation', sendException: false },
             () => this.emailValidationService.getSkipReason(hogFunctionInvocation, action)
@@ -648,9 +593,6 @@ export class HogFunctionHandler implements ActionHandler {
             }
         }
 
-        // This check runs last because it also records the send against the cap. If it ran before the
-        // opt-out, suppression or bounce checks, a send that one of them skips would still use a slot.
-        // A held send that wakes after its hold ended is skipped before the check, so it never claims a slot late.
         const holdExpired = frequencyCapHoldExpired(invocation)
         const frequencyCap =
             hogExecutorOptions?.isTest || holdExpired
@@ -667,11 +609,9 @@ export class HogFunctionHandler implements ActionHandler {
                         {
                             level: 'info',
                             timestamp: DateTime.now(),
-                            // Worded apart from the skip line, which the metrics drill-down finds by 'reached the frequency cap'.
                             message: `Holding send until ${hold.until.toUTC().toISO()}: the recipient is at the frequency cap.`,
                         },
                     ],
-                    // Counted once per held send, not on every wake that finds the cap still full.
                     metrics: hold.firstHold
                         ? [
                               {
@@ -727,7 +667,6 @@ export class HogFunctionHandler implements ActionHandler {
     }
 }
 
-// Re-running is safe: nothing is sent or counted against a cap before the inputs render.
 function retryOrFailRenderTimeout(
     invocation: CyclotronJobInvocationHogFlow,
     action: Action,
@@ -755,35 +694,28 @@ function retryOrFailRenderTimeout(
 
 type FrequencyCapHold = { until: DateTime; deadlineAt: string; firstHold: boolean }
 
-// Up to a minute of spread, so held sends for one person that wait on the same slot don't all wake at once.
 const FREQUENCY_CAP_HOLD_JITTER_MS = 60_000
 function frequencyCapHoldExpired(invocation: CyclotronJobInvocationHogFlow): boolean {
     const currentAction = invocation.state.currentAction
-    // A continuation on the email queue already claimed its slot before the deadline, so the email queue
-    // delaying it past the deadline must not drop it.
     if (!currentAction?.frequencyCapHoldDeadlineAt || currentAction.hogFunctionState) {
         return false
     }
     return DateTime.now() >= DateTime.fromISO(currentAction.frequencyCapHoldDeadlineAt)
 }
 
-/** When the team holds capped messages and the hold has not ended, returns when to check the cap again. */
 function frequencyCapHold(
     invocation: CyclotronJobInvocationHogFlow,
     cap: Extract<FrequencyCapCheck, { capped: true }>
 ): FrequencyCapHold | null {
-    // A continuation on the email queue carries a pending send that a hold would drop, so it skips as before.
     if (!cap.holdHours || invocation.state.currentAction?.hogFunctionState) {
         return null
     }
     const now = DateTime.now()
     const startedDeadline = invocation.state.currentAction?.frequencyCapHoldDeadlineAt
     const deadline = startedDeadline ? DateTime.fromISO(startedDeadline) : now.plus({ hours: cap.holdHours })
-    // No slot frees before the hold ends, so waiting cannot help.
     if (cap.nextSlotAt >= deadline.toMillis()) {
         return null
     }
-    // Wake after the slot frees but before the deadline, which the next wake enforces strictly.
     const jitterMs = Math.min(
         Math.floor(Math.random() * FREQUENCY_CAP_HOLD_JITTER_MS),
         Math.floor((deadline.toMillis() - cap.nextSlotAt) / 2)

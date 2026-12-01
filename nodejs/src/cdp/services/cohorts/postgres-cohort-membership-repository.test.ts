@@ -11,7 +11,6 @@ import {
     PostgresCohortMembershipRepository,
 } from './postgres-cohort-membership-repository'
 
-// Counter is a module-scoped global, so compare deltas rather than reset shared state between tests.
 const outcomeCount = async (outcome: string): Promise<number> => {
     const metric = register.getSingleMetric('cdp_cohort_membership_lookups_total')
     if (!metric) {
@@ -43,8 +42,8 @@ describe('PostgresCohortMembershipRepository', () => {
         const personUuid = new UUIDT().toString()
         await insertCohortMemberships(postgres, [
             { team_id: teamId, cohort_id: 101, person_id: personUuid, in_cohort: true },
-            { team_id: teamId, cohort_id: 102, person_id: personUuid, in_cohort: false }, // person left
-            { team_id: teamId + 1, cohort_id: 103, person_id: personUuid, in_cohort: true }, // another team, must not leak
+            { team_id: teamId, cohort_id: 102, person_id: personUuid, in_cohort: false },
+            { team_id: teamId + 1, cohort_id: 103, person_id: personUuid, in_cohort: true },
             { team_id: teamId, cohort_id: 104, person_id: personUuid, in_cohort: true },
         ])
 
@@ -122,7 +121,6 @@ describe('PostgresCohortMembershipRepository', () => {
             jest.advanceTimersByTime(500)
             await expect(lookup).rejects.toThrow(CohortMembershipLookupTimeoutError)
 
-            // The underlying query settles a moment later; its handler must not record a second outcome
             resolveQuery({ rows: [{ cohort_id: '101' }] })
             await Promise.resolve()
             await Promise.resolve()

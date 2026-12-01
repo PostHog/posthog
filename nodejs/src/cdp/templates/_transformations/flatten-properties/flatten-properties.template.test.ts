@@ -47,7 +47,6 @@ describe('flatten-properties.template', () => {
         expect(properties.$set.example__category__1).toBe('b')
         expect(properties.$set.example).toEqual({ company_size: 20, category: ['a', 'b'] })
         expect(properties.$set_once.example__company_size).toBe(20)
-        // The $set prefix is not carried into the flattened keys.
         expect(properties.$set__example__company_size).toBeUndefined()
     })
 
@@ -73,7 +72,6 @@ describe('flatten-properties.template', () => {
 
         expect(properties.a__b).toEqual({})
         expect(properties.$set.a__b).toEqual({})
-        // An empty array has no items to enumerate, so it produces no flattened key.
         expect(properties.list__items).toBeUndefined()
     })
 

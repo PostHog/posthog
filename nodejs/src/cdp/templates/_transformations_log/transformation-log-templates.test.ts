@@ -66,9 +66,6 @@ describe('transformation_log templates', () => {
                 expected: 'login [REDACTED] key [REDACTED] auth [REDACTED] done',
             },
             {
-                // Standard base64 credentials are the common case and were surviving: the
-                // token pattern stopped at the first character outside its class, leaving too
-                // few characters to meet the length floor, so nothing matched at all.
                 name: 'redacts a base64 bearer token, whose alphabet includes + / and =',
                 body: 'auth Bearer YWJjZGVm+Z2hpamts/bW5vcHFy== done',
                 replacement: '[REDACTED]',

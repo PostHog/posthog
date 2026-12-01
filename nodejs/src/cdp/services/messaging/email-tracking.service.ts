@@ -36,18 +36,6 @@ import { EmailTrackingCodeSigner, trackingCodeFormatCounter } from './helpers/tr
 
 export const PIXEL_GIF = Buffer.from('R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==', 'base64')
 
-/**
- * How anchors in the email body are prepared for click attribution.
- *
- * `redirect` rewrites each href to our own `/public/m/redirect` endpoint, which records the click
- * before forwarding. Used on the maildev path, where no provider webhook exists.
- *
- * `ses` leaves hrefs pointing at their real destination and instead annotates each anchor with the
- * attributes SES reads when it rewrites links for its own click tracking. SES is the sole click
- * source on this path, so wrapping the href as well would only bury the destination inside a
- * per-send URL that the Click event then reports verbatim. SES also adds its own open pixel, and
- * the pixel handler records nothing in production, so this mode adds no pixel of ours.
- */
 export type EmailTrackingMode = 'redirect' | 'ses'
 
 const addAttributeToOpeningTag = (openingTag: string, attribute: string): string => {
@@ -68,10 +56,6 @@ const withSesLinkIndexTag = (openingTag: string, attributes: Attribute[], linkIn
     if (!existing) {
         return addAttributeToOpeningTag(openingTag, `ses:tags="${tag}"`)
     }
-    // An HTML parser keeps only the first of two same-named attributes, so emitting a second
-    // `ses:tags` would silently discard whichever set loses. Merge into the author's existing
-    // value instead so both their tags and ours reach SES. SES separates pairs with `;` and
-    // allows only `0-9 A-Z a-z - _` in a value, so any other separator makes one malformed tag.
     const value = (existing.value ?? '').replaceAll('"', '&quot;')
     return replaceAttribute(openingTag, existing, `ses:tags="${value ? `${value};` : ''}${tag}"`)
 }
@@ -88,8 +72,6 @@ const emailTrackingErrorsCounter = new Counter({
     labelNames: ['error_type', 'source'],
 })
 
-// Skips here are expected (e.g. SES webhook for a hog_function rather than a hog_flow),
-// kept separate so alerts on `email_tracking_errors_total` don't fire on normal traffic.
 const emailTrackingLogSkipsCounter = new Counter({
     name: 'email_tracking_log_skips_total',
     help: 'Total number of email tracking log entries skipped (expected, non-error)',
@@ -115,12 +97,8 @@ const ENGAGEMENT_PERSON_METRICS: Partial<Record<MinimalAppMetric['metric_name'],
     email_opened: ['email_opened_by_person'],
     email_link_clicked: ['email_opened_by_person', 'email_clicked_by_person'],
 }
-// An open after this counts its person again. Almost all opens and clicks come in the first days.
 const ENGAGEMENT_PEOPLE_TTL_SECONDS = 30 * 24 * 60 * 60
-// A slow Redis costs a person count, never an open or click webhook.
 const ENGAGEMENT_REDIS_TIMEOUT_MS = 500
-// PFADD returns 0 for many new people once a HyperLogLog fills, so the growth of PFCOUNT is what counts. Each pair of
-// keys is a HyperLogLog and the total already reported. Returns how much each total grew.
 const ENGAGEMENT_PEOPLE_SCRIPT = `
 local grew = {}
 for index = 1, #KEYS, 2 do
@@ -134,9 +112,6 @@ end
 return grew
 `
 
-// Allowlist of metrics that surface as PostHog events when engagement-event capture is enabled.
-// Metrics not in this map are deliberately ignored (no `$messaging_${metricName}` fallback) so a new
-// internal metric can't silently leak into customers' event streams.
 export const METRIC_NAME_TO_EVENT_NAME: Partial<Record<MinimalAppMetric['metric_name'], string>> = {
     email_sent: '$workflows_email_sent',
     email_failed: '$workflows_email_failed',
@@ -147,16 +122,6 @@ export const METRIC_NAME_TO_EVENT_NAME: Partial<Record<MinimalAppMetric['metric_
     email_blocked: '$workflows_email_blocked',
 }
 
-/**
- * Resolve the identifier to attribute engagement events to. `event.distinct_id` is the canonical
- * source for both flows: event-triggered runs carry it from the trigger event, and batch/scheduled
- * runs have it backfilled by the cyclotron worker from the person's resolved distinct_id (see the
- * `getCyclotronPerson` backfill in cdp-cyclotron-worker-hogflow.consumer.ts). We deliberately do
- * NOT derive it from `globals.person` — `person.id` is the person UUID, which was never ingested as
- * a distinct_id and would mint a phantom person, and `person.distinct_id` is the same source already
- * folded into `event.distinct_id` upstream. If there's no distinct_id we skip capture rather than
- * emit an unattributable event.
- */
 export const resolveEmailEngagementDistinctId = (
     invocation: Pick<CyclotronJobInvocationHogFunction, 'state'>
 ): string | undefined => {
@@ -178,9 +143,6 @@ export const resolveEmailTrackingDistinctId = (
         : resolveEmailEngagementDistinctId(invocation)
 }
 
-// HTML attribute values arrive entity-encoded (e.g. `&amp;`, `&#38;`). Decode before
-// percent-encoding for the tracking redirect, otherwise `?a=1&amp;b=2` round-trips
-// through `target=` as a literal `&amp;` and breaks the destination page's query string.
 const HTML_ENTITY_REGEX = /&(?:(amp|lt|gt|quot|apos|AMP|LT|GT|QUOT)|#(\d+)|#[xX]([0-9a-fA-F]+));/g
 const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 
@@ -190,17 +152,13 @@ export const decodeHtmlEntitiesInHref = (value: string): string => {
             return NAMED_ENTITIES[named.toLowerCase()]
         }
         const code = dec ? parseInt(dec, 10) : parseInt(hex, 16)
-        // `String.fromCodePoint` throws RangeError above 0x10FFFF — `Number.isFinite` alone
-        // wouldn't catch e.g. `&#x200000;` since `parseInt` happily returns a finite value.
         if (code < 0 || code > 0x10ffff) {
             return _match
         }
-        // HTML decodes a surrogate to U+FFFD. A lone one makes `encodeURIComponent` throw and fails the send.
         return code >= 0xd800 && code <= 0xdfff ? '\uFFFD' : String.fromCodePoint(code)
     })
 }
 
-// A browser drops tabs and newlines anywhere in a URL, and control characters before it, then reads the scheme.
 const isJavascriptHref = (href: string): boolean => {
     const url = href.replace(/[\t\n\r]/g, '')
     let start = 0
@@ -217,20 +175,9 @@ export const addTrackingToEmail = (
     isTest = false,
     mode: EmailTrackingMode = 'redirect'
 ): string => {
-    // Only carry distinct_id in the in-email pixel/redirect URLs in dev/test, where those handlers
-    // record metrics. In production they don't (SES webhooks own open/click attribution via the
-    // signed header), so embedding distinct_id in the public `ph_id` would be unused — and worse,
-    // a tracked-link click could leak the recipient identifier to the destination via the Referer.
     const distinctId = isDevEnv() || isTestEnv() ? resolveEmailTrackingDistinctId(invocation) : undefined
-    // The pixel and redirect codes carry the sending version too. SES-attributed opens and clicks
-    // read the version off the signed header instead, but a provider we track ourselves has these
-    // URLs as its only carrier, and without the version its engagement cannot split by version.
     const trackingInvocation = { ...invocation, distinctId, workflowVersion: invocation.state.renderedWorkflowVersion }
 
-    // Incremented for every anchor with an href, including ones that turn out to be opted
-    // out or unsafe, so the index stays tied to document position instead of shifting with how
-    // many anchors happened to be trackable. The same template therefore yields the same indices
-    // on every send, which is what makes counts comparable across recipients.
     let anchorIndex = 0
     const allLinksOptedOut = !isClickTrackingEnabled(invocation)
     const redirectUrls = new Map<string, string>()
@@ -238,24 +185,14 @@ export const addTrackingToEmail = (
     html = replaceHrefAnchors(html, ({ html: m, href: rawHref }) => {
         const linkIndex = anchorIndex++
         const href = decodeHtmlEntitiesInHref(rawHref)
-        // The anchor scan skips literal `javascript:` hrefs, but an attacker could entity-encode
-        // the scheme (e.g. `java&#x73;cript:`) to slip past it; re-check after decoding.
         if (isJavascriptHref(href)) {
             return m
         }
-        // Per-link opt-out. Leaves the href on its own domain so mobile universal links /
-        // app deeplinks resolve - routing through our cross-domain redirect breaks them.
-        // Match only the opening <a> tag so a marker in the link's inner HTML (a child
-        // element's attribute or literal link text) can't silently disable tracking.
         const { attributes, end } = readOpeningTagOrCut(m, '<a'.length)
         const openingTag = m.slice(0, end + 1)
         const optedOut = allLinksOptedOut || hasClickTrackingOptOut(openingTag)
 
         if (mode === 'ses') {
-            // SES rewrites every http(s) anchor once click tracking is on, and it honors only its
-            // own `ses:no-track`. Translating the opt-out into that attribute is what actually
-            // keeps a universal link or app deeplink off awstrack.me; leaving the href alone (the
-            // `redirect` mode's opt-out) does nothing here.
             if (optedOut) {
                 return hasSesNoTrack(openingTag)
                     ? m
@@ -270,7 +207,6 @@ export const addTrackingToEmail = (
         const tracked = redirectUrls.get(href) ?? signer.redirectUrl(trackingInvocation, href, isTest)
         redirectUrls.set(href, tracked)
 
-        // replace just the href in the original tag to preserve other attributes
         const hrefAttribute = attributes.find(({ name, value }) => name === 'href' && value !== null)!
         return replaceAttribute(m, hrefAttribute, `href="${tracked}"`)
     })
@@ -286,26 +222,15 @@ const REDIRECT_CONFIRMATION_PAGE_HEADERS = {
     'Content-Type': 'text/html; charset=utf-8',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
-    // The page runs no script, and blocking frames stops another site from overlaying the link.
     'Content-Security-Policy':
         "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    // The page URL carries the tracking code, so the click must not send it to the destination.
     'Referrer-Policy': 'no-referrer',
 }
 
-// The redirect mode wrapped every href except `javascript:`, so a legacy link can carry any other
-// scheme or a relative href. Only web, email and phone links get the page. Every other target returns
-// 404, so the page never renders a link that runs script in this origin or opens an arbitrary app.
 const CONFIRMABLE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 
-// Only the local maildev path still wraps links, and it signs them, so every unsigned link in a real
-// inbox predates the signature. After this instant an unsigned link returns 404, which closes the
-// window in which anyone can make this endpoint show a destination of their choice.
 export const UNSIGNED_REDIRECT_SUNSET = Date.parse('2027-02-11T00:00:00Z')
 
-// Emails sent before redirect targets were signed still sit in inboxes, so an unsigned link gets a
-// page that names the destination instead of a 404. The recipient then decides whether to continue,
-// which keeps this endpoint from silently forwarding anyone to a URL that no email ever contained.
 const renderRedirectConfirmationPage = (target: string): string | null => {
     let url: URL
     try {
@@ -316,12 +241,10 @@ const renderRedirectConfirmationPage = (target: string): string | null => {
     if (!CONFIRMABLE_PROTOCOLS.has(url.protocol)) {
         return null
     }
-    // `https://posthog.com@evil.example/` goes to evil.example, but a reader trusts the prefix.
     if (url.username || url.password) {
         return null
     }
     const href = escapeHtml(url.href)
-    // A mailto: or tel: URL has no host, so the page names the whole target instead.
     const destination = escapeHtml(url.host || url.href)
     return `<!doctype html>
 <html lang="en">
@@ -385,13 +308,8 @@ export class EmailTrackingService {
         properties?: Record<string, unknown>
         timestamp?: string
         instanceIdOverride?: string
-        // Skips the per-call Kafka flush so a caller handling several metrics can queue them all
-        // and pay a single broker round-trip. The caller owns flushing when it sets this.
         deferFlush?: boolean
         workflowVersion?: number
-        // Team id from a signature-verified tracking code. Lets the metric survive the deletion
-        // of its workflow: sends are recorded at send time, so dropping the delayed complaint and
-        // bounce feedback here would make the team's rates read cleaner than they are.
         verifiedTeamId?: string
     }): Promise<void> {
         if (!functionId || !invocationId) {
@@ -404,7 +322,6 @@ export class EmailTrackingService {
             return
         }
 
-        // The function ID could be one or the other so we load both
         const [hogFunction, hogFlow] = await Promise.all([
             this.hogFunctionManager.getHogFunction(functionId).catch(() => null),
             this.getFeedbackHogFlows([functionId], source)
@@ -418,11 +335,6 @@ export class EmailTrackingService {
         if (!teamId || !appSourceId) {
             const fallbackTeamId = Number(verifiedTeamId)
             if (Number.isInteger(fallbackTeamId) && fallbackTeamId > 0) {
-                // The workflow row is gone (deleting a finished campaign is routine housekeeping),
-                // but its sends were recorded at send time, so dropping the delayed complaint and
-                // bounce feedback would make the team read cleaner than it is to everything that
-                // sums team totals, including the sending tiers. The tracking code is signed, so
-                // its team and function ids are trustworthy without the row.
                 logger.warn('[EmailTrackingService] trackMetric: recording for a deleted function or flow', {
                     functionId,
                     invocationId,
@@ -442,9 +354,6 @@ export class EmailTrackingService {
             }
         }
 
-        // SNS retries a failed SES notification, and the metric queue outlives the request, so a metric queued
-        // before a throw would count twice. The direct pixel and redirect are never retried, so for them a lost
-        // engagement event beats a lost metric.
         try {
             await this.captureEngagementEvent({
                 teamId,
@@ -471,16 +380,11 @@ export class EmailTrackingService {
         this.hogFunctionMonitoringService.queueAppMetric(
             {
                 team_id: teamId,
-                // Mirror email.service.ts's `parentRunId ?? functionId` so batch-triggered
-                // runs get their webhook metrics attributed to the batch run, not the workflow.
                 app_source_id: parentRunId ?? appSourceId,
                 instance_id: instanceIdOverride || actionId || invocationId,
                 metric_name: metricName,
                 metric_kind: 'email',
                 count: 1,
-                // The version comes off the tracking code minted at send time, never from `hogFlow`
-                // above — that's the currently published version, which for an engagement event
-                // arriving after a republish would blame the new version for the old one's sends.
                 app_source_version:
                     hogFlow && workflowVersion !== undefined ? { id: hogFlow.id, version: workflowVersion } : undefined,
             },
@@ -604,7 +508,6 @@ export class EmailTrackingService {
             logEntries.push({
                 team_id: hogFlow.team_id,
                 log_source: 'hog_flow',
-                // Batch-triggered runs log under the batch run id (parentRunId); mirror the metrics path.
                 log_source_id: entry.parentRunId ?? hogFlow.id,
                 instance_id: entry.invocationId,
                 timestamp: now,
@@ -620,7 +523,6 @@ export class EmailTrackingService {
         this.hogFunctionMonitoringService.queueLogs(logEntries, 'hog_flow')
     }
 
-    // One Kafka round trip for everything SES recording queued.
     public async flush(): Promise<void> {
         await Promise.all([
             this.hogFunctionMonitoringService.flush(),
@@ -643,7 +545,6 @@ export class EmailTrackingService {
         return await this.queueSesNotification(body)
     }
 
-    // The signature was verified on the request that queued this envelope.
     public async recordQueuedSesNotification(envelope: SnsEnvelope): Promise<SesRecordingOutcome> {
         const recording = await this.recordSesNotification(envelope)
         if (recording.outcome === 'recorded') {
@@ -683,7 +584,6 @@ export class EmailTrackingService {
         return { status: 200, message: 'queued' }
     }
 
-    // Queues the Kafka writes; the caller flushes.
     private async recordSesNotification(envelope: SnsEnvelope): Promise<SesRecordingOutcome> {
         try {
             const {
@@ -719,7 +619,6 @@ export class EmailTrackingService {
                 })
             }
 
-            // Wrapped so a failure here doesn't skip the suppression writes below.
             try {
                 await this.trackLogs(
                     (logEntries || []).map((entry) => ({
@@ -735,7 +634,6 @@ export class EmailTrackingService {
                 emailTrackingErrorsCounter.inc({ error_type: 'track_logs_failed', source: 'ses' })
             }
 
-            // Best-effort like the writes around it: queue never throws.
             if (this.emailStatusService && emailStatusUpdates?.length) {
                 for (const update of emailStatusUpdates) {
                     const teamId = parseInt(update.teamId, 10)
@@ -754,10 +652,6 @@ export class EmailTrackingService {
                 }
             }
 
-            // Feed bounces, complaints and successful deliveries into the suppression list. Wrapped
-            // so a failure here never affects the webhook's 200 response to SNS. Deliveries are
-            // processed first so a delivery + bounce in the same batch nets out conservatively
-            // (count resets, then the fresh bounce re-counts from a clean slate).
             try {
                 for (const { teamId, emailAddresses, timestamp, clearsGlobalHardBounces } of deliveredRecipients ||
                     []) {
@@ -842,9 +736,6 @@ export class EmailTrackingService {
         return Object.fromEntries(ids.map((id) => [id, onReplica[id] ?? onPrimary[id] ?? null]))
     }
 
-    // How many people this open or click adds to each per-person metric of its run. One email goes to one person, so
-    // the email's invocation id stands for the person. A click also counts as an open, because the open pixel is often
-    // blocked. A HyperLogLog stays small for any audience and is about 1% off. When Redis fails, the counts read low.
     private async newEngagedPeople(
         parentRunId: string,
         invocationId: string,
@@ -873,7 +764,6 @@ export class EmailTrackingService {
                             ENGAGEMENT_PEOPLE_TTL_SECONDS
                         ) as Promise<number[]>
                 )
-                // useClient rethrows a pool failure despite failOpen, and a throw makes SNS capture the event again.
                 .catch(() => null),
             new Promise<null>((resolve) => {
                 timer = setTimeout(() => resolve(null), ENGAGEMENT_REDIS_TIMEOUT_MS)
@@ -895,7 +785,6 @@ export class EmailTrackingService {
         distinctId?: string
         workflowVersion?: number
     } {
-        // Support both combined ph_id format and legacy separate params
         if (query.ph_id) {
             const parsed = this.trackingCodeSigner.parse(query.ph_id as string)
             if (parsed) {
@@ -916,10 +805,6 @@ export class EmailTrackingService {
         }
     }
 
-    // NOTE: this is somewhat naieve. We should expand with UA checking for things like apple's tracking prevention etc.
-    // In production, opens are tracked via SES webhooks — recording here would double-count.
-    // In dev/test (where maildev replaces SES and no webhooks come back), we fire the
-    // engagement event from the pixel handler so local testing produces real events.
     public handleEmailTrackingPixel(req: ModifiedRequest, res: express.Response): void {
         res.status(200).set('Content-Type', 'image/gif').send(PIXEL_GIF)
 
@@ -931,8 +816,6 @@ export class EmailTrackingService {
         }
     }
 
-    // Same rationale as handleEmailTrackingPixel: skip in production (SES webhooks own
-    // click tracking), but emit in dev/test where maildev never produces webhooks.
     public handleEmailTrackingRedirect(req: ModifiedRequest, res: express.Response): void {
         const { target, ph_id, ph_sig } = req.query
 

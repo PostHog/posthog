@@ -14,7 +14,6 @@ const sortKeys = (value: unknown): unknown => {
     return value
 }
 
-// Callers may rebuild the same request with its object keys in another order on a retry.
 export const requestFingerprint = (request: unknown): string =>
     createHash('sha256')
         .update(JSON.stringify(sortKeys(request)))

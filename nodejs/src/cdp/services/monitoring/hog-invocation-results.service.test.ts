@@ -81,7 +81,6 @@ describe('HogInvocationResultsService', () => {
             { event: '$signals_report_ready', hidden: true },
             { event: '$activity_log_entry_created', hidden: false },
         ])('hides the error text of a run on $event: $hidden', async ({ event, hidden }) => {
-            // HogQL exposes error_message to anyone with project query access, without the event's read access.
             const invocation = createExampleInvocation({}, { event: { event } as any })
             await service.recordTerminalFailureDurably(invocation, { error: 'Request failed: echoed report payload' })
 
@@ -145,14 +144,9 @@ describe('HogInvocationResultsService', () => {
             expect(rows).toHaveLength(1)
             const globals = (await decodeInvocationGlobals(rows[0].invocation_globals)) as Record<string, any>
 
-            // The event context we care about is preserved.
             expect(globals.event?.uuid).toBeDefined()
             expect(globals.project?.id).toBeDefined()
-            // But `inputs` is gone entirely.
             expect(globals).not.toHaveProperty('inputs')
-            // And the decoded payload does not mention the secret anywhere
-            // (catches the case where a future schema change moves inputs
-            // under a different key without us noticing).
             const decoded = JSON.stringify(globals)
             expect(decoded).not.toContain('sk-super-secret')
             expect(decoded).not.toContain('abc123')
@@ -208,10 +202,8 @@ describe('HogInvocationResultsService', () => {
                     variables: { code: '482913' },
                     send,
                 })
-                // A step paused for a provider retry keeps the rendered message on its VM stack.
                 const vmState = { stack: [{ title: 'Your code is 482913' }] }
                 const person = { id: 'person-1', properties: { code: '482913' } }
-                // Jobs queued before the Valkey keys were removed still carry their key record.
                 Object.assign(invocation.state, state, {
                     idempotencyKey,
                     event: { ...invocation.state.event, ...(state as any).event },
@@ -255,7 +247,6 @@ describe('HogInvocationResultsService', () => {
             const globals = (await decodeInvocationGlobals(rows[0].invocation_globals)) as Record<string, any>
             expect(globals).not.toHaveProperty('groups')
             expect(globals).not.toHaveProperty('person')
-            // The event — the rerun trigger — is kept.
             expect(globals.event?.uuid).toBeDefined()
             expect(globals.project?.id).toBeDefined()
         })
@@ -273,8 +264,6 @@ describe('HogInvocationResultsService', () => {
 
         it('leaves is_retry=0 and attempts=0 when state.rerunAttempts is unset (original run)', async () => {
             const invocation = createExampleInvocation()
-            // Fetch-retry counter is bumped by the executor — it must NOT bleed
-            // into the lifecycle row's `attempts`/`is_retry` fields.
             invocation.state.attempts = 3
             service.queueLifecycleRow(invocation, 'running')
             await service.flush()
@@ -360,7 +349,6 @@ describe('HogInvocationResultsService', () => {
             expect(rows).toHaveLength(1)
             expect(rows[0].status).toBe('failed')
             expect(rows[0].error_kind).toBe(kind)
-            // Exact match: the message only, never the stack trace.
             expect(rows[0].error_message).toBe(message)
         })
 
@@ -429,17 +417,11 @@ describe('HogInvocationResultsService', () => {
 
     describe('version monotonicity', () => {
         it('produces strictly increasing version values across successive rows for the same invocation', async () => {
-            // Queued back-to-back with no delay: both rows land in the same wall-clock
-            // millisecond, so this only passes if version is clamped to strictly exceed the
-            // last value issued — the property that keeps ReplacingMergeTree from dropping the
-            // terminal row. No sleep, so it can't flake on wall-clock jitter.
             const invocation = createExampleInvocation()
             service.queueLifecycleRow(invocation, 'running')
             service.queueLifecycleRow(invocation, 'succeeded')
             await service.flush()
 
-            // flush() produces rows concurrently (Promise.all), so their produce order is not
-            // the queue order — match by status rather than array index.
             const rows = parseProducedRows(outputs)
             expect(rows).toHaveLength(2)
             const running = rows.find((r) => r.status === 'running')!
@@ -466,11 +448,8 @@ describe('HogInvocationResultsService', () => {
 
             const rows = parseProducedRows(outputs)
             const stored = rows[0].invocation_globals
-            // On the wire the field is a base64 blob — never raw JSON.
             expect(stored.startsWith('{')).toBe(false)
-            // A repetitive 5KB event compresses well below its raw size.
             expect(stored.length).toBeLessThan(JSON.stringify(invocation.state.globals.event).length)
-            // And it decodes back to the original event payload intact.
             const globals = (await decodeInvocationGlobals(stored)) as Record<string, any>
             expect(globals.event).toEqual(invocation.state.globals.event)
         })
@@ -502,8 +481,6 @@ describe('HogInvocationResultsService', () => {
             service.queueLifecycleRow(invocation, 'running')
             const original = invocation.state.firstScheduledAt
 
-            // Simulate a cyclotron fetch retry: queueScheduledAt is overwritten
-            // with a later backoff time before the terminal row is produced.
             invocation.queueScheduledAt = DateTime.utc(2026, 1, 1, 0, 5, 0)
             service.queueLifecycleRow(invocation, 'succeeded')
             await service.flush()

@@ -12,13 +12,6 @@ const capturedEventsPending = new Gauge({
     help: 'Number of internal capture events queued and waiting to be flushed. High values indicate accumulation and potential memory leak.',
 })
 
-/**
- * Collects and flushes PostHog capture events emitted by hog function
- * invocations via `posthog.capture()`. Lifecycle mirrors the sibling
- * monitoring/warehouse services: `queueInvocationResults` extracts events from
- * the result batch, `flush()` drains them through the shared internal-capture
- * service.
- */
 export class CapturedEventsService {
     private queuedEvents: InternalCaptureEvent[] = []
 
@@ -27,7 +20,6 @@ export class CapturedEventsService {
         private teamManager: TeamManager
     ) {}
 
-    /** Append already-resolved events onto the flush buffer. */
     queue(events: InternalCaptureEvent[]): void {
         if (events.length === 0) {
             return
@@ -38,10 +30,6 @@ export class CapturedEventsService {
         capturedEventsPending.set(this.queuedEvents.length)
     }
 
-    /**
-     * Resolve the team for a single event (to obtain the API token) and queue it.
-     * Used by code paths outside the invocation-result lifecycle, e.g. SES webhooks.
-     */
     async queueEvent(event: { team_id: number } & Omit<InternalCaptureEvent, 'team_token'>): Promise<void> {
         const team = await this.teamManager.getTeam(event.team_id)
         if (!team) {
@@ -57,10 +45,6 @@ export class CapturedEventsService {
         capturedEventsPending.set(this.queuedEvents.length)
     }
 
-    /**
-     * Extract `capturedPostHogEvents` from each result, resolve the team
-     * (to obtain the API token used by capture), and queue.
-     */
     async queueInvocationResults(results: CyclotronJobInvocationResult[]): Promise<void> {
         await Promise.all(
             results.map(async (result) => {
@@ -86,8 +70,6 @@ export class CapturedEventsService {
         )
     }
 
-    // Required by ResultSink. This sink holds nothing of its own: it writes through the shared
-    // Kafka outputs, which the server disconnects separately on shutdown.
     async stop(): Promise<void> {
         return Promise.resolve()
     }

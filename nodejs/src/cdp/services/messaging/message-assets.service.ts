@@ -46,44 +46,20 @@ const microsecondsSinceEpoch = (): string => {
 }
 
 const isoMicroseconds = (date: Date): string => {
-    // ClickHouse DateTime64(6) accepts 'YYYY-MM-DD HH:MM:SS.ffffff'.
     return date.toISOString().replace('T', ' ').replace('Z', '000')
 }
 
-// Escape user-typed `<`/`>`/`&` so a `<pre>`-wrapped plain-text body can't break
-// surrounding markup or inject scripts.
 const wrapPlainTextAsHtml = (text: string): string => {
     const escaped = escapeHtml(text)
     return `<!doctype html><meta charset="utf-8"><pre style="white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;margin:0;padding:1rem">${escaped}</pre>`
 }
 
-// The CDP Kafka producer caps message size at 6 MB in prod (1 MB elsewhere) but SES accepts
-// up to 10 MB. In the gap the send succeeds and the log-line token is already emitted, so an
-// oversized row that dropped at flush time would make the "View email" chip 404. Worse: since
-// flush is a single Promise.all, one oversized row blows up the entire batch and every
-// unrelated row in it gets swallowed too. Substitute a small placeholder body when we cross
-// the safe budget — the row still lands, the chip works, and the batch is unaffected.
 const MAX_HTML_BYTES = 4 * 1024 * 1024
 
-// A push has no stored body to replay the way an email does, so render the delivered content into the
-// same `html` column. That keeps one asset pipeline and one viewer for both channels: the person view
-// renders this snapshot instead of needing a push-specific renderer.
-// Only the parts the recipient actually saw are rendered. The custom `data` payload is deliberately
-// left out: it is app routing context, not user-visible, and can carry arbitrary customer data we
-// should not be re-displaying in the UI.
-//
-// Two interpolations below carry a `nosemgrep` for `raw-html-format`. That rule fires on customer data
-// reaching a hand-built HTML string at all and can't see a local escaper, but every value here goes
-// through `escapeHtml` (which covers `& < > " '`, enough for both text nodes and the one quoted
-// attribute), and the viewer renders this in an iframe with `sandbox=""`, so scripts can't run even if
-// the escaping were wrong. Keep both properties if you edit this: escape at every interpolation, and
-// don't render anything the recipient didn't see.
 const renderPushPreviewHtml = (payload: PushNotificationPayloadType): string => {
     const image = payload.image
         ? `<img src="${escapeHtml(payload.image)}" alt="" style="width:100%;max-height:180px;object-fit:cover;border-radius:8px;margin-top:8px">`
         : ''
-    // The recipient sees this as a second bold line under the title on iOS, so a snapshot that drops
-    // it doesn't match the notification that was delivered.
     const subtitle = payload.apns?.subtitle
         ? `<div style="font-size:15px;font-weight:600;color:#111;margin-bottom:2px">${escapeHtml(payload.apns.subtitle)}</div>`
         : ''
@@ -100,10 +76,8 @@ const oversizedPlaceholderHtml = (bytes: number): string => {
     return `<!doctype html><meta charset="utf-8"><div style="padding:1rem;font-family:ui-sans-serif,system-ui,sans-serif;color:#555;max-width:640px;margin:2rem auto"><h3 style="margin:0 0 0.5rem">Email too large to capture</h3><p style="margin:0">The rendered email was ${mb}&nbsp;MB, which exceeds the ${MAX_HTML_BYTES / 1024 / 1024}&nbsp;MB capture limit. The send itself succeeded — this placeholder is stored so the &ldquo;View email&rdquo; link works, but the original body is not viewable here.</p></div>`
 }
 
-// Stored instead of the body when the template is marked sensitive, so the person view still shows the send.
 const SENSITIVE_PLACEHOLDER_HTML = `<!doctype html><meta charset="utf-8"><div style="padding:1rem;font-family:ui-sans-serif,system-ui,sans-serif;color:#555;max-width:640px;margin:2rem auto"><h3 style="margin:0 0 0.5rem">Email body not stored</h3><p style="margin:0">This email was sent. It's marked sensitive, so PostHog doesn't keep a copy of its content.</p></div>`
 
-// Stored instead of the rendered notification when the push step is marked sensitive.
 const SENSITIVE_PUSH_PLACEHOLDER_HTML = `<!doctype html><meta charset="utf-8"><div style="padding:1rem;font-family:ui-sans-serif,system-ui,sans-serif;color:#555;max-width:640px;margin:2rem auto"><h3 style="margin:0 0 0.5rem">Notification content not stored</h3><p style="margin:0">This push notification was sent. Its step is marked sensitive, so PostHog doesn't keep a copy of its content.</p></div>`
 
 const sensitivePushTitle = (invocation: CyclotronJobInvocationHogFunction): string => {
@@ -116,24 +90,11 @@ const sensitiveSubject = (invocation: CyclotronJobInvocationHogFunction): string
     return typeof subject === 'string' ? subject : 'Subject not stored'
 }
 
-/**
- * Buffers rendered-email snapshots and flushes them as a single bulk Kafka
- * produce at the batch boundary — one round-trip per partition for the whole
- * batch instead of one per email.
- *
- * Flush is best-effort: on broker failure the batch is dropped and the
- * `cdp_message_assets_failed` counter is incremented. We prefer losing a
- * handful of Assets-tab rows during a Kafka incident over stalling the
- * whole CDP consumer (which would also re-trigger email sends on replay).
- */
 export class MessageAssetsService {
     private queuedRows: MessageAssetRow[] = []
 
     constructor(private outputs: IngestionOutputs<MessageAssetsOutput>) {}
 
-    // Returns null when there's no content (neither html nor text) or no action id —
-    // the Assets API filters by `function_kind='hog_flow'` and keys off the action
-    // node id, so a row without one is unreachable.
     buildRowForEmail(
         invocation: CyclotronJobInvocationHogFunction,
         params: CyclotronInvocationQueueParametersEmailType
@@ -165,8 +126,6 @@ export class MessageAssetsService {
             distinct_id: resolveEmailEngagementDistinctId(invocation) ?? '',
             person_id: invocation.state.globals.person?.id ?? '',
             recipient: params.to.email,
-            // A sensitive template's rendered subject can carry a login code, so the row keeps the unrendered
-            // template subject, which still names the email without the values.
             subject: sensitive ? sensitiveSubject(invocation) : params.subject,
             status: 'sent',
             sent_at: isoMicroseconds(new Date()),
@@ -176,16 +135,10 @@ export class MessageAssetsService {
         }
     }
 
-    // One row per push step, not per channel. A step fans out to several provider integrations, but the
-    // recipient experiences a single notification, so the person view should show one entry rather than
-    // a near-identical row per channel. `platforms` is what actually took delivery, and the caller only
-    // builds a row once at least one channel has, so this is only ever a delivered notification.
     buildRowForPush(
         invocation: CyclotronJobInvocationHogFunction,
         params: CyclotronInvocationQueueParametersSendPushNotificationType,
         platforms: string[],
-        // The person whose devices took delivery, which the step's Distinct ID input can point away
-        // from the run's own person.
         recipient: { distinctId: string; personId: string | undefined }
     ): MessageAssetRow | null {
         if (!invocation.state.actionId) {
@@ -195,12 +148,9 @@ export class MessageAssetsService {
         if (payload?.delivery === 'silent') {
             return null
         }
-        // Same rule as the email row: drop only when there is no content to show. A title-less push
-        // still delivered something the recipient saw, so a body alone is worth capturing.
         if (!payload?.title && !payload?.body) {
             return null
         }
-        // Nothing took delivery, so there is no notification a recipient saw to snapshot.
         if (platforms.length === 0) {
             return null
         }
@@ -215,11 +165,7 @@ export class MessageAssetsService {
             kind: 'push',
             distinct_id: recipient.distinctId,
             person_id: recipient.personId ?? '',
-            // The person, not the providers that carried it, so the Assets tab's RECIPIENT column means
-            // the same thing for push as it does for email. Per-channel outcomes stay in the run log.
             recipient: recipient.distinctId,
-            // Like a sensitive email's subject, the unrendered title still names the notification without
-            // the values it carried.
             subject: sensitive ? sensitivePushTitle(invocation) : (payload.title ?? ''),
             status: 'sent',
             sent_at: isoMicroseconds(new Date()),
@@ -241,8 +187,6 @@ export class MessageAssetsService {
         messageAssetsPendingRows.set(this.queuedRows.length)
     }
 
-    // Required by ResultSink. This sink holds nothing of its own: it writes through the shared
-    // Kafka outputs, which the server disconnects separately on shutdown.
     async stop(): Promise<void> {
         return Promise.resolve()
     }
@@ -259,8 +203,6 @@ export class MessageAssetsService {
             await Promise.all(
                 rows.map((row) =>
                     this.outputs.produce(MESSAGE_ASSETS_OUTPUT, {
-                        // Partition by invocation_id so retried produces for the
-                        // same asset collapse cleanly via the ReplacingMergeTree.
                         key: Buffer.from(row.invocation_id),
                         value: Buffer.from(safeClickhouseString(JSON.stringify(row))),
                     })
@@ -278,9 +220,6 @@ export class MessageAssetsService {
             logger.error('⚠️', `failed to flush message assets — dropping batch: ${error}`, {
                 error: String(error),
                 dropped: rows.length,
-                // Row identifiers so the dropped sends can be reconstructed from logs
-                // (the Assets tab won't have them and the rows can't be backfilled
-                // automatically — the in-memory buffer is cleared above).
                 rows: rows.map((r) => ({
                     team_id: r.team_id,
                     function_id: r.function_id,

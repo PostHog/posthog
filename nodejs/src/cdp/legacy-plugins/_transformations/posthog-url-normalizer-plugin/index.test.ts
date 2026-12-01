@@ -3,12 +3,6 @@ import { PluginEvent } from '~/plugin-scaffold'
 import { LegacyTransformationPluginMeta } from '../../types'
 import { processEvent } from './index'
 
-/**
- * Given a url, construct a page view event.
- *
- * @param $current_url The current url of the page view
- * @returns A new PostHog page view event
- */
 function buildPageViewEvent($current_url: string): PluginEvent {
     const event: PluginEvent = {
         properties: { $current_url },

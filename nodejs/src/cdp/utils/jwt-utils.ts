@@ -3,7 +3,6 @@ import jwt from 'jsonwebtoken'
 export enum PosthogJwtAudience {
     RECORDING_API = 'posthog:recording_api',
     RECORDING_API_STAFF = 'posthog:recording_api:staff',
-    // Must match PosthogJwtAudience.REPLAY_BLOCKS in posthog/jwt.py exactly.
     REPLAY_BLOCKS = 'posthog:replay:blocks',
     SUBSCRIPTION_PREFERENCES = 'posthog:messaging:subscription_preferences',
     WORKFLOWS_RESCHEDULE_PARKED = 'posthog:workflows:reschedule_parked',
@@ -20,15 +19,10 @@ export enum PosthogJwtAudience {
     TASKS_CREATE = 'posthog:tasks:create',
     WORKFLOW_SCOUT_RUN = 'posthog:workflows:scout_run',
     WORKFLOW_CLASSIFY = 'posthog:workflows:classify',
-    // Must match PosthogJwtAudience.WORKFLOW_VISION_REQUEST in posthog/jwt.py exactly.
     WORKFLOW_VISION_REQUEST = 'posthog:workflows:vision_request',
-    // Must match PosthogJwtAudience.WORKFLOW_ADD_TO_STATIC_COHORT in posthog/jwt.py exactly.
     WORKFLOW_ADD_TO_STATIC_COHORT = 'posthog:workflows:add_to_static_cohort',
-    // Must match PosthogJwtAudience.WORKFLOW_MESSAGE_OPT_OUT in posthog/jwt.py exactly.
     WORKFLOW_MESSAGE_OPT_OUT = 'posthog:workflows:message_opt_out',
-    // Must match PosthogJwtAudience.CONVERSATIONS_TICKETS in posthog/jwt.py exactly.
     CONVERSATIONS_TICKETS = 'posthog:conversations:tickets',
-    // Must match PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS in posthog/jwt.py exactly.
     CUSTOMER_ANALYTICS_ACCOUNTS = 'posthog:customer_analytics:accounts',
 }
 
@@ -68,8 +62,6 @@ export class JWT {
     }
 }
 
-/** Split a comma-separated key string into usable keys (newest first), trimming each and dropping
- * empty segments. Trimming keeps this in lockstep with the Python minter's recording_api_signing_keys. */
 export function parseJwtKeys(commaSeparatedSaltKeys: string): string[] {
     return commaSeparatedSaltKeys
         .split(',')
@@ -77,13 +69,10 @@ export function parseJwtKeys(commaSeparatedSaltKeys: string): string[] {
         .filter((key) => key)
 }
 
-/** Whether a comma-separated key string yields at least one usable key. */
 export function hasJwtKeys(commaSeparatedSaltKeys: string): boolean {
     return parseJwtKeys(commaSeparatedSaltKeys).length > 0
 }
 
-/** Build a verifier, or null when no usable key is configured, so a malformed-but-truthy value like
- * ',' disables JWT instead of throwing at construction. */
 export function makeOptionalJwt(commaSeparatedSaltKeys: string): JWT | null {
     return hasJwtKeys(commaSeparatedSaltKeys) ? new JWT(commaSeparatedSaltKeys) : null
 }

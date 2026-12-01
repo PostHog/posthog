@@ -4,25 +4,13 @@ import { rowScopedTriggerTypeForEvent } from '../schema/hogflow'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
 import { deadlineRemainingMs, throwIfDeadlinePassed } from './deadline'
 
-// Rendering is synchronous on shared multi-tenant workers, so an unbounded template would
-// stall or OOM the whole process. These budgets make an over-budget template fail only its own invocation.
-// Length is a weak proxy for render cost: real email bodies reach megabytes because a logo is inlined
-// as a base64 data URI, while carrying only a handful of tags. Time and memory are what bound the work,
-// so the length caps sit above the largest legitimate template rather than near the typical one.
 const LIQUID_PARSE_LIMIT_CHARS = 5_000_000
-// Charged only for values the template constructs (ranges, joins, padding, string filters), so literal
-// passthrough of a large body is free and this still catches expansion.
 const LIQUID_MEMORY_LIMIT_UNITS = 1_000_000
-// Time and output are budgeted per invocation, not per template, because one invocation renders
-// every string leaf of every liquid input and those leaves would otherwise each get a full budget.
 export const LIQUID_RENDER_LIMIT_MS = 500
 const LIQUID_OUTPUT_LIMIT_CHARS = 10_000_000
 
 const LIQUID_TAG_CLOSERS: Record<string, string> = { '{': '}}', '%': '%}' }
 
-// These filters evaluate a tenant-written expression once per array item and LiquidJS only checks
-// the render deadline between template nodes, so one filter call can run unbounded. They are replaced
-// with a throwing filter rather than unregistered, because an unknown filter silently acts as identity.
 const LIQUID_UNBOUNDED_FILTERS = ['where_exp', 'find_exp', 'find_index_exp', 'reject_exp', 'group_by_exp']
 
 export const EMAIL_BODY_TAG_LIMIT = 10_000
@@ -94,12 +82,9 @@ const decodeEntities = (tag: string): string => {
         .replace(/&gt;/g, '>')
         .replace(/&quot;/g, '"')
         .replace(/&#x27;/g, "'")
-        .replace(/&amp;/g, '&') // NOTE: This should always be last
+        .replace(/&amp;/g, '&')
 }
 
-// The email editor saves every space in a link URL as %20, including the spaces inside a tag, so
-// `{{ name | url_encode }}` arrives as `{{%20name%20|%20url_encode%20}}`. A quoted string keeps its %20,
-// because there it is part of the value and a link needs it encoded.
 const decodeEncodedSpaces = (tag: string): string => {
     if (!tag.includes('%20')) {
         return tag
@@ -129,10 +114,6 @@ const decodeEncodedSpaces = (tag: string): string => {
     return out
 }
 
-// TRICKY: Unlayer replaces all liquid's elements like > for example with &gt;
-// We need to decode these but _only_ for the liquid elements i.e. content within {{ }} or {% %}
-// This is a single forward pass: a regex with a lazy `.*?` rescans to the end of the line for every
-// unmatched opener, which is quadratic on tenant-controlled input.
 const decodeLiquidTags = (template: string): string => {
     let out = ''
     let cursor = 0
@@ -160,7 +141,6 @@ const decodeLiquidTags = (template: string): string => {
     return out + template.slice(cursor)
 }
 
-// The currency a locale implies when a template names only a locale, as in `currency: "en-GB"`.
 const REGION_CURRENCIES: Record<string, string> = {
     US: 'USD',
     GB: 'GBP',
@@ -181,7 +161,6 @@ const REGION_CURRENCIES: Record<string, string> = {
     ),
 }
 
-// The languages a locale argument may name, with the region a bare language implies.
 const LANGUAGE_REGIONS: Record<string, string> = {
     en: 'US',
     fr: 'FR',
@@ -201,10 +180,6 @@ const LANGUAGE_REGIONS: Record<string, string> = {
 const LOCALE_ARGUMENT = /^([a-z]{2})(?:[-_]([a-z]{2}))?$/i
 const CURRENCY_CODE = /^[a-z]{3}$/i
 
-// Customer.io's `currency` takes `locale, code` (`"en", "EUR"`) or a locale alone (`"en-GB"`), and
-// templates also pass a bare ISO code (`"USD"`), so all three forms resolve to a locale and a code.
-// Arguments are checked against fixed patterns and tables, never parsed with Intl.Locale: a filter
-// call runs to completion before the render deadline is checked, and exotic locale tags are slow to parse.
 const resolveCurrencyFormat = (first: unknown, second: unknown): [string, string] | null => {
     if (first === undefined) {
         return ['en-US', 'USD']
@@ -226,8 +201,6 @@ const resolveCurrencyFormat = (first: unknown, second: unknown): [string, string
     return code ? [`${language}-${region}`, code] : null
 }
 
-// Building a formatter costs far more than using one, so templates that repeat their arguments reuse it.
-// Cleared when full, so tenant-chosen arguments can't grow it without bound.
 const CURRENCY_FORMATTER_CACHE_LIMIT = 256
 const currencyFormatters = new Map<string, Intl.NumberFormat | null>()
 
@@ -252,8 +225,6 @@ const currencyFormatter = (first: unknown, second: unknown): Intl.NumberFormat |
     return formatter
 }
 
-// A value that isn't a number, or arguments that don't resolve, pass through unchanged, so a bad value
-// stays visible instead of turning into "$0.00".
 const formatCurrency = (value: unknown, first?: unknown, second?: unknown): unknown => {
     const amount = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
     if (!Number.isFinite(amount)) {
@@ -262,9 +233,6 @@ const formatCurrency = (value: unknown, first?: unknown, second?: unknown): unkn
     return currencyFormatter(first, second)?.format(amount) ?? value
 }
 
-// Customer.io templates write the unsubscribe link as a tag, `{% unsubscribe_url %}`, where we expose a
-// variable. The tag renders `{{ unsubscribe_url }}`, so it gets the same escaping as the variable and
-// renders empty when the send has no unsubscribe URL.
 class UnsubscribeUrlTag extends Tag {
     private readonly templates: Template[]
 
@@ -281,8 +249,6 @@ class UnsubscribeUrlTag extends Tag {
 const createLiquid = (outputEscape: 'escape' | undefined): Liquid => {
     const liquid = new Liquid({
         outputEscape,
-        // Render partials from an in-memory map only: this disables LiquidJS's filesystem-backed
-        // partial loading, so user-controlled templates can't read local files via include/render/layout.
         templates: {},
         parseLimit: LIQUID_PARSE_LIMIT_CHARS,
         renderLimit: LIQUID_RENDER_LIMIT_MS,
@@ -299,7 +265,6 @@ const createLiquid = (outputEscape: 'escape' | undefined): Liquid => {
 }
 
 export type LiquidRenderOptions = {
-    // Only for output that is never parsed as HTML, such as an email subject or its plain-text part.
     escapeHtml?: boolean
 }
 
@@ -321,14 +286,10 @@ export class LiquidRenderer {
         budget: LiquidRenderBudget = new LiquidRenderBudget(),
         { escapeHtml = true }: LiquidRenderOptions = {}
     ): string {
-        // Checked before decoding so the decoder never sees a string LiquidJS would reject anyway.
         if (template.length > LIQUID_PARSE_LIMIT_CHARS) {
             throw new Error(`liquid parse length limit exceeded (${LIQUID_PARSE_LIMIT_CHARS} characters)`)
         }
 
-        // A warehouse row arrives under `event.properties`, and `record` is the alias the trigger
-        // panel tells people to write. A hog-templated input gets that alias rewritten at save time,
-        // but a liquid-templated input renders here, so the alias has to exist in the context.
         const isWarehouseRow = rowScopedTriggerTypeForEvent(globals.event?.event) !== null
 
         const context = {
@@ -343,7 +304,6 @@ export class LiquidRenderer {
             const result: string = liquid.parseAndRenderSync(decodeLiquidTags(template), context, {
                 renderLimit: budget.remainingMs(),
             })
-            // String length is O(1) on a V8 rope, so this rejects a huge result before anything flattens it.
             budget.useOutput(result.length)
             return result
         } finally {

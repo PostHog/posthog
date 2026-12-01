@@ -37,7 +37,6 @@ const intakeRunOf = (run: Run): IntakeRun => ({
     reply: run.claim?.reply,
 })
 
-// A slow claim lookup must not hold up the answer: the consumer deduplicates anyway.
 export const ASYNC_RECALL_BUDGET_MS = 250
 
 const recallFailSoftCounter = new Counter({
@@ -51,8 +50,6 @@ export type RunIntakeDeps = {
     producer: IntakeProducer
 }
 
-// Never change the namespace or the name's encoding: a retry inside the claim's window would get another id and
-// send a second time.
 const KEYED_RUN_ID_NAMESPACE = 'c2b7f0a4-4c3e-4b8e-9d4f-6a1f3e5d2b90'
 
 export const keyedRunId = (teamId: number, scope: string, key: string): string =>
@@ -74,7 +71,6 @@ const recalledOf = (
 export class RunIntake {
     constructor(private deps: RunIntakeDeps) {}
 
-    // The claim is left to the consumer. Never throws; a lookup that fails or runs late reads as absent.
     async recallWithin(claim: Claim, kind: RunKind, budgetMs: number = ASYNC_RECALL_BUDGET_MS): Promise<Recalled> {
         return (await this.recallAllWithin([claim], kind, budgetMs))[0]
     }
@@ -116,7 +112,6 @@ export class RunIntake {
         return producedOf(await this.deps.producer.produce(intakeRunOf(run), settlement))
     }
 
-    // Publishes none of the runs when encoding them all ends past `publishBy`, a `performance.now()` time.
     async produceAllBy(runs: Run[], publishBy: number): Promise<Produced[] | 'deadline_exceeded'> {
         const producer = this.deps.producer
         const encoded = runs.map((run) => producer.encode(intakeRunOf(run)))

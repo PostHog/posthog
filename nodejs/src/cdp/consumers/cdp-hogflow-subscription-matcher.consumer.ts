@@ -72,24 +72,13 @@ import { CohortMembershipChangeSchema, isCohortMembershipControlRecord } from '.
 import { ParseBatchOptions, parseBatch, readTeamIdHeader, skipIfMalformed } from './message-parsing'
 import { counterTeamIdHeaderMismatch, counterTeamIdSource } from './metrics'
 
-// A waker only needs signals that arrive after a job parks, never history. auto.offset.reset=latest
-// makes a fresh consumer group start at the tip instead of replaying the (unconsumable at prod
-// volume) topic backlog. Once the group has committed offsets, both consumer impls resume from them
-// regardless of this value — so steady-state recovery is committed-offset resume; latest only governs
-// the first bootstrap and offset-loss edge cases (covered by the deferred lag alerting follow-up).
 const startAtLatest = START_AT_LATEST
 
 const PINNED_GOALS_REFRESH_INTERVAL_MS = 30_000
-// When the last successful goals read is older than this, every event of a team with goals is looked up.
 const PINNED_GOALS_MAX_READ_AGE_MS = 5 * 60 * 1000
-// A worker can start a run on a flow version for a while after the save that replaced it.
 const PINNED_GOALS_WINDOW_MARGIN_MS = 24 * 60 * 60 * 1000
-// After a flow change, its team looks up every event until a goals read that started this long after the change,
-// so the replica the goals are read from has caught up with the save.
 const PINNED_GOALS_CHANGE_WINDOW_MS = 2 * 60 * 1000
-// The pool sets no query timeout, so without this one a read on a dead connection would block every later read.
 const PINNED_GOALS_READ_TIMEOUT_MS = 20_000
-// Past this many goals, a team looks up every event rather than running each goal against it.
 const PINNED_GOALS_MAX_PER_TEAM = 500
 
 const counterHogflowMatcherCandidatesEvaluated = new Counter({
@@ -107,10 +96,6 @@ const counterHogflowMatcherConversionsCounted = new Counter({
     help: "Conversions counted by claiming a run's watcher row. Deleting the row is the claim, so a run counts at most once however many matching events arrive.",
 })
 
-// A person merge repoints the merged-away person's distinct_ids at the survivor. A wait parked while
-// that distinct_id belonged to the old person still references the old person_id, so the survivor's
-// person/event updates (keyed on the new id) can't wake it. We re-key such waits onto the survivor;
-// this counts the re-keyed jobs.
 const counterHogflowMatcherPendingWakesRecorded = new Counter({
     name: 'cdp_hogflow_matcher_pending_wakes_recorded_total',
     help: 'Wait wakes recorded on jobs a worker held, so the worker wakes the job when it parks.',
@@ -121,11 +106,6 @@ const counterHogflowMatcherJobsRekeyedOnMove = new Counter({
     help: 'Parked wait_until_condition jobs re-keyed to the surviving person after a distinct_id was repointed by a merge.',
 })
 
-// A wait parked before its distinct_id had a person keeps a null person_id, and person wakes are keyed on
-// person_id alone, so nothing can ever wake it — only the polling re-check advances it. The distinct_id's
-// first mapping (version 0) is where that anchor becomes available. 'seen' is every first mapping admitted
-// for a team with a wait flow, which is the load this path adds; 'filled' is the jobs it actually anchored.
-// A 'seen' rate far above 'filled' is expected — watch the gap for query cost, not correctness.
 const counterHogflowMatcherFirstMapping = new Counter({
     name: 'cdp_hogflow_matcher_first_mapping_total',
     help: 'distinct_id first mappings processed for parked waits with no person anchor, by outcome.',
@@ -169,8 +149,6 @@ const histogramHogflowMatcherFindWatchers = new Histogram({
     buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
 })
 
-// Latency of the cyclotron lookup for parked jobs. Watch this for cyclotron-node
-// read pressure as the wait-until-event feature ramps.
 const histogramHogflowMatcherFindParkedJobs = new Histogram({
     name: 'cdp_hogflow_matcher_find_parked_jobs_seconds',
     help: 'Duration of the findParkedJobs cyclotron query.',
@@ -178,11 +156,8 @@ const histogramHogflowMatcherFindParkedJobs = new Histogram({
     buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
 })
 
-// Which Kafka stream a batch came from. Labels the find_parked_jobs metric so the person and
-// internal-event query load is distinguishable from the events firehose on the shared cyclotron DB.
 type WakeSource = 'events' | 'person' | 'internal_events' | 'cohort_membership'
 
-// eventNames: every event name the goal can match, or null when it can match any.
 type PinnedGoalEntry = { functionId: string; goal: PinnedConversionGoal; key: string; eventNames: Set<string> | null }
 
 const WATCHER_LOOKUP_SQL = `SELECT id, team_id, function_id, run_id, parent_run_id, distinct_id, person_id, flow_version, goal, created_at, expires_at
@@ -195,21 +170,6 @@ const WATCHER_LOOKUP_SQL = `SELECT id, team_id, function_id, run_id, parent_run_
     WHERE expires_at > $5
       AND (team_id, person_id) IN (SELECT * FROM unnest($3::int[], $4::text[]))`
 
-// Two index-friendly branches with UNION (dedupes rows that match both keys).
-// A single OR across distinct_id and person_id often forces Postgres into a
-// sequential scan; splitting lets each branch hit its own composite index.
-// Each branch correlates (team_id, id) as a tuple via `unnest(teams, ids)`, which
-// zips the parallel arrays row-wise — a job only matches when its team and its id
-// came from the SAME event. Filtering team_id and distinct_id independently with
-// ANY/ANY would match a job whose team and distinct_id came from two different
-// events in the batch (a cross-team false-positive candidate). The function_id
-// filter further scopes to flows the matcher can act on.
-//
-// We deliberately do NOT filter by queue_name: a parked wait can sit on a queue
-// other than 'hogflow'. When a step (e.g. email) routes the invocation to a
-// dedicated queue, the following wait parks on that queue, so a queue_name='hogflow'
-// filter would silently miss it. function_id already scopes to hogflow jobs, and
-// waking the job (scheduled = NOW()) lets whichever worker owns that queue resume it.
 const PARKED_LOOKUP_SQL = `SELECT id, team_id, function_id, parent_run_id, action_id, distinct_id, person_id, scheduled, status
     FROM cyclotron_jobs
     WHERE ((status = 'available' AND scheduled > $6) OR status = 'running')
@@ -226,11 +186,8 @@ function shiftPlaceholders(sql: string, by: number): string {
     return sql.replace(/\$(\d+)/g, (_, n) => `$${Number(n) + by}`)
 }
 
-// Past this, the rest of a batch is looked up without the check, so slow or numerous filters cannot hold the batch.
 const FILTER_FIRST_BUDGET_MS = 50
 
-// A filter that draws a random number can pass one evaluation and fail the next, so checking it before the
-// lookup would make it pass twice to count.
 function callsRandom(bytecode: unknown): boolean {
     return Array.isArray(bytecode) && (bytecode.includes('randomFloat') || bytecode.includes('generateUUIDv4'))
 }
@@ -258,8 +215,6 @@ type PendingWakeWrite = {
     wakes: Record<string, Omit<PendingWakeEntry, 'at'>>
 }
 
-// A distinct_id repointed by a merge: the distinct_id and the survivor person it now resolves to.
-// version orders repoints for the same distinct_id — the highest wins when a batch carries several.
 type PersonDistinctIdMove = {
     teamId: number
     distinctId: string
@@ -267,11 +222,6 @@ type PersonDistinctIdMove = {
     version: number
 }
 
-// A parked job the matcher needs to act on this batch: either resume it (stepMatched, or a
-// conversion match on an exit-on-conversion flow) and/or count its conversion once. Carries the
-// fields needed to emit the `conversion` metric without re-reading the hogflow.
-// Filter types that read the trigger event or the run's own variables. Neither changes while the run
-// waits, so a person change cannot move a term of these types.
 const PERSON_INDEPENDENT_FILTER_TYPES = new Set([
     'event',
     'event_metadata',
@@ -283,14 +233,9 @@ const PERSON_INDEPENDENT_FILTER_TYPES = new Set([
     'group',
 ])
 
-// A person wake carries a synthetic $person_updated event with no properties and no workflow
-// variables, so anything but a pure person-property condition reads as false here and would strand
-// the wait until its ceiling. Wake the job and let the worker, which holds the run's own globals, decide.
-// A condition with no term a person change can move is left alone: the worker would only re-park it.
 function conditionNeedsRunGlobals(action: Extract<HogFlowAction, { type: 'wait_until_condition' }>): boolean {
     const filters = action.config.condition?.filters
     const properties = Array.isArray(filters?.properties) ? filters.properties : []
-    // An event or action selector reads the run's event, like an event property does.
     const selectsEvent = [filters?.events, filters?.actions].some((list) => Array.isArray(list) && list.length > 0)
     const types: (string | undefined)[] = properties.map((p: { type?: string }) => p?.type)
     return (
@@ -306,17 +251,13 @@ type MatchedJob = {
     functionId: string
     parentRunId: string | null
     stepMatched: boolean
-    // The matcher could not decide this wait, so it wakes the job and lets the worker evaluate.
     recheckMatched: boolean
     conversionMatched: boolean
     exitsOnConversion: boolean
-    // Name, UUID and timestamp of the matched event, so the resume log can name it and link to it.
     eventName?: string
     eventUuid?: string
     eventTimestamp?: string
     nextMatch?: WaitMatchEvent
-    // Distinct id + name/uuid of the event that satisfied the conversion goal, so the matcher can
-    // emit the `$workflows_conversion` PostHog event for the converting person.
     conversionDistinctId?: string
     conversionEventName?: string
     conversionEventUuid?: string
@@ -324,47 +265,27 @@ type MatchedJob = {
 
 type FilterGlobals = ReturnType<typeof convertToHogFunctionFilterGlobal>
 
-// Emitted by Django when a run a workflow step dispatched ends; `origin_key` names the parked job.
 export const WORKFLOW_STEP_RESUME_EVENT = '$workflow_step_resume'
 
-// Wakes parked hogflow jobs when an event matches a `wait_until_condition` step
-// or a workflow conversion goal.
 export class CdpHogflowSubscriptionMatcherConsumer<
     TConfig extends PluginsServerConfig = PluginsServerConfig,
 > extends CdpConsumerBase<TConfig> {
     protected name = 'CdpHogflowSubscriptionMatcherConsumer'
     protected kafkaConsumer: KafkaConsumerInterface
-    // clickhouse_person carries non-event person-property changes (the precalculated topic only
-    // emits a per-condition match boolean, not the full property set the wait bytecode needs).
     private personKafkaConsumer: KafkaConsumerInterface
-    // cdp_internal_events carries CDP-generated signals (e.g. $insight_alert_firing,
-    // $activity_log_entry_created) that bypass the public capture pipeline and never reach the
-    // analytics events topic. (Email engagement events, by contrast, flow through capture to
-    // clickhouse_events_json and are already covered by the events stream.)
     private internalEventsKafkaConsumer: KafkaConsumerInterface
-    // clickhouse_person_distinct_id carries distinct_id → person repoints (version > 0). A merge moves the
-    // merged-away person's distinct_ids onto the survivor here; we consume it to re-key parked waits onto
-    // the survivor's id so the survivor's person/event updates can wake them.
     private personDistinctIdKafkaConsumer: KafkaConsumerInterface
-    // realtime_only_events_json carries the $feature_flag_called events that ingestion stops writing to
-    // clickhouse_events_json for a FLAG_EVALUATIONS_ONLY organization.
     private realtimeOnlyEventsKafkaConsumer?: KafkaConsumerInterface
-    // cohort_membership_changed carries realtime cohort joins and leaves. Each one becomes a
-    // `$cohort_membership_changed` event, so event waits and event conversion goals can match it.
     private cohortMembershipKafkaConsumer: KafkaConsumerInterface
     private cyclotronPool: Pool
     private pinnedGoalsRefreshTimer: NodeJS.Timeout | null = null
     private postgres: PostgresRouter
-    // Every goal a workflow has had live, read from workflows_hogflowconversiongoal, by team.
     private pinnedGoalsByTeam: Map<number, Map<string, PinnedGoalEntry>> = new Map()
     private pinnedGoalsRead: Promise<void> | null = null
     private teamsOverGoalCap: Set<number> = new Set()
-    // Teams with an unexpired watcher, read once at start when the goals cannot be, and used only until they can.
     private teamsWithWatchersAtStart: Set<number> = new Set()
     private pinnedGoalsReadAt = 0
-    // Team -> when one of its flows changed, until a goals read that started PINNED_GOALS_CHANGE_WINDOW_MS later.
     private pinnedGoalChanges: Map<number, number> = new Map()
-    // An events batch carries few events a flow can act on, so most lookups cost a query for little.
     private eventWakes: BatchCoalescer<HogFunctionInvocationGlobals>
     private eventArrivals = new WeakMap<HogFunctionInvocationGlobals, Date>()
     private combinedLookup: boolean
@@ -433,9 +354,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             )
         }
 
-        // The matcher does nothing but read/write cyclotron_jobs, so a missing connection
-        // string means it would silently consume the event stream and wake nothing. Fail
-        // loudly on startup instead of degrading into a healthy-looking no-op.
         if (!config.CYCLOTRON_NODE_DATABASE_URL) {
             throw new Error('CdpHogflowSubscriptionMatcherConsumer requires CYCLOTRON_NODE_DATABASE_URL')
         }
@@ -445,8 +363,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         })
     }
 
-    // An event counts against a wait or goal only if it arrived before that wait's deadline or that goal's
-    // expiry, so holding it for a lookup neither costs nor earns a wake or conversion.
     public async processBatch(
         invocationGlobals: HogFunctionInvocationGlobals[],
         source: WakeSource = 'events',
@@ -460,9 +376,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             const now = new Date()
             await this.wakeMatchingWorkflows(invocationGlobals, source, (g) => arrivalOf?.(g) ?? now, batches)
         } finally {
-            // Flush any `conversion` metrics and `$workflows_conversion` events queued during matching.
-            // Best-effort: a flush failure must not crash the batch (which would replay the event
-            // offsets). flush() is a no-op when nothing was queued, so it's safe to call unconditionally.
             await instrumentFn({ key: 'cdp.background_task.monitoring_flush', sendException: false }, async () => {
                 try {
                     await Promise.all([
@@ -484,9 +397,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         arrivedAt: (globals: HogFunctionInvocationGlobals) => Date,
         batches: number
     ): Promise<void> {
-        // A grouped lookup carries several batches, so its filter check gets the budget of each.
         const filterBudgetMs = FILTER_FIRST_BUDGET_MS * batches
-        // The lookups take the earliest arrival, then each candidate keeps only the events that beat it.
         const earliestArrival = new Date(Math.min(...invocationGlobals.map((g) => arrivedAt(g).getTime())))
         const indexed = indexBatch(invocationGlobals)
         const { teamIds } = indexed
@@ -494,8 +405,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             return
         }
 
-        // Compute filterGlobals once per event; the same event can match many candidates and many
-        // watchers.
         const filterGlobalsByEvent = new Map<HogFunctionInvocationGlobals, FilterGlobals>()
         const filterGlobalsFor = (g: HogFunctionInvocationGlobals): FilterGlobals => {
             let fg = filterGlobalsByEvent.get(g)
@@ -506,15 +415,9 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             return fg
         }
 
-        // A cohort membership change carries no person properties. A filter that reads the person would see
-        // an empty person, so a negative filter such as "is not set" would match. Such a change is judged
-        // only by event entries that do not read the person.
         const eventsOnly = source === 'cohort_membership'
         const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
 
-        // Looked up before the parked-job work and independently of it: a watcher's run may have
-        // finished long ago, so gating this on the flow still having something parked would put back
-        // exactly the blind spot watchers exist to remove. Only a goal flow's run writes a watcher.
         const pinnedGoalsByTeam = new Map<number, PinnedGoalEntry[] | 'any'>()
         for (const teamId of teamIds) {
             const flows = hogFlowsByTeam[teamId] ?? []
@@ -522,10 +425,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 pinnedGoalsByTeam.set(teamId, this.pinnedGoalsForTeam(teamId, flows))
             }
         }
-        // Every event of a team with goals goes on to the check, which compares event names and runs the goals.
         const watcherGlobals = invocationGlobals.filter((globals) => pinnedGoalsByTeam.has(globals.project.id))
-        // The claim below judges a watcher by its own pinned goal against the same globals, so an event that meets
-        // none of the team's pinned goals cannot convert any of its watchers.
         const watcherLookup = await this.checkFilters(
             'watcher_goals',
             watcherGlobals,
@@ -544,10 +444,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 )
             }
         )
-        // Build the set of actionable flows from the in-memory hogflow cache (same pattern as
-        // cdp-events). Only flows with a wait_until_condition step or an event-based conversion
-        // goal can ever be woken; scoping to them keeps the function_id list in the parked-job lookup
-        // small and skips it entirely when a batch has none.
         const hogflows: Record<string, HogFlow> = {}
         for (const flows of Object.values(hogFlowsByTeam)) {
             for (const flow of flows) {
@@ -566,8 +462,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             }
             return flows
         }
-        // Only the events stream is checked against the flows: a person change or a cohort change is judged
-        // against state the event does not carry, and internal events are too few to matter.
         const parkedLookup =
             Object.keys(hogflows).length === 0
                 ? []
@@ -609,7 +503,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
 
         const matchedJobs: MatchedJob[] = []
         const pendingWakes: PendingWakeWrite[] = []
-        // Runs of one flow for one person see the same events, so each wait is judged once per person.
         const waitWakes = new Map<string, Promise<PendingWakeWrite['wakes'][string] | null>>()
         for (const candidate of candidates) {
             const hogflow = hogflows[candidate.functionId]
@@ -617,7 +510,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 continue
             }
 
-            // A held job's scheduled time is already past, and an event that arrives during the hold still counts.
             const candidateGlobals = collectCandidateGlobals(candidate, byDistinctId, byPersonId).filter(
                 (globals) => candidate.status === 'running' || arrivedAt(globals).getTime() < candidate.scheduledAt
             )
@@ -625,9 +517,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 continue
             }
 
-            // A worker holds this job, so it may be about to park on any of the flow's waits.
             if (candidate.status === 'running') {
-                // Step ids are user-chosen strings, so these maps have no prototype for an id such as `__proto__` to hit.
                 const wakes: PendingWakeWrite['wakes'] = Object.create(null)
                 for (const wait of hogflow.actions) {
                     if (wait.type !== 'wait_until_condition') {
@@ -661,7 +551,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 : undefined
             const action = eventsOnly && parkedOn?.type === 'wait_until_condition' ? eventsOnlyWait(parkedOn) : parkedOn
 
-            // Two step matches, because one of them may be the run's own trigger event, which the wake skips.
             const stepMatches: WaitMatchEvent[] = []
             let recheckMatched = false
             let conversionMatched = false
@@ -686,7 +575,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 }
                 if (!conversionMatched && (await this.evaluateConversionEvents(hogflow, filterGlobals, eventsOnly))) {
                     conversionMatched = true
-                    // Remember who converted (and via which event) so we can emit $workflows_conversion.
                     conversionDistinctId = globals.event.distinct_id
                     conversionEventName = globals.event.event
                     conversionEventUuid = globals.event.uuid
@@ -697,10 +585,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             }
             const stepMatched = stepMatches.length > 0
 
-            // Collect a job when its wait step matched OR a conversion matched. Conversion matches are
-            // collected even on measurement-only (non-exit) flows: processMatchedJobs reads the job's
-            // state under FOR UPDATE to count the conversion exactly once per run (and surface it to
-            // the executor for exit-on-conversion flows). The wake-vs-count-only decision is made there.
             if (stepMatched || recheckMatched || conversionMatched) {
                 matchedJobs.push({
                     id: candidate.id,
@@ -729,7 +613,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 matched: matchedJobs.length,
                 woken,
             })
-            // A worker took these jobs between the candidate read and the wake.
             for (const m of inFlight) {
                 if (!m.actionId || !(m.stepMatched || m.recheckMatched)) {
                     continue
@@ -756,7 +639,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         }
     }
 
-    // The worker's park write acts on these. A job released before this write is woken here instead.
     private async recordPendingWakes(writes: PendingWakeWrite[]): Promise<void> {
         const wakesById = new Map<string, PendingWakeWrite['wakes']>()
         for (const w of writes) {
@@ -786,10 +668,8 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 const changed: PendingWakeWrite['wakes'] = Object.create(null)
                 for (const [actionId, wake] of Object.entries(wakesById.get(row.id) ?? {})) {
                     const current = Object.hasOwn(existing, actionId) ? existing[actionId] : undefined
-                    // A parked row keeps only entries its next dequeue has yet to apply.
                     const fresh =
                         current && (row.status === 'available' || new Date(current.at).getTime() >= dequeuedAt)
-                    // A fresh match carries the event, which a later re-check of the same step would lose.
                     if (fresh && (current.kind === 'match' || wake.kind === 'recheck')) {
                         const extended = current.kind === 'match' ? withNextMatch(current, wake) : undefined
                         if (extended) {
@@ -835,7 +715,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         lookup: 'parked' | 'watcher_goals',
         invocationGlobals: HogFunctionInvocationGlobals[],
         budgetMs: number,
-        // `spent` turns true once the batch is over budget; `passes` then answers true without evaluating.
         passes: (globals: HogFunctionInvocationGlobals, spent: () => boolean) => boolean | Promise<boolean>
     ): Promise<HogFunctionInvocationGlobals[]> {
         const failed = new Set<HogFunctionInvocationGlobals>()
@@ -857,8 +736,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return invocationGlobals.filter((globals) => !failed.has(globals))
     }
 
-    // Whether the event could end a wait or meet a goal in any of the flows. A parked run is woken only
-    // when its own wait step or its flow's goal matches, so an event that matches none of them cannot wake it.
     private async couldMoveRun(flows: HogFlow[], filterGlobals: FilterGlobals, spent: () => boolean): Promise<boolean> {
         for (const flow of flows) {
             if (spent() || flowCallsRandom(flow)) {
@@ -906,8 +783,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return false
     }
 
-    // With the combined lookup on, a batch that needs both lookups sends them as one query, so the database sees
-    // one round trip, parse and plan instead of two. Each side keeps its own statement, and its own index plan.
     private async lookUpCandidates(
         watchers: IndexedBatch | null,
         parked: { indexed: IndexedBatch; functionIds: string[] } | null,
@@ -985,7 +860,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             actionId: row.action_id,
             distinctId: row.distinct_id,
             personId: row.person_id,
-            // The hub's type parsers return timestamps as ISO strings, not dates.
             scheduledAt: new Date(row.scheduled).getTime(),
             status: row.status,
         }))
@@ -993,23 +867,16 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     }
 
     private async runLookup(name: string, text: string, values: unknown[]): Promise<any[]> {
-        // A named statement is planned once per connection instead of on every lookup.
         const query = this.preparedLookups ? { name, text, values } : { text, values }
         return (await this.cyclotronPool.query(query)).rows
     }
 
-    // Only ever resumes runs. Conversions are counted by claimConversionWatchers, which is what keeps
-    // a conversion countable after the run it belongs to has finished.
     private async processMatchedJobs(matched: MatchedJob[]): Promise<{ woken: number; inFlight: MatchedJob[] }> {
         if (matched.length === 0) {
             return { woken: 0, inFlight: [] }
         }
 
         const ids = matched.map((m) => m.id)
-        // The state read-modify-write must be atomic: two matcher instances acting on the same job
-        // would otherwise both read the original state and the later UPDATE would drop the earlier
-        // flag. SELECT ... FOR UPDATE inside a transaction serializes them. ORDER BY id keeps lock
-        // acquisition order consistent across instances so concurrent batches can't deadlock.
         const client = await this.cyclotronPool.connect()
         try {
             await client.query('BEGIN')
@@ -1023,8 +890,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             )
 
             const matchedById = new Map(matched.map((m) => [m.id, m]))
-            // Woken jobs get `scheduled = NOW()`; the rest get a state write that leaves `scheduled`
-            // untouched, so a flag persists without pulling a parked job forward.
             const wakeUpdates: { id: string; state: Buffer }[] = []
             const stateOnlyUpdates: { id: string; state: Buffer }[] = []
             for (const row of stateRows.rows) {
@@ -1082,15 +947,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         }
     }
 
-    /**
-     * Counts conversions by claiming the watcher rows of runs whose goal this batch satisfied.
-     *
-     * Runs against watchers rather than parked jobs, which is what lets a conversion count after the
-     * run has ended — by then the run's cyclotron job is gone. Deleting the watcher IS the claim, so
-     * two matcher instances racing on the same run cannot both count it, and no lock or state parse
-     * is involved. Never touches cyclotron_jobs: exiting early on conversion is the run's business,
-     * handled by processMatchedJobs.
-     */
     private async claimConversionWatchers(
         indexed: IndexedBatch,
         rows: any[],
@@ -1113,8 +969,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             eventUuid?: string
         }[] = []
         for (const row of rows) {
-            // A watcher with no usable goal can never convert. Skipping it keeps a malformed row from
-            // throwing out of the whole batch, which also carries the unrelated wake path.
             if (!row.goal || typeof row.goal !== 'object') {
                 counterHogflowMatcherWatchersSkipped.inc()
                 continue
@@ -1134,10 +988,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                         row,
                         distinctId: globals.event.distinct_id || row.distinct_id || undefined,
                         conversionType,
-                        // Only an event goal is caused by the event that matched. A property goal is
-                        // detected against person state carried by whatever event delivered the update
-                        // (often the synthetic $person_updated, or an unrelated event), so stamping that
-                        // event would attribute the conversion to something that did not cause it.
                         eventName: conversionType === 'event' ? globals.event.event : undefined,
                         eventUuid: conversionType === 'event' ? globals.event.uuid : undefined,
                     })
@@ -1149,8 +999,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             return 0
         }
 
-        // The delete is the claim: only rows this statement actually removed are counted, so a
-        // concurrent instance that removed the same row first counts it and we do not.
         const claimed = await this.cyclotronPool.query(
             `DELETE FROM conversion_watchers WHERE id = ANY($1::uuid[]) RETURNING id`,
             [converted.map((c) => c.row.id)]
@@ -1180,13 +1028,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 },
                 'hog_flow'
             )
-            // Surfaced as a billable event too, so conversions can power insights and cohorts. The run
-            // id is what joins it back to the enrollment that earned it.
-            //
-            // A person-triggered run (batch audience, manual person trigger) enrolls with no
-            // distinct_id, and a person-property change carries none either, so there is nothing to
-            // attribute a capture event to. The app metric still counts, but any consumer reading
-            // conversions from the event stream will not see these — watch the counter.
             if (!distinctId) {
                 counterHogflowMatcherConversionEventSkipped.inc()
             }
@@ -1210,15 +1051,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return claimedIds.size
     }
 
-    /**
-     * Whether a team's messages are worth the full parse. True when it has a flow the matcher can act
-     * on, or when one of its workflows has had a conversion goal live within the longest conversion window.
-     *
-     * The goal half matters because the flow cache is active-only. Pausing or archiving a team's
-     * only goal workflow, or removing its goal, would otherwise drop every message for that team, and
-     * its already-enrolled watchers would expire uncounted — silently under-reporting, and defeating
-     * the point of pinning the goal to the run in the first place.
-     */
     private async teamIsActionable(teamId: number): Promise<boolean> {
         const teamHogFlows = await this.hogFlowManager.getHogFlowsForTeam(teamId)
         if (teamHogFlows.some(hasWaitUntilOrConversion)) {
@@ -1236,9 +1068,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         )
     }
 
-    // Every goal a watcher of the team can hold: each goal its workflows have had live, plus the current goals of
-    // its cached flows. 'any' while the goals may be missing one: shortly after a flow change, or when the last
-    // read is too old.
     private pinnedGoalsForTeam(teamId: number, flows: HogFlow[]): PinnedGoalEntry[] | 'any' {
         if (!this.pinnedGoalsFresh() || this.pinnedGoalChanges.has(teamId)) {
             return 'any'
@@ -1261,12 +1090,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return Date.now() - this.pinnedGoalsReadAt < PINNED_GOALS_MAX_READ_AGE_MS
     }
 
-    // Reads every goal live within the longest conversion window, so older goals and deleted workflows drop out.
     private async readPinnedGoals(): Promise<void> {
         const startedAt = Date.now()
         const windowStart = startedAt - MAX_CONVERSION_WINDOW_MINUTES * 60_000 - PINNED_GOALS_WINDOW_MARGIN_MS
         const goalsRead = {
-            // One row past the cap is enough to know a team is over it, so one team cannot add more rows than that.
             text: `/* nodejs:hogflowMatcherPinnedGoals */ SELECT team_id, hog_flow_id, goal, event_names FROM (
                  SELECT team_id, hog_flow_id, goal, event_names,
                         row_number() OVER (PARTITION BY team_id ORDER BY last_live_at DESC) AS team_row
@@ -1306,12 +1133,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 pinnedGoalsByTeam.set(row.team_id, entries)
             }
             const existing = entries.get(entry.key)
-            // Equal goals keep the version that matches any event name.
             if (!existing || (existing.eventNames && entry.eventNames === null)) {
                 entries.set(entry.key, entry)
             }
         }
-        // A team over the cap looks up every event, so its goals are not kept.
         const teamsOverGoalCap = new Set<number>()
         for (const [teamId, count] of rowsPerTeam) {
             if (count > PINNED_GOALS_MAX_PER_TEAM) {
@@ -1330,7 +1155,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     }
 
     private async readTeamsWithWatchers(): Promise<void> {
-        // The pool sets no query or connection timeout, and the HTTP server only listens once start() returns.
         let timer: NodeJS.Timeout | undefined
         const result = await Promise.race<QueryResult<{ team_id: number }>>([
             this.cyclotronPool.query<{ team_id: number }>(
@@ -1358,7 +1182,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                     this.pinnedGoalsRead = null
                 })
         }
-        // The query timeout does not cover the wait for a connection, which must not hold up start().
         let timer: NodeJS.Timeout | undefined
         await Promise.race([
             this.pinnedGoalsRead,
@@ -1379,15 +1202,11 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             const headerTeamId = readTeamIdHeader(message)
             if (headerTeamId !== null) {
                 counterTeamIdSource.labels({ source: 'header' }).inc()
-                // The body stays unparsed until `toGlobals` runs, and it only runs for a team with an
-                // actionable flow or live watchers. Most events belong to a team with neither.
                 return {
                     teamId: headerTeamId,
                     toGlobals: (team) => {
                         const clickHouseEvent = parseEvent(message)
                         if (clickHouseEvent.team_id !== headerTeamId) {
-                            // The team loads from the header and the event comes from the body, so a
-                            // disagreement would let one team's event wake another team's parked runs.
                             counterTeamIdHeaderMismatch.inc()
                             throw new Error('team_id_header_mismatch')
                         }
@@ -1413,8 +1232,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 return null
             }
             const change = CohortMembershipChangeSchema.parse(parsed)
-            // Seed and reconcile changes restate membership the person already had. They are not a join
-            // or a leave, so they must not satisfy a wait or a conversion goal.
             if (change.origin) {
                 counterHogflowMatcherEventSkipped.labels({ reason: 'cohort_membership_backfill' }).inc()
                 return null
@@ -1430,12 +1247,9 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     public async _parsePersonBatch(messages: Message[]): Promise<HogFunctionInvocationGlobals[]> {
         return await this.parseMatcherBatch(messages, 'Error parsing person message', (message) => {
             const data = parseJSON(message.value!.toString()) as ClickHousePerson
-            // A deleted person can never satisfy a wait, so skip tombstones.
             if (data.is_deleted) {
                 return null
             }
-            // Parked waits are matched by person_id (the job's person.id), so a person
-            // mutation needs an id to wake anything.
             if (!data.id) {
                 counterHogflowMatcherEventSkipped.labels({ reason: 'no_identifiers' }).inc()
                 return null
@@ -1452,13 +1266,9 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         errorLog: string,
         parse: ParseBatchOptions['parse']
     ): Promise<HogFunctionInvocationGlobals[]> {
-        // A batch carries many messages per team, so each team is looked up once and the skips are counted once.
         const teams = new Map<number, Promise<Team | 'no_actionable_flow' | 'no_team'>>()
         const skipped = { no_actionable_flow: 0, no_team: 0 }
         const lookUp = async (teamId: number): Promise<Team | 'no_actionable_flow' | 'no_team'> => {
-            // The vast majority of messages belong to teams with no wait_until_condition step and
-            // no conversion goal. Bail on those via the in-memory hogflow cache before paying for
-            // getTeam + full globals conversion.
             if (!(await this.teamIsActionable(teamId))) {
                 return 'no_actionable_flow'
             }
@@ -1469,8 +1279,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 errorLog,
                 parse,
                 onInvalidTeamId: () => counterHogflowMatcherEventSkipped.labels({ reason: 'invalid_team_id' }).inc(),
-                // Do not catch a lookup error here. A skipped event leaves the wait or conversion goal that it
-                // should satisfy to time out.
                 loadTeam: async (teamId) => {
                     let team = teams.get(teamId)
                     if (!team) {
@@ -1494,7 +1302,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         }
     }
 
-    // Step resumes name their job, so they skip the person and team gates the event parser applies.
     public _splitStepResumes(messages: Message[]): { resumes: StepResume[]; rest: Message[] } {
         const resumes: StepResume[] = []
         const rest: Message[] = []
@@ -1542,8 +1349,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         })
     }
 
-    // Synchronous (no getTeam/globals conversion — a repoint only carries ids), so unlike the other
-    // parsers this isn't async or @instrumented.
     public _parsePersonDistinctIdBatch(messages: Message[]): PersonDistinctIdMove[] {
         const moves: PersonDistinctIdMove[] = []
         for (const message of messages) {
@@ -1551,16 +1356,9 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 'Error parsing person distinct id message',
                 (): PersonDistinctIdMove | null => {
                     const data = parseJSON(message.value!.toString()) as ClickHousePersonDistinctId2
-                    // version > 0 is a repoint (identify/merge). version 0 is the distinct_id's first mapping
-                    // to a person, which a wait parked before the person resolved needs to acquire its anchor:
-                    // person wakes are keyed on person_id alone, so a job left with a null anchor is
-                    // unwakeable by any person-property change. processMoveBatch scopes version 0 to exactly
-                    // those jobs, which is what keeps this off the insert firehose.
                     if (data.version === undefined || data.version === null || data.version < 0) {
                         return null
                     }
-                    // A distinct_id being deleted can't wake anything, and must never re-point a wait at a
-                    // person that is going away.
                     if (data.is_deleted) {
                         return null
                     }
@@ -1587,29 +1385,17 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return moves
     }
 
-    // Point parked wait_until_condition jobs at the person their distinct_id now belongs to, for the two
-    // ways that can change: a merge repointing it onto a survivor, or the distinct_id acquiring a person
-    // for the first time. Either way the job's existing anchor can no longer be woken — person and event
-    // wakes are keyed on person_id — so we rewrite the anchor (column + state.personId) and wake it.
     public async processMoveBatch(moves: PersonDistinctIdMove[]): Promise<void> {
         if (moves.length === 0) {
             return
         }
 
-        // A repoint (version > 0) may rewrite any parked wait's anchor. A first mapping (version 0) may
-        // only fill an anchor that is missing: it says "this distinct_id now has a person", which tells us
-        // nothing about a job already anchored elsewhere, and the null-anchor scope is what keeps the
-        // insert firehose off the whole flow set.
         const repoints = moves.filter((m) => m.version > 0)
         const firstMappings = moves.filter((m) => m.version === 0)
 
         if (repoints.length > 0) {
             await this.applyMoves(repoints, false)
         }
-        // Watchers are keyed the same two ways parked jobs are, so a merge that repoints a distinct_id
-        // leaves the watcher addressed to a person nothing will ever update again. A watcher can live
-        // for the whole attribution window, so it is far more likely than a parked job to outlast a
-        // merge, and an unreachable one silently stops counting.
         await this.rekeyWatchers(moves)
         if (firstMappings.length > 0) {
             counterHogflowMatcherFirstMapping.labels({ outcome: 'seen' }).inc(firstMappings.length)
@@ -1618,9 +1404,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     }
 
     private async rekeyWatchers(moves: PersonDistinctIdMove[]): Promise<void> {
-        // Highest version wins per distinct_id: repoints are not Kafka-keyed, so a batch can carry a
-        // chain (anon -> A -> B) out of order, and re-keying onto an intermediate person would leave
-        // the watcher just as unreachable.
         const survivorByKey = new Map<string, { personId: string; version: number }>()
         for (const move of moves) {
             const key = `${move.teamId}:${move.distinctId}`
@@ -1641,10 +1424,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             versions.push(survivor.version)
         }
 
-        // Let a re-key failure propagate, like applyMoves and the read/wake path do: it fails the batch
-        // so the offset doesn't advance and the pod replays. The UPDATE is idempotent — a no-op once
-        // person_id already matches — so replay is safe. Swallowing it here instead would strand every
-        // watcher in the batch on its pre-merge person until it expires, silently under-counting.
         const result = await this.cyclotronPool.query(
             `UPDATE conversion_watchers w
              SET person_id = u.person_id, person_version = u.version
@@ -1666,9 +1445,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     }
 
     private async applyMoves(moves: PersonDistinctIdMove[], onlyNullAnchor: boolean): Promise<void> {
-        // Only flows with a wait_until_condition step can have a parked wait to re-key. Scope the
-        // function_id filter to them so the cyclotron query stays index-friendly and skips repoints for
-        // teams with no such flow.
         const teamIds = [...new Set(moves.map((m) => m.teamId))]
         const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
         const hogflows: Record<string, HogFlow> = {}
@@ -1684,10 +1460,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             return
         }
 
-        // A batch can carry several repoints for the same distinct_id (chained merges anon → A → B).
-        // Repoints aren't Kafka-keyed, so they may arrive out of order within the batch — keep the
-        // highest-version survivor per key rather than the last array entry, or we could re-key onto an
-        // intermediate person the survivor's person-stream updates would never wake.
         const newPersonByKey = new Map<string, { personId: string; version: number }>()
         for (const move of moves) {
             const key = `${move.teamId}:${move.distinctId}`
@@ -1699,8 +1471,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         const moveTeamIds = moves.map((m) => m.teamId)
         const moveDistinctIds = moves.map((m) => m.distinctId)
 
-        // Scope the lock + state fetch to the wait_until_condition steps we can actually re-key, so jobs
-        // of the same flow parked on unrelated steps (e.g. a delay) aren't locked or shipped over the wire.
         const waitActionIds = Object.values(hogflows).flatMap((flow) =>
             flow.actions.filter((a: HogFlowAction) => a.type === 'wait_until_condition').map((a) => a.id)
         )
@@ -1710,9 +1480,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         const client = await this.cyclotronPool.connect()
         try {
             await client.query('BEGIN')
-            // Lock the parked jobs for the repointed distinct_ids. ORDER BY id keeps lock order consistent
-            // with processMatchedJobs so concurrent move/match batches can't deadlock.
-            // A running job's state is rewritten on release, so it gets a re-check instead of a re-key.
             const rows = await client.query(
                 `SELECT id, team_id, distinct_id, function_id, action_id, state, status
                  FROM cyclotron_jobs
@@ -1740,9 +1507,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                     })
                     continue
                 }
-                // Only re-key jobs currently parked ON a wait_until_condition step. A job of the same flow
-                // could be parked in a delay; rewriting its person_id off a repoint would be wrong, and it
-                // must never be pulled forward.
                 const action = row.action_id
                     ? hogflows[row.function_id]?.actions.find((a: HogFlowAction) => a.id === row.action_id)
                     : undefined
@@ -1767,10 +1531,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             }
 
             if (updates.length > 0) {
-                // scheduled = NOW() wakes the parked wait on the repoint itself, closing the ordering
-                // race where the person-property update lands before this re-key (the matcher would
-                // otherwise miss the still-anon-keyed job and the wait would hang until its poll tick).
-                // Safe now that the worker resolves a re-keyed job by survivor personId (personIdRepointed).
                 const result = await client.query(
                     `UPDATE cyclotron_jobs cj
                      SET person_id = u.person_id, state = u.state, scheduled = NOW()
@@ -1783,8 +1543,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 updatedCount = result.rowCount ?? 0
             }
             await client.query('COMMIT')
-            // Counted after COMMIT: an UPDATE that succeeds and then fails to commit is rolled back, so
-            // counting before this would report anchors that no job actually carries.
             if (updatedCount > 0) {
                 if (onlyNullAnchor) {
                     counterHogflowMatcherFirstMapping.labels({ outcome: 'filled' }).inc(updatedCount)
@@ -1807,8 +1565,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         await super.start()
         await this.refreshPinnedGoals()
         if (this.pinnedGoalsReadAt === 0) {
-            // Without the goals, the parse gate cannot see a team whose only goal flow is paused while its runs still
-            // wait to convert, and would drop that team's events until a read succeeds.
             await this.readTeamsWithWatchers().catch((err) => {
                 logger.error('⚠️', 'Starting without conversion goals or watcher teams; gating on flows alone', { err })
                 captureException(err)
@@ -1820,14 +1576,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 captureException(err)
             })
         }, PINNED_GOALS_REFRESH_INTERVAL_MS)
-        // Not work the process should stay alive for: periodic maintenance that the next start picks
-        // up. Unref'd, a consumer that was started but never stopped cannot hold the event loop open —
-        // which is what a leaked one does to a long single-process test run.
         this.pinnedGoalsRefreshTimer.unref()
-        // Surface failures to each kafka consumer so the offset doesn't advance past a batch we
-        // couldn't match. The pod will crash and replay; the SELECT is read-only and the UPDATE
-        // (with `status = 'available'` guards) is idempotent, so replay is safe. All the streams
-        // funnel into the same input-agnostic wakeMatchingWorkflows via processBatch.
         await Promise.all([
             this.kafkaConsumer.connect(this.eventsBatchHandler('cdpHogflowSubscriptionMatcher.handleEachBatch')),
             this.personKafkaConsumer.connect(async (messages) => {
@@ -1848,8 +1597,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 })
             }),
             this.personDistinctIdKafkaConsumer.connect(async (messages) => {
-                // Parsing repoints is synchronous, so wrap in a resolved promise to satisfy instrumentFn's
-                // promise-returning callback without a no-op async body.
                 return await instrumentFn('cdpHogflowSubscriptionMatcher.handlePersonDistinctIdBatch', () =>
                     Promise.resolve({
                         backgroundTask: this.processMoveBatch(this._parsePersonDistinctIdBatch(messages)),
@@ -1892,7 +1639,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         if (this.pinnedGoalsRefreshTimer) {
             clearInterval(this.pinnedGoalsRefreshTimer)
         }
-        // The consumers wait for their batches' background tasks before committing on disconnect.
         this.eventWakes.flush()
         await Promise.all([
             this.kafkaConsumer.disconnect(),
@@ -1908,7 +1654,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     }
 
     public isHealthy(): HealthCheckResult {
-        // Unhealthy if any stream is unhealthy: with polling gone, a stalled stream means dropped wakes.
         const results = [
             this.kafkaConsumer.isHealthy(),
             this.personKafkaConsumer.isHealthy(),
@@ -1926,14 +1671,10 @@ function parseEvent(message: Message): RawClickHouseEvent {
 }
 
 function isMatchableEvent(clickHouseEvent: RawClickHouseEvent): boolean {
-    // A job can be parked by distinct_id or person_id, so an event needs at least
-    // one of them to match anything. Drop only events that carry neither.
     if (!clickHouseEvent.person_id && !clickHouseEvent.distinct_id) {
         counterHogflowMatcherEventSkipped.labels({ reason: 'no_identifiers' }).inc()
         return false
     }
-    // Only the cohort membership topic says who joined or left a cohort. Anyone with the
-    // project token can capture an event with this name, and it would count as a conversion.
     if (clickHouseEvent.event === COHORT_MEMBERSHIP_CHANGED_EVENT) {
         counterHogflowMatcherEventSkipped.labels({ reason: 'reserved_event_name' }).inc()
         return false
@@ -1941,10 +1682,6 @@ function isMatchableEvent(clickHouseEvent: RawClickHouseEvent): boolean {
     return true
 }
 
-// Person mutations arrive on clickhouse_person with the full current property set but no triggering
-// analytics event. We synthesize a `$person_updated` event so wakeMatchingWorkflows can run a wait's
-// property condition against the new person.properties. Event-name `events` entries never match this
-// synthetic event name, which is correct: a person change should only satisfy property-based waits.
 function convertClickhousePersonToWakeGlobals(
     data: ClickHousePerson,
     team: Team,
@@ -1963,9 +1700,6 @@ function convertClickhousePersonToWakeGlobals(
         event: {
             uuid: new UUIDT().toString(),
             event: '$person_updated',
-            // Empty so indexBatch only keys this on person_id. A person mutation has no triggering
-            // distinct_id, and using the person UUID here would add a spurious (team_id, distinct_id)
-            // lookup that matches a job only if its distinct_id happened to equal the UUID.
             distinct_id: '',
             properties: {},
             timestamp: data.timestamp,
@@ -1978,7 +1712,6 @@ function convertClickhousePersonToWakeGlobals(
 
 type IndexedBatch = {
     teamIds: number[]
-    // Parallel (teamId, id) pair arrays for the correlated lookup (see findParkedJobs).
     distinctTeamIds: number[]
     distinctIds: string[]
     personTeamIds: number[]
@@ -1987,9 +1720,6 @@ type IndexedBatch = {
     byPersonId: Map<string, HogFunctionInvocationGlobals[]>
 }
 
-// Whether a workflow exits when its conversion goal is met. Only then does the matcher wake a
-// parked job on a conversion match (so it can exit early); otherwise the conversion goal is
-// measurement-only and must not perturb the job's progression.
 function exitsOnConversion(hogflow: HogFlow): boolean {
     return (
         hogflow.exit_condition === 'exit_on_conversion' ||
@@ -1997,11 +1727,6 @@ function exitsOnConversion(hogflow: HogFlow): boolean {
     )
 }
 
-// Skip teams whose hogflows have nothing the matcher can act on: no wait_until_condition step, and
-// no event-based conversion goal. Event conversions are evaluated regardless of exit condition so
-// the `conversion` metric is tracked even for flows that don't exit on conversion — only the *wake*
-// decision (in wakeMatchingWorkflows) still depends on exitsOnConversion.
-// The hogflow cache keeps one object per flow version, so the answer is kept per object.
 const actionableFlows = new WeakMap<HogFlow, boolean>()
 
 function hasWaitUntilOrConversion(hogflow: HogFlow): boolean {
@@ -2015,9 +1740,6 @@ function hasWaitUntilOrConversion(hogflow: HogFlow): boolean {
 }
 
 function hasConversionGoal(hogflow: HogFlow): boolean {
-    // Property goals count: their watchers are evaluated against person-property changes, and gating
-    // on `events` alone would skip the team before those watchers were ever read, leaving every
-    // property-only goal permanently at zero conversions.
     if (hogflow.conversion?.filters?.length) {
         return true
     }
@@ -2025,8 +1747,6 @@ function hasConversionGoal(hogflow: HogFlow): boolean {
     return Array.isArray(conversionEvents) && conversionEvents.length > 0
 }
 
-// Compiled filters read `person.properties.<key>` by pushing the string 'person' as the root of the field
-// chain. A literal 'person' value in a filter also matches, which only drops that entry for membership changes.
 function readsPerson(bytecode: unknown): boolean {
     return Array.isArray(bytecode) && bytecode.includes('person')
 }
@@ -2044,8 +1764,6 @@ function flowCallsRandom(flow: HogFlow): boolean {
     return [...waits, ...goals, flow.conversion?.bytecode].some(callsRandom)
 }
 
-// Whether the event meets any of the goals. Over budget, or for a goal that draws a random number, it answers
-// true so the watchers are looked up and judged the usual way.
 async function couldMatchPinnedGoals(
     entries: PinnedGoalEntry[],
     eventName: string,
@@ -2087,15 +1805,12 @@ function currentGoalEntry(flow: HogFlow): PinnedGoalEntry | null {
     return entry
 }
 
-// The names `rejectsEventName` lets through for the flow's goal, or null when any name passes. Mirrors
-// goal_event_names in products/workflows/backend/services/conversion_goals.py.
 function goalEventNames(flow: HogFlow): Set<string> | null {
     if (flow.conversion?.filters?.length) {
         return null
     }
     const names = new Set<string>()
     for (const eventConfig of (flow.conversion?.events ?? []).filter(hasEventOrActionTarget)) {
-        // A run drops entries without bytecode when it saves its goal, so they cannot match any event.
         const bytecode = eventConfig.filters?.bytecode
         if (!Array.isArray(bytecode) || bytecode.length === 0) {
             continue
@@ -2113,7 +1828,6 @@ function goalEventNames(flow: HogFlow): Set<string> | null {
     return names
 }
 
-// Postgres returns jsonb with its keys reordered, so goals are compared by a key-sorted encoding.
 function stableStringify(value: unknown): string {
     if (Array.isArray(value)) {
         return `[${value.map(stableStringify).join(',')}]`
@@ -2128,9 +1842,6 @@ function stableStringify(value: unknown): string {
     return JSON.stringify(value) ?? 'null'
 }
 
-// A pinned goal converts when the property branch matches, or any event branch does. The two are
-// independent detectors of the same goal, so they are OR'd — matching the UI, where a person who
-// does either is converted.
 async function matchesPinnedGoal(
     goal: PinnedConversionGoal,
     filterGlobals: FilterGlobals,
@@ -2148,8 +1859,6 @@ async function matchesPinnedGoal(
     return null
 }
 
-// Single pass over the batch: dedup distinct/person ids, collect team ids,
-// and bucket every event under all the keys it could match a candidate by.
 function indexBatch(invocationGlobals: HogFunctionInvocationGlobals[]): IndexedBatch {
     const teamIds = new Set<number>()
     const distinctTeamIds: number[] = []
@@ -2222,9 +1931,6 @@ function collectCandidateGlobals(
     return [...seen]
 }
 
-// Point the persisted personId at the merge survivor so the worker's re-resolution — which falls back
-// to state.personId when the job has no distinct_id — lands on the survivor. Returns the new state
-// buffer, or null if the state can't be parsed (leave the row untouched).
 function rewriteStatePersonId(
     stateBuffer: Buffer,
     newPersonId: string,
@@ -2234,28 +1940,16 @@ function rewriteStatePersonId(
 ): Buffer | null {
     try {
         const parsed = parseJSON(stateBuffer.toString('utf-8'))
-        // Reject a repoint no newer than the one already applied. Repoints aren't Kafka-keyed, so a
-        // delayed lower-version move (anon → A, v2) can arrive in a later batch than a higher one already
-        // applied (anon → B, v3); without this watermark it would rewind the wait onto the obsolete
-        // person A, and B's person-stream updates would no longer address the parked job.
-        // A first mapping is exempt: it carries version 0, which no watermark can beat, and there is no
-        // anchor to rewind — the caller has already scoped it to jobs with none.
         const appliedVersion = parsed.state?.personIdRepointVersion ?? 0
         if (!fillingNullAnchor && newVersion <= appliedVersion) {
             return null
         }
-        // Flag the re-key so the worker resolves the person by this survivor personId, not the repointed
-        // distinct_id whose ~1min cache still points at the pre-merge person (see personIdRepointed).
         parsed.state = {
             ...parsed.state,
             personId: newPersonId,
             personIdRepointed: true,
             personIdRepointVersion: newVersion,
         }
-        // Mark the wake so the wait handler knows the matcher woke this job rather than a polling
-        // re-check. currentAction is always a wait_until_condition here (re-key scope). The two causes
-        // stay separate flags: counterHogflowRekeyWake judges whether waking on a merge is wasted churn,
-        // so folding first-mapping fills into it would blend two causes into one ratio.
         if (parsed.state.currentAction) {
             parsed.state.currentAction = fillingNullAnchor
                 ? { ...parsed.state.currentAction, anchorWake: true }
@@ -2309,7 +2003,6 @@ async function evaluateWaitWake(
     return { kind: 'match', ...matches[0], next: matches[1] ?? null }
 }
 
-// A later match fills a kept match's empty second slot, so a kept trigger event cannot hide it.
 function withNextMatch(
     kept: PendingWakeWrite['wakes'][string],
     wake: PendingWakeWrite['wakes'][string]
@@ -2334,9 +2027,6 @@ function waitMatchEvent(globals: HogFunctionInvocationGlobals): WaitMatchEvent {
 
 type MatchOutcome = { state: Buffer; wake: boolean }
 
-// Applies a batch match to a parked job's state. Returns the new state plus whether the job should
-// be woken (`scheduled = NOW()`) and whether its conversion should be counted this run. Returns null
-// when nothing changed (e.g. the conversion was already counted and there's no wake to apply).
 function applyMatchToState(stateBuffer: Buffer, m: MatchedJob): MatchOutcome | null {
     try {
         const parsed = parseJSON(stateBuffer.toString('utf-8'))
@@ -2345,8 +2035,6 @@ function applyMatchToState(stateBuffer: Buffer, m: MatchedJob): MatchOutcome | n
         let changed = false
         let wake = false
 
-        // A matched wait_until_condition step resumes the job, tagged so the resume reads as an event
-        // match rather than a timeout.
         if (m.stepMatched) {
             const match = matchNotFromTrigger(updatedState, m, m.nextMatch)
             if (!match) {
@@ -2362,15 +2050,10 @@ function applyMatchToState(stateBuffer: Buffer, m: MatchedJob): MatchOutcome | n
                 changed = true
                 wake = true
             } else {
-                // A parked wait_until_condition job should always carry its current action. Without it
-                // we cannot tag the wake as an event match - skip the flag and continue, since the
-                // conversion handling above is independent of currentAction and may still apply.
                 logger.warn('Skipping eventMatched: no currentAction in state', { jobId: m.id })
             }
         }
 
-        // A wake the matcher could not decide: no eventMatched, so the worker evaluates the condition
-        // itself and re-parks when it still does not match.
         if (m.recheckMatched && !m.stepMatched) {
             if (updatedState.currentAction) {
                 updatedState.currentAction = { ...updatedState.currentAction, recheckWake: true }
@@ -2379,10 +2062,6 @@ function applyMatchToState(stateBuffer: Buffer, m: MatchedJob): MatchOutcome | n
             }
         }
 
-        // Only exit-on-conversion flows resume on a conversion match, so shouldExitEarly can exit. For
-        // any other exit condition the goal is measurement-only and the run must not be rescheduled,
-        // or we'd pull a parked job (e.g. one in a delay) forward. Counting happens on the watcher
-        // either way, so a measurement-only flow needs no write here at all.
         if (m.conversionMatched && m.exitsOnConversion) {
             updatedState.conversionMatched = true
             changed = true

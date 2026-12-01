@@ -15,17 +15,6 @@ export type RateLimiterValkeyConfig = Pick<
 > &
     Pick<CommonConfig, 'REDIS_POOL_MIN_SIZE' | 'REDIS_POOL_MAX_SIZE'>
 
-/**
- * Creates a connection to the dedicated SES Valkey instance, shared by the
- * SES rate limiter and the email MX-validation cache (each caller gets its
- * own pool via `name`).
- *
- * Single writer pool — the rate limiter's Lua script only writes (hset +
- * expire) and the MX cache is low-volume, so there's no use for a read-only
- * replica. Returns null when the host is unset (local dev outside k8s);
- * callers treat that as "feature disabled in this environment" and proceed
- * without it.
- */
 export function createSesRateLimiterValkeyPool(
     config: RateLimiterValkeyConfig,
     name = 'ses-rate-limiter',
@@ -44,7 +33,6 @@ export function createSesRateLimiterValkeyPool(
     const tls = config.SES_RATE_LIMITER_VALKEY_TLS ? {} : undefined
 
     if (optional) {
-        // A caller that works without this Valkey must not stop when it is down, or wait on it long.
         return createRedisV2PoolFromConfig({
             connection: {
                 url: config.SES_RATE_LIMITER_VALKEY_HOST,

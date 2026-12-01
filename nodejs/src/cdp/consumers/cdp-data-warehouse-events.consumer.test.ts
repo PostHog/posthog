@@ -57,7 +57,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
             ...hogFunction,
             type: 'destination',
         })
-        // Trigger the reload that django would do
         processor['hogFunctionManager']['onHogFunctionsReloaded'](teamId, [item.id])
         return item
     }
@@ -74,12 +73,10 @@ describe('CdpDatawarehouseEventsConsumer', () => {
             { key: 'data_pipelines', name: 'Data Pipelines' },
         ])
 
-        // Create second organization without data_pipelines for testing quota limiting
         const otherOrganizationId = await createOrganization(hub.postgres)
         const team2Id = await createTeam(hub.postgres, otherOrganizationId)
-        team2 = (await getTeam(hub.postgres, team2Id))! // This team does NOT have data_pipelines
+        team2 = (await getTeam(hub.postgres, team2Id))!
 
-        // Set up default quota limiting mock - not limited by default
         jest.spyOn(hub.quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(false)
 
         const mockJobQueue = createMockJobQueue()
@@ -125,7 +122,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
                 column2: 123,
                 test_prop: 'test_value',
             })
-            // Deterministic per-row id from the producer, surfaced as event.uuid for stable billing dedup.
             expect(invocations[0].event.uuid).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
             expect(invocations[0].event.event).toBe('$warehouse_source_row')
         })
@@ -271,7 +267,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
 
             const { invocations } = await processor.processBatch(globals)
 
-            // Should only include the function with data-warehouse-table filter
             expect(invocations).toHaveLength(1)
             expect(invocations[0].teamId).toBe(fnWithDataWarehouseFilter.team_id)
         })
@@ -396,7 +391,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
                             timestamp: expect.any(String),
                         },
                     },
-                    // Billing is per-event, not per-destination
                     {
                         key: null,
                         topic: 'clickhouse_app_metrics2_test',
@@ -429,7 +423,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
         })
 
         it('should bill once per event when multiple destinations match', async () => {
-            // Add a second function that also matches
             const fnSecondDestination = await insertHogFunction({
                 ...HOG_EXAMPLES.input_printer,
                 ...HOG_INPUTS_EXAMPLES.simple_fetch_data_warehouse_table,
@@ -438,7 +431,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
 
             const { invocations } = await processor.processBatch([globals])
 
-            // 1 event × 2 destinations = 2 invocations
             expect(invocations).toHaveLength(2)
             expect(invocations.map((i) => i.functionId).sort()).toEqual(
                 [fnFetchNoFilters.id, fnSecondDestination.id].sort()
@@ -448,7 +440,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
                 .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
                 .filter((m: any) => m.value.metric_name === 'billable_invocation')
 
-            // 1 event = 1 billable_invocation (not 2)
             expect(billingMetrics).toHaveLength(1)
             expect(billingMetrics[0].value).toMatchObject({
                 app_source_id: '_event_trigger',
@@ -470,7 +461,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
                     trigger: {
                         type: triggerType,
                         table_name: tableName,
-                        // Always-true bytecode (return true)
                         filters: { properties: [], bytecode: ['_h', 29] } as any,
                     },
                 })
@@ -508,9 +498,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
             const event = createDataWarehouseEvent(team.id, {}, 'postgres.table_1')
             const globals = await processor._parseKafkaBatch([createKafkaMessage(event)])
 
-            // Team has a workflow but no hog functions - the row must not be dropped.
-            // The source table is exposed via event.properties.$source_table so the pipeline's
-            // eligibilityFn can match warehouse-table triggers without a top-level globals field.
             expect(globals).toHaveLength(1)
             expect(globals[0].event?.event).toBe('$warehouse_source_row')
             expect(globals[0].event?.properties?.$source_table).toBe('postgres.table_1')
@@ -556,7 +543,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
         let globals: HogFunctionInvocationGlobals
 
         beforeEach(async () => {
-            // Create functions for team2 (no data_pipelines feature)
             fnFetchNoFilters = await insertHogFunction({
                 team_id: team2.id,
                 ...HOG_EXAMPLES.simple_fetch,
@@ -571,14 +557,12 @@ describe('CdpDatawarehouseEventsConsumer', () => {
                 ...HOG_FILTERS_EXAMPLES.no_filters_data_warehouse_table,
             })
 
-            // Globals for team2 (without data_pipelines)
             const event = createDataWarehouseEvent(team2.id, { test_prop: 'test_value' })
             const messages = [createKafkaMessage(event)]
             globals = (await processor._parseKafkaBatch(messages))[0]
         })
 
         it('should filter out functions when team is quota limited', async () => {
-            // Mock quota limiting to return true for team2 (which doesn't have data_pipelines)
             jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockClear()
             jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockResolvedValue(true)
 
@@ -586,10 +570,8 @@ describe('CdpDatawarehouseEventsConsumer', () => {
 
             expect(hub.quotaLimiting.isTeamQuotaLimited).toHaveBeenCalledWith(team2.id, 'cdp_trigger_events')
 
-            // Now check invocations length - should be 0 because team2 is quota limited and has no legacy addon
             expect(invocations).toHaveLength(0)
 
-            // Check that quota_limited metrics were produced
             const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
             expect(metrics).toEqual(
                 expect.arrayContaining([
@@ -620,7 +602,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
         })
 
         it('should not filter out functions when team is not quota limited', async () => {
-            // Mock quota limiting to return false for team2
             jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockClear()
             jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockResolvedValue(false)
 
@@ -629,7 +610,6 @@ describe('CdpDatawarehouseEventsConsumer', () => {
             expect(invocations).toHaveLength(2)
             expect(hub.quotaLimiting.isTeamQuotaLimited).toHaveBeenCalledWith(team2.id, 'cdp_trigger_events')
 
-            // Check that triggered metrics were produced instead
             const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
             expect(metrics).toEqual(
                 expect.arrayContaining([

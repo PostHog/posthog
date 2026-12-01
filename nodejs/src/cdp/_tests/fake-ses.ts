@@ -55,8 +55,6 @@ function faultRuleOf(fault: FakeSesFault, dose: FaultRule['dose'] = { share: 1 }
 export async function startFakeSes(configurationSets: ConfigurationSets): Promise<FakeSes> {
     const edge = await startProviderEdge({ port: 0, configurationSets })
 
-    // The SDK signs every request, so it needs credentials even though the fake accepts any. It ignores
-    // the key pair while AWS_PROFILE is set, so the profile is unset until the fake closes.
     const credentialVariables = {
         AWS_ACCESS_KEY_ID: 'fake-ses',
         AWS_SECRET_ACCESS_KEY: 'fake-ses',
@@ -80,8 +78,6 @@ export async function startFakeSes(configurationSets: ConfigurationSets): Promis
         get sent() {
             return [...edge.sent]
         },
-        // A fault answers every later send, because the SDK retries throttles, 5xx responses and dropped
-        // connections on its own before the caller sees an error.
         failWith: (fault) => {
             edge.clearFaults()
             if (fault) {

@@ -22,7 +22,7 @@ describe('event sink mapping', () => {
             method: 'POST',
         },
         b: {
-            salesforcePath: '', // invalid because it does not have a salesforce path
+            salesforcePath: '',
             propertiesToInclude: '',
             method: 'POST',
         },

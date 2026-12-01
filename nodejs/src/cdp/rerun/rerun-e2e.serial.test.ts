@@ -52,24 +52,6 @@ interface PersistedRow {
     invocation_globals: string
 }
 
-/**
- * End-to-end exercise of the runs/rerun pipeline.
- *
- * Everything is real: real Kafka, real ClickHouse Kafka MV, real cyclotron-v2
- * postgres, real cyclotron worker, real rerun wrapper-job loop. The ONLY thing
- * mocked is the inbound Django request — we call `RerunJobManager.enqueue(...)`
- * directly with the same payload the Django view would proxy through.
- *
- * Flow under test:
- *   1. Hog function runs -> producer writes a 'succeeded' lifecycle row to
- *      Kafka -> MV lands it in `hog_invocation_results`.
- *   2. Simulated Django POST: `rerunManager.enqueue({ invocation_ids })`.
- *   3. Real `CdpRerunWorkerConsumer` dequeues the wrapper job, queries the
- *      real `hog_invocation_results`, rehydrates globals (rebuilding inputs),
- *      and re-enqueues onto the regular cyclotron queue.
- *   4. The real cyclotron worker picks up the rerun invocation and writes a
- *      second lifecycle row, this time with `is_retry=1` and `attempts > 1`.
- */
 describe('CDP hog invocation rerun e2e', () => {
     jest.setTimeout(60_000)
 
@@ -100,13 +82,8 @@ describe('CDP hog invocation rerun e2e', () => {
     })
 
     beforeEach(async () => {
-        // Use a real KafkaProducerWrapper per the cdp-e2e pattern — gives us a
-        // real producer to observe via KafkaProducerObserver.
         MockKafkaProducerWrapper.create = jest.fn((...args: any[]) => ActualKafkaProducerWrapper.create(...args))
 
-        // Ensure all topics exist (idempotently, without deleting) so the ClickHouse
-        // Kafka engine consumers keep their connections. Includes KAFKA_HOG_INVOCATION_RESULTS,
-        // which this test's MV needs but the shared set does not cover.
         await ensureKafkaTopics([...TEST_KAFKA_TOPICS, KAFKA_HOG_INVOCATION_RESULTS])
         await clickhouse.truncate('hog_invocation_results_data')
         await waitForHogInvocationResultsMvReady(clickhouse)
@@ -119,9 +96,6 @@ describe('CDP hog invocation rerun e2e', () => {
 
         team = await getFirstTeam(hub.postgres)
 
-        // The rerun strips `person` from invocation_globals — the cyclotron
-        // worker reloads it via getCyclotronPerson(distinct_id). Provide a mock
-        // person so the rerun can resolve `{person}` in the function's inputs.
         const mockPersonRepo: jest.Mocked<PersonReadRepository> = {
             fetchPerson: jest.fn().mockResolvedValue(undefined),
             fetchPersonsByDistinctIds: jest.fn().mockResolvedValue([
@@ -150,7 +124,6 @@ describe('CDP hog invocation rerun e2e', () => {
         hub.CYCLOTRON_NODE_DATABASE_URL = NODE_DB_URL
         hub.HOG_INVOCATION_RESULTS_ENABLED = true
 
-        // Clean any stale rerun wrapper jobs from prior runs.
         nodeAssertPool = new Pool({ connectionString: NODE_DB_URL })
         await nodeAssertPool.query('DELETE FROM cyclotron_jobs WHERE queue_name = $1', [RERUN_QUEUE_NAME])
 
@@ -181,9 +154,6 @@ describe('CDP hog invocation rerun e2e', () => {
             hogQueue: kafkaQueue,
             hogflowQueue: postgresV2Queue,
         })
-        // We call processBatch directly — no need to actually join the kafka group.
-        // Stubbing keeps the test off Redpanda's stale-group-protocol coordinator,
-        // which otherwise fails the join with "Inconsistent group protocol".
         eventsConsumer['kafkaConsumer'] = {
             connect: jest.fn(),
             disconnect: jest.fn(),
@@ -223,7 +193,6 @@ describe('CDP hog invocation rerun e2e', () => {
     })
 
     it('produces a succeeded lifecycle row, then reruns the invocation via the wrapper-job pipeline', async () => {
-        // ── 1. Original invocation succeeds ─────────────────────────────────
         mockFetch.mockResolvedValue({
             status: 200,
             json: () => Promise.resolve({ ok: true }),
@@ -235,7 +204,6 @@ describe('CDP hog invocation rerun e2e', () => {
         const { invocations } = await eventsConsumer.processBatch([globals])
         expect(invocations).toHaveLength(1)
 
-        // Wait for the terminal 'succeeded' row to flow Kafka -> MV -> ClickHouse.
         await waitForExpect(async () => {
             const rows = await clickhouse.query<PersistedRow>(
                 `SELECT invocation_id, status, is_retry, attempts, error_kind, function_kind
@@ -253,21 +221,9 @@ describe('CDP hog invocation rerun e2e', () => {
         const originalInvocationId = originalRows[0].invocation_id
         expect(originalRows[0].is_retry).toBe(0)
         expect(originalRows[0].function_kind).toBe('hog_function')
-        // invocation_globals is stored gzip+base64'd, not raw JSON — base64
-        // never starts with `{`. The rerun below proves the round-trip: it can
-        // only rehydrate and re-run if `decodeInvocationGlobals` decompresses
-        // this value correctly.
         expect(originalRows[0].invocation_globals.length).toBeGreaterThan(0)
         expect(originalRows[0].invocation_globals.startsWith('{')).toBe(false)
-        // The prior cyclotron_jobs row is in a terminal 'completed' state by
-        // this point. The rerun path's `overwriteExisting: true` upsert
-        // (cyclotron-v2 ON CONFLICT) handles the PK collision without us
-        // having to manually delete the row.
 
-        // ── 2. Mimic Django POST /rerun — only the request itself is faked ──────
-        // The rerun request requires a time window; we use a wide one around
-        // "now" (the lifecycle row's scheduled_at = current time) and restrict
-        // to a specific invocation_id via the optional filter field.
         const windowStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
         const windowEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
         const rerunJobId = await rerunManager.enqueue(team.id, 'hog_function', fnFetch.id, {
@@ -279,7 +235,6 @@ describe('CDP hog invocation rerun e2e', () => {
             },
         })
 
-        // Wrapper job is real and durable in test_cyclotron_node postgres.
         const wrapperRow = await nodeAssertPool.query(
             'SELECT id, queue_name, status FROM cyclotron_jobs WHERE id = $1',
             [rerunJobId]
@@ -290,7 +245,6 @@ describe('CDP hog invocation rerun e2e', () => {
             status: 'available',
         })
 
-        // ── 3. Rerun worker drains the wrapper job ────────────────────────────────
         rerunWorker = new CdpRerunWorkerConsumer(
             { ...hub, CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'postgres' },
             cdpDeps,
@@ -298,19 +252,11 @@ describe('CDP hog invocation rerun e2e', () => {
         )
         await rerunWorker.start()
 
-        // ── 4. Wait for the wrapper job to complete ────────────────────────────────
         await waitForExpect(async () => {
             const res = await nodeAssertPool.query('SELECT status FROM cyclotron_jobs WHERE id = $1', [rerunJobId])
-            // 'completed' = the paginator marked done=true and the worker acked.
             expect(res.rows[0]?.status).toBe('completed')
         }, 30_000)
 
-        // ── 5. Reruned invocation flows through the real cyclotron worker ─────────
-        // The paginator emits a 'running' row at re-enqueue time and the worker
-        // emits the terminal row when the rerun invocation completes. Both
-        // rows now correctly carry `is_retry=1` / `attempts=1` because the
-        // paginator sets `state.rerunAttempts=1` on the rehydrated invocation
-        // and `queueLifecycleRow` derives those columns from that field.
         await waitForExpect(async () => {
             const rows = await clickhouse.query<PersistedRow>(
                 `SELECT invocation_id, status, is_retry, attempts, error_kind, function_kind
@@ -320,36 +266,18 @@ describe('CDP hog invocation rerun e2e', () => {
                    AND invocation_id = '${originalInvocationId}'
                    AND is_retry = 1`
             )
-            // Either the paginator's running row, the worker's terminal row,
-            // or both should be present and tagged is_retry=1.
             expect(rows.length).toBeGreaterThanOrEqual(1)
             for (const row of rows) {
                 expect(row.attempts).toBe(1)
             }
         }, 30_000)
 
-        // ── 6. The hog function's fetch was called twice — once original, once rerun ─
-        // The wait above can pass on the paginator's running row, before the worker executes; poll for the fetch.
         await waitForExpect(() => {
             expect(mockFetch.mock.calls.length).toBeGreaterThanOrEqual(2)
         }, 30_000)
     })
 
     it('reruns successfully when person rehydration misses and the input reads person.properties', async () => {
-        // On the rerun path the paginator strips globals.person; the worker
-        // re-hydrates via getCyclotronPerson, which returns null when the
-        // distinct_id has no row in posthog_persondistinctid (cookieless
-        // events by design, deleted persons, etc.). The worker must fall back
-        // to an empty person stub — leaving globals.person as undefined halts
-        // any input bytecode dereferencing `person.properties.*` with "Could
-        // not execute bytecode", before coalesce fallbacks can traverse to an
-        // event-level branch.
-        //
-        // If the worker's null-lookup fallback regresses, this test's rerun
-        // fetch never fires and the count assertion fails.
-
-        // Custom function whose input specifically dereferences
-        // `person.properties.foo` — the shape that crashed pre-fix.
         const FALLBACK_WEBHOOK_URL = 'https://example.com/person-props-fallback'
         const gclidLikeHog = `
         let res := fetch(inputs.url, { 'method': 'POST', 'body': f'foo={inputs.foo}' });
@@ -368,8 +296,6 @@ describe('CDP hog invocation rerun e2e', () => {
                     value: FALLBACK_WEBHOOK_URL,
                     bytecode: ['_h', 32, FALLBACK_WEBHOOK_URL],
                 },
-                // Same shape as the Google Ads template: person.properties first,
-                // event.properties as the tail fallback.
                 foo: {
                     value: '{person.properties.foo ?? event.properties.foo}',
                     bytecode: await compileHog('return person.properties.foo ?? event.properties.foo'),
@@ -386,19 +312,9 @@ describe('CDP hog invocation rerun e2e', () => {
             dump: () => Promise.resolve(),
         })
 
-        // Simulate cookieless / missing-person for the rerun: personRepo returns
-        // no rows for any distinct_id, so getCyclotronPerson returns null. The
-        // ORIGINAL invocation doesn't call the repo — events consumer uses the
-        // person we attach to data.person directly — so this only affects the
-        // rerun path's rehydration.
         const personRepo = cdpDeps.personRepository as jest.Mocked<PersonReadRepository>
         personRepo.fetchPersonsByDistinctIds.mockResolvedValue([])
 
-        // Original event carries the fallback value on event.properties. The
-        // person we hand-attach here has no `foo`, so even on the original the
-        // coalesce falls through to event.properties.foo — proving the
-        // fallback wiring is real (and letting the rerun's stubbed-empty
-        // person hit the same branch).
         const cookielessGlobals = createHogExecutionGlobals({
             project: { id: team.id } as any,
             event: {
@@ -412,13 +328,11 @@ describe('CDP hog invocation rerun e2e', () => {
                 id: '',
                 name: 'cookieless_stub',
                 url: 'http://localhost:8000/persons/cookieless_stub',
-                properties: {}, // no `foo` — coalesce must reach event branch
+                properties: {},
             },
         })
 
         const { invocations } = await eventsConsumer.processBatch([cookielessGlobals])
-        // Both fnFetch (from beforeEach) and personPropsFn match a $pageview — we
-        // care about ours.
         const personPropsInvocations = invocations.filter((i) => i.functionId === personPropsFn.id)
         expect(personPropsInvocations).toHaveLength(1)
 
@@ -436,7 +350,6 @@ describe('CDP hog invocation rerun e2e', () => {
         )
         const originalInvocationId = originalRows[0].invocation_id
 
-        // Trigger the rerun scoped to just this invocation_id.
         const windowStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
         const windowEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
         const rerunJobId = await rerunManager.enqueue(team.id, 'hog_function', personPropsFn.id, {
@@ -460,12 +373,6 @@ describe('CDP hog invocation rerun e2e', () => {
             expect(res.rows[0]?.status).toBe('completed')
         }, 30_000)
 
-        // The core assertion: the rerun re-fired the fetch to our specific URL,
-        // with the value coming through the coalesce's event-level fallback.
-        // Pre-fix, the input eval crashed on `undefined.properties` and this
-        // count stayed at 1 (just the original). Post-fix, it's 2 (original +
-        // rerun), and the rerun's body carries `foo=from-event`.
-        // Job 'completed' only means the paginator finished re-enqueueing; the worker executes asynchronously, so poll.
         await waitForExpect(() => {
             expect(
                 mockFetch.mock.calls.filter(([url]) => String(url).startsWith(FALLBACK_WEBHOOK_URL)).length
@@ -477,16 +384,6 @@ describe('CDP hog invocation rerun e2e', () => {
     })
 
     it('reruns a multi-action hog flow by resuming, not restarting, so completed actions do not re-fire', async () => {
-        // The hog-flow counterpart to the hog_function reruns above, and the core
-        // guard for #70792: a hog_function rerun re-executes the whole function
-        // (fetch fires again, by design), but a hog FLOW rerun must RESUME from
-        // where the recorded run left off — never restart from the trigger and
-        // re-run already-completed actions. A completed flow's recorded state
-        // sits at `exit`, so its rerun resumes there and the fetch action never
-        // fires a second time. Pre-#70792 the rehydration dropped `currentAction`,
-        // the flow restarted from the trigger, and the fetch re-fired — the
-        // double-send this proves is gone. Distinct URL isolates the flow's fetch
-        // from the beforeEach hog_function that also matches this event.
         const FLOW_WEBHOOK_URL = 'https://example.com/flow-resume-webhook'
 
         mockFetch.mockResolvedValue({
@@ -497,8 +394,6 @@ describe('CDP hog invocation rerun e2e', () => {
             dump: () => Promise.resolve(),
         })
 
-        // The flow's function action runs a template, not inline hog — insert the same
-        // fetch template the workflows-e2e suite uses.
         await insertHogFunctionTemplate(hub.postgres, {
             id: 'template-rerun-e2e-fetch',
             name: 'Rerun E2E Fetch',
@@ -538,12 +433,9 @@ describe('CDP hog invocation rerun e2e', () => {
             .build()
         await insertHogFlow(hub.postgres, flow)
 
-        // The hog-flow worker polls the same postgres-v2 backend the events consumer
-        // routes flows to (hogflowQueue in beforeEach).
         hogflowWorker = new CdpCyclotronWorkerHogFlow(hub, cdpDeps, postgresV2Queue)
         await hogflowWorker.start()
 
-        // ── 1. Original flow runs to completion — fetch fires exactly once ──────────
         const { backgroundTask } = await eventsConsumer.processBatch([globals])
         await backgroundTask
 
@@ -551,7 +443,6 @@ describe('CDP hog invocation rerun e2e', () => {
             expect(mockFetch.mock.calls.filter(([url]) => String(url) === FLOW_WEBHOOK_URL).length).toBe(1)
         }, 15_000)
 
-        // Terminal 'succeeded' hog_flow row lands in ClickHouse via Kafka -> MV.
         await waitForExpect(async () => {
             const rows = await clickhouse.query<PersistedRow>(
                 `SELECT invocation_id, status, is_retry, function_kind
@@ -570,7 +461,6 @@ describe('CDP hog invocation rerun e2e', () => {
         expect(originalRows[0].is_retry).toBe(0)
         const originalInvocationId = originalRows[0].invocation_id
 
-        // ── 2. Mimic Django POST /rerun for the flow, scoped to this invocation ─────
         const windowStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
         const windowEnd = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
         const rerunJobId = await rerunManager.enqueue(team.id, 'hog_flow', flow.id, {
@@ -582,7 +472,6 @@ describe('CDP hog invocation rerun e2e', () => {
             },
         })
 
-        // ── 3. Rerun worker drains the wrapper job (hog_flow -> postgres-v2) ────────
         rerunWorker = new CdpRerunWorkerConsumer(
             { ...hub, CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'postgres' },
             cdpDeps,
@@ -595,9 +484,6 @@ describe('CDP hog invocation rerun e2e', () => {
             expect(res.rows[0]?.status).toBe('completed')
         }, 30_000)
 
-        // ── 4. Rerun invocation flows back through the real hog-flow worker ─────────
-        // Wait for the rerun's terminal row (is_retry=1) so we know it fully executed
-        // — by this point it would have re-fired the fetch if it were restarting.
         await waitForExpect(async () => {
             const rows = await clickhouse.query<PersistedRow>(
                 `SELECT invocation_id, status, is_retry, function_kind
@@ -610,8 +496,6 @@ describe('CDP hog invocation rerun e2e', () => {
             expect(rows.length).toBeGreaterThanOrEqual(1)
         }, 30_000)
 
-        // ── 5. The resume ran nothing already done: the fetch is still at ONE call ──
-        // Restart-from-trigger (the pre-#70792 bug) would make this 2.
         expect(mockFetch.mock.calls.filter(([url]) => String(url) === FLOW_WEBHOOK_URL).length).toBe(1)
     })
 })

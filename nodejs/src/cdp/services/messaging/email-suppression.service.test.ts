@@ -59,7 +59,6 @@ describe('EmailSuppressionService', () => {
 
     describe('recordTransientBounces (threshold=3)', () => {
         beforeEach(() => {
-            // Threshold=3 gives a clean boundary: 2 bounces must not flip, 3 must.
             process.env.EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD = '3'
         })
 
@@ -107,7 +106,6 @@ describe('EmailSuppressionService', () => {
             await svc.recordTransientBounces(team.id, [email], 'temp')
             expect((await readRow(email))?.transient_bounce_count).toBe(2)
 
-            // Newer delivery timestamp than the just-recorded bounces.
             const newerTimestamp = new Date(Date.now() + 60 * 1000).toISOString()
             await svc.recordDeliveries(team.id, [email], newerTimestamp)
             expect(await readRow(email)).toMatchObject({
@@ -117,8 +115,6 @@ describe('EmailSuppressionService', () => {
         })
 
         it('does not reset the counter when the delivery is missing a timestamp (fail closed)', async () => {
-            // Guards against a caller that forgets to pass the delivery timestamp — without one we
-            // can't prove the delivery is newer than the last bounce, so we leave the counter alone.
             const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
             const email = 'no-timestamp@example.com'
 
@@ -130,8 +126,6 @@ describe('EmailSuppressionService', () => {
         })
 
         it('ignores a delivery older than the last bounce (out-of-order events)', async () => {
-            // Guards against SES delivery + bounce notifications for different sends arriving in any
-            // order — a late delivery for an older send must not erase a fresh bounce.
             const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
             const email = 'flaky@example.com'
 
@@ -139,7 +133,6 @@ describe('EmailSuppressionService', () => {
             const rowAfterBounce = await readRow(email)
             expect(rowAfterBounce?.transient_bounce_count).toBe(1)
 
-            // Delivery timestamp is 1 hour before the bounce we just recorded.
             const olderTimestamp = new Date(Date.now() - 60 * 60 * 1000).toISOString()
             await svc.recordDeliveries(team.id, [email], olderTimestamp)
 
@@ -227,7 +220,6 @@ describe('EmailSuppressionService', () => {
 
     describe('recordHardBounces', () => {
         beforeEach(() => {
-            // Threshold irrelevant — hard bounces suppress on the first hit.
             process.env.EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD = '5'
         })
 
@@ -327,7 +319,6 @@ describe('EmailSuppressionService', () => {
         it('escalates an unsuppressed BOUNCE counter to suppressed when a hard bounce lands', async () => {
             const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
             const email = 'escalating@example.com'
-            // Two soft bounces — below threshold, still unsuppressed.
             await svc.recordTransientBounces(team.id, [email], 'temp')
             await svc.recordTransientBounces(team.id, [email], 'temp')
             expect(await readRow(email)).toMatchObject({ suppressed: false, transient_bounce_count: 2 })
@@ -335,7 +326,6 @@ describe('EmailSuppressionService', () => {
             await svc.recordHardBounces(team.id, [email], 'smtp; 550 5.1.1 user unknown')
             expect(await readRow(email)).toMatchObject({
                 suppressed: true,
-                // Counter is history; we keep it. Hard bounce is now the operative reason.
                 transient_bounce_count: 2,
             })
         })
@@ -360,7 +350,6 @@ describe('EmailSuppressionService', () => {
                 source: 'MANUAL',
                 suppressed: true,
             })
-            // The reason must not be overwritten to the auto-suppressed one.
             const detail = await hub.postgres.query<{ reason: string }>(
                 PostgresUse.COMMON_READ,
                 `SELECT reason FROM posthog_messagesuppression WHERE team_id = $1 AND identifier = $2`,
@@ -404,7 +393,6 @@ describe('EmailSuppressionService', () => {
             expect(await readRow(email)).toMatchObject({
                 source: 'COMPLAINT',
                 suppressed: true,
-                // Counter is history; we keep it. The complaint is now the operative reason.
                 transient_bounce_count: 1,
             })
         })
@@ -438,8 +426,6 @@ describe('EmailSuppressionService', () => {
         it.each(['hard', 'transient'] as const)(
             'keeps source and reason on a complaint row when a later %s bounce lands',
             async (bounceType) => {
-                // Threshold=1 so one soft bounce crosses it. Above 1 the transient path never
-                // reaches the branch that rewrites the reason, and the case would prove nothing.
                 process.env.EMAIL_SUPPRESSION_TRANSIENT_BOUNCE_THRESHOLD = '1'
                 const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
                 const email = `complained-then-${bounceType}@example.com`
@@ -458,10 +444,7 @@ describe('EmailSuppressionService', () => {
                     [team.id, email],
                     'test-read-complaint-then-bounce'
                 )
-                // Without the precedence the row would read as a bounce suppression while still
-                // tagged COMPLAINT.
                 expect(detail.rows[0].reason).toBe('Auto-suppressed after a spam complaint (feedback type: abuse)')
-                // The bounce is still recorded, just not as the row's headline reason.
                 expect(detail.rows[0].last_bounce_diagnostic).toBe(diagnostic)
             }
         )
@@ -497,7 +480,6 @@ describe('EmailSuppressionService', () => {
                         'test-insert-manual-suppression'
                     )
                 } else if (step === 'legacy-hard') {
-                    // A row written before `hard_bounced_at` existed: the mark is only in the reason.
                     await hub.postgres.query(
                         PostgresUse.COMMON_WRITE,
                         `INSERT INTO posthog_messagesuppression
@@ -515,7 +497,6 @@ describe('EmailSuppressionService', () => {
                 } else if (step === 'soft') {
                     await svc.recordTransientBounces(team.id, [email], 'smtp; 421 try again later')
                 } else {
-                    // Bounces stamp last_bounce_at with NOW(), so a delivery has to be newer than that.
                     await svc.recordDeliveries(team.id, [email], new Date(Date.now() + 60_000).toISOString())
                 }
             }
@@ -529,7 +510,6 @@ describe('EmailSuppressionService', () => {
         const newService = (globalHardBounceEnforce: boolean): EmailSuppressionService =>
             new EmailSuppressionService(hub.postgres, { ...emailSuppressionConfigFromEnv(), globalHardBounceEnforce })
 
-        // The list is instance-global and outlives each test's team, so every test uses its own address.
         const bounceForAnotherTeam = async (email: string): Promise<number> => {
             const otherTeamId = await createTeam(hub.postgres, team.organization_id)
             const svc = newService(true)
@@ -553,8 +533,6 @@ describe('EmailSuppressionService', () => {
             }
         )
 
-        // A row that only counts soft bounces is not on the team's list, so unlike a removal it must not lift the
-        // global block.
         it.each([
             ['the team removed the address', 'removed', false],
             ['a later delivery cleared the entry', 'delivered', false],
@@ -584,7 +562,6 @@ describe('EmailSuppressionService', () => {
                     transient_bounce_count: 2,
                 })
             } else {
-                // Bounces stamp last_bounced_at with NOW(), so a delivery has to be newer than that.
                 await newService(true).recordDeliveries(
                     otherTeamId,
                     [email],
@@ -674,7 +651,6 @@ describe('EmailSuppressionService', () => {
 
         const HOUR = 60 * 60_000
         const DAY = 24 * HOUR
-        // Steps run in processing order. Each age is how long ago SES saw the event, and no age means no SES timestamp.
         it.each([
             [
                 'a delivery newer than the bounce',
@@ -816,9 +792,6 @@ describe('EmailSuppressionService', () => {
 
     describe('cache invalidation', () => {
         it("a write for one team does not evict another team's cached entries", async () => {
-            // Guards against a regression from markForRefresh(touchedKeys) back to clear() — clear()
-            // would drop every team's cache on any write, causing a thundering-herd read against
-            // Postgres in busy multi-tenant pods.
             const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
             const otherTeamId = await createTeam(hub.postgres, team.organization_id)
             const otherEmail = 'keep-me-cached@example.com'
@@ -833,11 +806,8 @@ describe('EmailSuppressionService', () => {
                 'test-insert-other-team'
             )
 
-            // Warm both teams' caches.
             expect(await svc.isSuppressed(otherTeamId, otherEmail)).toBe(true)
 
-            // Simulate a state change we should NOT observe via cache (would only be visible via a
-            // full cache clear + refetch): delete the row directly.
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 `DELETE FROM posthog_messagesuppression WHERE team_id = $1 AND identifier = $2`,
@@ -845,10 +815,8 @@ describe('EmailSuppressionService', () => {
                 'test-delete-other-team'
             )
 
-            // Trigger a write to `team.id` — must not invalidate other-team entries.
             await svc.recordTransientBounces(team.id, ['unrelated@example.com'], 'temp')
 
-            // Other team's entry is still served from cache (would be `false` if clear() ran).
             expect(await svc.isSuppressed(otherTeamId, otherEmail)).toBe(true)
         })
     })
@@ -895,7 +863,6 @@ describe('EmailSuppressionService', () => {
             expect(await svc.isSuppressed(team.id, email, { transactional })).toBe(expected)
         })
 
-        // A load that throws holds every send in the batch, so a bad key must not break a valid team's lookup.
         it.each<[string, unknown, string]>([
             ...INVALID_TEAM_ID_KEYS.map((key): [string, unknown, string] => [
                 `invalid team id ${String(key)}`,

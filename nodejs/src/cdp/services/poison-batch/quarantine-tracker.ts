@@ -9,9 +9,6 @@ import { positiveInteger } from './crash-guard'
 
 const trackers = new Set<QuarantineTracker>()
 
-// The CdpHogdlqFunctionRepeatedlyQuarantined alert in charts reads this name and its labels, so a rename
-// silences it. A counter would not do: the dead letter worker crashes on the invocations it quarantines, and a
-// crash loses the increments since the last scrape.
 new Gauge({
     name: 'cdp_quarantined_functions',
     help: 'Distinct invocations quarantined within CDP_QUARANTINE_ESCALATION_WINDOW_SECONDS, for each function at or above CDP_QUARANTINE_ESCALATION_THRESHOLD. Read from Valkey at scrape time, and empty when Valkey does not answer in time.',
@@ -25,14 +22,12 @@ new Gauge({
     },
 })
 
-// Holds each function with a quarantine in the window, so a scrape reads only those functions.
 const QUARANTINED_FUNCTIONS_KEY = 'cdp:quarantined-functions'
 
 const quarantinedInvocationsKey = (functionId: string): string => `cdp:quarantined-invocations:${functionId}`
 
 const quarantinedFunctionTeamKey = (functionId: string): string => `cdp:quarantined-function-team:${functionId}`
 
-// Prometheus gives up on a scrape after its own timeout, and an empty gauge beats a failed scrape.
 const SCRAPE_TIMEOUT_MS = 2_000
 
 export type QuarantineTrackerConfig = {
@@ -42,11 +37,6 @@ export type QuarantineTrackerConfig = {
 
 type QuarantinedFunction = { functionId: string; teamId: string; quarantined: number }
 
-/**
- * Counts the distinct quarantined invocations of each hog function in Valkey. The count is by function id
- * alone, so an invocation whose payload lost its team still counts. A person decides what happens to the
- * function, so this only reports it through cdp_quarantined_functions.
- */
 export class QuarantineTracker {
     constructor(
         private valkey: RedisV2,
@@ -59,7 +49,6 @@ export class QuarantineTracker {
         trackers.delete(this)
     }
 
-    /** Never throws, because the quarantine must commit whether or not its function could be counted. */
     public async observe(invocations: CyclotronJobInvocation[]): Promise<void> {
         const byFunction = new Map<string, { ids: Set<string>; teamId?: number }>()
         for (const { functionId, id, teamId } of invocations) {
@@ -83,8 +72,6 @@ export class QuarantineTracker {
                 for (const [functionId, { ids, teamId }] of byFunction) {
                     const key = quarantinedInvocationsKey(functionId)
                     pipeline.zremrangebyscore(key, '-inf', now - windowSeconds * 1000)
-                    // NX keeps the time of the first quarantine, so a duplicate on the topic neither counts again
-                    // nor stretches the window.
                     pipeline.zadd(key, 'NX', ...[...ids].flatMap((id) => [now, id]))
                     pipeline.expire(key, windowSeconds)
                     if (teamId !== undefined) {
@@ -107,7 +94,6 @@ export class QuarantineTracker {
         }
     }
 
-    /** Reads the functions at or above the threshold. Returns none when Valkey fails or is slow. */
     public async functionsAtThreshold(): Promise<QuarantinedFunction[]> {
         let timer: NodeJS.Timeout | undefined
         const timeout = new Promise<never>((_, reject) => {

@@ -32,8 +32,6 @@ print(response.body.detail)
             type: 'string',
             label: 'Message category',
             required: true,
-            // The builder renders a category picker for this input. The callback compares the value with the
-            // categories the saved workflow names, so it can't be a template.
             hidden: true,
             templating: false,
             description: 'The message category to opt the recipient out of, or $all for all marketing messages.',

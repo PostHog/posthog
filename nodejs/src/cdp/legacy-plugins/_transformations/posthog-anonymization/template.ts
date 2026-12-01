@@ -1,7 +1,6 @@
 import { LegacyTransformationPlugin } from '../../types'
 import { processEvent } from './src/processEvent'
 
-// NOTE: This is a deprecated plugin and should never be shown to new users
 export const posthogAnonymization: LegacyTransformationPlugin = {
     processEvent,
     template: {

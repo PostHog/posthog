@@ -7,7 +7,6 @@ export const CyclotronInputSchema = z.object({
     templating: z.enum(['hog', 'liquid']).optional(),
     secret: z.boolean().optional(),
     bytecode: z.any().optional(),
-    /** The runtime contract the bytecode was compiled against. Absent on templates saved before stamping. */
     bytecode_contract: z.string().optional(),
     order: z.number().optional(),
 })
@@ -70,13 +69,6 @@ export const CyclotronInputMappingSchema = z.object({
     filters: z.any().optional().nullable(),
 })
 
-// The invariants the cyclotron-hog worker relies on when it enriches and
-// executes an invocation: `globals.project.{id,url}` and
-// `globals.event.{distinct_id,properties}` are dereferenced unguarded
-// downstream, so an invocation reconstructed without them is a poison pill.
-// Validate these rather than blind-casting a deserialized/rehydrated payload.
-// Everything else stays permissive (`passthrough`) so drift on non-critical
-// fields never rejects an otherwise-valid message.
 export const HogFunctionInvocationGlobalsSchema = z
     .object({
         project: z
@@ -100,19 +92,6 @@ export type CyclotronInputType = z.infer<typeof CyclotronInputSchema>
 
 export type CyclotronInputMappingType = z.infer<typeof CyclotronInputMappingSchema>
 
-// When `aws_sigv4` is present on a fetch queue payload, the cyclotron fetch
-// executor re-signs the request with AWS Signature V4 immediately before each
-// attempt (including retries), overwriting any stale `Authorization` and
-// `X-Amz-Date` headers. This is the only path that keeps a retry within AWS's
-// 5-minute signature window — never embed a pre-signed Authorization header
-// in the queue payload.
-//
-// Credentials are NOT carried on the queue payload — the `*_input` fields are
-// input-key references that the executor resolves against `HogFunction.inputs`
-// at fetch time. The cyclotron `cyclotron_jobs.state` blob is plaintext JSON;
-// embedding credential strings on the queue payload would defeat the at-rest
-// encryption that `EncryptedJSONStringField` provides on
-// `posthog_hogfunction.encrypted_inputs`.
 export const CyclotronInvocationQueueParametersFetchAwsSigV4Schema = z.object({
     service: z.string(),
     region: z.string(),
@@ -121,14 +100,6 @@ export const CyclotronInvocationQueueParametersFetchAwsSigV4Schema = z.object({
     session_token_input: z.string().optional(),
 })
 
-// When `standard_webhooks` is present on a fetch queue payload, the cyclotron
-// fetch executor signs the request per the Standard Webhooks spec immediately
-// before each attempt. Like `aws_sigv4` above, `secret_input` is an input-key
-// reference resolved at fetch time, because the queue payload is plaintext JSON.
-// `webhook_id` is minted per fetch call by the fetch async function and lives in
-// the payload so retries of that call reuse it: the spec makes it the receiver's
-// idempotency key, so it must stay constant across attempts of one delivery and
-// differ between two deliveries, including two in the same invocation.
 export const CyclotronInvocationQueueParametersFetchStandardWebhooksSchema = z.object({
     secret_input: z.string(),
     webhook_id: z.string(),
@@ -149,7 +120,6 @@ export const CyclotronInvocationQueueParametersFetchSchema = z.object({
     aws_sigv4: CyclotronInvocationQueueParametersFetchAwsSigV4Schema.optional(),
     standard_webhooks: CyclotronInvocationQueueParametersFetchStandardWebhooksSchema.optional(),
     hmac_sha256: CyclotronInvocationQueueParametersFetchHmacSha256Schema.optional(),
-    // An input-key reference, like the `*_input` fields above, so credential header values stay out of the fetch parameters.
     secret_headers_input: z.string().optional(),
 })
 
@@ -177,8 +147,6 @@ export const CyclotronInvocationQueueParametersEmailSchema = z.object({
     from: z.object({
         integrationId: z.number(),
         integrationIds: z.array(z.number()).max(MAX_WORKFLOW_EMAIL_SENDERS).optional(),
-        // Templated per-invocation sender overrides. EmailService requires the rendered
-        // address to be on the selected integration's verified domain before it reaches the provider.
         email: z.string().optional(),
         name: z.string().optional(),
     }),
@@ -186,7 +154,6 @@ export const CyclotronInvocationQueueParametersEmailSchema = z.object({
     bcc: z.string().optional(),
     subject: z.string(),
     preheader: z.string().optional(),
-    // Emails authored through the API or MCP often carry html only.
     text: z.string().optional(),
     html: z.string(),
     attachments: z.array(EmailAttachmentMetadataSchema).max(MAX_EMAIL_ATTACHMENTS).optional(),

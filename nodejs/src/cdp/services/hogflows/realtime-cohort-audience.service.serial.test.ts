@@ -37,7 +37,6 @@ describe('RealtimeCohortAudienceService', () => {
         const members = await Promise.all([1, 2, 3].map(() => insertMembership(TEAM_ID, COHORT_ID, true)))
         await insertMembership(TEAM_ID, COHORT_ID, false)
         await insertMembership(TEAM_ID, COHORT_ID + 1, true)
-        // The same cohort id under another team must never reach this audience.
         await insertMembership(TEAM_ID + 1, COHORT_ID, true)
 
         const collected: string[] = []
@@ -69,7 +68,6 @@ describe('RealtimeCohortAudienceService', () => {
             await jest.advanceTimersByTimeAsync(MEMBER_PAGE_DEADLINE_MS)
             await outcome
             if (query) {
-                // Releasing with an error makes the pool end the connection instead of reusing it.
                 expect(client.release).toHaveBeenCalledWith(expect.any(Error))
             }
         } finally {

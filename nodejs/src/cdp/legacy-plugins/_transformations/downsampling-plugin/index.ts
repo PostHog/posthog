@@ -17,14 +17,7 @@ export function setupPlugin({ config, global }: LegacyTransformationPluginMeta) 
             : config.triggeringEvents.split(',').map((event: string) => event.trim())
 }
 
-// /* Runs on every event */
 export function processEvent(event: PluginEvent, { global }: LegacyTransformationPluginMeta) {
-    // hash is a sha256 hash of the distinct_id represented in base 16
-    // We take the first 15 digits, convert this into an integer,
-    // dividing by the biggest 15 digit, base 16 number to get a value between 0 and 1.
-    // This is stable, so a distinct_id that was allowed before will continue to be allowed,
-    // even if the percentage increases
-
     let shouldIngestEvent = true
     if (global.triggeringEvents.length === 0 || global.triggeringEvents.includes(event.event)) {
         if (global.randomSampling) {

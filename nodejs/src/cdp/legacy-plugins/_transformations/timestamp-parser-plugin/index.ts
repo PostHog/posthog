@@ -13,15 +13,12 @@ export function processEvent(event: PluginEvent, _meta: LegacyTransformationPlug
 
     let dt: DateTime | null = null
 
-    // Handle Unix timestamp (milliseconds)
     if (typeof event['timestamp'] === 'number') {
         dt =
             event['timestamp'] > 999999999999
                 ? DateTime.fromMillis(event['timestamp'])
                 : DateTime.fromSeconds(event['timestamp'])
-    }
-    // Handle ISO string
-    else if (typeof event['timestamp'] === 'string') {
+    } else if (typeof event['timestamp'] === 'string') {
         dt = DateTime.fromISO(event['timestamp'])
     }
 

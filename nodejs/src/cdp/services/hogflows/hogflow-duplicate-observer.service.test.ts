@@ -94,7 +94,6 @@ describe('HogFlowDuplicateObserverService', () => {
         await observer.observe(buildInvocation({ id: 'inv-A' }), buildAction('action-1'))
         await observer.observe(buildInvocation({ id: 'inv-B' }), buildAction('action-1'))
 
-        // The second observation must NOT overwrite the first (NX) — verifies single-call atomicity.
         expect(await readKey(`${KEY_PREFIX}event-1:action-1`)).toBe('inv-A')
         expect(await dupCounterValue(WORKFLOW_ID)).toBe(1)
     })

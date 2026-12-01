@@ -17,7 +17,6 @@ const getMessageOptOutJwt = (): ScopedServiceJwt =>
 
 const OPT_OUT_TIMEOUT_MS = 10_000
 
-// The step test panel mocks async functions by default, so `mock` runs these checks too.
 const parsePayload = (args: any[]): { category_id: string; identifier: string } => {
     const [payload] = args as [{ category_id?: unknown; identifier?: unknown } | undefined]
     const categoryId = typeof payload?.category_id === 'string' ? payload.category_id.trim() : ''
@@ -48,7 +47,6 @@ registerAsyncFunction('postHogOptOutOfMessages', {
                 'Opt out of messages is not configured. Set WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET on the worker and Django to matching keys.'
             )
         }
-        // Repeating the call is safe because opting out twice leaves the recipient opted out.
         await callInternalApi(context, result, {
             jwt,
             path: `/api/projects/${context.invocation.teamId}/workflow_message_opt_outs/`,

@@ -77,16 +77,8 @@ type IntakeRun = {
     producedAt: number | undefined
 }
 
-// A shadow copy repeats a run the route already inserted and claimed. Once the claim can have expired with its job,
-// inserting the copy would run it a second time, so an older copy is skipped. Topic retention keeps copies younger.
 export const SHADOW_COPY_MAX_AGE_MS = IDEMPOTENCY_KEY_TTL_MS - 4 * 60 * 60 * 1000
 
-/**
- * Inserts a batch of intake messages as cyclotron jobs, each run exactly once.
- *
- * Resolves only after every job, row and dead letter is written, so the caller stores offsets after it. Throws to
- * have Kafka redeliver the batch, and a redelivered run that already committed claims as replayed.
- */
 export async function insertIntakeBatch(
     messages: Message[],
     services: IntakeBatchServices,
@@ -95,10 +87,7 @@ export async function insertIntakeBatch(
     const { runs: parsed, unparseable } = parse(messages)
     const runs = firstOfEachRun(parsed, options.kind).filter((run) => !isExpiredShadowCopy(run, options.kind))
 
-    // Dead letters are recorded only after the claim commits, so a batch that fails at the claim leaves nothing for its
-    // retry to park twice.
     await claimRuns(runs, services, options)
-    // Before the dead letters, so a failure there cannot leave the rows of committed runs queued for a redelivery to drop.
     const { produced } = await services.invocationResults.handOffQueuedRows()
     await Promise.all([produced, services.emailStatus.flush()])
 
@@ -181,8 +170,6 @@ async function claimRuns(runs: IntakeRun[], services: IntakeBatchServices, optio
     if (runs.length === 0) {
         return
     }
-    // Prepared before the claim, as Run intake does: the running row stamps firstScheduledAt on the state, which the
-    // job must store, and its version must come before a worker that finishes the job first.
     const runningRows = runs.map((run) => services.invocationResults.prepareLifecycleRow(run.invocation, 'running'))
     const outcomes = await claimWithRetry(
         runs.map((run) => ({
@@ -197,7 +184,6 @@ async function claimRuns(runs: IntakeRun[], services: IntakeBatchServices, optio
     const claimedAt = Date.now()
     runs.forEach((run, i) => {
         claimsCounter.labels({ kind: options.kind, outcome: outcomes[i] }).inc()
-        // Only an async run's first insert counts: a shadow copy never waits a caller, and a redelivery is not a new wait.
         if (!run.message.shadow && outcomes[i] === 'created' && run.producedAt !== undefined) {
             claimDelayMs.labels({ kind: options.kind }).observe(claimedAt - run.producedAt)
         }
@@ -207,7 +193,6 @@ async function claimRuns(runs: IntakeRun[], services: IntakeBatchServices, optio
                 queueSend(run, services)
             }
         } else if (outcomes[i] === 'mismatch') {
-            // The run shares its id with the first request of its key, so no row can name it without naming that one.
             logger.warn('[CdpIntake] An idempotency key was reused for a different request', {
                 kind: options.kind,
                 team_id: run.message.teamId,
@@ -245,7 +230,6 @@ function queueSend({ message }: IntakeRun, { emailStatus, stateOpener }: IntakeB
     const priorityClass = message.job.priority === EMAIL_QUEUE_PRIORITY.bulk ? 'bulk' : 'fast'
     cdpEmailQueuedTotal.labels(priorityClass).inc()
     const state = message.job.state?.state as Partial<HogFlowInvocationContext> | null
-    // The recipient can be sealed. It is opened in a copy, because the message's own state goes to Postgres as it is.
     const opened = message.job.state?.sealed
         ? openSealedState(
               structuredClone(message.job.state) as SerializedJobState,
@@ -266,8 +250,6 @@ function queueSend({ message }: IntakeRun, { emailStatus, stateOpener }: IntakeB
     })
 }
 
-// The consumer never loads the workflow: a deleted team or a disabled workflow still inserts, and the worker refuses
-// the run. The rows need only the workflow id. The state is the message's own object, so a stamp on it reaches the job.
 function intakeInvocation(message: IntakeMessage): IntakeRun['invocation'] {
     const functionId = message.job.functionId ?? ''
     return {

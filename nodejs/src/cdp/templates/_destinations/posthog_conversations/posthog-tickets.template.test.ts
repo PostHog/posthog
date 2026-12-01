@@ -40,8 +40,6 @@ describe('posthog conversations ticket templates', () => {
         })
 
         it('surfaces the API error body when the request fails', async () => {
-            // A revoked ticket claim or unprovisioned secret is the common failure here, and
-            // the bare status code alone gave the customer nothing to act on.
             tester.mockInternalFetchResponse({ status: 401, body: { error: 'Invalid API key' } })
 
             let response = await tester.invoke(

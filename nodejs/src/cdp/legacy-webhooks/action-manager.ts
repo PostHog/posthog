@@ -36,7 +36,6 @@ export class ActionManager {
     }
 
     public async start(): Promise<void> {
-        // TRICKY - when running with individual capabilities, this won't run twice but locally or as a complete service it will...
         if (this.started) {
             return
         }
@@ -44,7 +43,6 @@ export class ActionManager {
 
         await this.reloadAllActions()
 
-        // every 5 minutes all ActionManager caches are reloaded for eventual consistency
         this.refreshJob = schedule.scheduleJob('*/5 * * * *', async () => {
             await this.reloadAllActions().catch((error) => {
                 logger.error('🍿', 'Error reloading actions:', error)
@@ -185,7 +183,6 @@ export async function fetchActionRestHooks(client: PostgresRouter, actionId?: Ho
         )
         return rows
     } catch (err) {
-        // On FOSS this table does not exist - ignore errors
         if (err.message.includes('relation "ee_hook" does not exist')) {
             return []
         }

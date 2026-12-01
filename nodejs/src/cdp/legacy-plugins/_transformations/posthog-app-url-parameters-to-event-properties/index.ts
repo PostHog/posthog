@@ -71,8 +71,6 @@ export const processEvent = (event: PluginEvent, meta: LocalMeta): PluginEvent =
                 const customName = meta.config.customNames?.[name]
                 const key = customName || `${meta.config.prefix}${name}${meta.config.suffix}`
 
-                // if we've only got one, then just store the first string as a string
-                // unless we want them all JSON-ified
                 const storeValue = value.length === 1 && !meta.global.alwaysJson ? value[0] : JSON.stringify(value)
 
                 event.properties[key] = storeValue

@@ -2,9 +2,6 @@ import { resolveStandardWebhooksKey, signStandardWebhooksRequest } from './stand
 
 describe('standard-webhooks', () => {
     const BASE64_SECRET = 'MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'
-    // The id, timestamp, body, and signature come from the Standard Webhooks
-    // spec's reference example, so a passing test proves interoperability with
-    // receivers that verify using the reference libraries.
     const WEBHOOK_ID = 'msg_p5jXN8AQM9LWM0D4loKWxJek'
     const NOW = new Date(1614265330 * 1000)
     const BODY = '{"test": 2432232314}'
@@ -38,8 +35,6 @@ describe('standard-webhooks', () => {
             ['not a string', hogFunctionWith(12345)],
             ['an empty string', hogFunctionWith('')],
             ['not valid base64', hogFunctionWith('whsec_not!!valid@@base64')],
-            // Lenient base64 decoding turns a truncated paste into a short or
-            // even empty HMAC key, which anyone could reproduce.
             ['truncated to a single base64 character', hogFunctionWith('whsec_A')],
             ['shorter than the 24 bytes the spec requires', hogFunctionWith(`whsec_${BASE64_SECRET.slice(0, 16)}`)],
         ])('refuses to produce a key when the secret is %s', (_name, hogFunction) => {

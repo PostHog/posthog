@@ -123,7 +123,6 @@ describe('HogFlowScheduleService', () => {
         it('does not allow double start', () => {
             const pollPromiseBefore = (service as any).pollPromise
             service.start()
-            // Poll promise should be the same instance, not a new one
             expect((service as any).pollPromise).toBe(pollPromiseBefore)
         })
     })

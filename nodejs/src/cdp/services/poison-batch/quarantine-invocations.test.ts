@@ -45,7 +45,6 @@ describe('InvocationQuarantine', () => {
             headers: [{ teamId: Buffer.from('2') }, { functionId: Buffer.from('header-fn') }],
         })
 
-        // A throw here crashes the dead letter worker on the message it is trying to give up on.
         it.each([
             [
                 'a compressed invocation',
@@ -66,8 +65,6 @@ describe('InvocationQuarantine', () => {
             expect(await parseQuarantinedInvocation(message(value))).toMatchObject({ ...expected, queue: 'hogdlq' })
         })
 
-        // ClickHouse skips a results row whose first_scheduled_at it cannot parse, and the quarantine would leave no
-        // record. Without the field, the row falls back to scheduled_at, like any other writer.
         it.each([
             ['2026-11-12 08:00:00.123456', '2026-11-12 08:00:00.123456'],
             ['2026-11-12 08:00:00', '2026-11-12 08:00:00'],
@@ -87,7 +84,6 @@ describe('InvocationQuarantine', () => {
             expect(read.state).toEqual(kept === undefined ? state : { ...state, firstScheduledAt: kept })
         })
 
-        // A divert copies the message the hog worker produced unchanged, so the dead letter worker reads that format.
         it.each([true, false])(
             'identifies an invocation the queue produced with compression %p',
             async (compressed) => {
@@ -155,7 +151,6 @@ describe('InvocationQuarantine', () => {
         const quarantinedRows = () =>
             mockProducerObserver.getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
 
-        // The dead letter queue reads the invocation back without its function, which is what the worker gets.
         const queued = (state: Record<string, unknown>) => {
             const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
             return { ...rest, state } as CyclotronJobInvocationHogFunction
@@ -163,7 +158,6 @@ describe('InvocationQuarantine', () => {
 
         it.each([
             ['keeps the globals of a well formed invocation', () => queued({ globals, timings: [] }), 'uuid'],
-            // The fallback keeps the dead letter worker from crashing on the row it writes to give up on the payload.
             [
                 'falls back to a row without the payload when the payload breaks the row',
                 () => queued({ globals, timings: 'broken' }),
@@ -199,7 +193,6 @@ describe('InvocationQuarantine', () => {
             restoreProducer = undefined
         })
 
-        // Resetting the spy drops a rejection the row never used, so it cannot fail a produce in a later test.
         const breakProducer =
             (times: 'once' | 'always', error: Error = new Error('broker down')) =>
             () => {
@@ -220,7 +213,6 @@ describe('InvocationQuarantine', () => {
 
         it.each([
             ['fails the batch when the row cannot be produced', true, breakProducer('always'), {}, 'failed', 1],
-            // The retry writes the row with the globals, so a broker blip must not drop them for good.
             [
                 'fails the batch instead of dropping the payload when a produce fails once',
                 true,
@@ -229,7 +221,6 @@ describe('InvocationQuarantine', () => {
                 'failed',
                 1,
             ],
-            // Kafka never accepts that row, so a retry would crash-loop the worker on it.
             [
                 'falls back to a row without the payload when Kafka rejects the row for good',
                 true,
@@ -238,8 +229,6 @@ describe('InvocationQuarantine', () => {
                 'recorded',
                 2,
             ],
-            // librdkafka marks other errors, such as a denied topic, not retriable, and a row without the payload
-            // would fail the same way.
             [
                 'fails the batch when Kafka rejects the row for a reason other than its size',
                 true,
@@ -279,7 +268,6 @@ describe('InvocationQuarantine', () => {
                 { invocation: { ...queued({ globals, timings: [] }), ...override }, partition: 0, offset: 12 },
             ])
 
-            // A rejection keeps the dead letter queue from committing past an invocation that left no trace.
             if (outcome === 'failed') {
                 await expect(quarantining).rejects.toThrow('quarantined invocation')
             } else {

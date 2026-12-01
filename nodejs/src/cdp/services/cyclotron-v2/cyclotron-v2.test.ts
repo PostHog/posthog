@@ -42,15 +42,13 @@ import { CyclotronV2RateLimitedWorker } from './worker-rate-limited'
 const DB_URL = 'postgres://posthog:posthog@localhost:5432/test_cyclotron_node'
 const QUEUE = 'test-queue'
 
-// ── Helpers ──────────────────────────────────────────────────────────
-
 let assertPool: Pool
 
 function createManager(overrides?: Record<string, unknown>): CyclotronV2Manager {
     return new CyclotronV2Manager({
         pool: { dbUrl: DB_URL },
         depthLimit: 1_000_000,
-        depthCheckIntervalMs: 0, // always re-check in tests
+        depthCheckIntervalMs: 0,
         ...CYCLOTRON_QUEUE_ROLES,
         ...overrides,
     })
@@ -101,8 +99,6 @@ function createJanitor(overrides?: Record<string, unknown>, results?: HogInvocat
             cleanupGraceMs: 0,
             stallTimeoutMs: 0,
             maxTouchCount: 2,
-            // Off by default so existing reset tests keep immediate-retry semantics;
-            // the backoff tests opt in explicitly.
             stallBackoffBaseMs: 0,
             ...overrides,
         },
@@ -140,7 +136,6 @@ async function queryJob(id: string): Promise<RawJobRow> {
     return res.rows[0]
 }
 
-// Compares in the database: `scheduled` and Date.now() are different clocks and skew.
 async function jobIsDue(id: string): Promise<boolean> {
     const res = await assertPool.query<{ due: boolean }>(
         'SELECT scheduled <= now() AS due FROM cyclotron_jobs WHERE id = $1',
@@ -184,14 +179,6 @@ async function totalJobCount(): Promise<number> {
     return res.rows[0].c
 }
 
-/**
- * Connects a worker, waits for the first non-empty batch (or gives up after timeoutMs),
- * stops consuming, and returns the collected jobs.
- *
- * Uses stopConsuming() instead of disconnect() so the pool stays alive for ack calls.
- * stopConsuming() is called *outside* the callback to avoid a deadlock:
- * it awaits the consumer loop which is awaiting the callback.
- */
 async function dequeueOneBatch(worker: CyclotronV2Worker, timeoutMs = 2000): Promise<CyclotronV2DequeuedJob[]> {
     let captured: CyclotronV2DequeuedJob[] = []
 
@@ -229,15 +216,12 @@ async function backendsNamed(applicationName: string): Promise<number> {
     return rows[0].n
 }
 
-// ── Tests ────────────────────────────────────────────────────────────
-
 async function gaugeValueForQueue(queue: string, metricName = 'cdp_cyclotron_v2_queue_depth'): Promise<number | null> {
     const metric = await register.getSingleMetricAsString(metricName)
     const line = metric.split('\n').find((l) => l.includes(`queue="${queue}"`))
     return line ? Number(line.trim().split(' ').pop()) : null
 }
 
-// Absent until the queue's first churning dequeue, so a missing line reads as 0.
 async function loopErrorCountForQueue(queue: string): Promise<number> {
     const metric = await register.getSingleMetricAsString('cdp_cyclotron_v2_consumer_loop_errors_total')
     const line = metric.split('\n').find((l) => l.includes(`queue="${queue}"`))
@@ -367,7 +351,6 @@ async function enqueuePhaseCountsDuring(step: () => Promise<unknown>): Promise<R
 
 describe('Cyclotron V2', () => {
     jest.setTimeout(3000)
-    // Declared here, assigned in beforeAll
     let manager: CyclotronV2Manager
 
     beforeAll(async () => {
@@ -393,8 +376,6 @@ describe('Cyclotron V2', () => {
         const jobs = await dequeueOneBatch(worker)
         return { id, job: jobs[0] }
     }
-
-    // ── Manager ──────────────────────────────────────────────────────
 
     describe('Manager', () => {
         it('createJob inserts with correct defaults', async () => {
@@ -447,7 +428,6 @@ describe('Cyclotron V2', () => {
             expect(await totalJobCount()).toBe(0)
         })
 
-        // [columnName, initKey, sampleValueFactory]
         const lookupColumns: Array<[keyof RawJobRow, keyof CyclotronV2JobInit, () => string]> = [
             ['distinct_id', 'distinctId', () => 'user-42'],
             ['person_id', 'personId', () => uuidv7()],
@@ -486,7 +466,6 @@ describe('Cyclotron V2', () => {
             expect(byId.get(ids[2])).toBeNull()
         })
 
-        // Only distinct_id and person_id are indexed; action_id intentionally is not.
         const indexedLookupColumns = lookupColumns.filter(([col]) => col !== 'action_id')
 
         it.each(indexedLookupColumns)(
@@ -512,9 +491,7 @@ describe('Cyclotron V2', () => {
             await manager.createJob({ teamId: 1, queueName: QUEUE, functionId, actionId: 'delay_1' })
             const runningId = await manager.createJob({ teamId: 1, queueName: QUEUE, functionId, actionId: 'delay_1' })
             await assertPool.query(`UPDATE cyclotron_jobs SET status = 'running' WHERE id = $1`, [runningId])
-            // No actionId: a job written before the lookup column existed → position unknown
             await manager.createJob({ teamId: 1, queueName: QUEUE, functionId })
-            // Not counted: terminal status, other function, other team
             const completedId = await manager.createJob({ teamId: 1, queueName: QUEUE, functionId })
             await assertPool.query(`UPDATE cyclotron_jobs SET status = 'completed' WHERE id = $1`, [completedId])
             await manager.createJob({ teamId: 1, queueName: QUEUE, functionId: otherFunctionId, actionId: 'delay_1' })
@@ -561,16 +538,12 @@ describe('Cyclotron V2', () => {
 
                 expect(result.swept).toBe(2)
                 expect(result.done).toBe(true)
-                // Swept rows (hogflow-queue and email-queue alike — parked waits can sit on any
-                // queue) land inside [sweepFloor, sweepUntil]: never sooner than the floor, never
-                // later than their original wake.
                 for (const id of [sweptId, emailQueueId]) {
                     const scheduled = new Date((await queryJob(id)).scheduled).getTime()
                     expect(scheduled).toBeGreaterThanOrEqual(result.sweepFloor.getTime() - 1000)
                     expect(scheduled).toBeLessThanOrEqual(result.sweepUntil.getTime() + 1000)
                 }
                 expect(result.sweepFloor.getTime()).toBeGreaterThan(before)
-                // Untouched: other action/function/team, running rows, rows already waking soon
                 for (const id of [otherActionId, otherFunctionId, otherTeamId, runningId]) {
                     const scheduled = new Date((await queryJob(id)).scheduled).getTime()
                     expect(scheduled).toBeGreaterThan(Date.now() + 6 * 24 * 3600 * 1000)
@@ -642,8 +615,6 @@ describe('Cyclotron V2', () => {
             })
 
             it('clamps a caller-passed floor to the server floor so bounds cannot mass-wake the backlog', async () => {
-                // A past floor with a still-fresh until would land the random targets in the
-                // past — the floor is the sweep's safety property and is enforced server-side.
                 const functionId = uuidv7()
                 const id = await seedParked(functionId)
 
@@ -656,7 +627,6 @@ describe('Cyclotron V2', () => {
                 })
 
                 expect(result.swept).toBe(1)
-                // Default floor is 600s: the swept row must never wake sooner than that
                 const scheduled = new Date((await queryJob(id)).scheduled).getTime()
                 expect(scheduled).toBeGreaterThanOrEqual(Date.now() + 600_000 - 5000)
                 expect(result.sweepFloor.getTime()).toBeGreaterThanOrEqual(Date.now() + 600_000 - 5000)
@@ -733,8 +703,6 @@ describe('Cyclotron V2', () => {
                         sweepUntil: first.sweepUntil,
                     })
                     expect(second).toMatchObject({ swept: 1, remaining: 0, done: true })
-                    // sweepUntil is the idempotency bound and must stay fixed across slices;
-                    // the floor legitimately drifts forward per slice (clamped to now + floor).
                     expect(second.sweepUntil).toEqual(first.sweepUntil)
                     expect(second.sweepFloor.getTime()).toBeGreaterThanOrEqual(first.sweepFloor.getTime())
                 } finally {
@@ -1060,7 +1028,6 @@ describe('Cyclotron V2', () => {
             it('createJob with overwriteExisting=true refuses to clobber an in-flight (running) row', async () => {
                 const id = uuidv7()
                 await manager.createJob({ id, teamId: 1, queueName: QUEUE })
-                // Dequeue → row is now 'running'.
                 const worker = createWorker()
                 const jobs = await dequeueOneBatch(worker)
                 expect(jobs).toHaveLength(1)
@@ -1076,7 +1043,6 @@ describe('Cyclotron V2', () => {
                     })
                 ).rejects.toBeInstanceOf(CyclotronJobConflictError)
 
-                // Existing row's status untouched.
                 expect((await queryJob(id)).status).toBe('running')
             })
 
@@ -1098,16 +1064,12 @@ describe('Cyclotron V2', () => {
                 'createJob with overwriteExisting=true resets an existing terminal row to available (%s)',
                 async (release, terminalStatus) => {
                     const id = uuidv7()
-                    // First insert + drive to terminal state via the worker.
                     await manager.createJob({ id, teamId: 1, queueName: QUEUE, state: Buffer.from('v1') })
                     const worker = createWorker()
                     const jobs = await dequeueOneBatch(worker)
                     await jobs[0][release]()
                     expect((await queryJob(id)).status).toBe(terminalStatus)
 
-                    // Re-create with the same id and overwriteExisting=true — this
-                    // is the rerun path. The row should flip back to 'available'
-                    // with the new state.
                     await manager.createJob({
                         id,
                         teamId: 1,
@@ -1120,8 +1082,6 @@ describe('Cyclotron V2', () => {
                     expect(row.state).toEqual(Buffer.from('v2'))
                     expect(row.lock_id).toBeNull()
                     expect(row.last_heartbeat).toBeNull()
-                    // transition_count bumps so the janitor's poison-pill guard
-                    // still has signal across reruns.
                     expect(row.transition_count).toBeGreaterThan(0)
                 }
             )
@@ -1199,7 +1159,6 @@ describe('Cyclotron V2', () => {
             it('bulkCreateJobs with overwriteExisting reports skipped ids via CyclotronJobConflictError when some are still active', async () => {
                 const terminalId = uuidv7()
                 const activeId = uuidv7()
-                // Drive terminalId to completed, leave activeId in 'available'.
                 await manager.bulkCreateJobs([
                     { id: terminalId, teamId: 1, queueName: QUEUE },
                     { id: activeId, teamId: 1, queueName: QUEUE },
@@ -1208,8 +1167,6 @@ describe('Cyclotron V2', () => {
                 const dequeued = await dequeueOneBatch(worker)
                 const completedJob = dequeued.find((j) => j.id === terminalId)!
                 await completedJob.ack()
-                // The other one will still be 'running' at this point — reschedule it
-                // back to 'available' so the test mirrors a more common case.
                 const activeJob = dequeued.find((j) => j.id === activeId)!
                 await activeJob.reschedule()
                 expect((await queryJob(activeId)).status).toBe('available')
@@ -1234,20 +1191,17 @@ describe('Cyclotron V2', () => {
                     ])
                 ).rejects.toBeInstanceOf(CyclotronJobConflictError)
 
-                // The terminal one was still upserted; the active one was not.
                 expect((await queryJob(terminalId)).state).toEqual(Buffer.from('reset'))
                 expect((await queryJob(activeId)).state).toBeNull()
             })
 
             it('bulkCreateJobs with overwriteExisting flag upserts every row in the batch', async () => {
                 const ids = [uuidv7(), uuidv7()]
-                // Seed both as completed.
                 await manager.bulkCreateJobs(ids.map((id) => ({ id, teamId: 1, queueName: QUEUE })))
                 const worker = createWorker()
                 const dequeued = await dequeueOneBatch(worker)
                 await Promise.all(dequeued.map((j) => j.ack()))
 
-                // Re-create both via bulk upsert.
                 const resultIds = await manager.bulkCreateJobs(
                     ids.map((id) => ({
                         id,
@@ -1367,7 +1321,6 @@ describe('Cyclotron V2', () => {
                 expect([first, second]).toEqual(['resumed', 'already_resumed'])
                 expect(await jobIsDue(jobId)).toBe(true)
                 const state = deserializeResolverState((await queryJob(jobId)).state)
-                // Without the wait cleared, the resolver would park again and time out.
                 expect(state.realtimeCohort).toEqual({ id: 7, teamId: 1 })
             })
 
@@ -1419,19 +1372,14 @@ describe('Cyclotron V2', () => {
 
                 expect(result).toEqual({ marked: 2, remaining: 0, done: true })
 
-                // Parked row: flagged AND woken, so the worker terminates it promptly
-                // instead of after the remaining (potentially days-long) delay.
                 const parked = await queryJob(parkedId)
                 expect(parked.cancel_requested_at).not.toBeNull()
                 expect(await jobIsDue(parkedId)).toBe(true)
 
-                // Running row: flagged only. Its wake is pulled forward by the
-                // worker's release, never by an external write racing the lock.
                 const running = await queryJob(runningId)
                 expect(running.cancel_requested_at).not.toBeNull()
                 expect(await jobIsDue(runningId)).toBe(false)
 
-                // Terminal row: untouched, so a later rerun doesn't inherit a flag.
                 const completed = await queryJob(completedId)
                 expect(completed.cancel_requested_at).toBeNull()
             })
@@ -1452,10 +1400,8 @@ describe('Cyclotron V2', () => {
                 })
 
                 expect(result).toEqual({ marked: 2, remaining: 0, done: true })
-                // A run's job can sit on another queue mid-step (e.g. email) - still flagged.
                 expect((await queryJob(parkedId)).cancel_requested_at).not.toBeNull()
                 expect((await queryJob(emailQueueId)).cancel_requested_at).not.toBeNull()
-                // Excluded queues are neither flagged nor counted as remaining.
                 expect((await queryJob(excludedQueueId)).cancel_requested_at).toBeNull()
                 expect((await queryJob(otherFunctionId)).cancel_requested_at).toBeNull()
                 expect((await queryJob(otherTeamId)).cancel_requested_at).toBeNull()
@@ -1464,8 +1410,6 @@ describe('Cyclotron V2', () => {
             it("parentRunId mode: flags the run's resolver job and children, and nothing beyond the run", async () => {
                 const functionId = uuidv7()
                 const parentRunId = uuidv7()
-                // The resolver orchestration job and its children share parent_run_id but
-                // sit on different queues - one selector must flag all of them.
                 const resolverId = await seedParked(functionId, { queueName: 'orchestration', parentRunId })
                 const parkedChildId = await seedParked(functionId, { parentRunId })
                 const runningChildId = await seedParked(functionId, { parentRunId })
@@ -1476,8 +1420,6 @@ describe('Cyclotron V2', () => {
                 const result = await manager.cancelJobs({ teamId: 1, functionId, parentRunId })
 
                 expect(result).toEqual({ marked: 3, remaining: 0, done: true })
-                // Parked rows (resolver included) are flagged AND woken; the running child is
-                // flagged in place, its wake pulled forward by the worker's release.
                 const resolver = await queryJob(resolverId)
                 expect(resolver.cancel_requested_at).not.toBeNull()
                 expect(await jobIsDue(resolverId)).toBe(true)
@@ -1501,8 +1443,6 @@ describe('Cyclotron V2', () => {
                 const [job] = await dequeueOneBatch(worker)
                 expect(job.id).toBe(id)
 
-                // The mid-page window: the flag lands after the worker dequeued (and checked)
-                // the job but before it commits the page it is building.
                 await manager.cancelJobs({ teamId: 1, functionId, parentRunId })
 
                 const result = await job.bulkCreateAndCheckIn({
@@ -1511,11 +1451,9 @@ describe('Cyclotron V2', () => {
                 })
 
                 expect(result).toEqual({ newJobIds: [], cancelRequested: true })
-                // Nothing committed: no child row, and the self row kept its state.
                 expect(await totalJobCount()).toBe(1)
                 const row = await queryJob(id)
                 expect(row.status).toBe('running')
-                // The job is still held - the caller disposes of it.
                 await job.cancel()
                 expect((await queryJob(id)).status).toBe('canceled')
             })
@@ -1971,16 +1909,12 @@ describe('Cyclotron V2', () => {
                     [id]
                 )
                 await manager.createJob({ teamId: 1, queueName: QUEUE })
-                // One connection, so a depth check that asks the pool for a second one while the claim holds the
-                // first would wait forever.
                 const fullManager = createManager({
                     pool: { dbUrl: DB_URL, maxConnections: 1 },
                     depthLimit: 1,
                     depthCheckIntervalMs: 0,
                 })
                 await fullManager.connect()
-                // The key expiring with its job gone between the read and the claim can't be timed from outside,
-                // because the claim's NOW() is fixed when its transaction begins. So the read reports it as taken.
                 jest.spyOn(fullManager as any, 'liveIdempotencyKeyIds').mockResolvedValue(new Set([id]))
                 try {
                     await expect(fullManager.createJobsIdempotently([keyed(id, 'b')])).rejects.toThrow(/queue is full/i)
@@ -2004,8 +1938,6 @@ describe('Cyclotron V2', () => {
                     [id]
                 )
                 await manager.createJob({ teamId: 1, queueName: QUEUE })
-                // Caching on, so a plain insert's pool-backed depth check, waiting for the connection the claim
-                // holds, would be shared with the claim's own check.
                 const fullManager = createManager({
                     pool: { dbUrl: DB_URL, maxConnections: 1 },
                     depthLimit: 1,
@@ -2018,7 +1950,6 @@ describe('Cyclotron V2', () => {
                 let plainInsert: Promise<unknown> | undefined
                 jest.spyOn(pool, 'connect').mockImplementationOnce(async () => {
                     const client = await connect()
-                    // Starts once the claim holds the only connection, so its depth check has to wait for it.
                     plainInsert = fullManager.createJob({ teamId: 1, queueName: QUEUE }).catch((err) => err)
                     await new Promise((resolve) => setImmediate(resolve))
                     return client
@@ -2060,7 +1991,6 @@ describe('Cyclotron V2', () => {
             it('does not deadlock when concurrent calls carry the same ids in opposite orders', async () => {
                 const [first, second] = [uuidv7(), uuidv7()].sort()
                 await manager.createJobsIdempotently([keyed(first, 'a'), keyed(second, 'a')])
-                // Both calls queue for `first` in order. Unsorted, the reversed call would hold `second` and deadlock.
                 const blocker = await assertPool.connect()
                 await blocker.query('BEGIN')
                 await blocker.query('SELECT id FROM cyclotron_idempotency_keys WHERE id = $1 FOR UPDATE', [first])
@@ -2137,7 +2067,6 @@ describe('Cyclotron V2', () => {
             it('gives up on a connection that stops answering, drops it, and answers the next lookup', async () => {
                 const pool: Pool = bounded['lookupPool']
                 const connect = pool.connect.bind(pool)
-                // Stands in for a network stall: the server never sees BEGIN, so statement_timeout can't end it.
                 jest.spyOn(pool, 'connect').mockImplementationOnce(async () => {
                     const client = await connect()
                     const query = client.query.bind(client)
@@ -2158,7 +2087,6 @@ describe('Cyclotron V2', () => {
                 const open = new Set<Socket>()
                 const silent = createServer((socket) => {
                     open.add(socket)
-                    // Reads and drops the startup message, so the socket sees the client hang up.
                     socket.resume()
                     socket.on('close', () => open.delete(socket))
                 })
@@ -2219,8 +2147,6 @@ describe('Cyclotron V2', () => {
         })
     })
 
-    // ── Worker ───────────────────────────────────────────────────────
-
     describe('Worker', () => {
         it('dequeues available jobs', async () => {
             await manager.createJob({ teamId: 1, queueName: QUEUE })
@@ -2232,8 +2158,6 @@ describe('Cyclotron V2', () => {
             expect(await countByStatus('running')).toBe(2)
         })
 
-        // The loop swallows errors and retries, so a queue whose batches all throw looks
-        // exactly like an idle queue. The counter is the only externally visible signal.
         it.each([
             ['the plain worker', 'loop-errors-plain', (): CyclotronV2Worker => createWorker('loop-errors-plain')],
             [
@@ -2266,8 +2190,6 @@ describe('Cyclotron V2', () => {
                     }
                 })
             })
-            // The throw resolves the promise before the loop's catch runs; give the
-            // catch a moment to record it before stopping the loop.
             const deadline = Date.now() + 2_000
             while ((await loopErrorCountForQueue(queue)) - before < 1 && Date.now() < deadline) {
                 await sleep(25)
@@ -2430,15 +2352,10 @@ describe('Cyclotron V2', () => {
             await worker.disconnect()
         })
 
-        // Both dequeue paths bump transition_count for the whole batch in one UPDATE, so an
-        // unclamped increment on a saturated row aborts the statement and stops every job on
-        // the queue, not just the saturated one. 'email' selects the fair path, a separate
-        // statement and the one the outage actually aborted.
         it.each([
             ['the plain dequeue', QUEUE],
             ['the fair dequeue', 'email'],
         ])('dequeues via %s alongside a job at the smallint ceiling', async (_label, queue) => {
-            // Backdate both so neither can miss the poll's `scheduled <= NOW()` window.
             const scheduled = new Date(Date.now() - 60_000)
             const saturated = await manager.createJob({ teamId: 1, queueName: queue, scheduled })
             const healthy = await manager.createJob({ teamId: 1, queueName: queue, scheduled })
@@ -2456,8 +2373,6 @@ describe('Cyclotron V2', () => {
             expect(rows[0].transition_count).toBe(CYCLOTRON_COUNTER_MAX)
         })
 
-        // The loop that saturates a counter is claim, refuse, reschedule, so the release bumps
-        // it a second time per cycle and has to be clamped too.
         it('reschedules a job at the smallint ceiling', async () => {
             const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
             await assertPool.query('UPDATE cyclotron_jobs SET transition_count = $1 WHERE id = $2', [
@@ -2509,7 +2424,6 @@ describe('Cyclotron V2', () => {
             const jobs = await dequeueOneBatch(worker)
 
             expect(jobs).toHaveLength(1)
-            // The future job should still be available
             expect(await countByStatus('available')).toBe(1)
         })
 
@@ -2524,9 +2438,6 @@ describe('Cyclotron V2', () => {
             expect(jobs[0].queueName).toBe(QUEUE)
         })
 
-        // Guards against the reschedule options schema silently stripping `priority`
-        // (zod .parse drops unknown keys), which would break the email queue's
-        // class assignment on the hogflow → email reschedule path.
         it.each([
             [{ priority: 10 }, 10],
             [{}, 1],
@@ -2556,14 +2467,12 @@ describe('Cyclotron V2', () => {
 
                 expect(result.newJobIds).toHaveLength(2)
 
-                // Self is back to available with new state + scheduled
                 const parent = await queryJob(parentId)
                 expect(parent.status).toBe('available')
                 expect(parent.lock_id).toBeNull()
                 expect(parent.state?.toString()).toBe(newState.toString())
                 expect(new Date(parent.scheduled).getTime()).toBeCloseTo(future.getTime(), -2)
 
-                // Children exist on their own queue
                 const children = await assertPool.query(
                     `SELECT id, queue_name, status, parent_run_id FROM cyclotron_jobs
                      WHERE parent_run_id = $1 ORDER BY id`,
@@ -2586,7 +2495,7 @@ describe('Cyclotron V2', () => {
                 expect(parent.status).toBe('completed')
                 expect(parent.lock_id).toBeNull()
 
-                expect(await countByStatus('available')).toBe(1) // child
+                expect(await countByStatus('available')).toBe(1)
             })
 
             it('fails self atomically with child inserts', async () => {
@@ -2617,7 +2526,6 @@ describe('Cyclotron V2', () => {
                 'checks self in via %s and zeros janitor_touch_count (consecutive-stall counting)',
                 async (kind) => {
                     const { id: parentId, job } = await seedAndDequeue()
-                    // Simulate prior stalls the janitor had counted.
                     await assertPool.query('UPDATE cyclotron_jobs SET janitor_touch_count = 2 WHERE id = $1', [
                         parentId,
                     ])
@@ -2628,7 +2536,6 @@ describe('Cyclotron V2', () => {
                             kind === 'reschedule' ? { kind: 'reschedule', scheduledAt: new Date() } : { kind },
                     })
 
-                    // A deliberate self-checkin is a healthy release — the count resets.
                     expect((await queryJob(parentId)).janitor_touch_count).toBe(0)
                 }
             )
@@ -2636,9 +2543,6 @@ describe('Cyclotron V2', () => {
             it('rolls back both writes if the insert fails (atomicity)', async () => {
                 const { id: parentId, job } = await seedAndDequeue()
 
-                // Force an insert failure by providing an invalid teamId
-                // (the schema parse will reject this before we even reach SQL,
-                // so the failure is pre-TX; verify self-state is untouched.)
                 await expect(
                     job.bulkCreateAndCheckIn({
                         newJobs: [{ teamId: 'bad-type' as any, queueName: 'hogflow' }],
@@ -2646,16 +2550,12 @@ describe('Cyclotron V2', () => {
                     })
                 ).rejects.toThrow()
 
-                // Parent still locked / running — no partial state
                 const parent = await queryJob(parentId)
                 expect(parent.status).toBe('running')
                 expect(parent.lock_id).not.toBeNull()
             })
 
             it('rolls back the self update when a child insert fails inside the TX', async () => {
-                // Real DB-level rollback path (vs the Zod pre-check above): two
-                // children with the same explicit id → second INSERT violates
-                // the PK constraint mid-TX → the self UPDATE must roll back too.
                 const { id: parentId, job } = await seedAndDequeue()
                 const duplicateId = '00000000-0000-0000-0000-000000000001'
 
@@ -2669,12 +2569,10 @@ describe('Cyclotron V2', () => {
                     })
                 ).rejects.toThrow()
 
-                // Self row untouched — still locked and running
                 const parent = await queryJob(parentId)
                 expect(parent.status).toBe('running')
                 expect(parent.lock_id).not.toBeNull()
 
-                // No children persisted
                 const children = await assertPool.query(
                     `SELECT id FROM cyclotron_jobs WHERE parent_run_id IS NOT NULL OR id = $1`,
                     [duplicateId]
@@ -2683,17 +2581,8 @@ describe('Cyclotron V2', () => {
             })
 
             it('rolls back when the lock_id has been reassigned between dequeue and commit (janitor race)', async () => {
-                // Simulates the janitor's stall-recovery: the worker holds the
-                // dequeued job, but while it's mid-page the janitor decides the
-                // job stalled and reassigns the lock to another worker. The
-                // current TX's self UPDATE then matches zero rows because the
-                // WHERE lock_id = $2 filter fails. Without a rowCount guard,
-                // the child inserts would commit silently while the cursor
-                // doesn't advance — up to ~500 duplicate sends per page on
-                // replay by the other worker.
                 const { id: parentId, job } = await seedAndDequeue()
 
-                // Forcibly change the lock_id from underneath the worker.
                 await assertPool.query(`UPDATE cyclotron_jobs SET lock_id = gen_random_uuid() WHERE id = $1`, [
                     parentId,
                 ])
@@ -2705,7 +2594,6 @@ describe('Cyclotron V2', () => {
                     })
                 ).rejects.toThrow()
 
-                // No child rows leaked through
                 const children = await assertPool.query(`SELECT id FROM cyclotron_jobs WHERE parent_run_id = $1`, [
                     parentId,
                 ])
@@ -2726,10 +2614,6 @@ describe('Cyclotron V2', () => {
         })
 
         describe('CyclotronV2RateLimitedWorker', () => {
-            // The hook is consulted on every poll. It receives the number of
-            // rows actually visible (capped at batchMaxSize). Returning a
-            // positive limit clamps the SQL LIMIT to min(limit, batchMaxSize);
-            // 0 skips the dequeue and sleeps; undefined falls back to batchMaxSize.
             const createRateLimitedWorker = (
                 getBatchLimit: (requested: number) => Promise<CyclotronV2BatchLimit | undefined>,
                 overrides?: Record<string, unknown>
@@ -2805,7 +2689,6 @@ describe('Cyclotron V2', () => {
                 const jobs = await dequeueOneBatch(worker, 200)
 
                 expect(jobs).toHaveLength(0)
-                // Critical: the SQL UPDATE never fires — rows stay 'available'.
                 expect(await countByStatus('available')).toBe(2)
                 expect(await countByStatus('running')).toBe(0)
             })
@@ -2824,8 +2707,6 @@ describe('Cyclotron V2', () => {
                 await manager.createJob({ teamId: 1, queueName: QUEUE })
                 await manager.createJob({ teamId: 1, queueName: QUEUE })
 
-                // Reject once, then return a valid decision so dequeueOneBatch
-                // captures a non-empty batch and resolves.
                 let calls = 0
                 const worker = createRateLimitedWorker(() => {
                     calls += 1
@@ -2837,14 +2718,10 @@ describe('Cyclotron V2', () => {
 
                 const jobs = await dequeueOneBatch(worker, 1000)
                 expect(jobs).toHaveLength(2)
-                // The first call rejected — the loop's catch swallowed it and tried again.
                 expect(calls).toBeGreaterThan(1)
             })
 
             it('skips the limiter entirely when there is no work to dequeue', async () => {
-                // Idle queue → peek returns no rows → worker sleeps without
-                // ever consulting the rate limiter. Keeps the bucket at
-                // capacity and the limiter's metrics silent during idle.
                 let hookCalls = 0
                 let resolveFirstPoll!: () => void
                 const firstPoll = new Promise<void>((resolve) => {
@@ -2876,7 +2753,6 @@ describe('Cyclotron V2', () => {
                 await firstPoll
                 await worker.stopConsuming()
 
-                // The worker completed an idle poll, so the limiter hook is never invoked.
                 expect(hookCalls).toBe(0)
             })
 
@@ -2932,7 +2808,6 @@ describe('Cyclotron V2', () => {
             '%s() resets janitor_touch_count to 0 on a deliberate release',
             async (method) => {
                 const { id, job } = await seedAndDequeue()
-                // Simulate prior stalls the janitor had counted.
                 await assertPool.query('UPDATE cyclotron_jobs SET janitor_touch_count = 2 WHERE id = $1', [id])
 
                 await job[method]()
@@ -3011,7 +2886,7 @@ describe('Cyclotron V2', () => {
             const row = await queryJob(id)
             expect(row.status).toBe('available')
             expect(row.lock_id).toBeNull()
-            expect(row.transition_count).toBe(2) // dequeue + reschedule
+            expect(row.transition_count).toBe(2)
         })
 
         it('reschedule({ scheduledAt }) schedules into the future', async () => {
@@ -3626,13 +3501,6 @@ describe('Cyclotron V2', () => {
         )
     })
 
-    // ── Email fair dequeue ───────────────────────────────────────────
-    //
-    // dequeue_seq is precomputed at insert time for email-queue jobs.
-    // Sorting ascending by it interleaves tenants 1-for-1, so a single
-    // email from one team isn't blocked behind another team's 2M-row
-    // campaign. Counter state lives in cyclotron_email_team_seq.
-
     describe.each(FAIR_DEQUEUE_QUEUES)('Fair dequeue on the %s queue', (EMAIL_QUEUE) => {
         it('has a partial index that orders its dequeue', async () => {
             const { rows } = await assertPool.query<{ indexdef: string }>(
@@ -3668,7 +3536,6 @@ describe('Cyclotron V2', () => {
         }
 
         beforeEach(async () => {
-            // Wipe the per-team counter table between tests so each starts cold.
             await assertPool.query('DELETE FROM cyclotron_email_team_seq')
         })
 
@@ -3781,8 +3648,6 @@ describe('Cyclotron V2', () => {
                 const [id] = await manager.bulkCreateJobs([{ teamId, queueName: EMAIL_QUEUE }])
 
                 const seq = await readDequeueSeq(id)
-                // First job for this team: counter = 1.
-                // dequeue_seq = 1 * 16,777,216 + 42 = 16,777,258
                 expect(seq).toBe(BigInt(16_777_216) + BigInt(teamId))
             })
 
@@ -3813,16 +3678,8 @@ describe('Cyclotron V2', () => {
             ])(
                 "starts a new team's counter at the existing max (Hatchet p_max_assigned) via %s",
                 async (_path, assignOne) => {
-                    // Without this, a brand-new tenant's burst would slot in at
-                    // counter=1 and cut ahead of every established team's
-                    // in-flight emails. Hatchet's pattern: first-ever insert for
-                    // a team starts at `MAX(counter) + 1` across the table, so
-                    // they line up *next to* existing teams instead of jumping
-                    // the queue. Subsequent emails for that team keep
-                    // incrementing normally.
                     await assignOne(1)
                     await assignOne(1)
-                    // Team 2's first ever email → counter = max(2) + 1 = 3, not 1.
                     await assignOne(2)
 
                     expect(await readTeamCounter(1)).toBe(2n)
@@ -3831,25 +3688,15 @@ describe('Cyclotron V2', () => {
             )
 
             it("doesn't let a new team's batch cut ahead of an established team's in-flight email", async () => {
-                // The inversion scenario the Hatchet pattern is designed to fix:
-                //   - Established tenant has been sending for a while → high counter.
-                //   - Newcomer tenant enqueues their first big batch.
-                // The established tenant's next email should still sort *before*
-                // the newcomer's batch — without Hatchet, the newcomer would
-                // land at counter=1 and bury every established email behind
-                // their burst.
                 const established = 100
                 const newcomer = 200
 
-                // Established tenant builds up a counter via prior activity.
                 await manager.bulkCreateJobs(
                     Array.from({ length: 10 }, () => ({ teamId: established, queueName: EMAIL_QUEUE }))
                 )
-                // Established tenant's 11th email.
                 const [establishedNewId] = await manager.bulkCreateJobs([
                     { teamId: established, queueName: EMAIL_QUEUE },
                 ])
-                // Newcomer's first-ever batch.
                 await manager.bulkCreateJobs(
                     Array.from({ length: 50 }, () => ({ teamId: newcomer, queueName: EMAIL_QUEUE }))
                 )
@@ -3875,9 +3722,9 @@ describe('Cyclotron V2', () => {
 
                 const seqs = await Promise.all(ids.map(readDequeueSeq))
                 expect(seqs).toEqual([
-                    BigInt(16_777_216) + BigInt(teamId), // counter=1
-                    BigInt(16_777_216) * 2n + BigInt(teamId), // counter=2
-                    BigInt(16_777_216) * 3n + BigInt(teamId), // counter=3
+                    BigInt(16_777_216) + BigInt(teamId),
+                    BigInt(16_777_216) * 2n + BigInt(teamId),
+                    BigInt(16_777_216) * 3n + BigInt(teamId),
                 ])
                 expect(await readTeamCounter(teamId)).toBe(3n)
             })
@@ -3892,11 +3739,10 @@ describe('Cyclotron V2', () => {
                 const seqs = await Promise.all(ids.map(readDequeueSeq))
                 const BLOCK = BigInt(16_777_216)
 
-                // Team 1's two jobs use counter 1 and 2; same for team 2.
-                expect(seqs[0]).toBe(BLOCK + 1n) // team 1, counter 1
-                expect(seqs[1]).toBe(BLOCK + 2n) // team 2, counter 1
-                expect(seqs[2]).toBe(BLOCK * 2n + 1n) // team 1, counter 2
-                expect(seqs[3]).toBe(BLOCK * 2n + 2n) // team 2, counter 2
+                expect(seqs[0]).toBe(BLOCK + 1n)
+                expect(seqs[1]).toBe(BLOCK + 2n)
+                expect(seqs[2]).toBe(BLOCK * 2n + 1n)
+                expect(seqs[3]).toBe(BLOCK * 2n + 2n)
             })
 
             it('leaves non-email jobs in a bulk batch with NULL dequeue_seq', async () => {
@@ -3907,10 +3753,9 @@ describe('Cyclotron V2', () => {
                 ])
 
                 const seqs = await Promise.all(ids.map(readDequeueSeq))
-                expect(seqs[0]).not.toBeNull() // email
-                expect(seqs[1]).toBeNull() // hog
-                expect(seqs[2]).not.toBeNull() // email
-                // Only the email jobs bumped the team counter.
+                expect(seqs[0]).not.toBeNull()
+                expect(seqs[1]).toBeNull()
+                expect(seqs[2]).not.toBeNull()
                 expect(await readTeamCounter(1)).toBe(2n)
             })
         })
@@ -3919,8 +3764,6 @@ describe('Cyclotron V2', () => {
             ['bounded', true],
             ['legacy', false],
         ])('Worker: fairDequeue ordering, %s claim', (_label, boundedFairDequeue) => {
-            // The email queue is intrinsically fair-dequeued — the worker derives
-            // it from the queue name, so an EMAIL_QUEUE worker is already fair.
             const createFairWorker = (overrides?: Record<string, unknown>): CyclotronV2Worker =>
                 createWorker(EMAIL_QUEUE, { boundedFairDequeue, ...overrides })
 
@@ -3960,9 +3803,6 @@ describe('Cyclotron V2', () => {
             })
 
             it('dequeues the fast class before an earlier-enqueued bulk backlog', async () => {
-                // A bulk broadcast (priority 1) is already queued when two fast-class
-                // sends (priority 0) arrive, one from the same team. Without priority
-                // ordering, the same-team fast job waits behind the whole backlog.
                 const teamA = 100
                 const teamB = 200
                 await manager.bulkCreateJobs([
@@ -4006,13 +3846,6 @@ describe('Cyclotron V2', () => {
             })
 
             it('picks small-tenant jobs into the same batch as big-tenant jobs', async () => {
-                // The 2M-vs-1 scenario at a smaller scale: team A enqueues 5,
-                // team B enqueues 1. With strict FIFO, B's 1 sits behind A's 5.
-                // With fair dequeue, B's 1 is in the very first batch of 2.
-                //
-                // Both teams in a single bulkCreateJobs call — this mirrors
-                // the prod path where cdp-events-consumer batches emails from
-                // many teams into one INSERT.
                 const teamA = 100
                 const teamB = 200
                 await manager.bulkCreateJobs([
@@ -4028,13 +3861,6 @@ describe('Cyclotron V2', () => {
             })
 
             it('interleaves three teams across multiple rounds', async () => {
-                // Mixed-volume scenario:
-                //   team A enqueues 20 emails, team B enqueues 10, team C enqueues 1.
-                //
-                // All three teams in a single bulkCreateJobs call — mirrors
-                // the prod path (cdp-events-consumer batches multi-team emails
-                // into one INSERT). Dequeue one row at a time so each call's
-                // pick is deterministic (lowest dequeue_seq remaining).
                 const teamA = 100
                 const teamB = 200
                 const teamC = 300
@@ -4053,8 +3879,6 @@ describe('Cyclotron V2', () => {
                     await batch[0].ack()
                 }
 
-                // Expected: A,B,C (round 1) / A,B (rounds 2-10) / A...A (rounds 11-20).
-                // Within a round, team_id ASC breaks ties (A=100 < B=200 < C=300).
                 const expected: number[] = []
                 for (let round = 1; round <= 10; round++) {
                     expected.push(teamA, teamB)
@@ -4069,20 +3893,6 @@ describe('Cyclotron V2', () => {
             })
 
             it('keeps interleaving across waves once both teams are established', async () => {
-                // Per-team counters don't reset across enqueue calls — once
-                // a team has any history, later waves continue from where
-                // they left off and interleave with other established teams.
-                //
-                // We pre-establish both teams with a single multi-team batch
-                // (matches the prod cdp-events-consumer pattern), then run
-                // subsequent waves for each team separately to prove the
-                // round-robin survives wave boundaries:
-                //
-                //   Pre-establish: A, A, A, B, B, B (one batch) → A,B counter 1..3 each
-                //   Wave 2:        B, B             (separate)  → B counter 4, 5
-                //   Wave 3:        A, A             (separate)  → A counter 4, 5
-                //
-                // Dequeue order: A1,B1, A2,B2, A3,B3, A4,B4, A5,B5.
                 const teamA = 100
                 const teamB = 200
                 await manager.bulkCreateJobs([
@@ -4170,14 +3980,6 @@ describe('Cyclotron V2', () => {
             }, 15_000)
 
             it('drains every team in the first multi-team batch even with skewed volumes', async () => {
-                // 10/5/2 distribution drained in batches of 3. We don't assert
-                // the within-batch order (UPDATE...RETURNING doesn't preserve
-                // the CTE's ORDER BY), only that the *composition* of each
-                // batch is what the algorithm guarantees: the lowest-counter
-                // rows across all teams, regardless of who has more backlog.
-                //
-                // All three teams in one bulkCreateJobs call — matches the
-                // prod path (cdp-events-consumer batches multi-team emails).
                 const teamA = 100
                 const teamB = 200
                 const teamC = 300
@@ -4208,8 +4010,6 @@ describe('Cyclotron V2', () => {
                     return out
                 }
 
-                // Global dequeue_seq order is:
-                //   A1,B1,C1 | A2,B2,C2 | A3,B3,A4 | B4,A5,B5 | A6,A7,A8 | A9,A10
                 expect(batches.map(countsByTeam)).toEqual([
                     { [teamA]: 1, [teamB]: 1, [teamC]: 1 },
                     { [teamA]: 1, [teamB]: 1, [teamC]: 1 },
@@ -4221,9 +4021,6 @@ describe('Cyclotron V2', () => {
             })
 
             it('keeps non-email queues on FIFO (priority, scheduled) ordering', async () => {
-                // Fair dequeue is intrinsic to the email queue; a non-email
-                // queue worker stays strict FIFO. Team A enqueues 5 then team B
-                // enqueues 1 on the default (hog) queue — A's 5 come first.
                 const teamA = 100
                 const teamB = 200
                 await manager.bulkCreateJobs(Array.from({ length: 5 }, () => ({ teamId: teamA, queueName: QUEUE })))
@@ -4237,16 +4034,11 @@ describe('Cyclotron V2', () => {
             })
 
             it('drains legacy rows (NULL dequeue_seq) before new ones when fair is on', async () => {
-                // Simulate a row inserted before the migration ran: NULL dequeue_seq.
-                // NULLS FIRST in the ORDER BY means it should be picked up before
-                // the new fair-ordered row.
                 const teamId = 1
                 const [newerId, legacyId] = await manager.bulkCreateJobs([
                     { teamId, queueName: EMAIL_QUEUE },
                     { teamId, queueName: EMAIL_QUEUE },
                 ])
-                // Backdate one row by manually clearing its dequeue_seq to mimic
-                // a pre-migration row.
                 await assertPool.query('UPDATE cyclotron_jobs SET dequeue_seq = NULL WHERE id = $1', [legacyId])
 
                 const worker = createFairWorker({ batchMaxSize: 1 })
@@ -4254,29 +4046,18 @@ describe('Cyclotron V2', () => {
 
                 expect(jobs).toHaveLength(1)
                 expect(jobs[0].id).toBe(legacyId)
-                expect(newerId).toBeDefined() // (silences unused-var warning)
+                expect(newerId).toBeDefined()
             })
 
             it('assigns dequeue_seq when a hog job is rescheduled into the email queue', async () => {
-                // Hogflow → email re-routing is the most common path into the
-                // email queue in production: a workflow step calls
-                // `job.reschedule({ queueName: 'email' })`. Without dequeue_seq
-                // assignment on that path, the row lands with NULL and the
-                // NULLS FIRST sort would drain it ahead of fair-ordered rows
-                // — bypassing the per-team interleave entirely.
                 const teamId = 42
                 const hogJobId = await manager.createJob({ teamId, queueName: 'hog' })
 
-                // Dequeue the hog job (mimics what the hog worker does), then
-                // reschedule it into the email queue (mimics the hog → email
-                // routing in hog-executor.service.ts).
                 const hogWorker = createWorker('hog')
                 const [hogJob] = await dequeueOneBatch(hogWorker)
                 expect(hogJob.id).toBe(hogJobId)
                 await hogJob.reschedule({ queueName: EMAIL_QUEUE })
 
-                // The row should now have a dequeue_seq matching the formula
-                // and the per-team counter should have been bumped to 1.
                 expect(await readDequeueSeq(hogJobId)).toBe(BigInt(16_777_216) + BigInt(teamId))
                 expect(await readTeamCounter(teamId)).toBe(1n)
             })
@@ -4359,11 +4140,6 @@ describe('Cyclotron V2', () => {
             })
 
             it('does not bump dequeue_seq when an email job is rescheduled within the email queue', async () => {
-                // Retry / failure recovery path: an email job that's already
-                // on the email queue gets rescheduled back to 'available' with
-                // queueName='email' should *keep* its existing dequeue_seq so
-                // it doesn't lose its place in the round-robin. Bumping the
-                // counter on every retry would silently demote retried jobs.
                 const teamId = 99
                 const [id] = await manager.bulkCreateJobs([{ teamId, queueName: EMAIL_QUEUE }])
                 const seqBefore = await readDequeueSeq(id)
@@ -4374,7 +4150,6 @@ describe('Cyclotron V2', () => {
                 await job.reschedule({ queueName: EMAIL_QUEUE })
 
                 expect(await readDequeueSeq(id)).toBe(seqBefore)
-                // Counter stays at 1 — no new claim happened.
                 expect(await readTeamCounter(teamId)).toBe(1n)
             })
 
@@ -4418,16 +4193,11 @@ describe('Cyclotron V2', () => {
         })
     })
 
-    // ── Janitor ──────────────────────────────────────────────────────
-
     describe('Janitor', () => {
         async function insertRawJob(overrides: Partial<RawJobRow> & { id: string }): Promise<void> {
             const defaults = {
                 team_id: 1,
                 function_id: null,
-                // Default to a real invocation queue so a poisoned genuine invocation is recorded.
-                // The janitor only records give-ups on invocation queues; anything else is a
-                // wrapper/meta job that's dropped without a record (see WRAPPER drop tests below).
                 queue_name: 'hogflow',
                 status: 'available',
                 priority: 0,
@@ -4474,7 +4244,6 @@ describe('Cyclotron V2', () => {
             await insertRawJob({ id: uuidv7(), status: 'completed', last_transition: old })
             await insertRawJob({ id: uuidv7(), status: 'failed', last_transition: old })
             await insertRawJob({ id: uuidv7(), status: 'canceled', last_transition: old })
-            // available job should survive
             await insertRawJob({ id: uuidv7(), status: 'available', last_transition: old })
 
             const janitor = createJanitor({ cleanupGraceMs: 0 })
@@ -4487,7 +4256,7 @@ describe('Cyclotron V2', () => {
         })
 
         it('cleanupTerminalJobs respects grace period', async () => {
-            const recent = new Date() // just now
+            const recent = new Date()
             await insertRawJob({ id: uuidv7(), status: 'completed', last_transition: recent })
 
             const janitor = createJanitor({ cleanupGraceMs: 60_000 })
@@ -4558,13 +4327,6 @@ describe('Cyclotron V2', () => {
             expect((await queryJob(poisonId)).status).toBe('running')
         })
 
-        // Backoff on the reset job's next scheduled time, keyed on
-        // janitor_touch_count. The FIRST stall retries within the small jittered
-        // spread (~5s), not the full base — the exponential term is shifted
-        // (2^touch - 1 = 0 on the first strike) so a transient stall recovers fast.
-        // Repeat stalls then pay a growing, capped backoff. Bounds are loose to
-        // absorb jitter + db clock skew. maxTouchCount is high so these aren't given
-        // up as poison before reset.
         it('resetStalledJobs retries the first stall fast (spread only, not the full base)', async () => {
             const jobId = uuidv7()
             await insertRawJob({
@@ -4589,8 +4351,6 @@ describe('Cyclotron V2', () => {
             const row = await queryJob(jobId)
             expect(row.status).toBe('available')
             const deferMs = new Date(row.scheduled).getTime() - before
-            // Rescheduled to ~now (not left 60s in the past → backoff ran) but only
-            // by the ~5s spread — well under the 10s base, so a first stall is fast.
             expect(deferMs).toBeGreaterThanOrEqual(-500)
             expect(deferMs).toBeLessThanOrEqual(6_000)
         })
@@ -4649,7 +4409,6 @@ describe('Cyclotron V2', () => {
 
             const row = await queryJob(jobId)
             expect(row.status).toBe('available')
-            // scheduled untouched → still in the past → immediately re-dequeuable.
             expect(new Date(row.scheduled).getTime()).toBeLessThanOrEqual(before)
         })
 
@@ -4672,30 +4431,20 @@ describe('Cyclotron V2', () => {
 
             expect(result.poisoned).toBe(1)
             expect(result.poisonedIds).toEqual([jobId])
-            // Recorded as a failed, replayable invocation result first...
             expect(recordTerminalFailureDurably).toHaveBeenCalledTimes(1)
             expect(recordTerminalFailureDurably).toHaveBeenCalledWith(
                 expect.objectContaining({ id: jobId }),
                 expect.objectContaining({ errorKind: JANITOR_POISON_PILL_ERROR_KIND })
             )
-            // ...then the cyclotron row is gone (no silent delete, no leftover).
             expect(await totalJobCount()).toBe(0)
         })
 
-        // Both meta/wrapper queues share cyclotron_jobs with real invocations and
-        // stamp function_id to a target function, so both must be dropped without a
-        // record — else the autodrain replays a real flow with fabricated globals.
-        // 'some_future_meta_queue' is an unknown, non-invocation queue: it guards the allow-list's
-        // fail-safe. Under the old deny-list a queue nobody listed would be RECORDED as a replayable
-        // hog_flow (the autodrain would then replay a phantom flow) — with the allow-list any queue
-        // not in CYCLOTRON_INVOCATION_JOB_QUEUES is dropped without a record by default.
         it.each(['rerun', 'hogflow_batch_resolve', 'some_future_meta_queue'])(
             'drops a poisoned %s wrapper without recording it, still records real invocations',
             async (wrapperQueue) => {
                 const staleHeartbeat = new Date(Date.now() - 60_000)
                 const wrapperId = uuidv7()
                 const invocationId = uuidv7()
-                // A poisoned WRAPPER job and a genuine poisoned invocation, same sweep.
                 await insertRawJob({
                     id: wrapperId,
                     function_id: uuidv7(),
@@ -4719,16 +4468,12 @@ describe('Cyclotron V2', () => {
                 const result = await janitor.runOnce()
                 await janitor.stop()
 
-                // The wrapper is dropped with NO replay record — recording it would let
-                // the autodrain rediscover it as a hog_flow and replay a real flow with
-                // fabricated globals. Only the genuine invocation is recorded.
                 expect(recordTerminalFailureDurably).toHaveBeenCalledTimes(1)
                 expect(recordTerminalFailureDurably).toHaveBeenCalledWith(
                     expect.objectContaining({ id: invocationId }),
                     expect.anything()
                 )
                 expect(result.poisonedIds).toEqual([invocationId])
-                // Both cyclotron rows are gone — the wrapper is given up on, just untraced.
                 expect(await totalJobCount()).toBe(0)
             }
         )
@@ -4744,7 +4489,6 @@ describe('Cyclotron V2', () => {
                 janitor_touch_count: 3,
             })
 
-            // produce fails → never delete, so the job is never silently dropped.
             const { service } = createMockResults(false)
             const janitor = createJanitor({ stallTimeoutMs: 1_000, maxTouchCount: 2 }, service)
             const result = await janitor.runOnce()
@@ -4752,7 +4496,6 @@ describe('Cyclotron V2', () => {
 
             expect(result.poisoned).toBe(0)
             expect(await totalJobCount()).toBe(1)
-            // It is still reset to available so a recovered worker retries it.
             expect((await queryJob(jobId)).status).toBe('available')
         })
 
@@ -4786,8 +4529,6 @@ describe('Cyclotron V2', () => {
                 janitor_touch_count: 3,
             })
 
-            // A results service is wired, but the kill-switch reverts to master's
-            // pre-recovery path: mark the pill failed, never record a replay row.
             const { service, recordTerminalFailureDurably } = createMockResults(true)
             const janitor = createJanitor(
                 { stallTimeoutMs: 1_000, maxTouchCount: 2, poisonRecoveryEnabled: false },
@@ -4856,7 +4597,6 @@ describe('Cyclotron V2', () => {
                 janitor_touch_count: 5,
             })
 
-            // This job is just stalled (first time)
             const stalledId = uuidv7()
             await insertRawJob({
                 id: stalledId,
@@ -4874,7 +4614,6 @@ describe('Cyclotron V2', () => {
             expect(result.poisoned).toBe(1)
             expect(result.stalled).toBe(1)
 
-            // Poison pill recorded + deleted; the merely-stalled job survives, reset.
             await expect(queryJob(poisonId)).rejects.toThrow()
             const stalled = await queryJob(stalledId)
             expect(stalled.status).toBe('available')
@@ -4883,9 +4622,6 @@ describe('Cyclotron V2', () => {
         it.each(['hogflow', 'email', 'emailsandbox'])(
             'builds and produces a valid failed hog_flow result for a poisoned %s-queue job',
             async (queueName) => {
-                // Realistic parked-mid-flow state; the scheduled/created columns come
-                // back from pg as ISO strings — the give-up row build must parse them
-                // without throwing (the RangeError this guards against).
                 const id = uuidv7()
                 const functionId = uuidv7()
                 const state = Buffer.from(
@@ -4938,8 +4674,6 @@ describe('Cyclotron V2', () => {
         )
 
         it('measureQueueDepths reports 0 for a queue that drains', async () => {
-            // GROUP BY returns no row for an empty queue. Without the zero write the gauge
-            // keeps the last depth, and a depth alert then fires on an idle queue.
             const ageMetric = 'cdp_cyclotron_v2_queue_oldest_due_age_ms'
             const jobId = uuidv7()
             await insertRawJob({
@@ -4987,7 +4721,6 @@ describe('Cyclotron V2', () => {
                 priority: 0,
                 scheduled: new Date(Date.now() + 60_000),
             })
-            // Running jobs should not be counted
             await insertRawJob({
                 id: uuidv7(),
                 queue_name: 'queue-a',
@@ -4996,7 +4729,6 @@ describe('Cyclotron V2', () => {
                 last_heartbeat: new Date(),
             })
 
-            // High stall timeout so the running job is NOT reset to available
             const janitor = createJanitor({ stallTimeoutMs: 60_000 })
             const result = await janitor.runOnce()
             await janitor.stop()
@@ -5009,9 +4741,6 @@ describe('Cyclotron V2', () => {
         })
 
         it('sweeps expired conversion watchers and idempotency keys and keeps live ones', async () => {
-            // The sweep is the only thing that removes a watcher that never converts. If a refactor
-            // drops it from runOnce the table grows without bound and nothing else fails, so assert
-            // the delete happens on a real row.
             const insertWatcher = async (id: string, expiresAt: Date): Promise<void> => {
                 await assertPool.query(
                     `INSERT INTO conversion_watchers
@@ -5022,7 +4751,6 @@ describe('Cyclotron V2', () => {
             }
             const expired = uuidv7()
             const live = uuidv7()
-            // Kept past its expiry while the matcher may still hold an event that arrived before it.
             const justExpired = uuidv7()
             await insertWatcher(expired, new Date(Date.now() - 600_000))
             await insertWatcher(live, new Date(Date.now() + 3_600_000))

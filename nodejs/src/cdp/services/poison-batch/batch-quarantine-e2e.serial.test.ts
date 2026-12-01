@@ -87,8 +87,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
     })
 
     beforeEach(async () => {
-        // The worker reads cdp_cyclotron_<queue> as group cdp-cyclotron-<queue>-consumer. A queue name of
-        // its own gives each test a fresh topic and group, so nothing a previous run left behind is read.
         kind = `batch_quarantine_e2e_${randomUUID().replace(/-/g, '')}` as CyclotronJobQueueKind
         topic = `cdp_cyclotron_${kind}`
         group = `cdp-cyclotron-${kind}-consumer`
@@ -177,7 +175,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
         return id
     }
 
-    // Reads the whole dead letter topic up to its current end, so an empty result means nothing was diverted.
     const divertedWithKey = async (key: string): Promise<Message[]> => {
         const reader = new KafkaConsumerV2({
             groupId: `batch-quarantine-e2e-read-${randomUUID()}`,
@@ -259,8 +256,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
         await waitForExpect(() => expect(processed).toEqual([healthy]), 30_000)
         await stopWorker(worker)
 
-        // Something new to wait for, because a restart that replays nothing is otherwise indistinguishable
-        // from one that has not fetched yet.
         worker = await startWorker(quarantine)
         const later = await produceInvocation()
         await waitForExpect(() => expect(processed).toEqual([healthy, later]), 30_000)
@@ -304,7 +299,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
             expect(asDiverted(await divertedWithKey(poison.key))).toEqual([
                 { value: poison.value, headers: poison.headers },
             ])
-            // Each restart counts one more attempt at offset 0, so a failed divert never moved the commit past it.
             expect(await storedAttempts(quarantine, 0, 0)).toEqual(String(MAX_ATTEMPTS + 3))
         } finally {
             defaultConfig.CONSUMER_USE_V2 = configuredV2
@@ -322,14 +316,10 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
                 timeoutMs: defaultConfig.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
             }
             defaultConfig.CONSUMER_USE_V2 = useV2
-            // The guard gives up 2s earlier, after twice the 500ms Valkey timeout and a 1s margin.
             defaultConfig.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS = 4_000
             try {
                 const quarantine = quarantineFor('enforce')
                 const id = await produceInvocation()
-                // A produce that librdkafka keeps retrying through a Kafka outage holds the background task. In
-                // production consumer v2 exits the process on the timeout, so the task never finishes and no
-                // success clears the count. The test cannot kill the process, so with v2 the task fails instead.
                 const stalled: ConsumeBatch = (invocations) => {
                     if (invocations.length === 0) {
                         return recordProcessed(invocations)
@@ -342,7 +332,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
                 }
 
                 if (useV2) {
-                    // Consumer v2 gives up on the task and restarts, which reads as a crash without the take back.
                     const crashes = await crashLoop(quarantine, MAX_ATTEMPTS + 1, stalled)
                     expect(crashes).toEqual(
                         Array(MAX_ATTEMPTS + 1).fill(
@@ -351,7 +340,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
                     )
                     expect(await storedAttempts(quarantine, 0, 0)).toEqual('0')
                 } else {
-                    // Consumer v1 waits for the task, so the take back leaves the batch running and clears the count once it finishes.
                     await startWorker(quarantine, stalled)
                     await waitForExpect(
                         async () => expect(await counter('cdp_batch_attempts_uncounted_total', { group })).toEqual(1),
@@ -382,8 +370,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
         await produce({ ...healthy, partition: 1 })
 
         expect(await crashLoop(quarantine, MAX_ATTEMPTS)).toEqual(Array(MAX_ATTEMPTS).fill(expect.any(SyntaxError)))
-        // A count on partition 1 means each crashing fetch held both partitions. Had partition 1 come in a
-        // fetch of its own, it would have been processed and its count cleared, or never been fetched at all.
         expect(await storedAttempts(quarantine, 1, 0)).toEqual(String(MAX_ATTEMPTS))
 
         await startWorker(quarantine)
@@ -421,7 +407,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
         await startWorker(quarantine)
         await waitForExpect(() => expect(processed).toEqual([healthy]), 30_000)
 
-        // Two flags on offset 0 mean the crash replayed the fetch that diverted the poison.
         expect(await counter('cdp_batch_diverted_total', { group, mode: 'enforce' })).toEqual(2)
         expect(await divertedWithKey(poison.key)).toHaveLength(1)
         expect(await counter('cdp_batch_diverted_messages_total', { group })).toEqual(1)
@@ -482,8 +467,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
         let watchers: ReturnType<typeof createCdpCoreServices>
 
         beforeAll(async () => {
-            // Personhog is the dependency every hog function invocation without a person waits on. This stub
-            // answers over gRPC, so the real client, its retries and its error tagging all run.
             personhogSessions = []
             personhogServer = createHttp2Server(
                 connectNodeAdapter({
@@ -532,7 +515,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
 
         afterEach(async () => {
             await Promise.all(cdpWorkers.map(stopCdpWorker))
-            // cdp_cyclotron_hog is shared with other suites, so nothing this test left there may reach them.
             await skipBacklog(HOG_TOPIC, HOG_GROUP)
             await closeHub(hub)
         })
@@ -544,8 +526,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
                 ...HOG_FILTERS_EXAMPLES.no_filters,
             })
 
-        // The topics and groups are shared with every earlier run, so a worker starts past them. Returns the
-        // offset the next message on partition 0 gets.
         const skipBacklog = async (topic: string, groupId: string): Promise<number> => {
             const consumer = new RdKafkaConsumer(
                 {
@@ -608,7 +588,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
         })
 
         const startCdpWorker = async (queue: 'hog' | typeof DEAD_LETTER_QUEUE): Promise<CdpCyclotronWorker> => {
-            // The dead letter worker runs in shadow mode, because it quarantines in shadow mode too.
             const crashGuardSettings = quarantineFor(queue === DEAD_LETTER_QUEUE ? 'shadow' : 'enforce')
             const jobQueue = new CyclotronJobQueueKafka(undefined, hub, 1)
             const worker =
@@ -616,8 +595,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
                     ? new CdpCyclotronDeadLetterWorker(hub, { ...deps(), crashGuardSettings }, jobQueue)
                     : new CdpCyclotronWorker(hub, { ...deps(), crashGuardSettings }, jobQueue, queue)
             cdpWorkers.push(worker)
-            // The hog worker reads one message per batch here, so each poison is diverted on its own. The dead
-            // letter worker keeps the default, because it must read one message per batch by itself.
             defaultConfig.CONSUMER_BATCH_SIZE = queue === 'hog' ? 1 : usedBatchSize
             await worker.start()
             return worker
@@ -658,8 +635,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
             }
         }
 
-        // The worker reads the function and then the state, and nothing guards a missing state, so the
-        // invocation throws out of the batch the way a real poison does.
         const poisonedInvocation = (fn: HogFunctionType = poisonFn): CyclotronJobInvocation => ({
             id: randomUUID(),
             teamId: team.id,
@@ -753,7 +728,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
                     await waitForExpect(() => expect(executions()).toEqual(2), 30_000)
                     await stopCdpWorker(worker)
 
-                    // A restart replays nothing, because the worker committed past the quarantined message.
                     worker = await startDlqWorker()
                     await divert(healthyInvocation())
                     await waitForExpect(() => expect(executions()).toEqual(3), 30_000)
@@ -806,7 +780,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
             await waitForExpect(async () => expect(await reportedQuarantines(poisonFn)).toEqual(poisons.length), 30_000)
             expect(await watchedState(poisonFn)).toEqual(HogWatcherState.healthy)
 
-            // The runbook of the gauge's alert has a person disable the function.
             await forceState(poisonFn, HogWatcherState.forcefully_disabled)
             await stopCdpWorker(dlqWorker)
             await divert(remaining)
@@ -821,8 +794,6 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
 
             expect(stateChanges()).toEqual([])
 
-            // The hog worker runs whatever reaches its topic. The events consumer is what stops queuing a
-            // disabled function, so a new event reaches only the healthy function.
             const eventsQueue = new CyclotronJobQueueKafka(undefined, hub, hub.CONSUMER_BATCH_SIZE)
             await eventsQueue.startAsProducer()
             try {

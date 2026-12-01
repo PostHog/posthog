@@ -243,11 +243,8 @@ describe('hog-function-filtering', () => {
     })
 
     describe('Filter error reasons', () => {
-        // All three labels, because the fn decides `type` and the call site decides `caller`. A
-        // count found by reason alone would still pass if either of those went wrong.
         const errorCount = async (reason: string): Promise<number> => {
             const metric = await register.getSingleMetric('cdp_hog_function_filter_error')?.get()
-            // Summed over the class label, which this table does not fix.
             return (metric?.values ?? [])
                 .filter(
                     ({ labels }) =>
@@ -258,14 +255,10 @@ describe('hog-function-filtering', () => {
                 .reduce((sum, { value }) => sum + value, 0)
         }
 
-        // Without the label, a destination that floods the queue on its own and a filter that
-        // trips on some events read as one number.
         it.each([
             ['not_compiled', { bytecode_error: 'Cohort membership cannot be evaluated' }, 'legacy'],
             ['no_bytecode', {}, 'legacy'],
-            // filter_test_accounts keeps the bytecode-only shortcut from returning before the VM runs.
             ['vm_error', { bytecode: ['_H', 1, 999], filter_test_accounts: true }, 'legacy'],
-            // The same unknown opcode from a filter compiled against an older runtime is our change.
             ['vm_error', { bytecode: ['_H', 1, 999], bytecode_contract: 'older', filter_test_accounts: true }, 'drift'],
         ])('reports %s', async (reason, filters, errorClass) => {
             const before = await errorCount(reason)
@@ -288,7 +281,6 @@ describe('hog-function-filtering', () => {
         })
 
         it('still skips the VM for a bytecode-only filter that carries a stamp', async () => {
-            // The bytecode is an unknown opcode, so running it would fail. A stamp alone is not a filter.
             const result = await filterFunctionInstrumented({
                 caller: 'build_hog_function_invocations',
                 fn: {
@@ -325,12 +317,10 @@ describe('hog-function-filtering', () => {
         })
 
         it('should return false and skip bytecode when event does not match specific events', async () => {
-            // Filter with only specific event names
             mockHogFunction.filters = {
                 events: [{ id: 'change_order_generated', name: 'change_order_generated', type: 'events', order: 0 }],
             }
 
-            // Test with an event that doesn't match any specific event names
             mockFilterGlobals.event = '$pageview'
             const result = await filterFunctionInstrumented({
                 caller: 'build_hog_function_invocations',
@@ -353,10 +343,9 @@ describe('hog-function-filtering', () => {
                         order: 1,
                     },
                 ],
-                bytecode: ['_H', 1, 29], // Simple bytecode that returns true
+                bytecode: ['_H', 1, 29],
             }
 
-            // Test with an event that matches one of the specific events
             mockFilterGlobals.event = 'change_order_generated'
             const result = await filterFunctionInstrumented({
                 caller: 'build_hog_function_invocations',
@@ -379,7 +368,7 @@ describe('hog-function-filtering', () => {
                     },
                 ],
                 actions: [{ id: 'change_order_generated', name: 'change_order_generated', type: 'actions', order: 0 }],
-                bytecode: ['_H', 1, 29], // Simple bytecode that returns true
+                bytecode: ['_H', 1, 29],
             }
 
             mockFilterGlobals.event = 'change_order_generated'
@@ -393,9 +382,8 @@ describe('hog-function-filtering', () => {
         })
 
         it('should return true and skip bytecode when no filters are configured', async () => {
-            // This is what we actually get in the database when no filters are configured
             mockHogFunction.filters = {
-                bytecode: ['_H', 1, 29], // Minimal bytecode that returns true for all events
+                bytecode: ['_H', 1, 29],
             }
 
             const result = await filterFunctionInstrumented({
@@ -405,17 +393,15 @@ describe('hog-function-filtering', () => {
                 filterGlobals: mockFilterGlobals,
             })
 
-            // Should return true immediately without executing bytecode (optimization instead of running bytecode)
             expect(result.match).toBe(true)
         })
 
         it('should execute bytecode when properties filters are present', async () => {
-            // Real database scenario with properties filters
             mockHogFunction.filters = {
                 events: [{ id: '$pageview', name: '$pageview', type: 'events', order: 0 }],
                 properties: [{ key: '$browser', type: 'event', value: 'is_set', operator: 'is_set' }],
                 filter_test_accounts: true,
-                bytecode: ['_H', 1, 29], // Simple bytecode that returns true
+                bytecode: ['_H', 1, 29],
             }
 
             const result = await filterFunctionInstrumented({
@@ -425,30 +411,11 @@ describe('hog-function-filtering', () => {
                 filterGlobals: mockFilterGlobals,
             })
 
-            // Should execute bytecode because properties filters are present
             expect(result.match).toBe(true)
         })
 
         describe('SQL date comparison trigger filter', () => {
-            // Regression: a hand-written SQL trigger filter like `timestamp > toDateTime('2024-01-01')`
-            // only wraps the RHS in toDateTime, so the VM compares the filter globals' plain ISO
-            // `timestamp` against a HogDateTime object. Before the fix in
-            // common/hogvm/typescript/src/utils.ts, that comparison was always false and the trigger
-            // silently never fired for any live event.
-            const timestampAfterJan2024 = [
-                '_H',
-                1,
-                32,
-                '2024-01-01',
-                2,
-                'toDateTime',
-                1,
-                32,
-                'timestamp',
-                1,
-                1,
-                13, // GT
-            ]
+            const timestampAfterJan2024 = ['_H', 1, 32, '2024-01-01', 2, 'toDateTime', 1, 32, 'timestamp', 1, 1, 13]
 
             test.each([
                 ['2025-01-01T00:00:00.000Z', true],

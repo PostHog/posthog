@@ -11,8 +11,6 @@ import {
     isSelfReferentialIngestFetch,
 } from './self-loop-guard'
 
-// Synthetic, non-production values. OWN_TOKEN is the project the destination runs in;
-// OTHER_TOKEN is a different project (legitimate cross-project replication).
 const OWN_TOKEN = 'phc_synthetic_own_0000000000000000'
 const OTHER_TOKEN = 'phc_synthetic_other_111111111111111'
 
@@ -31,7 +29,6 @@ const EXTERNAL_URL = 'https://external.example.com/webhook'
 const captureBody = (event: string, properties: Record<string, unknown> = {}, apiKey = OWN_TOKEN): string =>
     JSON.stringify({ api_key: apiKey, event, distinct_id: 'synthetic_user_1', properties })
 
-// The shape a replicator posts to /batch/ - the primary real self-loop case.
 const batchBody = (events: string[], apiKey = OWN_TOKEN): string =>
     JSON.stringify({
         api_key: apiKey,
@@ -85,11 +82,9 @@ describe('self-loop-guard', () => {
             ['https://us.i.posthog.com/i/v1/analytics/events', true],
             ['https://us.i.posthog.com/i/v1/analytics/events/', true],
             ['https://eu.i.posthog.com/i/v1/ai/events', true],
-            // observability + REST endpoints are NOT ingestion - cannot form a loop
             ['https://us.i.posthog.com/i/v1/logs', false],
             ['https://us.posthog.com/api/projects/100/insights/', false],
             ['https://us.i.posthog.com/decide', false],
-            // non-posthog hosts
             ['https://external.example.com/capture', false],
             ['https://posthog.com.evil.com/capture', false],
             ['https://notposthog.com/capture', false],
@@ -117,8 +112,6 @@ describe('self-loop-guard', () => {
         })
 
         it('does NOT treat $lib_token in event properties as the request credential', () => {
-            // The SDK auto-attaches the team token as $lib_token on event properties. That
-            // is metadata, not an intent to ingest as the project - it must not be matched.
             const body = JSON.stringify({ event: 'ticket_updated', properties: { $lib_token: OWN_TOKEN } })
             expect(extractRequestApiKey(body, API_URL)).toBeNull()
         })
@@ -129,9 +122,6 @@ describe('self-loop-guard', () => {
     })
 
     describe('isSelfReferentialIngestFetch', () => {
-        // The `false` rows double as the incident regression matrix: cross-project tokens,
-        // $lib_token SDK metadata, REST/observability endpoints, and substring matches must
-        // never be flagged.
         it.each([
             { case: 'capture to ingest endpoint with the project own token', args: {}, expected: true },
             {
@@ -362,8 +352,6 @@ describe('self-loop-guard', () => {
             expect(getSelfLoopDepth(props, FN)).toBe(4)
         })
 
-        // A seeded array passes a naive object check but JSON.stringify drops the stamped key,
-        // which would let the loop run uncapped. The array must be discarded for a real map.
         it('replaces a seeded array depth map with a real object that survives serialization', () => {
             const seeded = JSON.stringify({
                 api_key: OWN_TOKEN,
@@ -375,9 +363,6 @@ describe('self-loop-guard', () => {
             expect(getSelfLoopDepth(props, FN)).toBe(1)
         })
 
-        // The cross-block regression: a destination is bounded ONLY by its own re-entries.
-        // A huge depth for a *different* function must read as 0 for ours, so a deep chain of
-        // unrelated functions can never trip the guard for a legitimately-running destination.
         it.each([
             { case: 'no depth map at all', properties: {}, expected: 0 },
             {
@@ -387,7 +372,6 @@ describe('self-loop-guard', () => {
             },
             { case: 'malformed (non-object) map', properties: { [SELF_LOOP_DEPTH_PROPERTY]: 9 }, expected: 0 },
             { case: 'this function present', properties: { [SELF_LOOP_DEPTH_PROPERTY]: { [FN]: 6 } }, expected: 6 },
-            // Untrusted input: a project owner can seed these on the event to try to delay the cap.
             {
                 case: 'a seeded negative depth (bypass attempt) clamps to 0',
                 properties: { [SELF_LOOP_DEPTH_PROPERTY]: { [FN]: -999 } },

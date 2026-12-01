@@ -15,7 +15,6 @@ describe('slack template', () => {
         text: 'hello',
     }
 
-    // What the thread_ts input's description tells people to paste.
     const THREAD_TS_EXPRESSION = '{event.properties.thread_ts ?? event.properties.ts}'
 
     const slackMessage = (properties: Record<string, any> = {}): any => ({
@@ -39,12 +38,9 @@ describe('slack template', () => {
             { channel: 'channel', icon_emoji: ':hedgehog:', username: 'PostHog', blocks: [], text: 'hello' },
         ],
         [
-            // Slack refuses chat.update calls that carry thread_ts, and the edited message keeps its bot name
-            // and icon, so none of the three may be sent.
             'edit the message given by update_ts',
             { update_ts: '1700000000.000200', thread_ts: '1699999999.000000', attachments: [] },
             'https://slack.com/api/chat.update',
-            // chat.update keeps the old attachments unless the request sends an empty list.
             { channel: 'channel', ts: '1700000000.000200', blocks: [], text: 'hello', attachments: [] },
         ],
     ])('should %s', async (_name, inputs, expectedUrl, expectedBody) => {
@@ -67,7 +63,6 @@ describe('slack template', () => {
         })
         expect(fetchResponse.finished).toBe(true)
         expect(fetchResponse.error).toBeUndefined()
-        // A later workflow step reads the ts to reply in the thread of this message.
         expect(fetchResponse.execResult).toEqual({ channel: 'C0123ABC', ts: '1700000000.000200' })
     })
 
@@ -98,8 +93,6 @@ describe('slack template', () => {
     it.each([
         ['the input is unset', undefined],
         ['the input is empty', ''],
-        // An event with no Slack timestamps resolves the expression to null, which must not be sent
-        // either: Slack answers invalid_arguments instead of posting to the channel.
         ['the expression resolves to nothing', THREAD_TS_EXPRESSION],
     ])('should omit thread_ts when %s', async (_name, thread_ts) => {
         const response = await tester.invoke({ ...commonInputs, thread_ts })
@@ -108,16 +101,11 @@ describe('slack template', () => {
         expect(bodyOf(response.invocation.queueParameters)).not.toHaveProperty('thread_ts')
     })
 
-    // Both fields carry a default, so a connection without chat:write.customize would send them and
-    // have Slack refuse the whole message. The granted scopes decide, not the saved value.
     it.each([
         ['the scope is granted', 'chat:write,chat:write.customize', true],
         ['the scope list has spaces', 'chat:write, chat:write.customize', true],
-        // An install predating the recorded scope list keeps its customization, the same fail-open
-        // the config UI applies.
         ['no scopes are recorded', '', true],
         ['the scope is absent', 'channels:read,groups:read,chat:write', false],
-        // A prefix match on the granted list would wrongly accept this one.
         ['only the chat:write prefix is granted', 'chat:write', false],
     ])('given %s, sends the appearance fields: %s', async (_name, scope, expected) => {
         const response = await tester.invoke({
@@ -130,9 +118,6 @@ describe('slack template', () => {
         expect(['icon_emoji' in body, 'username' in body]).toEqual([expected, expected])
     })
 
-    // Clearing these has to keep the request inside chat:write, so a workspace that never granted
-    // chat:write.customize has a way to make the destination work. The UI writes '' on clear, but an
-    // API caller can leave the input unset or null, and neither may reach Slack either.
     it.each([
         ['icon_emoji', 'cleared in the UI', ''],
         ['icon_emoji', 'unset', undefined],

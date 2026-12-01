@@ -128,9 +128,7 @@ describe('pii-hashing.template', () => {
 
         expect(response.finished).toBe(true)
         expect(response.error).toBeUndefined()
-        // Original properties should remain unchanged
         expect((response.execResult as EventResult).properties.$email).toBe('test@example.com')
-        // Invalid paths should not create new properties
         expect((response.execResult as EventResult).properties.$phone).toBeUndefined()
         expect((response.execResult as EventResult).properties.$ssn).toBeUndefined()
     })
@@ -194,7 +192,6 @@ describe('pii-hashing.template', () => {
         expect(result.properties.user.contact.$phone).toMatch(/^[a-f0-9]{64}$/)
         expect(result.properties.$set.profile.ssn).toMatch(/^[a-f0-9]{64}$/)
 
-        // Verify original values were hashed
         expect(result.properties.user.contact.$email).not.toBe('test@example.com')
         expect(result.properties.user.contact.$phone).not.toBe('+1234567890')
         expect(result.properties.$set.profile.ssn).not.toBe('123-45-6789')
@@ -213,7 +210,7 @@ describe('pii-hashing.template', () => {
 
         const response = await tester.invoke(
             {
-                propertiesToHash: 'user.contact.email', // nonexistent nested path
+                propertiesToHash: 'user.contact.email',
             },
             mockGlobals
         )
@@ -221,7 +218,6 @@ describe('pii-hashing.template', () => {
         expect(response.finished).toBe(true)
         expect(response.error).toBeUndefined()
 
-        // Should not modify anything when path doesn't exist
         const result = response.execResult as EventResult
         expect(result.properties.user.email).toBe('test@example.com')
         expect(result.properties.user.contact).toBeUndefined()
@@ -305,11 +301,9 @@ describe('pii-hashing.template', () => {
         const hash1 = (response1.execResult as EventResult).properties.$email
         const hash2 = (response2.execResult as EventResult).properties.$email
 
-        // Both should be valid hashes
         expect(hash1).toMatch(/^[a-f0-9]{64}$/)
         expect(hash2).toMatch(/^[a-f0-9]{64}$/)
 
-        // Different salts should produce different hashes for the same value
         expect(hash1).not.toBe(hash2)
     })
 
@@ -345,13 +339,10 @@ describe('pii-hashing.template', () => {
         const hash1 = (response1.execResult as EventResult).distinct_id
         const hash2 = (response2.execResult as EventResult).distinct_id
 
-        // Both should be valid hashes
         expect(hash1).toMatch(/^[a-f0-9]{64}$/)
         expect(hash2).toMatch(/^[a-f0-9]{64}$/)
 
-        // Different salts should produce different hashes
         expect(hash1).not.toBe(hash2)
-        // Original value should be hashed
         expect(hash1).not.toBe('user123')
         expect(hash2).not.toBe('user123')
     })
@@ -387,7 +378,6 @@ describe('pii-hashing.template', () => {
         expect(response1.finished).toBe(true)
         expect(response2.finished).toBe(true)
 
-        // Same salt should produce same hashes
         expect((response1.execResult as EventResult).distinct_id).toBe(
             (response2.execResult as EventResult).distinct_id
         )

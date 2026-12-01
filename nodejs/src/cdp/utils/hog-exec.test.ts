@@ -60,11 +60,8 @@ describe('hog-exec', () => {
             const timings = results.map((r) => r.durationMs)
             const total = timings.reduce((x, y) => x + y, 0)
 
-            // Timings is semi random so we can't test for exact values
             expect(total).toBeGreaterThan(100 * numberToTest)
-            expect(total).toBeLessThan(200 * numberToTest) // the hog exec limiter isn't exact
-            // A timer callback runs between every two executions. Without yielding, all executions
-            // run in one macrotask and see the same tick count.
+            expect(total).toBeLessThan(200 * numberToTest)
             expect(new Set(timerTicksAtStart).size).toBe(numberToTest)
         })
     })

@@ -30,17 +30,6 @@ import {
     CyclotronV2RescheduleUnclaimedResult,
 } from './types'
 
-/**
- * Block size used to compute the fair-dequeue sort key for email queue jobs:
- *
- *     dequeue_seq = counter * EMAIL_DEQUEUE_BLOCK_SIZE + team_id
- *
- * 2^24 (16,777,216) — supports team_ids up to ~16M (PostHog is well under
- * that). Keeps headroom for ~5 × 10^11 jobs per team before the BIGINT
- * sort key overflows, which is centuries at any realistic email volume.
- *
- * Only used for fair-dequeue queues. Other queues leave dequeue_seq NULL.
- */
 export const EMAIL_DEQUEUE_BLOCK_SIZE = BigInt(16_777_216)
 
 export type SqlRunner = {
@@ -149,23 +138,13 @@ export function batchEmailDequeueSeqs(pool: Pool): (teamId: number) => Promise<s
         })
 }
 
-// Counts Postgres write failures from createJob / bulkCreateJobs *after* input
-// validation has passed. Zod parse errors and the overwrite-conflict logical
-// error do not increment this counter. The `kind` label splits failures into:
-//   - "logical": schema drift, constraint violation, anything that won't fix
-//     itself. Any non-zero rate is page-worthy.
-//   - "transient": PG / pgbouncer connection issues (matched against
-//     isTransientPgError). Brief blips are noise; sustained
-//     rate indicates the database is unhealthy.
 const dbWriteFailureCounter = new Counter({
     name: 'cdp_cyclotron_v2_db_write_failure',
     help: 'Failed Postgres writes to cyclotron_jobs (input already validated), split by kind=logical|transient.',
     labelNames: ['kind'] as const,
 })
 
-// Outlives the intake topics' 72h retention, so a message read twice from Kafka still finds its key.
 export const IDEMPOTENCY_KEY_TTL_MS = 96 * 60 * 60 * 1000
-// An email caller can retry for days, such as the support reply outbox's 5, and must still send once.
 export const EMAIL_IDEMPOTENCY_KEY_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 const idempotentInsertsCounter = new Counter({
@@ -254,14 +233,6 @@ const unclaimedJob = (row: UnclaimedJobRow): JobRow => ({
     cancelRequestedAt: null,
 })
 
-/**
- * Thrown when an `overwriteExisting` createJob / bulkCreateJobs hits a row
- * that's still in an active state ('available' or 'running'), or one that was
- * canceled before any worker claimed it. Callers should
- * treat this as a "skip and warn" rather than a hard failure — the user is
- * trying to rerun an invocation that's still mid-flight, which the safer
- * default is to refuse.
- */
 export class CyclotronJobConflictError extends Error {
     constructor(public readonly conflictingIds: string | string[]) {
         super(
@@ -273,16 +244,13 @@ export class CyclotronJobConflictError extends Error {
     }
 }
 
-// Every keyed request waits on this lookup, so a stalled database must fail it fast. Routes answer that as unavailable.
 export const IDEMPOTENCY_KEY_LOOKUP_TIMEOUT_MS = 1000
 
-// A pod that stalls mid-claim holds its key's row lock, so a retry's claim must give up rather than hold a connection.
 export const IDEMPOTENCY_CLAIM_LOCK_TIMEOUT_MS = 1000
 
 export const isLockTimeout = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03'
 
-// The operation keeps running past the deadline, so its late result goes to `onLate`.
 function beforeDeadline<T>(operation: Promise<T>, deadline: number, onLate: (value: T) => void = () => {}): Promise<T> {
     let timer: NodeJS.Timeout | undefined
     let expired = false
@@ -339,9 +307,6 @@ export class CyclotronV2Manager {
         this.backgroundDepthCheck = config.backgroundDepthCheck ?? false
         this.depthRefreshSql = `SET LOCAL statement_timeout = ${Math.max(1, Math.floor(this.depthCheckIntervalMs))}; ${cappedQueueDepthSql(this.depthLimit)}`
         this.idempotencyKeyLookupTimeoutMs = config.idempotencyKeyLookupTimeoutMs ?? IDEMPOTENCY_KEY_LOOKUP_TIMEOUT_MS
-        // Its own pool, because a connect timeout is the only way to close a handshake that never answers, and on the
-        // main pool it would also cut how long inserts wait for a free client. The timeout outlasts the lookup, so a
-        // slow connect still finishes and leaves a warm connection, and `min` keeps one through quiet spells.
         this.lookupPool = createCyclotronPool('manager_lookup', {
             connectionString: config.pool.dbUrl,
             max: config.pool.maxConnections ?? 10,
@@ -371,14 +336,6 @@ export class CyclotronV2Manager {
 
         const id = job.id ?? uuidv7()
         const now = new Date()
-        // Rerun re-uses the original invocation_id so lifecycle rows collapse
-        // under the same ReplacingMergeTree key. The ON CONFLICT clause resets
-        // a prior _terminal_ job row back to 'available' with fresh state. If
-        // the existing row is still active ('available' or 'running'), the
-        // UPDATE's WHERE fails, the row isn't returned, and we surface that as
-        // a skip so the caller can warn rather than silently clobber in-flight
-        // work. `transition_count` bumps so the janitor's poison-pill guard
-        // still applies across reruns.
         const upsertClause = job.overwriteExisting
             ? `ON CONFLICT (id) DO UPDATE SET
                  status = 'available',
@@ -432,21 +389,11 @@ export class CyclotronV2Manager {
             throw err
         }
         if (job.overwriteExisting && result.rows.length === 0) {
-            // Existing row was in an active state — refuse to clobber.
             throw new CyclotronJobConflictError(id)
         }
         return id
     }
 
-    /**
-     * Bulk-insert jobs. If any input is flagged `overwriteExisting`, the entire
-     * batch uses `ON CONFLICT (id) DO UPDATE` so existing rows are reset back
-     * to 'available' rather than colliding on the primary key. This is how the
-     * rerun path re-enqueues an invocation while preserving its
-     * `invocation_id` (so lifecycle rows collapse under one ReplacingMergeTree
-     * key). Mixing overwrite + non-overwrite in the same batch isn't supported
-     * — pre-split into separate calls if you need that.
-     */
     async bulkCreateJobs(inputs: CyclotronV2JobInit[]): Promise<string[]> {
         if (inputs.length === 0) {
             return []
@@ -459,9 +406,6 @@ export class CyclotronV2Manager {
 
         const ids = jobs.map((job) => job.id ?? uuidv7())
 
-        // Fair-dequeue sort key for email-queue jobs. NULL for everything else.
-        // Atomically bumps the per-team counter (one UPSERT for the whole batch
-        // regardless of size) and then derives a unique dequeue_seq per job.
         const dequeueSeqs = await this.computeEmailDequeueSeqs(jobs)
 
         const upsertClause = overwriteExisting
@@ -506,7 +450,6 @@ export class CyclotronV2Manager {
         return ids
     }
 
-    /** Writes each job and its idempotency key in one transaction, so a failure leaves neither. */
     async createJobsIdempotently(inputs: CyclotronV2IdempotentJobInit[]): Promise<CyclotronV2IdempotentOutcome[]> {
         return (await this.claimJobs(inputs)).map(({ outcome }) => outcome)
     }
@@ -519,7 +462,6 @@ export class CyclotronV2Manager {
             return []
         }
 
-        // Lowercase to match RETURNING. Sorted so every call locks keys in one order and cannot deadlock.
         const entries = inputs
             .map(({ job, fingerprint, reply }) => ({
                 id: job.id.toLowerCase(),
@@ -535,14 +477,12 @@ export class CyclotronV2Manager {
             throw new Error('createJobsIdempotently does not support overwriteExisting')
         }
 
-        // A repeat queues nothing, so it neither waits on capacity nor takes a fair-dequeue slot.
         const liveIds = await this.liveIdempotencyKeyIds(entries.map((entry) => entry.id))
         const fresh = entries.filter((entry) => !liveIds.has(entry.id))
         if (fresh.length > 0) {
             await this.insertGuard()
         }
 
-        // Outside the transaction, so the hot per-team counter row is not locked until commit.
         const freshSeqs = await this.computeEmailDequeueSeqs(fresh.map((entry) => entry.job))
         const dequeueSeqs = new Map<string, string>()
         fresh.forEach((entry, i) => {
@@ -563,7 +503,6 @@ export class CyclotronV2Manager {
                 await client.query(`SET LOCAL lock_timeout = ${Math.max(1, Math.floor(lockTimeoutMs))}`)
             }
 
-            // Reclaims an expired key only once its job is gone, because the job id is a primary key.
             const claimed = await client.query<{ id: string }>(
                 `INSERT INTO cyclotron_idempotency_keys (id, team_id, fingerprint, expires_at, reply)
                  SELECT unnest($1::uuid[]), unnest($2::int[]), unnest($3::text[]), unnest($4::timestamptz[]),
@@ -596,15 +535,12 @@ export class CyclotronV2Manager {
             claimedIds = new Set(claimed.rows.map((row) => row.id))
 
             const toInsert = entries.filter((entry) => claimedIds.has(entry.id))
-            // A key that expired with its job gone between the read above and this claim skipped the guard.
             if (fresh.length === 0 && toInsert.length > 0) {
-                // On the claim's own connection: asking the pool for another would wait forever on a full pool.
                 await this.insertGuard(client).catch((err) => {
                     capacityRefusal = err
                     throw err
                 })
             }
-            // Such a key has no slot yet either.
             const unslotted = toInsert.filter(
                 (entry) => this.fairDequeueQueues.includes(entry.job.queueName) && !dequeueSeqs.has(entry.id)
             )
@@ -625,7 +561,6 @@ export class CyclotronV2Manager {
                 )
             }
 
-            // A fresh snapshot, so this sees keys a concurrent call committed while the claim waited.
             const unclaimedIds = entries.filter((entry) => !claimedIds.has(entry.id)).map((entry) => entry.id)
             if (unclaimedIds.length > 0) {
                 const stored = await client.query<{ id: string; fingerprint: string }>(
@@ -668,7 +603,6 @@ export class CyclotronV2Manager {
         })
     }
 
-    /** The key's claim under the rule that keeps it from being reclaimed: unexpired, or its job still exists. */
     async findIdempotencyKey(id: string): Promise<CyclotronV2IdempotencyKey | null> {
         return (await this.findIdempotencyKeys([id]))[0]
     }
@@ -682,7 +616,6 @@ export class CyclotronV2Manager {
             finished = true
             return claims
         } finally {
-            // A lookup that didn't finish may still hold a transaction or a stalled socket, so it never goes back.
             client.release(!finished)
         }
     }
@@ -696,7 +629,6 @@ export class CyclotronV2Manager {
         if (remainingMs <= 0) {
             throw new Error('Timed out reading an idempotency key')
         }
-        // Postgres cancels the statement itself at the timeout, so a lookup stuck on a lock frees the database too.
         await client.query(`BEGIN; SET LOCAL statement_timeout = ${remainingMs}`)
         try {
             const { rows } = await client.query<CyclotronV2IdempotencyKey & { id: string }>(
@@ -706,8 +638,6 @@ export class CyclotronV2Manager {
                 [ids.map((id) => id.toLowerCase())]
             )
             await client.query('COMMIT')
-            // Postgres accepts a UUID in any case, with or without hyphens or braces, and answers with its canonical
-            // spelling. Matching on the hex digits alone finds the row for every spelling it accepted.
             const uuidDigits = (id: string): string => id.toLowerCase().replace(/[^0-9a-f]/g, '')
             const claims = new Map(rows.map(({ id, fingerprint, reply }) => [uuidDigits(id), { fingerprint, reply }]))
             return ids.map((id) => claims.get(uuidDigits(id)) ?? null)
@@ -769,7 +699,6 @@ export class CyclotronV2Manager {
         )
     }
 
-    // The claim's own retention rule: a key counts while unexpired or while its job still exists.
     private async liveIdempotencyKeyIds(ids: string[]): Promise<Set<string>> {
         const { rows } = await this.pool.query<{ id: string }>(
             `SELECT k.id FROM cyclotron_idempotency_keys k
@@ -798,11 +727,6 @@ export class CyclotronV2Manager {
         return dequeueSeqs
     }
 
-    // "In flight" = jobs still owned by the queue: parked waits/delays ('available' with a future
-    // scheduled time) and jobs a worker currently holds ('running'). Terminal rows don't count.
-    // Grouped by action_id so publish impact can say "N runs are parked on step X"; rows without
-    // one (freshly enqueued and not yet executed, or predating the lookup column) land in
-    // positionUnknown, never silently dropped.
     async countInFlightJobs(teamId: number, functionId: string): Promise<CyclotronV2InFlightCounts> {
         const result = await this.pool.query<{ action_id: string | null; count: number }>(
             `SELECT action_id, COUNT(*)::int AS count FROM cyclotron_jobs
@@ -824,35 +748,6 @@ export class CyclotronV2Manager {
         return { count, byAction, positionUnknown }
     }
 
-    /**
-     * Pull forward the wake times of a workflow's parked jobs after a timing
-     * edit (issue #66380): jobs parked on one of `actionIds` get
-     * `scheduled = LEAST(scheduled, sweepFloor + random() * window)`, so each
-     * wakes somewhere inside the window, re-reads the live config, and either
-     * advances or re-parks at the recomputed target. Waking early is
-     * behaviourally idempotent (the executor's live-timing-edit contract
-     * tests), so this never needs to read job state or compute wake times.
-     *
-     * Two invariants make the sweep safe:
-     * - `LEAST` never moves a wake later than its natural time.
-     * - Swept rows land at or before `sweepUntil`, and the candidate predicate
-     *   is `scheduled > sweepUntil` — so the sweep is idempotent and naturally
-     *   terminating, and rows already waking within the window are untouched.
-     *
-     * The floor keeps the earliest sweep-induced wake beyond the hog flow
-     * cache's worst-case staleness (LazyLoader refreshAge + jitter, ~6 min),
-     * so a woken job always executes against the post-edit config even on a
-     * worker that missed the reload pubsub. The window is sized from the
-     * parked count and a wake rate: mass-waking parked jobs at once has
-     * dropped jobs in past load spikes, so wakes are trickled instead.
-     *
-     * Callers slice large sweeps across calls (maxChunksPerCall bounds one
-     * call's work) and MUST thread the returned bounds into follow-up calls —
-     * resizing the window per slice would re-compress the tail of the spread.
-     * Stale bounds (a retry landing after the window largely elapsed) are
-     * re-sized instead of honored: honoring them would `LEAST` the remainder
-     * into the past and mass-wake it.
-     */
     async rescheduleParkedJobs(
         options: CyclotronV2RescheduleParkedOptions
     ): Promise<CyclotronV2RescheduleParkedResult> {
@@ -865,12 +760,6 @@ export class CyclotronV2Manager {
             let bounds: { sweepFloor: Date; sweepUntil: Date } | null = null
             const staleBoundsCutoff = new Date(Date.now() + this.reschedule.minWindowSeconds * 1000)
             if (options.sweepFloor && options.sweepUntil && options.sweepUntil > staleBoundsCutoff) {
-                // The floor is this sweep's safety property (no sweep-induced wake sooner than
-                // floorSeconds from now — the config-cache staleness bound), so it is enforced
-                // server-side regardless of what bounds the caller passed: a floor in the past
-                // would land the random targets in the past and mass-wake the backlog. Clamping
-                // per slice only compresses the tail of the spread, never the predicate, so
-                // cross-slice idempotency (scheduled > sweepUntil) is unaffected.
                 const minFloor = new Date(Date.now() + this.reschedule.floorSeconds * 1000)
                 const sweepFloor = options.sweepFloor > minFloor ? options.sweepFloor : minFloor
                 if (sweepFloor < options.sweepUntil) {
@@ -947,23 +836,6 @@ export class CyclotronV2Manager {
         }
     }
 
-    /**
-     * Flag in-flight jobs for cancellation. This never writes a terminal status
-     * itself: the manager has no path to the lifecycle/metric sinks, so the
-     * owning worker performs the actual cancellation (terminal status flip plus
-     * lifecycle row, metric, and log) when it next observes the job. Parked rows
-     * get their wake pulled forward so that happens promptly; rows a worker
-     * currently holds are flagged only, never fighting `lock_id`, because the
-     * worker's release pulls the wake forward via its cancel-aware scheduled
-     * CASE, so they terminate one step later.
-     *
-     * Chunked like `rescheduleParkedJobs` so one call never updates an
-     * unbounded row count; callers loop while `done` is false. Selection
-     * deliberately spans queues: a run's job can sit on another queue (e.g.
-     * 'email') mid-step and still needs to be cancellable. Callers whose
-     * function also owns non-run orchestration jobs exclude those queues via
-     * `excludeQueueNames`.
-     */
     async cancelJobs(options: CyclotronV2CancelJobsOptions): Promise<CyclotronV2CancelJobsResult> {
         const { teamId, functionId } = options
         const selectorCount = [
@@ -974,9 +846,6 @@ export class CyclotronV2Manager {
         if (selectorCount !== 1) {
             throw new Error('cancelJobs requires exactly one selector: jobIds, parentRunId, or all')
         }
-        // Rejected rather than treated as unset: the SQL builder below tests truthiness, so an
-        // empty string would leave the selector clause empty and silently widen a parent-run
-        // cancel to every in-flight job of the workflow.
         if (options.parentRunId !== undefined && options.parentRunId.length === 0) {
             throw new Error('cancelJobs parentRunId must be a non-empty string')
         }
@@ -1002,8 +871,6 @@ export class CyclotronV2Manager {
 
         let marked = 0
 
-        // Parked rows: flag + wake. SKIP LOCKED skips rows a concurrent dequeue
-        // is claiming; those turn 'running' and the second UPDATE catches them.
         const chunkLimitParam = params.length + 1
         for (let chunk = 0; chunk < this.reschedule.maxChunksPerCall; chunk++) {
             if (chunk > 0) {
@@ -1032,8 +899,6 @@ export class CyclotronV2Manager {
             }
         }
 
-        // Rows held by a worker right now: bounded by worker concurrency, so
-        // no chunking or wake write needed.
         const runningResult = await this.pool.query(
             `UPDATE cyclotron_jobs
              SET cancel_requested_at = NOW()
@@ -1130,8 +995,6 @@ export class CyclotronV2Manager {
                     scheduled,
                     state,
                 ])
-                // The janitor deletes the job once it runs, and then only the claim answers retries, so the claim
-                // lasts as long past the new time as it did past the old one.
                 await client.query(
                     `UPDATE cyclotron_idempotency_keys SET expires_at = GREATEST(expires_at, $2) WHERE id = $1`,
                     [id, new Date(scheduled.getTime() + EMAIL_IDEMPOTENCY_KEY_TTL_MS)]
@@ -1162,14 +1025,6 @@ export class CyclotronV2Manager {
         return row ? { status: row.status, cancelRequested: row.cancel_requested } : null
     }
 
-    /**
-     * Size the sweep window for the current parked backlog: floor at
-     * `now + floorSeconds`, width `count / wakeRatePerSecond` clamped to
-     * [minWindow, maxWindow]. Counts everything beyond the floor — a slight
-     * overcount versus the final `scheduled > sweepUntil` predicate, which
-     * only widens the window (conservative). Returns null when nothing is
-     * parked beyond the floor.
-     */
     private async sizeRescheduleWindow(
         teamId: number,
         functionId: string,
@@ -1209,8 +1064,6 @@ export class CyclotronV2Manager {
     }
 
     private isFull(db: Pool | PoolClient): Promise<boolean> | boolean {
-        // A transaction's own check stays out of the shared cache: a pool-backed check cached there may be waiting
-        // for the very connection the transaction holds.
         if (db !== this.pool) {
             return this.queryDepth(db)
         }
@@ -1272,8 +1125,6 @@ export class CyclotronV2Manager {
         }
     }
 
-    // Wakes parked workflow steps with the outcome of the run they dispatched. Scoped to one team
-    // because the caller's token is; see processStepResumes for the per-job outcomes.
     async resumeParkedSteps(teamId: number, resumes: StepResume[]): Promise<Map<string, StepResumeOutcome>> {
         return await processStepResumes(this.pool, resumes, teamId)
     }

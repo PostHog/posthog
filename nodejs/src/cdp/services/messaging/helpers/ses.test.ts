@@ -17,7 +17,6 @@ jest.mock('~/common/utils/request', () => ({
     fetch: jest.fn(),
 }))
 
-// Hardcoded (not imported) so a change to the header constant fails this test.
 const TRACKING_CODE_HEADER = 'X-PostHog-Tracking-Code'
 
 const signer = new EmailTrackingCodeSigner(defaultConfig.ENCRYPTION_SALT_KEYS, 'http://localhost:8010')
@@ -55,9 +54,6 @@ describe('SesWebhookHandler', () => {
         })
     })
 
-    // Mirrors what the sender writes: the custom header carries the full signed code (including
-    // distinct_id, the authoritative source), the SES tag carries the short unsigned code
-    // (no distinct_id) as a fallback. The parser prefers the header.
     const baseInvocation = {
         functionId: 'abc123',
         id: 'inv456',
@@ -325,8 +321,6 @@ describe('SesWebhookHandler', () => {
             },
         ]
         const result = await handler.handleWebhook({ body, headers: {} })
-        // The rollup keeps its own name so existing totals and trends can't double-count the
-        // per-link row, and the query string is dropped so per-recipient values don't fragment it.
         expect(result.metrics?.map((m) => [m.metricName, m.instanceIdOverride])).toEqual([
             ['email_link_clicked', undefined],
             ['email_link_clicked_by_link', 'act789|3|https://example.com/pricing'],
@@ -347,8 +341,6 @@ describe('SesWebhookHandler', () => {
             },
         ]
         const result = await handler.handleWebhook({ body, headers: {} })
-        // Without an action id the key would fall back to the invocation id, producing one row per
-        // send per link instead of an aggregate.
         expect(result.metrics?.map((m) => m.metricName)).toEqual(['email_link_clicked'])
     })
 
@@ -364,8 +356,6 @@ describe('SesWebhookHandler', () => {
             expect(normalizeClickUrl(link)).toBe(expected)
         })
 
-        // Per-recipient tokens in the path would otherwise land in the metrics sort key, making its
-        // cardinality scale with audience size and putting recipient secrets in a team-readable store.
         it.each([
             [
                 'a uuid',
@@ -403,8 +393,6 @@ describe('SesWebhookHandler', () => {
             expect(normalizeClickUrl(link)).toBe(expected)
         })
 
-        // Over-redacting empties the breakdown of the very thing it exists to show, so slugs long
-        // enough to resemble a token have to survive.
         it.each([
             ['a hyphenated slug', 'https://example.com/blog/how-to-set-up-feature-flags'],
             ['a title-cased slug', 'https://example.com/blog/Getting-Started-With-PostHog'],
@@ -416,8 +404,6 @@ describe('SesWebhookHandler', () => {
         })
 
         it('caps the length so a long url cannot bloat the metrics sort key', () => {
-            // Many short segments, because a single long segment is collapsed by the redaction above
-            // and would never reach the cap.
             expect(normalizeClickUrl(`https://example.com/${'ab/'.repeat(100)}`)).toHaveLength(200)
         })
     })
@@ -467,7 +453,6 @@ describe('SesWebhookHandler', () => {
     })
 
     it('parses tracking code from header only when SES tag is absent', async () => {
-        // Simulates a future state where the EmailTag backwards-compat carrier has been removed.
         const headerOnlyMail = {
             ...baseMail,
             tags: undefined,
@@ -487,9 +472,6 @@ describe('SesWebhookHandler', () => {
     })
 
     it('falls back to SES tag when the custom header is absent (in-flight backwards compat)', async () => {
-        // Simulates a webhook for a message sent before the header carrier was rolled out,
-        // or arriving from an environment where IncludeOriginalHeaders is not yet enabled
-        // on the SES configuration set. The tag still carries the (pre-distinct_id) shape.
         const tagOnlyMail = {
             ...baseMail,
             headers: undefined,
@@ -505,13 +487,10 @@ describe('SesWebhookHandler', () => {
         expect(result.status).toBe(200)
         expect(result.metrics?.[0].functionId).toBe('abc123')
         expect(result.metrics?.[0].invocationId).toBe('inv456')
-        // distinct_id is omitted because the short tag carrier doesn't include it.
         expect(result.metrics?.[0].distinctId).toBeUndefined()
     })
 
     it('prefers the custom header over the SES tag when both are present', async () => {
-        // Header carries the canonical (full) code; tag carries the short code as a fallback.
-        // The parser must read from the header so distinct_id is recovered.
         const result = await handler.handleWebhook({
             body: [
                 {
@@ -561,8 +540,6 @@ describe('SesWebhookHandler', () => {
         expect(result.metrics?.[0]).toMatchObject({ functionId: 'abc123', invocationId: 'inv456' })
     })
 
-    // The `if (metricName && !isTest)` guard applies to every metric-emitting event type, so
-    // suppression must hold for all of them — not just Delivery.
     it.each([
         ['Open', { open: { timestamp: 't' } }],
         ['Click', { click: { link: 'l', timestamp: 't' } }],
@@ -570,8 +547,6 @@ describe('SesWebhookHandler', () => {
     ])('skips metrics for test sends on a %s event (isTest tracking code)', async (eventType, eventFields) => {
         const testMail = {
             ...baseMail,
-            // isTest rides on the signed header code (preferred by the webhook); the short tag
-            // code stays legacy-shaped without it.
             headers: [{ name: TRACKING_CODE_HEADER, value: signer.generate(baseInvocation, true) }],
             tags: { ph_id: [signer.generateShort(baseInvocation)] },
         }
@@ -582,12 +557,8 @@ describe('SesWebhookHandler', () => {
     })
 
     it('does not suppress recipients on a permanent bounce for test sends', async () => {
-        // Editor "Run test" traffic must not be able to suppress a production address just by
-        // targeting a bad recipient — the isTest gate on suppressionAllowed blocks the write.
         const testMail = {
             ...baseMail,
-            // isTest rides on the signed header code (preferred by the webhook); the short tag
-            // code stays legacy-shaped without it.
             headers: [{ name: TRACKING_CODE_HEADER, value: signer.generate(baseInvocation, true) }],
             tags: { ph_id: [signer.generateShort(baseInvocation)] },
         }
@@ -644,10 +615,6 @@ describe('SesWebhookHandler', () => {
             'complainedRecipients' as const,
         ],
     ])('does not populate %s suppression writes for test sends', async (_label, eventFields, arrayKey) => {
-        // Same guarantee as the permanent-bounce test above but for the other state-changing
-        // events: a "Run test" from the editor must not push into the suppression counter
-        // (transient), reset it (delivery), or suppress outright (complaint), which could
-        // otherwise perturb production suppression state.
         const testMail = {
             ...baseMail,
             headers: [{ name: TRACKING_CODE_HEADER, value: signer.generate(baseInvocation, true) }],
@@ -757,11 +724,8 @@ describe('SesWebhookHandler', () => {
         ]
         const result = await handler.handleWebhook({ body, headers: {} })
         expect(result.status).toBe(200)
-        // Hard bounces emit both the catch-all metric and the AWS-comparable hard-only one
         expect(result.metrics?.map((m) => m.metricName)).toEqual(['email_bounced', 'email_bounced_hard'])
         expect(result.metrics?.[0].distinctId).toBe('user-123')
-        // Without this the engagement event says only "bounced", and a sender cannot tell a dead
-        // address from a full mailbox.
         expect(result.metrics?.[0].properties).toMatchObject({ $bounce_type: 'hard' })
         expect(result.hardBounceRecipients).toEqual([
             { teamId: '1', emailAddresses: ['to@example.com'], diagnostic: 'bad' },
@@ -786,10 +750,8 @@ describe('SesWebhookHandler', () => {
         ]
         const result = await handler.handleWebhook({ body, headers: {} })
         expect(result.status).toBe(200)
-        // Transient bounces must NOT emit email_bounced_hard — AWS's account rate excludes them
         expect(result.metrics?.map((m) => m.metricName)).toEqual(['email_bounced', 'email_bounced_transient'])
         expect(result.metrics?.[0].distinctId).toBe('user-123')
-        // A transient bounce reported as hard would read as a dead address and understate recovery.
         expect(result.metrics?.[0].properties).toMatchObject({ $bounce_type: 'soft' })
         expect(result.hardBounceRecipients).toEqual([])
         expect(result.transientBounceRecipients).toEqual([
@@ -851,13 +813,10 @@ describe('SesWebhookHandler', () => {
     })
 
     it.each([
-        // A registered spam complaint surfaces the recipient for suppression.
         {
             feedbackType: 'abuse',
             expectedRecipients: [{ teamId: '1', emailAddresses: ['to@example.com'], feedbackType: 'abuse' }],
         },
-        // "not-spam" is a correction, not a complaint, so the recipient must not be suppressed. The
-        // metric still counts the event.
         { feedbackType: 'not-spam', expectedRecipients: [] },
     ])(
         'parses a raw Complaint event with feedback type "$feedbackType" and surfaces the right recipients',
@@ -919,7 +878,6 @@ describe('SesWebhookHandler', () => {
             }),
         ],
     ])('keeps only sent-to recipients of a %s for suppression', async (_label, arrayKey, buildEvent) => {
-        // The send passes a display name with the address, so the destination entry can carry it too.
         const mail = {
             ...baseMail,
             destination: [
@@ -949,7 +907,6 @@ describe('SesWebhookHandler', () => {
                 ]),
             },
         ]
-        // Other tests in the process add to the counter, so read it as a delta.
         const notSentToCount = async (): Promise<number> => {
             const metric = await register.getSingleMetric('email_tracking_recipients_not_sent_to_total')!.get()
             return metric.values.find((v) => v.labels.event_type === body[0].eventType)?.value ?? 0
@@ -1049,8 +1006,6 @@ describe('SesWebhookHandler', () => {
     })
 
     it('labels a dropped record "missing" when no code is present and "invalid" when it is present but unparseable', async () => {
-        // Read the specific label combination as a delta, so accumulation from other tests in the
-        // process cannot make this assertion flaky.
         const droppedCount = async (reason: string): Promise<number> => {
             const metric = await register.getSingleMetric('email_tracking_unattributed_total')!.get()
             return metric.values.find((v) => v.labels.event_type === 'Open' && v.labels.reason === reason)?.value ?? 0
@@ -1060,11 +1015,7 @@ describe('SesWebhookHandler', () => {
 
         const open = { ipAddress: '1.2.3.4', userAgent: 'UA', timestamp: '2025-10-03T12:01:00Z' }
         const body = [
-            // Neither carrier holds a value: the code is missing.
             { eventType: 'Open', mail: { ...baseMail, tags: {}, headers: [] }, open },
-            // A signed header is present but its signature no longer verifies (e.g. after a signing
-            // key rotated out): the code is present but invalid, and this incident must not read as a
-            // carrier loss.
             {
                 eventType: 'Open',
                 mail: {
@@ -1081,8 +1032,6 @@ describe('SesWebhookHandler', () => {
         expect(await droppedCount('invalid')).toBe(invalidBefore + 1)
     })
 
-    // Real SNS SubscriptionConfirmation shape: SubscribeURL is a top-level envelope field and
-    // Message is human-readable text, not JSON.
     const buildConfirmationEnvelope = (subscribeUrl: string): Record<string, any> => ({
         Type: 'SubscriptionConfirmation',
         MessageId: 'sns-msg-1',
@@ -1108,8 +1057,6 @@ describe('SesWebhookHandler', () => {
         ])
     })
 
-    // Signs like AWS SNS SignatureVersion=1: alphabetical key/value lines of the fields each
-    // envelope type signs, with the key whose certificate the fake SNS serves.
     const SIGNED_FIELDS: Record<string, string[]> = {
         Notification: ['Message', 'MessageId', 'Timestamp', 'TopicArn', 'Type'],
         SubscriptionConfirmation: ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'],
@@ -1479,8 +1426,6 @@ describe('SesWebhookHandler', () => {
         })
 
         it('drops the [Action:...] prefix when the actionId contains unsafe characters', async () => {
-            // A ph_id whose actionId would close the Action token early and inject an Actor token
-            // must not reach the rich-log viewer with brackets intact.
             const maliciousInvocation = {
                 ...baseInvocation,
                 state: { actionId: 'act] [Actor:attacker@evil.com' },
@@ -1525,8 +1470,6 @@ describe('SesWebhookHandler', () => {
     })
 
     describe('email status updates', () => {
-        // A transactional send carries the status tag and is addressed To one recipient; the cc copy
-        // shares the message, so its feedback must not move the email's status.
         const transactionalMail = {
             ...baseMail,
             destination: ['to@example.com', 'cc@example.com'],
@@ -1667,9 +1610,6 @@ describe('SesWebhookHandler', () => {
     })
 
     describe('security: TopicArn allowlist + signed-code gate', () => {
-        // Two-layer hardening: the TopicArn allowlist restricts which SNS topics we accept events from,
-        // and state-changing writes require a signed tracking code (unsigned carriers only contribute
-        // to engagement metrics/log entries).
         const buildEnvelope = (
             topicArn: string,
             innerRecord: object,
@@ -1815,7 +1755,6 @@ describe('SesWebhookHandler', () => {
         })
 
         it('empty allowlist means no restriction (dev/test backward compat)', async () => {
-            // The default `handler` in the outer beforeEach was constructed without an allowlist.
             const envelope = buildEnvelope('arn:aws:sns:us-east-1:999999999999:some-topic', {
                 eventType: 'Bounce',
                 mail: baseMail,
@@ -1841,8 +1780,6 @@ describe('SesWebhookHandler', () => {
         })
 
         it('does not populate suppression writes for an unsigned tracking code', async () => {
-            // Only signed tracking codes drive state changes. Unsigned codes still contribute to
-            // metrics/log entries (engagement signal) but not to suppression / opt-out / delivery resets.
             const unsignedMail = {
                 ...baseMail,
                 headers: undefined,
@@ -1887,12 +1824,10 @@ describe('SesWebhookHandler', () => {
             expect(result.hardBounceRecipients).toEqual([])
             expect(result.complainedRecipients).toEqual([])
             expect(result.deliveredRecipients).toEqual([])
-            // Metrics are unaffected — engagement signal is still emitted for the parsed events.
             expect(result.metrics?.length).toBeGreaterThan(0)
         })
     })
     describe('nonexistentRecipients', () => {
-        // A sender-side rejection going global would let one team's broken DNS block valid addresses for all.
         it.each([
             ['Permanent', 'NoEmail', undefined, undefined, true],
             ['Permanent', 'General', '5.1.1', 'smtp; 550 5.1.1 user unknown', true],

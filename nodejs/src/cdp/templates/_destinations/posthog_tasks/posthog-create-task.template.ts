@@ -160,10 +160,6 @@ return task
                 'New runs are skipped while this many tasks from this workflow are still running. Protects against a burst of trigger events starting too many agents at once. Daily limits on how many tasks a workflow and project can create also apply.',
         },
         {
-            // A space is a Tasks concept the workflow editor has no picker for, so the field is
-            // hidden and set by the clients that know about spaces. The display name rides along
-            // after a pipe, like the Slack channel picker's "C123|#name": the API keeps the id and
-            // the clients read the name back without a second input to keep in step.
             key: 'channel',
             type: 'string',
             label: 'Space',
@@ -175,10 +171,6 @@ return task
                 'Space the created task is filed into, as its id, optionally followed by "|" and the space name. Leave empty to file the task in no space.',
         },
         {
-            // Only meaningful on a Slack-triggered workflow; the builder hides it for other
-            // triggers, and the hog code above no-ops when the trigger event isn't a Slack message.
-            // Off, the backend sees no slack_context and ends the run when the agent finishes;
-            // on, the run stays open for its idle window so the thread reply can relay.
             key: 'reply_in_slack_thread',
             type: 'boolean',
             label: 'Reply in the Slack thread',
@@ -190,8 +182,6 @@ return task
                 'The agent posts its updates as replies in the Slack thread that started this workflow. Replies in that thread are sent to the agent. The run stays open for about 2 minutes after the agent finishes so replies can reach it.',
         },
         {
-            // Allow 409 through to the template so it can surface the API's detailed limit
-            // message as the step error rather than the executor's generic fetch failure.
             key: 'non_failure_status_codes',
             type: 'non_failure_status_codes',
             label: 'Non-failure status codes',

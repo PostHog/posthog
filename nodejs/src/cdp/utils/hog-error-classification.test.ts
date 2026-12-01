@@ -6,7 +6,6 @@ import { runtimeContractHash } from './filter-runtime'
 import { classifyHogError } from './hog-error-classification'
 import { execHog } from './hog-exec'
 
-// Every filter in this file is one we have seen fail in production, written fresh.
 describe('classifyHogError', () => {
     const runtime = runtimeContractHash()
     const stale = 'contract-from-before-the-runtime-changed'
@@ -30,11 +29,8 @@ describe('classifyHogError', () => {
             ],
         ])('%s', async (_name, hog) => {
             const error = await failingFilter(hog)
-            // Saved before the compiler checked anything: the owner has to fix it, replay cannot.
             expect(classifyHogError(error, { bytecodeContract: undefined, runtimeContract: runtime })).toBe('legacy')
-            // Compiled against an older runtime: we changed the contract, replay after the fix.
             expect(classifyHogError(error, { bytecodeContract: stale, runtimeContract: runtime })).toBe('drift')
-            // Compiled against this runtime and still failing: the compiler and the VM disagree.
             expect(classifyHogError(error, { bytecodeContract: runtime, runtimeContract: runtime })).toBe('bug')
         })
 
@@ -72,8 +68,6 @@ describe('classifyHogError', () => {
     })
 
     it("a filter that runs out of time is the owner's loop, not ours", async () => {
-        // Replay would time out again, so this is never parked. Read alongside the fleet: many
-        // functions hitting it at once is a starved worker, one function is a bad program.
         const bytecode = await compileHog('let i := 0; while (true) { i := i + 1 } return i')
         const { error, execResult } = await execHog(bytecode, { globals: {}, timeout: 1 })
         expect(classifyHogError(error ?? execResult?.error, { runtimeContract: runtime })).toBe('limit')

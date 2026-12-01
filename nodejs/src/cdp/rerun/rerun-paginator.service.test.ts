@@ -33,19 +33,6 @@ import { RerunPaginatorService } from './rerun-paginator.service'
 
 const ActualKafkaProducerWrapper = jest.requireActual('~/common/kafka/producer').KafkaProducerWrapper
 
-/**
- * Integration test for RerunPaginatorService.
- *
- * Instead of mocking the ClickHouse client, this test seeds real lifecycle rows
- * through `HogInvocationResultsService.queueLifecycleRow` → Kafka → ClickHouse
- * Kafka MV → `hog_invocation_results`, then runs the paginator against the real
- * data. Only the side effects the paginator emits (the running lifecycle row +
- * the cyclotron re-enqueue) are mocked, so we can assert what got produced.
- *
- * This proves the whole pipeline end-to-end: the queueLifecycleRow shape that
- * the worker uses, the Kafka MV's JSON parsing, and the paginator's argMax
- * collapse query all line up.
- */
 describe('RerunPaginatorService integration', () => {
     jest.setTimeout(180_000)
 
@@ -57,7 +44,6 @@ describe('RerunPaginatorService integration', () => {
     let seedingService: HogInvocationResultsService
     let chClient: ClickHouseClient
     let paginator: RerunPaginatorService
-    // hog functions re-enqueue to the kafka queue, hog flows to postgres-v2.
     let hogQueue: jest.Mocked<JobQueue>
     let hogflowQueue: jest.Mocked<CyclotronJobQueuePostgresV2>
     let paginatorLifecycleService: jest.Mocked<HogInvocationResultsService>
@@ -75,21 +61,12 @@ describe('RerunPaginatorService integration', () => {
         await chClient?.close()
     })
 
-    /**
-     * Seed `n` lifecycle rows for the given function. Each entry becomes a real
-     * Kafka produce + MV ingestion, so by the time this returns ClickHouse has
-     * the rows ready for the paginator to read.
-     */
     const seedRows = async (
         rows: Array<{
             invocation_id: string
             status: 'running' | 'succeeded' | 'failed'
             error?: Error
-            // Stable error_kind stamped on the row (e.g. 'janitor_poison_pill').
-            // When omitted it is derived from the error message, as before.
             errorKind?: string
-            // Prior rerun count → the row's `attempts` column, for exercising the
-            // max_attempts filter. Defaults to 0.
             rerunAttempts?: number
             scheduledAt?: Date
             firstScheduledAt?: Date
@@ -135,16 +112,6 @@ describe('RerunPaginatorService integration', () => {
         await seedingService.flush()
         await kafkaProducer.flush()
 
-        // Seed visibility rides the shared Kafka -> ClickHouse pipe, whose consumer may still be
-        // chewing a backlog from whichever suite the shard ran just before this one (run order
-        // shifts whenever sibling files change size). The deadline is sized for that worst case;
-        // waitForExpect polls, so a healthy pipe still completes in seconds.
-        //
-        // A seeded row is ready when its partition holds a row for the same invocation with at
-        // least its version. A physical row count is not a valid check: the table is a
-        // ReplacingMergeTree keyed by invocation, so a background merge can replace an earlier
-        // seeded row with a later one for the same invocation before the count reaches the
-        // number of rows seeded. Merges do not cross partitions, so the check is per partition day.
         await waitForExpect(async () => {
             const landed = await clickhouse.query<{ invocation_id: string; day: string; version: string }>(
                 `SELECT invocation_id, toString(toDate(scheduled_at)) AS day, toString(max(version)) AS version
@@ -163,10 +130,6 @@ describe('RerunPaginatorService integration', () => {
         }, 90_000)
     }
 
-    // Produce a raw lifecycle row with a chosen (here: undecodable) invocation_globals,
-    // bypassing the seeding service so we can exercise the paginator's per-row
-    // rehydration-failure path — a poison-pill record whose stored globals can't be
-    // decoded must be skipped, not abort the whole recovery batch.
     const seedRawRow = async (invocationId: string, invocationGlobals: string): Promise<void> => {
         await kafkaProducer.queueMessages({
             topic: KAFKA_HOG_INVOCATION_RESULTS,
@@ -210,9 +173,6 @@ describe('RerunPaginatorService integration', () => {
 
     beforeAll(async () => {
         MockKafkaProducerWrapper.create = jest.fn((...args: any[]) => ActualKafkaProducerWrapper.create(...args))
-        // Ensure all topics exist (idempotently, without deleting) so the ClickHouse Kafka engine
-        // consumers keep their connections. Includes KAFKA_HOG_INVOCATION_RESULTS, which this test's
-        // MV needs but the shared set does not cover.
         await ensureKafkaTopics([...TEST_KAFKA_TOPICS, KAFKA_HOG_INVOCATION_RESULTS])
         await waitForHogInvocationResultsMvReady(clickhouse)
     })
@@ -222,7 +182,6 @@ describe('RerunPaginatorService integration', () => {
         kafkaProducer = await ActualKafkaProducerWrapper.create(hub.KAFKA_CLIENT_RACK)
         team = (await createTestTeamFixture(hub.postgres)).team
 
-        // Real seeding path: outputs → kafka → MV → CH.
         const deps = createCdpConsumerDeps(hub, kafkaProducer)
         const outputs = createCdpOutputsRegistry().build(deps.cdpProducerRegistry, {
             ...hub,
@@ -238,13 +197,9 @@ describe('RerunPaginatorService integration', () => {
             inputs: {},
         })
 
-        // Real hog function manager so rehydrate can resolve the function from postgres.
         hogFunctionManager = new HogFunctionManagerService(hub.postgres, hub.pubSub, hub.encryptedFields)
         hogFunctionManager['onHogFunctionsReloaded'](team.id, [hogFunction.id])
 
-        // Hog flow manager stays mocked — this suite focuses on the hog-function
-        // path and the CH query/rehydrate logic. Hog flow rehydration is
-        // exercised structurally (rest of the same code path) but not end-to-end here.
         hogFlowManager = {
             getHogFlow: jest.fn().mockResolvedValue(null),
         } as unknown as jest.Mocked<HogFlowManagerService>
@@ -256,10 +211,6 @@ describe('RerunPaginatorService integration', () => {
             queueInvocations: jest.fn().mockResolvedValue(undefined),
         } as unknown as jest.Mocked<CyclotronJobQueuePostgresV2>
 
-        // The paginator's lifecycle service is mocked so we can assert what it
-        // got asked to write (the 'running' row for each rerun). The actual
-        // CH state for that running row is a flaky-on-Redpanda concern handled
-        // in the e2e test — here we only care that the paginator queues it.
         paginatorLifecycleService = {
             queueLifecycleRow: jest.fn(),
             queueRerunWrapperRow: jest.fn(),
@@ -294,8 +245,6 @@ describe('RerunPaginatorService integration', () => {
     const buildState = (overrides: Partial<RerunJobState> = {}): RerunJobState => ({
         function_kind: 'hog_function',
         function_id: hogFunction.id,
-        // Window is required by the unified rerun schema. Default to a wide
-        // year-long window so the seeded test data falls inside.
         request: { filter: { window_start: '2026-01-01T00:00:00Z', window_end: '2027-01-01T00:00:00Z' } },
         progress: { queued: 0, skipped: 0, done: false },
         ...overrides,
@@ -329,14 +278,10 @@ describe('RerunPaginatorService integration', () => {
             const enqueuedIds = enqueued.map((i) => i.id).sort()
             expect(enqueuedIds).toEqual(['inv-a', 'inv-c'])
 
-            // Each rerun invocation gets a 'running' lifecycle row queued.
-            // is_retry / attempts are derived inside queueLifecycleRow from
-            // state.rerunAttempts (set by the rehydrator), not passed as an opt.
             const runningCalls = paginatorLifecycleService.queueLifecycleRow.mock.calls.filter(
                 (c) => c[1] === 'running'
             )
             expect(runningCalls).toHaveLength(2)
-            // Each queued invocation's state should carry rerunAttempts=1.
             for (const [invocation] of runningCalls) {
                 expect((invocation as CyclotronJobInvocationHogFunction).state.rerunAttempts).toBe(1)
             }
@@ -366,8 +311,6 @@ describe('RerunPaginatorService integration', () => {
 
             const enqueued = hogQueue.queueInvocations.mock.calls[0][0] as CyclotronJobInvocationHogFunction[]
             expect(enqueued.map((i) => i.id)).toEqual(['inv-real'])
-            // by-ids mode marks done once remaining_ids is drained, regardless of
-            // whether every id had a matching CH row.
             expect(next.progress.done).toBe(true)
         })
 
@@ -397,7 +340,6 @@ describe('RerunPaginatorService integration', () => {
                 expect(state.progress.last_error).toBeUndefined()
                 pages += 1
                 if (!state.progress.done) {
-                    // A worker from before page-by-page IDs reads only this list, so it can't resend covered runs.
                     expect(state.request.filter.invocation_ids).toEqual(ids.slice(pages * RERUN_PAGE_SIZE))
                 }
             }
@@ -483,9 +425,6 @@ describe('RerunPaginatorService integration', () => {
 
             await paginator.processPage(team.id, state, { jobId: 'test-rerun-job', createdAt: DateTime.now() })
 
-            // The re-enqueued invocation carries no resolved `inputs` — the
-            // executor rebuilds them from the current hog function config at
-            // run time, so the rerun never trusts a stored snapshot.
             const enqueued = hogQueue.queueInvocations.mock.calls[0][0] as CyclotronJobInvocationHogFunction[]
             expect(enqueued).toHaveLength(1)
             expect(enqueued[0].state.globals).not.toHaveProperty('inputs')
@@ -510,7 +449,6 @@ describe('RerunPaginatorService integration', () => {
                 createdAt: DateTime.now(),
             })
 
-            // The undecodable record is skipped, not fatal — the good one still re-enqueues.
             const enqueued = hogQueue.queueInvocations.mock.calls.flatMap(
                 (c) => c[0] as CyclotronJobInvocationHogFunction[]
             )
@@ -589,8 +527,6 @@ describe('RerunPaginatorService integration', () => {
                     filter: {
                         window_start: '2026-01-01T00:00:00Z',
                         window_end: '2027-01-01T00:00:00Z',
-                        // Deliberately lower-cased vs the stored message: a needle copied
-                        // from logs must match regardless of capitalization.
                         error_message_contains: 'the custom sender address',
                     },
                 },
@@ -608,7 +544,6 @@ describe('RerunPaginatorService integration', () => {
         })
 
         it('skips invocations whose latest status outside the window no longer matches', async () => {
-            // Original failures inside a historical window...
             await seedRows([
                 {
                     invocation_id: 'inv-replayed',
@@ -623,10 +558,6 @@ describe('RerunPaginatorService integration', () => {
                     scheduledAt: new Date('2026-02-01T11:00:00Z'),
                 },
             ])
-            // ...then a successful replay of one of them lands its lifecycle row in the
-            // partition of its own scheduled_at, outside the window. The windowed page
-            // query still sees the old failed row, so without the cross-partition status
-            // check a second rerun would re-enqueue it and re-fire its side effects.
             await seedRows([
                 { invocation_id: 'inv-replayed', status: 'succeeded', scheduledAt: new Date('2026-06-01T10:00:00Z') },
             ])
@@ -689,7 +620,6 @@ describe('RerunPaginatorService integration', () => {
                 expectedCursor: { scheduled_at: '2026-02-01 10:00:00.000000', invocation_id: 'spans-days' },
             },
             {
-                // A job created before the switch carries no paging mode and keeps paging by last row.
                 paging: undefined,
                 cursor: { scheduled_at: '2026-02-02 09:00:00.000000', invocation_id: 'spans-days' },
                 expectedIds: ['later-start'],
@@ -782,10 +712,6 @@ describe('RerunPaginatorService integration', () => {
         })
 
         it('keeps a page successful when only the wrapper progress row fails to write', async () => {
-            // The page's invocations are committed before the wrapper row is
-            // written, so a failure there must not count toward the give-up
-            // streak — otherwise a lifecycle-write outage marks a rerun failed
-            // that actually ran, and holds the cursor back onto the same page.
             await seedRows([{ invocation_id: 'inv-ok', status: 'succeeded' }])
             jest.spyOn(paginatorLifecycleService, 'queueRerunWrapperRow').mockImplementation(() => {
                 throw new Error('lifecycle write boom')
@@ -809,13 +735,6 @@ describe('RerunPaginatorService integration', () => {
     })
 
     describe('max_attempts filter (poison-pill autodrain path)', () => {
-        // Regression guard for the aggregate-inside-aggregate ClickHouse error: with
-        // max_attempts set, fetchPage adds `argMax(attempts, version) < {max_attempts}`
-        // to HAVING. If the SELECT alias is named `attempts` it shadows the raw column,
-        // so `attempts` inside the HAVING argMax resolves to the alias (itself an
-        // aggregate) → ClickHouse rejects every page. No other test sets max_attempts
-        // (the manual-rerun UI leaves it unset), so this whole clause was dormant until
-        // the autodrain became the first caller to set it unconditionally.
         it('runs a valid query and honours the cap when max_attempts is set', async () => {
             await seedRows([
                 {
@@ -834,7 +753,6 @@ describe('RerunPaginatorService integration', () => {
                 },
             ])
 
-            // The exact filter the autodrain enqueues.
             const state = buildState({
                 request: {
                     filter: {
@@ -852,11 +770,8 @@ describe('RerunPaginatorService integration', () => {
                 createdAt: DateTime.now(),
             })
 
-            // The query executed — without the alias fix this is the CH
-            // aggregate-inside-aggregate error and every page fails here.
             expect(next.progress.last_error).toBeUndefined()
 
-            // Under the cap is re-enqueued; over the cap is filtered by the HAVING clause.
             const enqueued = hogQueue.queueInvocations.mock.calls[0]?.[0] as
                 | CyclotronJobInvocationHogFunction[]
                 | undefined
@@ -873,16 +788,11 @@ describe('RerunPaginatorService integration', () => {
                 hog: 'print("orphan")',
                 bytecode: [],
             })
-            // Seed under the orphaned function...
             const prevFn = hogFunction
             hogFunction = orphanedFn
             await seedRows([{ invocation_id: 'inv-orphan', status: 'failed', error: new Error('5xx') }])
             hogFunction = prevFn
 
-            // ...then ask the paginator to rerun it. The paginator's hog function
-            // manager (real) lazy-loads the orphaned function (still exists in PG)
-            // — we explicitly stub `getHogFunction` to return null to simulate the
-            // "deleted between original run and rerun" scenario.
             const realGetHogFunction = hogFunctionManager.getHogFunction.bind(hogFunctionManager)
             jest.spyOn(hogFunctionManager, 'getHogFunction').mockImplementation(async (id) => {
                 if (id === orphanedFn.id) {
@@ -949,16 +859,11 @@ describe('RerunPaginatorService integration', () => {
             })
             expect(next.progress.done).toBe(false)
             expect(next.progress.last_error).toContain('clickhouse boom')
-            // Streak tracked so a persistently-failing page eventually gives up
-            // instead of rescheduling forever (which overflows transition_count).
             expect(next.progress.consecutive_errors).toBe(1)
             expect(hogQueue.queueInvocations).not.toHaveBeenCalled()
         })
 
         it('gives up (throws) once a page has errored RERUN_MAX_CONSECUTIVE_PAGE_ERRORS times', async () => {
-            // One more errored page past the cap must throw so the worker fails
-            // the wrapper job terminally — the guard against an unbounded retry
-            // loop that would drive the SMALLINT transition_count to overflow.
             const state = brokenState()
             state.progress.consecutive_errors = RERUN_MAX_CONSECUTIVE_PAGE_ERRORS - 1
 
@@ -985,19 +890,11 @@ describe('RerunPaginatorService integration', () => {
                 jobId: 'test-rerun-job',
                 createdAt: DateTime.now(),
             })
-            // 1 row < RERUN_PAGE_SIZE → done.
             expect(next.progress.done).toBe(true)
-            // Sanity: RERUN_PAGE_SIZE constant didn't regress to a tiny value.
             expect(RERUN_PAGE_SIZE).toBeGreaterThan(10)
         })
 
         it('carries first_scheduled_at from the stored row onto the rehydrated invocation state', async () => {
-            // The producer writes `first_scheduled_at` verbatim on every retry's
-            // lifecycle row so ReplacingMergeTree doesn't collapse it away. The
-            // paginator's contract here: read it from the stored row, stamp it
-            // onto the rehydrated state so the next retry's producer sees the
-            // same original time. Without this, every kafka retry would
-            // overwrite first_scheduled_at with the latest scheduled_at.
             const id = 'inv-first-' + new UUIDT().toString()
             const originalScheduledAt = new Date('2026-05-01T09:00:00Z')
             await seedRows([
@@ -1026,21 +923,12 @@ describe('RerunPaginatorService integration', () => {
 
             const enqueued = hogQueue.queueInvocations.mock.calls[0][0] as CyclotronJobInvocationHogFunction[]
             expect(enqueued).toHaveLength(1)
-            // CH returns DateTime64 as 'YYYY-MM-DD HH:MM:SS.ffffff' — just check
-            // the date portion matches the original scheduled time. The exact
-            // serialization differs between paths but the day/time is preserved.
             expect(enqueued[0].state.firstScheduledAt).toMatch(/^2026-05-01[T ]09:00:00/)
         })
 
         it('reads the latest row per invocation via argMax(_, version) collapse', async () => {
-            // Same invocation_id, multiple lifecycle rows simulating: original
-            // failed → user clicked rerun → rerun running → rerun succeeded.
-            // The paginator should see the LATEST `succeeded` state, not the
-            // earlier `failed`. (Filter mode defaults to status=failed, so an
-            // invocation that's now succeeded should NOT be picked up.)
             const id = 'inv-collapse-' + new UUIDT().toString()
             await seedRows([{ invocation_id: id, status: 'failed', error: new Error('5xx') }])
-            // Small sleep to ensure version monotonicity is observable.
             await new Promise((r) => setTimeout(r, 5))
             await seedRows([{ invocation_id: id, status: 'succeeded' }])
 
@@ -1058,7 +946,5 @@ describe('RerunPaginatorService integration', () => {
         })
     })
 
-    // Silence unused-import noise for HogFunctionInvocationGlobals which is
-    // referenced indirectly via the rehydration assertion.
     void (undefined as unknown as HogFunctionInvocationGlobals)
 })

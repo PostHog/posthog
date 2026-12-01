@@ -62,7 +62,6 @@ import { HogFlowFunctionsService } from './hogflow-functions.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from './hogflow-sensitivity'
 import { QueuedSend } from './transactional-email'
 
-// Mock before importing fetch
 jest.mock('~/common/utils/request', () => {
     const original = jest.requireActual('~/common/utils/request')
     return {
@@ -77,7 +76,6 @@ jest.mock('~/common/utils/request', () => {
 type TrackedPushFetch = PushNotificationFetchUtils['trackedFetch']
 
 const cleanLogs = (logs: string[]): string[] => {
-    // Replaces the function time with a fixed value to simplify testing
     return logs.map((log) => log.replace(/Function completed in \d+(\.\d+)?ms/, 'Function completed in REPLACEDms'))
 }
 
@@ -333,9 +331,6 @@ describe('Hogflow Executor', () => {
             recipientsManager,
             new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
         )
-        // Stubbed to always allow: this suite covers executor routing and flow control,
-        // not MX validation (email-validation.service.test.ts does), and the real
-        // service would fire live DNS lookups for the fixture recipients here.
         emailValidationService = {
             getSkipReason: () => Promise.resolve(null),
         } as unknown as EmailValidationService
@@ -461,10 +456,6 @@ describe('Hogflow Executor', () => {
         })
 
         it('resuming past a completed action does not re-execute it (no double-send on recovery)', async () => {
-            // A recovered poison-pill run resumes from where it stalled. currentAction
-            // sits AFTER function_id_1 (which does a fetch), so replay must resume at
-            // exit and must NOT re-run that fetch — otherwise a recovered flow re-sends
-            // an email/webhook that already went out.
             const invocation = createExampleHogFlowInvocation(hogFlow, {
                 event: {
                     ...createHogExecutionGlobals().event,
@@ -483,16 +474,11 @@ describe('Hogflow Executor', () => {
 
             expect(result.finished).toBe(true)
             expect(result.invocation.state.currentAction?.id).toBe('exit')
-            // The fetch-doing action before the resume point must not run again.
             expect(mockFetch).toHaveBeenCalledTimes(0)
             expect(result.logs.map((log) => log.message)).not.toContain('Executing action [Action:function_id_1]')
         })
 
         it('resuming a rerun onto an action removed by a later flow edit fails safe without re-running anything', async () => {
-            // #70792 restores currentAction on rerun. If the flow was edited after the run
-            // recorded its globals and the resume-point action was deleted, ensureCurrentAction
-            // can't find the id. The safe outcome is a finished, errored result — never a
-            // restart from the trigger (which would re-send) and never a hang.
             const invocation = createExampleHogFlowInvocation(hogFlow, {
                 event: {
                     ...createHogExecutionGlobals().event,
@@ -510,7 +496,6 @@ describe('Hogflow Executor', () => {
 
             expect(result.finished).toBe(true)
             expect(result.error).toContain('action_removed_by_edit')
-            // Nothing already done gets re-run: the fetch-doing action never executes.
             expect(mockFetch).toHaveBeenCalledTimes(0)
             expect(result.logs.map((log) => log.message)).not.toContain('Executing action [Action:function_id_1]')
         })
@@ -967,14 +952,11 @@ describe('Hogflow Executor', () => {
                     },
                 })
 
-                // NOTE: Slightly contrived as we dont set the current action to trigger when creating the invocation
-                // but we do support it technically from the frontend
                 invocation.state.currentAction = {
                     id: 'trigger',
                     startedAtTimestamp: DateTime.now().toMillis(),
                 }
 
-                // First step: should process trigger and move to function_id_1, but not complete
                 const result1 = await executor.executeCurrentAction(invocation)
                 expect(result1.finished).toBe(false)
                 expect(result1.invocation.state.currentAction?.id).toBe('function_id_1')
@@ -983,7 +965,6 @@ describe('Hogflow Executor', () => {
                     'Workflow moved to action [Action:function_id_1]',
                 ])
 
-                // Second step: should process function_id_1 and move to exit, but not complete
                 const result2 = await executor.execute(result1.invocation)
                 expect(result2.finished).toBe(true)
                 expect(result2.invocation.state.currentAction?.id).toBe('exit')
@@ -1007,8 +988,6 @@ describe('Hogflow Executor', () => {
                         timestamp: '2026-01-30T20:20:20.200Z',
                     },
                 })
-                // Woken by the matcher: the resume log should emit a linkable
-                // [Event:uuid|name|timestamp] token, not just echo the trigger event.
                 invocation.state.currentAction = {
                     id: 'function_id_1',
                     startedAtTimestamp: DateTime.now().toMillis(),
@@ -1083,13 +1062,11 @@ describe('Hogflow Executor', () => {
             ])('exits gracefully when %s', async (_desc, mutateFlow) => {
                 const hogFlow = buildFlow()
                 const invocation = createExampleHogFlowInvocation(hogFlow)
-                // Parked on the delay long enough that it has elapsed, so the handler advances
                 invocation.state.currentAction = {
                     id: 'delay',
                     startedAtTimestamp: DateTime.now().minus({ hours: 3 }).toMillis(),
                 }
                 mutateFlow(hogFlow)
-                // The flow was edited after the run arrived at the step - the live-edit case
                 hogFlow.updated_at = DateTime.now().toMillis()
 
                 const result = await executor.execute(invocation)
@@ -1111,7 +1088,6 @@ describe('Hogflow Executor', () => {
                     startedAtTimestamp: DateTime.now().minus({ hours: 3 }).toMillis(),
                 }
                 hogFlow.edges = hogFlow.edges.filter((edge) => edge.from !== 'delay')
-                // No edit since the run arrived: the missing edge is a bad definition, not a live edit
                 hogFlow.updated_at = DateTime.now().minus({ hours: 4 }).toMillis()
 
                 const result = await executor.execute(invocation)
@@ -1137,9 +1113,6 @@ describe('Hogflow Executor', () => {
                     return invocation
                 }
 
-                // A run can be parked on any async step type. The redirect never inspects the
-                // deleted step - it was removed before the run executed it - so every park type
-                // must take the identical path: same metric, same log, same landing spot.
                 it.each([
                     ['delay', { type: 'delay', config: { delay_duration: '2h' } }],
                     [
@@ -1187,8 +1160,6 @@ describe('Hogflow Executor', () => {
                 )
 
                 it('enters the redirect target fresh, so a delay there parks from redirect time', async () => {
-                    // The run spent 3h on the deleted step; the 2h delay it redirects into must still
-                    // park for its full 2h rather than treating the old step entry time as its own
                     const hogFlow = createHogFlow({
                         actions: { delay_2: { type: 'delay', config: { delay_duration: '2h' } } },
                         edges: [
@@ -1230,7 +1201,6 @@ describe('Hogflow Executor', () => {
                     }
                     mutateFlow(hogFlow)
                     hogFlow.updated_at = DateTime.now().toMillis()
-                    // An entry for an unrelated deleted step must not capture this run
                     hogFlow.action_redirects = { some_other_step: 'exit' }
 
                     const result = await executor.execute(invocation)
@@ -1250,25 +1220,16 @@ describe('Hogflow Executor', () => {
                     }
                     hogFlow.actions = hogFlow.actions.filter((action) => action.id !== 'delay')
                     hogFlow.action_redirects = { delay: 'exit' }
-                    // No edit since the run arrived: the timestamp guard must run before any redirect
                     hogFlow.updated_at = DateTime.now().minus({ hours: 4 }).toMillis()
 
                     const result = await executor.execute(invocation)
 
                     expect(result.finished).toBe(true)
                     expect(result.error).toBe('Action delay not found')
-                    // Deleting the current action itself throws in ensureCurrentAction, before the
-                    // per-action failure metric is emitted - so the loud failure surfaces via
-                    // result.error rather than a 'failed' metric (unlike a deleted *edge*, which
-                    // throws inside the action handler where the metric is tracked).
                     expect(result.metrics.map((m) => m.metric_name)).not.toContain('redirected_workflow_changed')
                 })
 
                 it('fails the run (no loop) when the redirect target itself dead-ends', async () => {
-                    // The target enters with a fresh step timestamp, so its own structural miss no
-                    // longer classifies as a live edit - it must surface as a plain failure. Uses a
-                    // trigger target so the dead end throws synchronously on entry (a delay would
-                    // park first and only fail on the next wake, which one execute() can't observe).
                     const hogFlow = createHogFlow({
                         actions: { hop: { type: 'trigger', config: { type: 'schedule' } } },
                         edges: [
@@ -1291,11 +1252,6 @@ describe('Hogflow Executor', () => {
             })
         })
 
-        // The follow-live contract: the worker re-reads live config on every wake, so edits made
-        // while a run is parked take effect the next time that run executes. These tests pin the
-        // per-edit-type semantics down as a contract rather than emergent behavior. Note the wake
-        // itself still happens at the originally scheduled time - only what happens ON wake is
-        // recomputed from the edited config.
         describe('follow-live contract: edits picked up on wake', () => {
             const parkAt = (
                 hogFlow: HogFlow,
@@ -1327,8 +1283,6 @@ describe('Hogflow Executor', () => {
                     })
 
                 it.each([
-                    // parkedAgo is relative to the fixed test clock; expectedParkOffsetMs is relative
-                    // to the step's startedAtTimestamp (null = the run advances instead of re-parking)
                     {
                         name: 'a shortened delay that has already elapsed advances on wake with no extra wait',
                         initial: '7d',
@@ -1370,7 +1324,6 @@ describe('Hogflow Executor', () => {
                         expect(result.invocation.queueScheduledAt?.toMillis()).toBe(
                             invocation.state.currentAction!.startedAtTimestamp + expectedParkOffsetMs
                         )
-                        // Parked without advancing: the run is still standing on the delay step
                         expect(result.invocation.state.currentAction?.id).toBe('delay')
                     }
                 })
@@ -1404,7 +1357,6 @@ describe('Hogflow Executor', () => {
             })
 
             describe('wait_until_time_window edits', () => {
-                // The fixed test clock is 2025-01-01T00:00:00Z (a Wednesday)
                 const buildWindowFlow = (config: Record<string, any>): HogFlow =>
                     createHogFlow({
                         actions: { window: { type: 'wait_until_time_window', config } },
@@ -1426,7 +1378,6 @@ describe('Hogflow Executor', () => {
                         expectedParkIso: '2025-01-01T05:00:00.000Z',
                     },
                 ])('$name', async ({ edited, expectedParkIso }) => {
-                    // Parked on a window that is closed at the fixed test time
                     const hogFlow = buildWindowFlow({ time: ['10:00', '11:00'], day: 'any', timezone: 'UTC' })
                     const invocation = parkAt(hogFlow, 'window', 60 * 60 * 1000)
                     editFlow(hogFlow, (flow) => {
@@ -1473,7 +1424,6 @@ describe('Hogflow Executor', () => {
 
                 it('a step inserted after the run position executes when reached (live edges are followed)', async () => {
                     const hogFlow = buildFlow()
-                    // Parked on the (2h) delay long enough that it advances on wake
                     const invocation = parkAt(hogFlow, 'delay', 3 * 60 * 60 * 1000)
                     editFlow(hogFlow, (flow) => {
                         addDelayAction(flow, 'delay_b')
@@ -1486,7 +1436,6 @@ describe('Hogflow Executor', () => {
 
                     const result = await executor.execute(invocation)
 
-                    // The run advanced onto the inserted step and parked there for its full duration
                     expect(result.finished).toBe(false)
                     expect(result.invocation.state.currentAction?.id).toBe('delay_b')
                     expect(result.invocation.queueScheduledAt?.toMillis()).toBe(
@@ -1516,8 +1465,6 @@ describe('Hogflow Executor', () => {
             })
 
             it('an in-progress function step completes with the inputs rendered before the edit', async () => {
-                // Two fetches so the function pauses mid-execution: the run parks between them
-                // with its rendered inputs stored in hogFunctionState
                 await insertHogFunctionTemplate(hub.postgres, {
                     id: 'template-test-follow-live-paused',
                     name: 'Prints an input before and after an async pause',
@@ -1549,13 +1496,11 @@ describe('Hogflow Executor', () => {
 
                 const invocation = createExampleHogFlowInvocation(hogFlow)
 
-                // First execution renders the inputs and pauses inside the function at the fetch
                 const pausedResult = await executor.execute(invocation)
                 expect(pausedResult.finished).toBe(false)
                 expect(pausedResult.invocation.state.currentAction?.hogFunctionState).toEqual(expect.any(Object))
                 expect(pausedResult.logs.map((l) => l.message).join('\n')).toContain('Rendered as, Original')
 
-                // Edit the input while the run is paused inside the step
                 editFlow(hogFlow, (flow) => {
                     const action = flow.actions.find((a) => a.id === 'function_1')!
                     ;(action.config as any).inputs.name.value = 'Edited'
@@ -1563,7 +1508,6 @@ describe('Hogflow Executor', () => {
                 ;(hogFlow.actions.find((a) => a.id === 'function_1')!.config as any).inputs.name.bytecode =
                     await compileHog(`return 'Edited'`)
 
-                // The continuation completes as prepared: inputs were rendered at step entry
                 const result = await executor.execute(pausedResult.invocation)
                 expect(result.finished).toBe(true)
                 expect(result.error).toBeUndefined()
@@ -1572,12 +1516,6 @@ describe('Hogflow Executor', () => {
                 expect(messages).not.toContain('Edited')
             })
 
-            // The cases above wake at the natural time; these wake EARLY — as the timing-edit
-            // reschedule sweep (#66380) and the subscription matcher do. Early wake must be
-            // behaviourally idempotent: the run re-parks at its unchanged target (never advancing
-            // currentAction, so the job row's action_id keeps naming the wait step), or runs the
-            // step's new handler when the type changed under it. Bulk-rescheduling parked jobs is
-            // only safe while these hold.
             describe('early wakes (reschedule sweep contract)', () => {
                 it('a delay woken early with unchanged config re-parks at its original target', async () => {
                     const hogFlow = createHogFlow({
@@ -1599,7 +1537,6 @@ describe('Hogflow Executor', () => {
                 })
 
                 it('a time window woken early with unchanged config re-parks at the original window start', async () => {
-                    // The window is closed at the fixed test time (2025-01-01T00:00:00Z)
                     const hogFlow = createHogFlow({
                         actions: {
                             window: {
@@ -1638,7 +1575,6 @@ describe('Hogflow Executor', () => {
 
                     const result = await executor.execute(invocation)
 
-                    // The always-open window handler runs and the run advances
                     expect(result.finished).toBe(true)
                     expect(result.error).toBeUndefined()
                     expect(result.invocation.state.currentAction?.id).toBe('exit')
@@ -1650,7 +1586,6 @@ describe('Hogflow Executor', () => {
             let hogFlow: HogFlow
 
             beforeEach(async () => {
-                // Setup: exit if person no longer matches trigger filters
                 hogFlow = new FixtureHogFlowBuilder()
                     .withExitCondition('exit_only_at_end')
                     .withWorkflow({
@@ -1696,10 +1631,8 @@ describe('Hogflow Executor', () => {
                     },
                 })
 
-                // Step 1: run first action (function_id_1)
                 const result1 = await executor.execute(invocation)
                 expect(result1.finished).toBe(true)
-                // Metrics: 'fetch' from function_id_1, 'billable_invocation' from function_id_1, 'succeeded' from function_id_1, 'succeeded' from exit action
                 expect(result1.metrics.map((m) => m.metric_name)).toEqual([
                     'fetch',
                     'billable_invocation',
@@ -1715,10 +1648,8 @@ describe('Hogflow Executor', () => {
                     },
                 })
 
-                // Step 2: run again, should NOT exit early due to exit_only_at_end
                 const result2 = await executor.execute(invocation2)
                 expect(result2.finished).toBe(true)
-                // Metrics: 'fetch' from function_id_1, 'billable_invocation' from function_id_1, 'succeeded' from function_id_1, 'succeeded' from exit action
                 expect(result2.metrics.map((m) => m.metric_name)).toEqual([
                     'fetch',
                     'billable_invocation',
@@ -1741,7 +1672,6 @@ describe('Hogflow Executor', () => {
                     bytecode: ['_H', 1, 32, 'Chrome', 32, '$browser', 32, 'properties', 32, 'person', 1, 3, 11],
                 }
 
-                // Person does not match conversion filters yet
                 const invocation = createExampleHogFlowInvocation(
                     hogFlow,
                     {
@@ -1760,7 +1690,6 @@ describe('Hogflow Executor', () => {
 
                 const result1 = await executor.execute(invocation)
                 expect(result1.finished).toBe(true)
-                // Metrics: 'fetch' from function_id_1, 'billable_invocation' from function_id_1, 'succeeded' from function_id_1, 'succeeded' from exit action
                 expect(result1.metrics.map((m) => m.metric_name)).toEqual([
                     'fetch',
                     'billable_invocation',
@@ -1786,7 +1715,6 @@ describe('Hogflow Executor', () => {
                 invocation2.queueCreatedAt = DateTime.fromISO('2026-11-01T09:59:58Z')
                 const result2 = await executor.execute(invocation2)
                 expect(result2.finished).toBe(true)
-                // The property-based conversion is also counted on the exit path
                 expect(result2.metrics.map((m) => m.metric_name)).toEqual([
                     'early_exit',
                     'conversion',
@@ -1876,7 +1804,6 @@ describe('Hogflow Executor', () => {
                     'rejoined cohort 42',
                     true,
                 ],
-                // The person can leave before any read sees them in, so the version stamp is what shows freshness.
                 [
                     'an entered trigger whose row is past the trigger version',
                     'entered',
@@ -1886,7 +1813,6 @@ describe('Hogflow Executor', () => {
                     'left cohort 42',
                     true,
                 ],
-                // The trigger moved to this cohort while the run was parked, so no enrolling write is pending.
                 [
                     'an entered trigger that changed cohort since the run enrolled',
                     'entered',
@@ -1897,7 +1823,6 @@ describe('Hogflow Executor', () => {
                     true,
                     7,
                 ],
-                // The membership writer lags the trigger consumer, so these reads can still show the old state.
                 [
                     'an entered trigger the table has not caught up with',
                     'entered',
@@ -1990,7 +1915,6 @@ describe('Hogflow Executor', () => {
             })
 
             it('should exit early if exit condition is exit_on_trigger_not_matched_or_conversion', async () => {
-                // Setup: exit if person no longer matches trigger filters or person matches conversion filters
                 hogFlow.exit_condition = 'exit_on_trigger_not_matched_or_conversion'
                 hogFlow.trigger = {
                     type: 'event',
@@ -2008,7 +1932,6 @@ describe('Hogflow Executor', () => {
                     bytecode: ['_H', 1, 32, 'Chrome', 32, '$browser', 32, 'properties', 32, 'person', 1, 3, 11],
                 }
 
-                // Person does not match conversion filters yet
                 const invocation = createExampleHogFlowInvocation(
                     hogFlow,
                     {
@@ -2027,7 +1950,6 @@ describe('Hogflow Executor', () => {
 
                 const result1 = await executor.execute(invocation)
                 expect(result1.finished).toBe(true)
-                // Metrics: 'fetch' from function_id_1, 'billable_invocation' from function_id_1, 'succeeded' from function_id_1, 'succeeded' from exit action
                 expect(result1.metrics.map((m) => m.metric_name)).toEqual([
                     'fetch',
                     'billable_invocation',
@@ -2053,7 +1975,6 @@ describe('Hogflow Executor', () => {
 
                 const result2 = await executor.execute(invocation2)
                 expect(result2.finished).toBe(true)
-                // The property-based conversion is also counted on the exit path
                 expect(result2.metrics.map((m) => m.metric_name)).toEqual([
                     'early_exit',
                     'conversion',
@@ -2066,11 +1987,6 @@ describe('Hogflow Executor', () => {
                 `)
             })
 
-            // Counting at enrollment and counting from the watcher must stay disjoint. A goal already
-            // satisfied when the run enrolls can never be claimed from a watcher — the matcher reads the
-            // enrollment event before the row exists — so it is counted here and writes no row. A goal
-            // not yet satisfied writes the row and is counted by the matcher later. Either path counting
-            // twice, or neither counting, is the bug this guards.
             test.each([
                 { name: 'goal not yet satisfied', browser: 'Firefox', watchers: 1, conversions: 0 },
                 { name: 'goal already satisfied at enrollment', browser: 'Chrome', watchers: 0, conversions: 1 },
@@ -2097,8 +2013,6 @@ describe('Hogflow Executor', () => {
 
             it('does not count event-based conversions in the executor (counted by the matcher)', async () => {
                 hogFlow.exit_condition = 'exit_only_at_end'
-                // Event-based conversion goal: no property filters/bytecode, so the executor's
-                // property path never matches. The matcher flags the run via conversionMatched.
                 hogFlow.conversion = {
                     filters: [],
                     bytecode: [],
@@ -2116,7 +2030,6 @@ describe('Hogflow Executor', () => {
 
                 const result = await executor.execute(invocation)
                 expect(result.finished).toBe(true)
-                // No conversion metric from the executor; the flag is consumed, not double-counted
                 expect(result.metrics.map((m) => m.metric_name)).not.toContain('conversion')
                 expect(invocation.state.conversionMatched).toBe(false)
                 expect(invocation.state.conversionCounted).toBeUndefined()
@@ -2146,7 +2059,6 @@ describe('Hogflow Executor', () => {
                                             },
                                         },
                                     },
-                                    // filters: none
                                 },
                                 middle_action: {
                                     id: 'middle_action',
@@ -2176,7 +2088,6 @@ describe('Hogflow Executor', () => {
                         const action = hogFlow.actions.find((a) => a.id === 'function_id_1')!
                         action.on_error = 'continue'
 
-                        // Mock the handler to return an error in the result
                         const functionHandler = executor['actionHandlers']['function']
                         jest.spyOn(functionHandler, 'execute').mockResolvedValueOnce({
                             error: new Error('Mocked handler error'),
@@ -2208,8 +2119,6 @@ describe('Hogflow Executor', () => {
                         )
                     })
 
-                    // Steps saved before error handling was configurable, and steps the author never
-                    // touched, carry no on_error. They get the documented default: continue.
                     it('continues to next action when on_error is not set', async () => {
                         const action = hogFlow.actions.find((a) => a.id === 'function_id_1')!
                         delete action.on_error
@@ -2270,7 +2179,6 @@ describe('Hogflow Executor', () => {
                         const action = hogFlow.actions.find((a) => a.id === 'function_id_1')!
                         action.on_error = 'abort'
 
-                        // Mock the handler to return an error in the result
                         const functionHandler = executor['actionHandlers']['function']
                         jest.spyOn(functionHandler, 'execute').mockResolvedValueOnce({
                             error: new Error('Mocked handler error'),
@@ -2293,7 +2201,6 @@ describe('Hogflow Executor', () => {
 
                         expect(result.error).toBe('Mocked handler error')
                         expect(result.finished).toBe(true)
-                        // Should stay on function_id_1 - goToNextAction was NOT called
                         expect(result.invocation.state.currentAction?.id).toBe('function_id_1')
                         expect(result.logs.map((l) => l.message)).not.toEqual(
                             expect.arrayContaining([expect.stringContaining('Workflow moved to action')])
@@ -2306,7 +2213,6 @@ describe('Hogflow Executor', () => {
                             ])
                         )
 
-                        // Check that logger.error was called with the expected log
                         expect(loggerErrorSpy).toHaveBeenCalledWith(
                             '🦔',
                             expect.stringContaining(
@@ -2317,15 +2223,9 @@ describe('Hogflow Executor', () => {
                         loggerErrorSpy.mockRestore()
                     })
 
-                    // A wait that cannot work out when to continue is the one error on_error must not be
-                    // allowed to carry past: continuing runs the next step immediately, which for a "N days
-                    // before X" reminder sends it with nothing to be before. The handler marks the wait
-                    // unresolved and the executor has to honour that over on_error: 'continue'.
                     it.each([
                         {
                             label: 'a delay whose date cannot be worked out',
-                            // Compiled by the HogQL compiler from `person.properties.expires_at`,
-                            // which evaluates to null for a person without that property.
                             wait: {
                                 type: 'delay',
                                 config: {
@@ -2472,7 +2372,6 @@ describe('Hogflow Executor', () => {
         })
 
         describe('per action runner tests', () => {
-            // NOTE: We test one case of each action to ensure it works as expected, the rest is handles as per-action unit test
             const cases: [
                 string,
                 SimpleHogFlowRepresentation,
@@ -2490,7 +2389,7 @@ describe('Hogflow Executor', () => {
                                 type: 'wait_until_condition',
                                 config: {
                                     condition: {
-                                        filters: HOG_FILTERS_EXAMPLES.elements_text_filter.filters, // no match
+                                        filters: HOG_FILTERS_EXAMPLES.elements_text_filter.filters,
                                     },
                                     max_wait_duration: '10m',
                                 },
@@ -2571,7 +2470,6 @@ describe('Hogflow Executor', () => {
                     {
                         finished: false,
                         scheduledAt: DateTime.fromISO('2025-01-01T02:00:00.000Z').toUTC(),
-                        // Still pending, so the delay parks without advancing currentAction
                         nextActionId: 'delay',
                     },
                 ],
@@ -2648,7 +2546,6 @@ describe('Hogflow Executor', () => {
                         },
                     })
 
-                    // For the random_cohort_branch action
                     jest.spyOn(Math, 'random').mockReturnValue(0.8)
 
                     invocation.state.currentAction = {
@@ -2811,7 +2708,6 @@ describe('Hogflow Executor', () => {
                             type: 'trigger',
                             config: {
                                 type: 'event',
-                                // Use the test account filter which filters out @posthog.com emails
                                 filters: HOG_FILTERS_EXAMPLES.test_account_filter.filters ?? {},
                             },
                         },
@@ -2851,7 +2747,6 @@ describe('Hogflow Executor', () => {
         })
 
         it('should filter out internal users with @posthog.com email', async () => {
-            // Create globals with internal user email
             const globals = createHogExecutionGlobals({
                 event: {
                     uuid: 'uuid',
@@ -2876,11 +2771,7 @@ describe('Hogflow Executor', () => {
 
             const result = await executor.buildHogFlowInvocations([hogFlow], globals)
 
-            // Should not match because email contains @posthog.com
             expect(result.invocations).toHaveLength(0)
-            // These metrics are queued straight by the pipeline, not via an invocation result, so they
-            // need the version stamped here or a trigger change that filters everyone out is invisible
-            // in the per-version series.
             expect(result.metrics).toEqual([
                 expect.objectContaining({
                     metric_name: 'filtered',
@@ -2890,7 +2781,6 @@ describe('Hogflow Executor', () => {
         })
 
         it('should allow external users without @posthog.com email', async () => {
-            // Create globals with external user email
             const globals = createHogExecutionGlobals({
                 event: {
                     uuid: 'uuid',
@@ -2915,24 +2805,18 @@ describe('Hogflow Executor', () => {
 
             const result = await executor.buildHogFlowInvocations([hogFlow], globals)
 
-            // Should match because email doesn't contain @posthog.com
             expect(result.invocations).toHaveLength(1)
             expect(result.invocations[0].hogFlow.id).toBe(hogFlow.id)
         })
     })
 
     describe('data-warehouse-table trigger', () => {
-        // Trigger-source compatibility is decided by the pipeline's eligibilityFn (per consumer),
-        // not the executor — coverage for source matching lives in the consumer tests. Here we just
-        // assert that when a warehouse-trigger flow with always-true filters is handed to the
-        // executor with warehouse-row globals, an invocation is produced.
         it('builds an invocation when filter bytecode evaluates true for warehouse-row globals', async () => {
             const hogFlow = new FixtureHogFlowBuilder()
                 .withSimpleWorkflow({
                     trigger: {
                         type: 'data-warehouse-table',
                         table_name: 'postgres.table_1',
-                        // Always-true bytecode (return true) like the no-filter data warehouse example
                         filters: { properties: [], bytecode: ['_h', 29] } as any,
                     },
                 })
@@ -2978,7 +2862,6 @@ describe('Hogflow Executor', () => {
                 })
                 .build()
 
-            // Set variables directly with required fields
             hogFlow.variables = [
                 { key: 'foo', default: 'bar', type: 'string', label: 'foo' },
                 { key: 'baz', default: 123, type: 'number', label: 'baz' },
@@ -3170,7 +3053,6 @@ describe('Hogflow Executor', () => {
             const hogFlow = await hogFlowBuilder({ key: 'resp', result_path: 'body', spread: true })
             const result = await executeToCompletion(hogFlow)
 
-            // body is { status: 200 } so spread should create resp_status
             expect(result.invocation.state.variables?.resp_status).toBe(200)
         })
 
@@ -3193,7 +3075,6 @@ describe('Hogflow Executor', () => {
 
         it('errors and exits when total variable size exceeds 5KB with on_error=abort', async () => {
             const hogFlow = await hogFlowBuilder({ key: 'response', result_path: null })
-            // Set action to abort on error
             const action = hogFlow.actions.find((a) => a.id === 'action_1')!
             action.on_error = 'abort'
 
@@ -3230,7 +3111,6 @@ describe('Hogflow Executor', () => {
                 result = await executor.execute(result.invocation)
             }
 
-            // on_error=continue (default), so workflow finishes but variables are cleaned up
             expect(result.finished).toBe(true)
             expect(result.invocation.state.variables?.response).toBeUndefined()
             expect(result.invocation.state.variables?.existing).toBe('x'.repeat(5100))
@@ -3238,7 +3118,6 @@ describe('Hogflow Executor', () => {
         })
 
         it('warns when output variable specified but no result returned', async () => {
-            // Use a template that doesn't do a fetch (no result)
             await insertHogFunctionTemplate(hub.postgres, {
                 id: 'template-no-result',
                 name: 'No result template',
@@ -3278,14 +3157,10 @@ describe('Hogflow Executor', () => {
 
             const result = await executeToCompletion(hogFlow)
 
-            // No variables should be set since no result was produced
             expect(result.invocation.state.variables).toBeUndefined()
         })
 
         it('links a create-ai-task result to the task in the stored action result log', async () => {
-            // Mirrors the shape template-posthog-create-task returns on success: { id, run_id }.
-            // A non-empty inputs_schema sidesteps an insertRow quirk where an empty array param
-            // reaches the jsonb column as an empty object, not an empty array.
             await insertHogFunctionTemplate(hub.postgres, {
                 id: 'template-posthog-create-task',
                 name: 'Create AI task',
@@ -3466,7 +3341,6 @@ describe('Hogflow Executor', () => {
                 ],
             })
 
-            // Create a workflow with 2 regular hog function actions and 2 email actions
             const hogFlow = createHogFlow({
                 actions: {
                     function_1: {
@@ -3562,9 +3436,6 @@ describe('Hogflow Executor', () => {
                 },
             })
 
-            // Each execute call returns the metrics for one queue segment, and email
-            // actions route through the dedicated email queue — so we accumulate metrics
-            // across every segment to assert the total billing over the whole run.
             let result = await executor.execute(invocation)
             const metrics = [...result.metrics]
             while (!result.finished) {
@@ -3575,7 +3446,6 @@ describe('Hogflow Executor', () => {
             expect(result.finished).toBe(true)
             expect(result.error).toBeUndefined()
 
-            // Verify we have billing metrics for both hog functions and email actions
             const fetchBilling = metrics.filter(
                 (m) => m.metric_kind === 'fetch' && m.metric_name === 'billable_invocation'
             )
@@ -3726,7 +3596,6 @@ describe('Hogflow Executor', () => {
                 expect(emailStepMetrics).toContain(outcome)
                 expect(emailStepMetrics).not.toContain('billable_invocation')
                 if (alsoFailsStep !== undefined) {
-                    // The broadcast audience breakdown counts unsent people by step failures alone.
                     expect(emailStepMetrics.includes('failed')).toBe(alsoFailsStep)
                 }
             }
@@ -3910,7 +3779,6 @@ describe('Hogflow Executor', () => {
 
             const result = await executor.execute(invocation)
 
-            // Should be routed to email queue, not finished
             expect(result.finished).toBe(false)
             expect(result.invocation.queue).toBe('email')
             expect(result.invocation.queueMetadata?.originQueue).toBeDefined()
@@ -4019,17 +3887,12 @@ if (not res.success) { throw Error(res.error) }`,
                 }
             )
 
-            // A watcher-degraded flow enters at priority 2; the routing must stash that
-            // exact value, not the 0 that per-action result clones reset queuePriority to
-            // before the email action runs (the trigger action executes first here).
             invocation.queuePriority = 2
 
-            // Step 1: Hogflow worker executes (queue !== 'email') — should route to email queue
             const hogflowResult = await runner.execute(invocation)
             expect(hogflowResult.finished).toBe(false)
             expect(hogflowResult.invocation.queue).toBe('email')
             expect(hogflowResult.invocation.queueParameters?.type).toBe('email')
-            // Uncategorized sends classify as bulk (priority 1).
             expect(hogflowResult.invocation.queuePriority).toBe(1)
             expect(hogflowResult.invocation.queueMetadata?.originPriority).toBe(2)
 

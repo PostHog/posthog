@@ -25,11 +25,6 @@ const SKIPPED_FUNCTION_DISABLED_FAILURE = {
     error: "This invocation was skipped because the function's status is Disabled.",
 }
 
-/**
- * Runs the invocations the hog worker diverted to the dead letter topic because their batch kept crashing it.
- * The diverted batch can hold healthy invocations next to the one at fault. This worker runs them one at a
- * time, so its crash guard flags only the invocation at fault, and quarantines it instead of running it again.
- */
 export class CdpCyclotronDeadLetterWorker extends CdpCyclotronWorker {
     private quarantine: InvocationQuarantine
     private tracker: QuarantineTracker | null
@@ -52,18 +47,12 @@ export class CdpCyclotronDeadLetterWorker extends CdpCyclotronWorker {
     protected override consumerOptions(): ConsumerOptions {
         const settings = this.crashGuardSettings
         return {
-            // A batch that crashed the dead letter worker is quarantined whole, so it must hold only the message at
-            // fault. A second message fetched while the first one's background task runs would be counted with it.
             fetchBatchSize: 1,
             maxBackgroundTasks: 1,
             crashGuard: settings
                 ? ({ groupId }) =>
-                      new CrashGuard(
-                          // The dead letter worker has no later stage to hand a message to, so in shadow mode it would
-                          // crash on the message forever and hold back every message behind it.
-                          { ...settings, mode: 'enforce' },
-                          groupId,
-                          (messages) => this.quarantine.setAside(messages)
+                      new CrashGuard({ ...settings, mode: 'enforce' }, groupId, (messages) =>
+                          this.quarantine.setAside(messages)
                       )
                 : undefined,
         }
@@ -75,12 +64,6 @@ export class CdpCyclotronDeadLetterWorker extends CdpCyclotronWorker {
         return await super.processInvocations(await this.skipDisabledFunctions(invocations))
     }
 
-    /**
-     * The events consumer stops queuing a function once the watcher disables it, but invocations already on the
-     * dead letter topic still arrive here. Each of them can crash the worker until it is quarantined, so the
-     * worker skips them instead. The read is fresh rather than cached, so an invocation right behind the quarantine
-     * that disabled its function is skipped too.
-     */
     private async skipDisabledFunctions(invocations: CyclotronJobInvocation[]): Promise<CyclotronJobInvocation[]> {
         const functionIds = [...new Set(invocations.map((x) => x.functionId).filter(Boolean))]
         if (!functionIds.length) {

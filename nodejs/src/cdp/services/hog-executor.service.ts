@@ -29,7 +29,6 @@ import { HogInputsService } from './hog-inputs.service'
 import type { PreferencesTokenSource } from './messaging/recipient-tokens.service'
 
 export interface HogExecutorConfig {
-    /** Hard wall-clock limit for one Hog program. The VM aborts the invocation once it elapses. */
     executionTimeoutMs: number
 }
 
@@ -39,7 +38,6 @@ export const MAX_HOG_LOGS = 25
 const hogExecutionDuration = new Histogram({
     name: 'cdp_hog_function_execution_duration_ms',
     help: 'Processing time and success status of internal functions',
-    // We have a timeout so we don't need to worry about much more than that
     buckets: [0, 10, 20, 50, 100, 200, 300, 500, 1000],
 })
 
@@ -53,17 +51,11 @@ function formatNumber(val: number) {
     return Number(val.toPrecision(2)).toString()
 }
 
-/**
- * Called when the VM suspends on an async function instead of finishing. The Hog core has no way
- * to service one, so a caller that wants async functions (fetch, email, push) must supply this -
- * see HogExecutorAsyncService. Without it a suspending function is an error.
- */
 export type HogExecutorAsyncFunctionHandler = (
     call: { name: string; args: any[]; globals: HogFunctionInvocationGlobalsWithInputs },
     result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
 ) => Promise<void>
 
-/** The parts of an earlier step's result that carry forward into the next one. */
 export type HogExecutorPreviousResult = Pick<
     Partial<CyclotronJobInvocationResult>,
     | 'finished'
@@ -78,22 +70,10 @@ export type HogExecutorPreviousResult = Pick<
 
 export type HogExecutorExecuteOptions = {
     functions?: Record<string, (args: unknown[]) => unknown>
-    /**
-     * Async functions are stubbed in the VM so the program can call them and suspend. Defaults to
-     * none, meaning any async call is unknown to the VM - callers that can service them pass their
-     * names (and an `onAsyncFunction` handler) in.
-     */
     asyncFunctionsNames?: string[]
     onAsyncFunction?: HogExecutorAsyncFunctionHandler
 }
 
-/**
- * Synchronous Hog execution: build inputs, run the bytecode, collect logs, metrics and timings.
- *
- * Deliberately has no fetch, email, push, team or Redis dependency - transformations run in
- * ingestion on exactly this and must not inherit CDP delivery infrastructure. Anything that needs
- * to suspend and resume belongs in HogExecutorAsyncService, which wraps this one.
- */
 export class HogExecutorService {
     constructor(
         private config: HogExecutorConfig,
@@ -116,22 +96,6 @@ export class HogExecutorService {
         )
     }
 
-    /**
-     * For mapping destinations the per-mapping inputs (e.g. the Google Ads
-     * `gclid`) are resolved only for mappings whose filters match the event —
-     * see `buildHogFunctionInvocations`, which merges `mapping.inputs` when it
-     * first builds the invocation. The rerun path re-enqueues invocations with
-     * `inputs` stripped and keeps no record of which mapping produced them, so
-     * a plain rebuild against the top-level config drops those inputs entirely
-     * and any function guarding on them (e.g. `if (empty(inputs.gclid))`)
-     * early-exits. Re-match the mappings here against the (current) config to
-     * rebuild the additional inputs before the executor resolves them.
-     *
-     * When several mappings match one event the original produced a separate
-     * invocation per mapping; the stored row can't be tied back to a single
-     * one, so we merge all matching mappings' inputs — exact for the common
-     * single-mapping case and strictly better than dropping them.
-     */
     private async resolveMappingInputs(
         hogFunction: HogFunctionType,
         globals: HogFunctionInvocationGlobals
@@ -162,11 +126,6 @@ export class HogExecutorService {
         return merged
     }
 
-    /**
-     * Builds the inputs that the job queue did not store, from the current function config and the stored
-     * globals. The stored mapping identity selects the mapping inputs, so the result matches the invocation
-     * that the queue received and not every mapping that matches the event.
-     */
     private async rebuildOmittedInputs(
         invocation: CyclotronJobInvocationHogFunction
     ): Promise<HogFunctionInvocationGlobalsWithInputs> {
@@ -196,10 +155,6 @@ export class HogExecutorService {
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation, {}, previousResult)
         const addLog = createAddLogFunction(result.logs)
 
-        // Declared out here so the terminal catch can mask secrets out of `result.error`, which is
-        // persisted to `hog_invocation_results.error_message` and rendered in the Invocations tab.
-        // Starts from the values the function config holds, so an error raised while the inputs are
-        // still resolving is masked too; the resolved values are added once the build succeeds.
         let sensitiveValues: string[] = getConfiguredSensitiveValues(invocation.hogFunction)
 
         try {
@@ -207,18 +162,10 @@ export class HogExecutorService {
             let execRes: ExecResult | undefined = undefined
 
             try {
-                // Build inputs here when the invocation arrives without them.
-                // This is a supported path, not a transitional fallback: the
-                // rerun pipeline deliberately re-enqueues invocations with only
-                // the bare globals so the run resolves inputs against the
-                // current hog function config. Callers that pre-resolve inputs
-                // (e.g. the mappings path) skip the rebuild.
                 if (invocation.state.inputsOmitted && !invocation.state.globals.inputs) {
                     globals = await this.rebuildOmittedInputs(invocation)
-                    // Later steps in this process use these values. The job queue drops them again when it stores the job.
                     result.invocation.state.globals = globals
                 } else if (invocation.state.globals.inputs) {
-                    // The resolved values stay local to this run, so the state the queue persists keeps references.
                     const inputs = hasIntegrationRef(invocation.state.globals.inputs)
                         ? await this.hogInputsService.resolveIntegrationRefs(
                               invocation.hogFunction,
@@ -230,9 +177,6 @@ export class HogExecutorService {
                             ? invocation.state.globals
                             : { ...invocation.state.globals, inputs }
                 } else {
-                    // Mapping destinations need their per-mapping inputs
-                    // re-merged here — they aren't part of the top-level config
-                    // and were stripped from the rerun blob.
                     const additionalInputs = await this.resolveMappingInputs(
                         invocation.hogFunction,
                         invocation.state.globals
@@ -244,7 +188,6 @@ export class HogExecutorService {
                     )
                 }
             } catch (e) {
-                // A template can hand an earlier secret input to a function that quotes its argument.
                 addLog('error', sanitizeLogMessage([`Error building inputs: ${e}`], sensitiveValues))
 
                 throw e
@@ -268,7 +211,7 @@ export class HogExecutorService {
                 const execHogOutcome = await execHog(invocationInput, {
                     globals,
                     timeout: this.config.executionTimeoutMs,
-                    maxAsyncSteps: MAX_ASYNC_STEPS, // NOTE: This will likely be configurable in the future
+                    maxAsyncSteps: MAX_ASYNC_STEPS,
                     asyncFunctions: asyncFunctions,
                     functions: {
                         print: (...args) => {
@@ -310,7 +253,6 @@ export class HogExecutorService {
                             }
 
                             if (globals.event) {
-                                // Protection to stop a recursive loop
                                 const givenCount = globals.event.properties?.$hog_function_execution_count
                                 const executionCount = typeof givenCount === 'number' ? givenCount : 0
 
@@ -322,7 +264,6 @@ export class HogExecutorService {
                                     return
                                 }
 
-                                // Increment the execution count so that we can check it in the future
                                 eventProperties.$hog_function_execution_count = executionCount + 1
                             }
 
@@ -353,7 +294,6 @@ export class HogExecutorService {
 
                 execRes = execHogOutcome.execResult
 
-                // Store the result if execution finished
                 if (execRes.finished && Boolean(execRes.result)) {
                     result.execResult = convertHogToJS(execRes.result)
                 }
@@ -371,7 +311,6 @@ export class HogExecutorService {
             if (!execRes.finished) {
                 const args = (execRes.asyncFunctionArgs ?? []).map((arg) => convertHogToJS(arg))
                 if (!execRes.state) {
-                    // NOTE: This shouldn't be possible so is more of a type sanity check
                     throw new Error('State should be provided for async function')
                 }
 
@@ -400,7 +339,6 @@ export class HogExecutorService {
                     hogFunctionStateMemory.observe(execRes.state.maxMemUsed / 1024)
 
                     if (execRes.state.maxMemUsed > 1024 * 1024) {
-                        // If the memory used is more than a MB then we should log it
                         logger.warn('🦔', `[HogExecutor] Function used more than 1MB of memory`, {
                             hogFunctionId: invocation.hogFunction.id,
                             hogFunctionName: invocation.hogFunction.name,
@@ -414,7 +352,7 @@ export class HogExecutorService {
             }
         } catch (err) {
             result.error = redactSensitiveValues(err.message, sensitiveValues)
-            result.finished = true // Explicitly set to true to prevent infinite loops
+            result.finished = true
         }
 
         return result

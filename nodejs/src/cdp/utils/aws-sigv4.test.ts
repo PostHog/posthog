@@ -6,11 +6,6 @@ import { resolveAwsSigV4Credentials, signAwsRequest } from './aws-sigv4'
 describe('signAwsRequest', () => {
     const fixedNow = new Date('2015-08-30T12:36:00Z')
 
-    // AWS published test vector: get-vanilla
-    // https://docs.aws.amazon.com/general/latest/gr/sigv4_signing.html
-    // Service: 'service', region: 'us-east-1'
-    // AKID: AKIDEXAMPLE / SK: wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY
-    // Expected signature: 5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31
     it('matches AWS get-vanilla test vector', () => {
         const headers = signAwsRequest({
             method: 'GET',
@@ -33,7 +28,6 @@ describe('signAwsRequest', () => {
         )
     })
 
-    // Smoke test: same inputs at the same time yield the same signature.
     it('is deterministic for a fixed timestamp', () => {
         const args = {
             method: 'POST',
@@ -54,9 +48,6 @@ describe('signAwsRequest', () => {
         expect(signAwsRequest(args)).toEqual(signAwsRequest(args))
     })
 
-    // Re-signing must produce a different signature/timestamp when `now` advances —
-    // this is the property the cyclotron retry path relies on to avoid AWS's
-    // 5-minute signature expiry window.
     it('produces a fresh signature when re-signed with a later timestamp', () => {
         const base = {
             method: 'POST',
@@ -77,8 +68,6 @@ describe('signAwsRequest', () => {
         expect(first.Authorization).not.toBe(second.Authorization)
     })
 
-    // Stale signing artifacts inherited from a previous attempt's queue payload
-    // must be discarded — otherwise we'd resign on top of an old Authorization.
     it('strips stale Authorization and X-Amz-Date headers before re-signing', () => {
         const headers = signAwsRequest({
             method: 'POST',
@@ -139,12 +128,6 @@ describe('signAwsRequest', () => {
         expect(headers.Host).toBe('kinesis.eu-central-1.amazonaws.com')
     })
 
-    // Regression for the pre-refactor Hog-side signer. Before signing moved out of
-    // the Kinesis Hog template, `test_template_aws_kinesis.py` asserted the exact
-    // outgoing Authorization header for this frozen time + input fixture, including
-    // the signature hex `65b18913...`. If the Node signer ever diverges from that
-    // shape we lose backwards compatibility with the prior production signatures
-    // and any external system relying on identical canonical-request semantics.
     it('matches the in-Hog Kinesis signer for the test_template_aws_kinesis fixture', () => {
         const headers = signAwsRequest({
             method: 'POST',
@@ -175,12 +158,6 @@ describe('signAwsRequest', () => {
         })
     })
 
-    // Regression guard: a malformed percent-encoded query segment (e.g.
-    // `?metric=p95%tile` or a bare `%`) used to crash `decodeURIComponent`
-    // and let a URIError bubble out of `signAwsRequest`, failing the entire
-    // fetch attempt instead of producing a signature. Kinesis doesn't carry
-    // query strings, but the canonical-query-string code is general-purpose
-    // and ships with SQS / EventBridge ambitions.
     it('does not throw on malformed percent-encoded query strings', () => {
         expect(() =>
             signAwsRequest({
@@ -318,8 +295,6 @@ describe('resolveAwsSigV4Credentials', () => {
         }
     })
 
-    // A missing optional session token should not fail-closed — the request is
-    // still signable with just the long-term credentials.
     it('skips session_token when session_token_input is set but the input is missing', () => {
         const result = resolveAwsSigV4Credentials(
             { ...sigv4Refs, session_token_input: 'aws_session_token' },

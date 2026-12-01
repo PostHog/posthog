@@ -44,10 +44,6 @@ export function isMatchingCohortTrigger(flow: HogFlow, globals: HogFunctionInvoc
     )
 }
 
-/**
- * A join or a leave as a `$cohort_membership_changed` event for the person. The change carries no
- * distinct_id and no person properties, so the event has neither.
- */
 export function convertCohortMembershipChangeToGlobals(
     change: CohortMembershipChange,
     team: Team,
@@ -64,7 +60,6 @@ export function convertCohortMembershipChangeToGlobals(
         properties: {
             cohort_id: change.cohort_id,
             status: change.status,
-            // An off-format stamp can't be bound into the `::timestamp` comparison.
             ...(change.last_updated && PRODUCER_VERSION_FORMAT.test(change.last_updated)
                 ? { [COHORT_MEMBERSHIP_VERSION_PROPERTY]: change.last_updated }
                 : {}),
@@ -73,12 +68,6 @@ export function convertCohortMembershipChangeToGlobals(
     return globals
 }
 
-/**
- * Starts workflow runs from realtime cohort membership changes.
- *
- * Reads the same topic as CdpCohortMembershipConsumer under its own group, so persisting membership
- * and starting runs fail and lag independently.
- */
 export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
     protected name = 'CdpCohortMembershipTriggerConsumer'
 
@@ -94,7 +83,6 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
         super(config, deps)
         this.hogflowQueue = jobQueues.hogflowQueue
         this.queueConfig = config
-        // A fresh group starts at the tip. Replaying the retained topic would start runs for old changes.
         this.kafkaConsumer = createKafkaConsumer(
             { groupId: 'cdp-cohort-membership-trigger-consumer', topic: KAFKA_COHORT_MEMBERSHIP_CHANGED },
             START_AT_LATEST
@@ -133,7 +121,6 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
                 instrumentFn(
                     { key: 'cdp.background_task.queue_hogflow_invocations', sendException: false },
                     async () => {
-                        // One insert per chunk, so a failure leaves a known set of runs queued.
                         const batches = chunk(invocations, this.queueConfig.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE)
                         const queued: CyclotronJobInvocation[] = []
                         let failure: { error: unknown } | null = null
@@ -160,8 +147,6 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
                             }
                         }
                         if (failure) {
-                            // The batch is retried. Runs that never reached the queue release their claims, or the
-                            // retry finds them masked. Queued runs keep theirs, so their people do not run twice.
                             await release(queued)
                             const queuedIds = new Set(queued.map((invocation) => invocation.id))
                             this.invocationResultsService.invocationResultsRowsService.dropQueuedRowsFor(
@@ -203,8 +188,6 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
                 continue
             }
 
-            // Seed and reconcile messages restate membership the cohort already had. Starting runs
-            // on them would put every existing member through the workflow when a cohort is built.
             if (change.origin) {
                 counterCohortMembershipTriggerSkipped.labels({ reason: 'backfill' }).inc()
                 continue
@@ -212,8 +195,6 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
             changes.push(change)
         }
 
-        // One lookup per team per batch: a cohort recompute fills whole batches with one team's changes.
-        // Load errors propagate, so the batch fails, the offsets stay put and the consumer retries.
         const teamIds = [...new Set(changes.map((change) => change.team_id))]
         const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
 
@@ -229,7 +210,6 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
 
                 const team = await this.deps.teamManager.getTeam(change.team_id)
                 if (!team) {
-                    // The team has active cohort-triggered workflows, so a missing team means the lookup is broken.
                     logger.warn('Team not found for a cohort membership change', { teamId: change.team_id })
                     counterCohortMembershipTriggerSkipped.labels({ reason: 'team_not_found' }).inc()
                     return

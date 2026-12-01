@@ -55,7 +55,6 @@ describe('CdpEventsConsumer', () => {
             ...hogFunction,
             type: 'destination',
         })
-        // Trigger the reload that django would do
         processor['hogFunctionManager']['onHogFunctionsReloaded'](teamId, [item.id])
         return item
     }
@@ -80,12 +79,10 @@ describe('CdpEventsConsumer', () => {
             { key: 'data_pipelines', name: 'Data Pipelines' },
         ])
 
-        // Create second organization without data_pipelines for testing quota limiting
         const otherOrganizationId = await createOrganization(hub.postgres)
         const team2Id = await createTeam(hub.postgres, otherOrganizationId)
-        team2 = (await getTeam(hub.postgres, team2Id))! // This team does NOT have data_pipelines
+        team2 = (await getTeam(hub.postgres, team2Id))!
 
-        // Set up default quota limiting mock - not limited by default
         jest.spyOn(hub.quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(false)
 
         const mockJobQueue = createMockJobQueue()
@@ -238,7 +235,6 @@ describe('CdpEventsConsumer', () => {
                     matchInvocation(fnPrinterPageviewFilters, globals),
                 ])
 
-                // Verify Cyclotron jobs
                 expect(mockQueueInvocations).toHaveBeenCalledWith(invocations)
             })
 
@@ -255,7 +251,6 @@ describe('CdpEventsConsumer', () => {
 
                 const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
 
-                // Check triggered metrics (one per destination)
                 const triggeredMetrics = metrics.filter((m: any) => m.value.metric_name === 'triggered')
                 expect(triggeredMetrics).toHaveLength(2)
                 expect(triggeredMetrics).toEqual(
@@ -277,7 +272,6 @@ describe('CdpEventsConsumer', () => {
                     ])
                 )
 
-                // Billing is per-event, not per-destination: 1 event → 2 destinations = 1 billable_invocation
                 {
                     const billingMetrics = metrics.filter((m: any) => m.value.metric_name === 'billable_invocation')
                     expect(billingMetrics).toHaveLength(1)
@@ -300,10 +294,8 @@ describe('CdpEventsConsumer', () => {
                 expect(invocations).toHaveLength(1)
                 expect(invocations).toMatchObject([matchInvocation(fnFetchNoFilters, globals)])
 
-                // Verify only one Cyclotron job is created (for fnFetchNoFilters)
                 expect(mockQueueInvocations).toHaveBeenCalledWith(invocations)
 
-                // Still verify the metric for the filtered function
                 expect(
                     mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
                 ).toMatchObject([
@@ -333,7 +325,6 @@ describe('CdpEventsConsumer', () => {
                             timestamp: expect.any(String),
                         },
                     },
-                    // Billing is per-event: 1 event → 1 destination = 1 billable_invocation
                     {
                         key: null,
                         topic: 'clickhouse_app_metrics2_test',
@@ -388,7 +379,6 @@ describe('CdpEventsConsumer', () => {
 
             {
                 it('should bill once per event, not per destination (multiple events)', async () => {
-                    // Create a second event with different UUID
                     const globals2 = createHogExecutionGlobals({
                         project: {
                             id: team.id,
@@ -403,20 +393,16 @@ describe('CdpEventsConsumer', () => {
                         } as any,
                     })
 
-                    // Process both events - each should trigger both destinations
                     const { invocations } = await processor.processBatch([globals, globals2])
 
-                    // 2 events × 2 destinations = 4 invocations
                     expect(invocations).toHaveLength(4)
 
                     const billingMetrics = mockProducerObserver
                         .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
                         .filter((m: any) => m.value.metric_name === 'billable_invocation')
 
-                    // 2 events = 2 billable_invocations (not 4)
                     expect(billingMetrics).toHaveLength(2)
 
-                    // Each billing metric should have app_source_id='_event_trigger' and unique event UUID
                     expect(billingMetrics).toEqual(
                         expect.arrayContaining([
                             expect.objectContaining({
@@ -445,7 +431,6 @@ describe('CdpEventsConsumer', () => {
             let globals: HogFunctionInvocationGlobals
 
             beforeEach(async () => {
-                // Create functions for team2 (no data_pipelines feature)
                 fnFetchNoFilters = await insertHogFunction({
                     team_id: team2.id,
                     ...HOG_EXAMPLES.simple_fetch,
@@ -460,7 +445,6 @@ describe('CdpEventsConsumer', () => {
                     ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
                 })
 
-                // Globals for team2 (without data_pipelines)
                 globals = createHogExecutionGlobals({
                     project: {
                         id: team2.id,
@@ -477,7 +461,6 @@ describe('CdpEventsConsumer', () => {
             })
 
             it('should filter out functions when team is quota limited', async () => {
-                // Mock quota limiting to return true for team2 (which doesn't have data_pipelines)
                 jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockClear()
                 jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockResolvedValue(true)
 
@@ -485,10 +468,8 @@ describe('CdpEventsConsumer', () => {
 
                 expect(hub.quotaLimiting.isTeamQuotaLimited).toHaveBeenCalledWith(team2.id, 'cdp_trigger_events')
 
-                // Now check invocations length - should be 0 because team2 is quota limited and has no legacy addon
                 expect(invocations).toHaveLength(0)
 
-                // Check that quota_limited metrics were produced
                 const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
                 expect(metrics).toEqual(
                     expect.arrayContaining([
@@ -519,7 +500,6 @@ describe('CdpEventsConsumer', () => {
             })
 
             it('should not filter out functions when team is not quota limited', async () => {
-                // Mock quota limiting to return false for team2
                 jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockClear()
                 jest.mocked(hub.quotaLimiting.isTeamQuotaLimited).mockResolvedValue(false)
 
@@ -528,7 +508,6 @@ describe('CdpEventsConsumer', () => {
                 expect(invocations).toHaveLength(2)
                 expect(hub.quotaLimiting.isTeamQuotaLimited).toHaveBeenCalledWith(team2.id, 'cdp_trigger_events')
 
-                // Check that triggered metrics were produced instead
                 const metrics = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
                 expect(metrics).toEqual(
                     expect.arrayContaining([
@@ -640,7 +619,6 @@ describe('CdpEventsConsumer', () => {
 
                 await handleBatch(events.map((event, index) => createKafkaMessage(event, { offset: 10 + index })))
 
-                // Two events, so a failure traced back to the wrong message parks the other event's bytes.
                 const parked = mockProducerObserver.getProducedKafkaMessagesForTopic('cdp_events_dlq_test')
                 expect(parked).toHaveLength(2)
                 for (const [index, event] of events.entries()) {
@@ -661,7 +639,6 @@ describe('CdpEventsConsumer', () => {
             })
 
             it('queues nothing when the batch is abandoned because parking refused', async () => {
-                // A refusal that leaves invocations queued delivers them again on the reprocess.
                 jest.spyOn(processor['deadLetterService'], 'produceForBatch').mockRejectedValue(new Error('topic gone'))
                 await insertHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,
@@ -677,7 +654,6 @@ describe('CdpEventsConsumer', () => {
             })
 
             it("parks nothing when the failure is the owner's to fix", async () => {
-                // An unstamped throw cannot be attributed, so it is the owner's until the backfill runs.
                 await insertHogFunction({
                     ...HOG_EXAMPLES.input_printer,
                     ...HOG_INPUTS_EXAMPLES.secret_inputs,
@@ -691,13 +667,11 @@ describe('CdpEventsConsumer', () => {
 
             it.each([
                 ['data', 'filters_bad_event_json' as const, JSON.stringify({ payload: '{' })],
-                // The refusal reaches the VM through the standard library, which reports it as `data`.
                 ['data', 'filters_bad_regex' as const, JSON.stringify({ payload: 'abc' })],
                 ['limit', 'filters_never_finish' as const, '{}'],
             ])(
                 "parks nothing when a %s failure is the owner's",
                 async (_class, fixture, properties) => {
-                    // Both fail the same way on every attempt, so a replay cannot clear either.
                     await insertHogFunction({
                         ...HOG_EXAMPLES.simple_fetch,
                         ...HOG_INPUTS_EXAMPLES.simple_fetch,
@@ -712,8 +686,6 @@ describe('CdpEventsConsumer', () => {
             )
 
             it('parks a refusal the compiler said could not happen, and says it is a bug', async () => {
-                // The stamp matches the runtime that is running, so the compiler accepted a program
-                // the VM then refused. Nothing else in the queue means what this means.
                 await insertHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,
                     ...HOG_INPUTS_EXAMPLES.simple_fetch,
@@ -731,16 +703,11 @@ describe('CdpEventsConsumer', () => {
             })
 
             it('parks an event that throws unexpectedly instead of failing the whole batch', async () => {
-                // Nothing in the pipeline expects this, which is the point: an unanticipated bug
-                // used to reject the batch, restart the pod, and stall the partition forever.
                 const fn = await insertHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,
                     ...HOG_INPUTS_EXAMPLES.simple_fetch,
                     ...HOG_FILTERS_EXAMPLES.no_filters,
                 })
-                // `mappings` is neither null nor an array, so the builder walks into `.map` on an
-                // object and throws where nothing catches it. Stands in for any shape of data or
-                // bug the per-function handling was not written for.
                 jest.spyOn(processor['hogFunctionManager'], 'getHogFunctionsForTeams').mockResolvedValue({
                     [team.id]: [{ ...fn, mappings: {} as any }],
                 })
@@ -752,14 +719,11 @@ describe('CdpEventsConsumer', () => {
                 expect(parked).toHaveLength(1)
                 expect(parked[0].headers).toMatchObject({
                     dlq_step: 'process',
-                    // No function named, so a replay rebuilds all of them: none ran this time.
                     dlq_hog_function_ids: '',
                 })
             })
 
             it('fails the batch rather than dropping an unexpected throw while the queue is off', async () => {
-                // The flag ships off, so without this the catch above turns every unanticipated
-                // bug into a silently dropped event instead of a batch that retries.
                 hub.CDP_DLQ_ENABLED = false
                 const fn = await insertHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,
@@ -808,7 +772,6 @@ describe('CdpEventsConsumer', () => {
                 ...lookupSpies.map(({ lookup, spy }) => ({
                     name: `an event whose ${lookup} lookup throws a non-retriable error`,
                     step: 'lookup',
-                    // The first message in the batch makes the first lookup call, so only it fails.
                     bad: (teamId: number) => {
                         spy().mockRejectedValueOnce(new Error('column "bytecode" does not exist'))
                         return createKafkaMessage(createIncomingEvent(teamId, {}))
@@ -835,9 +798,6 @@ describe('CdpEventsConsumer', () => {
                     ...HOG_INPUTS_EXAMPLES.simple_fetch,
                     ...HOG_FILTERS_EXAMPLES.no_filters,
                 })
-                // team2 has no hog function and this body cannot be parsed, so a parked record could
-                // only come from reading a body the consumer does not need. The second message carries
-                // no header, so the batch also covers the fallback that reads the team from the body.
                 const unreadable = {
                     ...createKafkaMessage(createIncomingEvent(team2.id, {}), {
                         headers: [{ team_id: String(team2.id) }],
@@ -857,8 +817,6 @@ describe('CdpEventsConsumer', () => {
                     ...HOG_INPUTS_EXAMPLES.simple_fetch,
                     ...HOG_FILTERS_EXAMPLES.no_filters,
                 })
-                // The header decides which team's destinations load, the body carries the event data.
-                // Letting the two disagree would send one team's event to another team's destinations.
                 const mismatched = createKafkaMessage(createIncomingEvent(team2.id, {}), {
                     headers: [{ team_id: String(team.id) }],
                 })
@@ -1103,17 +1061,12 @@ describe('CdpEventsConsumer', () => {
             })
 
             it('fails the batch when the record cannot be written, so the offsets stay put', async () => {
-                // Also guards the ordering: the handler has to await the write. Without the await
-                // this rejects in the background and the consumer walks past the event anyway.
                 const erroring = await insertHogFunction({
                     ...HOG_EXAMPLES.input_printer,
                     ...HOG_INPUTS_EXAMPLES.secret_inputs,
                     ...HOG_FILTERS_EXAMPLES.broken_filters,
                 })
                 expect(erroring.id).toBeDefined()
-                // Spying here returns the observer's own spy, so it is re-armed rather than
-                // restored: restoring uninstalls the observer and every later assertion in this
-                // file passes against an empty recording.
                 mockProducerObserver.produceSpy.mockImplementation(({ topic }) =>
                     topic === 'cdp_events_dlq_test'
                         ? Promise.reject(new Error('broker rejected the record'))
@@ -1159,7 +1112,6 @@ describe('CdpEventsConsumer', () => {
 
                     await expect(handleBatch(messages)).rejects.toThrow(rejection)
 
-                    // A failure recorded for the failed batch must not be parked by the next batch.
                     lookup.mockRestore()
                     await handleBatch([createKafkaMessage(createIncomingEvent(team.id, {}))])
 
@@ -1228,7 +1180,6 @@ describe('hog flow processing', () => {
         const teamId = hogFlow.team_id ?? team.id
 
         const item = await _insertHogFlow(hub.postgres, hogFlow)
-        // Trigger the reload that django would do
         processor['hogFunctionManager']['onHogFunctionsReloaded'](teamId, [item.id])
         return item
     }
@@ -1247,7 +1198,6 @@ describe('hog flow processing', () => {
             hogflowQueue: mockQueue,
         })
 
-        // NOTE: We don't want to actually connect to Kafka for these tests as it is slow and we are testing the core logic only
         await processor.start()
     })
 
@@ -1398,7 +1348,6 @@ describe('hog flow processing', () => {
         })
 
         it('should not process workflows with email actions when team has email quota limit', async () => {
-            // Mock quota limiting for email
             ;(processor as any)['deps'].quotaLimiting.isTeamQuotaLimited = jest
                 .fn()
                 .mockImplementation((_teamId, resource) => {
@@ -1441,10 +1390,8 @@ describe('hog flow processing', () => {
 
             const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
 
-            // Should have no invocations returned due to quota limiting
             expect(invocations).toHaveLength(0)
 
-            // Should have checked quota limits
             expect((processor as any)['deps'].quotaLimiting.isTeamQuotaLimited).toHaveBeenCalledWith(
                 team.id,
                 'workflow_emails'
@@ -1454,10 +1401,8 @@ describe('hog flow processing', () => {
                 'workflow_destinations_dispatched'
             )
 
-            // Flush metrics so we can assert them down below
             await processor['hogFunctionMonitoringService'].flush()
 
-            // Should have queued a quota limited metric
             const producedMetrics =
                 mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
             expect(producedMetrics).toEqual(
@@ -1475,7 +1420,6 @@ describe('hog flow processing', () => {
         })
 
         it('should not process workflows with destination actions when team has destination quota limit', async () => {
-            // Mock quota limiting for destinations
             ;(processor as any)['deps'].quotaLimiting.isTeamQuotaLimited = jest
                 .fn()
                 .mockImplementation((_teamId, resource) => {
@@ -1526,7 +1470,6 @@ describe('hog flow processing', () => {
         })
 
         it('should process workflows without limited action types even when quotas exist', async () => {
-            // Mock quota limiting for both
             ;(processor as any)['deps'].quotaLimiting.isTeamQuotaLimited = jest.fn().mockResolvedValue(true)
 
             const hogFlow = await insertHogFlow(
@@ -1565,7 +1508,6 @@ describe('hog flow processing', () => {
 
             const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
 
-            // Should process the workflow since it doesn't have email or destination actions
             expect(invocations).toHaveLength(1)
             expect(invocations[0]).toMatchObject({
                 functionId: hogFlow.id,
@@ -1576,7 +1518,6 @@ describe('hog flow processing', () => {
         })
 
         it('should process workflows when team has no quota limits', async () => {
-            // No quota limits
             ;(processor as any)['deps'].quotaLimiting.isTeamQuotaLimited = jest.fn().mockResolvedValue(false)
 
             const hogFlow = await insertHogFlow(
@@ -1689,7 +1630,7 @@ describe('hog flow processing', () => {
 
         beforeEach(() => {
             globals = createHogExecutionGlobals({
-                groups: undefined, // Must be undefined so addGroupsToGlobals actually enriches
+                groups: undefined,
                 project: {
                     id: team.id,
                 } as any,
@@ -1725,7 +1666,6 @@ describe('hog flow processing', () => {
             expect(invocations).toHaveLength(1)
             expect(invocations[0].functionId).toBe(hogFlow.id)
 
-            // Verify the globals were enriched with group properties
             expect(globals.groups).toEqual({
                 company: expect.objectContaining({
                     id: 'acme-inc',
@@ -1761,7 +1701,6 @@ describe('hog flow processing', () => {
 
             expect(invocations).toHaveLength(1)
 
-            // filterGlobals should have group keys and properties populated
             const filterGlobals = (invocations[0] as any).filterGlobals
             expect(filterGlobals.$group_0).toBe('acme-inc')
             expect(filterGlobals.$group_1).toBe('project-alpha')
@@ -1798,15 +1737,12 @@ describe('hog flow processing', () => {
             expect(invocations).toHaveLength(1)
             expect(globals.groups).toEqual({})
 
-            // filterGlobals should have null group keys and empty properties
             const filterGlobals = (invocations[0] as any).filterGlobals
             expect(filterGlobals.$group_0).toBeNull()
             expect(filterGlobals.group_0).toEqual({ properties: {} })
         })
 
         it('should have empty groups when team lacks group_analytics feature', async () => {
-            // Don't call setupGroups - team only has data_pipelines by default
-
             await insertHogFlow(
                 new FixtureHogFlowBuilder()
                     .withTeamId(team.id)

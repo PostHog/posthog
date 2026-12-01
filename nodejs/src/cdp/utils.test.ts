@@ -146,8 +146,6 @@ describe('Utils', () => {
         })
     })
     describe('getSensitiveValues', () => {
-        // A webhook's headers input ships as a non-secret dictionary, so nothing in it used to be
-        // masked. That is where the API key of the destination most likely to quote it back lives.
         const webhookWithHeaders: any = {
             inputs_schema: [{ key: 'headers', type: 'dictionary', secret: false }],
         }
@@ -159,7 +157,6 @@ describe('Utils', () => {
             expect(getSensitiveValues(webhookWithHeaders, { headers: { [header]: value } })).toEqual(expected)
         })
 
-        // Redacting these would blank out ordinary headers in every error a destination reports.
         it('leaves headers that carry no credential alone', () => {
             expect(getSensitiveValues(webhookWithHeaders, { headers: { 'Content-Type': 'application/json' } })).toEqual(
                 []

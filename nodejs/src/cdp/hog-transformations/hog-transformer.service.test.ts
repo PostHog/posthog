@@ -56,7 +56,6 @@ describe('HogTransformer', () => {
         const fixedTime = DateTime.fromObject({ year: 2025, month: 1, day: 1 }, { zone: 'UTC' })
         jest.spyOn(Date, 'now').mockReturnValue(fixedTime.toMillis())
 
-        // Create a team first before inserting hog functions
         const { team } = await createTestTeamFixture(hub.postgres)
         teamId = team.id
 
@@ -77,8 +76,6 @@ describe('HogTransformer', () => {
             SITE_URL: hub.SITE_URL,
             CDP_HOG_RUST_VM_EXECUTION_ENABLED: false,
             CDP_HOG_RUST_VM_BATCH_EXECUTION_ENABLED: false,
-            // Deliberately not the default, so the assertion below proves the value is plumbed
-            // through rather than hardcoded in the factory.
             TRANSFORMATIONS_HOG_TIMEOUT_MS: 123,
             CDP_INTERNAL_LOGS_SOURCES: '',
             LOGS_INTERNAL_INGESTION_SIGNING_KEYS: '',
@@ -123,7 +120,6 @@ describe('HogTransformer', () => {
 
     describe('transformEvent', () => {
         it('handles geoip lookup transformation', async () => {
-            // Setup the hog function
             const hogByteCode = await compileHog(geoipTemplate.code)
             const geoIpFunction = createHogFunction({
                 type: 'transformation',
@@ -355,7 +351,6 @@ describe('HogTransformer', () => {
             await hogTransformer.processInvocationResults()
 
             const messages = mockProducerObserver.getProducedKafkaMessages()
-            // Replace certain messages that have changeable values
             messages.forEach((x) => {
                 if (typeof x.value.message === 'string' && x.value.message.includes('Function completed in')) {
                     x.value.message = 'Function completed in [REPLACED]'
@@ -444,11 +439,6 @@ describe('HogTransformer', () => {
 
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            /*
-             * First call is the adding the test property
-             * Second call is the deleting the test property
-             * hence the result is null
-             */
             expect(executeHogFunctionSpy).toHaveBeenCalledTimes(2)
             expect(result?.event?.properties?.test_property).toEqual(null)
         })
@@ -647,7 +637,6 @@ describe('HogTransformer', () => {
         })
 
         it('should keep applying transformations after one returns an invalid result', async () => {
-            // Create a successful transformation
             const successTemplate: HogFunctionTemplate = {
                 free: true,
                 status: 'beta',
@@ -665,7 +654,6 @@ describe('HogTransformer', () => {
                 inputs_schema: [],
             }
 
-            // Create a failing transformation
             const failingTemplate: HogFunctionTemplate = {
                 free: true,
                 status: 'beta',
@@ -720,14 +708,12 @@ describe('HogTransformer', () => {
 
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // The failing transformation's invalid result is discarded, the successful one still applies
             expect(result.event?.properties).toEqual({
                 success: true,
             })
         })
 
         it('should pull from inputs and encrypted_inputs', async () => {
-            // Create a successful transformation
             const inputSetter: HogFunctionTemplate = {
                 free: true,
                 status: 'beta',
@@ -795,7 +781,6 @@ describe('HogTransformer', () => {
 
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // Verify the event has both success and failure tracking
             expect(result.event?.properties?.inputs).toMatchObject({
                 not_encrypted: 'from not encrypted: test',
                 encrypted: 'from encrypted: test',
@@ -855,7 +840,7 @@ describe('HogTransformer', () => {
                     event: 'test',
                     properties: {
                         $transformations_succeeded: ['Previous Success (prev-id)'],
-                        $transformations_failed: {}, // malformed value
+                        $transformations_failed: {},
                         $transformations_skipped: ['Previous Skip (prev-id)'],
                     },
                 },
@@ -864,7 +849,6 @@ describe('HogTransformer', () => {
 
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // A client cannot inject these retired properties, and nothing re-adds them
             expect(result?.event?.properties).toEqual({
                 success: true,
             })
@@ -924,7 +908,6 @@ describe('HogTransformer', () => {
             const event = createPluginEvent({ event: 'test', properties: {} }, teamId)
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // The thrown error is swallowed and the next transformation still runs
             expect(result.event?.properties?.success).toBe(true)
 
             expect(queueAppMetricSpy).toHaveBeenCalledWith(
@@ -1041,7 +1024,6 @@ describe('HogTransformer', () => {
             const event = createPluginEvent({ event: 'does-not-match' }, teamId)
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // First transformation ran, second was filtered out
             expect(result.event?.properties?.success).toBe(true)
             expect(result.event?.properties?.should_not_be_set).toBeUndefined()
         })
@@ -1326,7 +1308,6 @@ describe('HogTransformer', () => {
             const event = createPluginEvent({ event: 'does-not-match-me', properties: { original: true } }, teamId)
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // The transformation never ran, and the event is passed through untouched
             expect(result.event?.properties).toEqual({ original: true })
         })
 
@@ -1365,18 +1346,14 @@ describe('HogTransformer', () => {
             await insertHogFunction(hub.postgres, teamId, hogFunction)
             hogTransformer['hogFunctionManager']['onHogFunctionsReloaded'](teamId, [hogFunction.id])
 
-            // Test event that should match the filter
             const matchingEvent = createPluginEvent({ event: 'match-me' }, teamId)
             const matchResult = await hogTransformer.transformEventAndProduceMessages(matchingEvent)
 
-            // Verify transformation was applied
             expect(matchResult.event?.properties?.test_property).toBe('test_value')
 
-            // Test event that shouldn't match the filter
             const nonMatchingEvent = createPluginEvent({ event: 'dont-match-me' }, teamId)
             const nonMatchResult = await hogTransformer.transformEventAndProduceMessages(nonMatchingEvent)
 
-            // Verify transformation was skipped
             expect(nonMatchResult.event?.properties?.test_property).toBeUndefined()
         })
 
@@ -1403,7 +1380,6 @@ describe('HogTransformer', () => {
                 team_id: teamId,
                 enabled: true,
                 bytecode: await compileHog(noFilterTemplate.hog),
-                // No filters defined
             })
 
             await insertHogFunction(hub.postgres, teamId, hogFunction)
@@ -1412,7 +1388,6 @@ describe('HogTransformer', () => {
             const event = createPluginEvent({ event: 'any-event' }, teamId)
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // Verify transformation was applied
             expect(result.event?.properties?.no_filter_property).toBe('applied')
         })
 
@@ -1486,7 +1461,6 @@ describe('HogTransformer', () => {
             const event = createPluginEvent({ event: 'test-event' }, teamId)
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // The erroring filter skips its transformation without setting its property
             expect(result.event?.properties?.error_filter_property).toBeUndefined()
             expect(queueAppMetricsSpy).toHaveBeenCalledWith(
                 expect.arrayContaining([
@@ -1556,7 +1530,6 @@ describe('HogTransformer', () => {
             const event = createPluginEvent({ event: 'does-not-match-any' }, teamId)
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // Verify transformation was skipped since no filters matched
             expect(result.event?.properties?.should_not_be_set).toBeUndefined()
         })
 
@@ -1601,7 +1574,6 @@ describe('HogTransformer', () => {
             const event = createPluginEvent({ event: 'match-me-1' }, teamId)
             const result = await hogTransformer.transformEventAndProduceMessages(event)
 
-            // Verify transformation was applied since one filter matched
             expect(result.event?.properties?.should_be_set).toBe(true)
         })
     })
@@ -1701,7 +1673,6 @@ describe('HogTransformer', () => {
     })
 
     it('should throw when trying to capture events in transformations', async () => {
-        // Create a transformation function that captures an event
         const captureTemplate: HogFunctionTemplate = {
             free: true,
             status: 'beta',
@@ -1801,8 +1772,6 @@ describe('HogTransformer', () => {
             const result = await hogTransformer.transformEventAndProduceMessages(createPluginEvent({}, teamId))
 
             expect(mockHogvmNode.executeSync).toHaveBeenCalledTimes(1)
-            // The node vm ran the real bytecode: the invocation succeeded and the event survives
-            // with its original properties, rather than carrying the rust vm's error.
             expect(result.invocationResults).toHaveLength(1)
             expect(result.invocationResults[0].error).toBeFalsy()
             expect(result.event?.properties).toMatchObject({

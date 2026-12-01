@@ -19,7 +19,6 @@ export interface HogFlowQuotaLimitResult {
     isLimited: boolean
 }
 
-// Transactional emails bypass the email quota. Each send still reports billable usage, so the team pays for it.
 function sendsOnlyTransactionalEmail(hogFlow: HogFlow): boolean {
     const emailActions = hogFlow.actions.filter(
         (action): action is Extract<HogFlowAction, { type: 'function_email' }> => action.type === 'function_email'
@@ -30,30 +29,22 @@ function sendsOnlyTransactionalEmail(hogFlow: HogFlow): boolean {
     )
 }
 
-/**
- * Checks if a hogflow is quota limited based on its billable action types.
- * Uses the pre-computed billable_action_types field for efficient quota checking.
- */
 export async function checkHogFlowQuotaLimits(
     hogFlow: HogFlow,
     teamId: number,
     quotaLimiting: QuotaLimiting
 ): Promise<HogFlowQuotaLimitResult> {
-    // Ensure billable_action_types is an array (handle null, undefined, or non-array values)
     const billableActionTypes = Array.isArray(hogFlow.billable_action_types) ? hogFlow.billable_action_types : []
 
-    // If no billable action types, no need to check quotas
     if (billableActionTypes.length === 0) {
         return { isLimited: false }
     }
 
-    // Check which quotas the team is limited on
     const [isEmailQuotaLimited, isDestinationQuotaLimited] = await Promise.all([
         quotaLimiting.isTeamQuotaLimited(teamId, 'workflow_emails'),
         quotaLimiting.isTeamQuotaLimited(teamId, 'workflow_destinations_dispatched'),
     ])
 
-    // Check if any billable action type is quota limited
     if (
         isEmailQuotaLimited &&
         billableActionTypes.includes('function_email') &&
@@ -62,7 +53,6 @@ export async function checkHogFlowQuotaLimits(
         return { isLimited: true }
     }
 
-    // Push sends bill as destinations for now, so they fall under the destination quota
     if (
         isDestinationQuotaLimited &&
         (billableActionTypes.includes('function') || billableActionTypes.includes('function_push'))
@@ -83,10 +73,6 @@ function sendsEmail(hogFlow: HogFlow): boolean {
     return Array.isArray(hogFlow.billable_action_types) && hogFlow.billable_action_types.includes('function_email')
 }
 
-/**
- * Checks if a hog flow invocation should be quota limited and handles the appropriate metrics.
- * Returns true if the invocation should be blocked, false otherwise.
- */
 export async function shouldBlockHogFlowDueToQuota(
     item: Pick<CyclotronJobInvocationHogFlow, 'teamId' | 'functionId' | 'hogFlow'>,
     context: HogFlowQuotaLimitingContext

@@ -7,15 +7,9 @@ import { ActionHandlerResult } from './action.interface'
 import { SlackAppLookup, TriggerHandler } from './trigger.handler'
 
 describe('TriggerHandler', () => {
-    // properties.channel == 'C0ALERTS', as the HogQL compiler emits for a channel exact filter
     const CHANNEL_BYTECODE = ['_H', 1, 32, 'C0ALERTS', 32, 'channel', 32, 'properties', 1, 2, 11]
-    // properties.status == 'churned'
     const ROW_BYTECODE = ['_H', 1, 32, 'churned', 32, 'status', 32, 'properties', 1, 2, 11]
 
-    // Maps integration id -> the team and app_id stored on that integration, mirroring what
-    // IntegrationManagerService.getMany returns (a lookup with no team scoping of its own).
-    // Empty by default, so no event looks self-sent unless a test names it. teamId defaults to
-    // 1, the fixture hogflow's own team - set it explicitly to simulate another team's row.
     const fakeIntegrationLookup = (apps: Record<number, { appId: string; teamId?: number }> = {}): SlackAppLookup => ({
         getMany: (ids) =>
             Promise.resolve(
@@ -71,8 +65,6 @@ describe('TriggerHandler', () => {
     })
 
     it('skips an internal-event trigger whose filters name no events', async () => {
-        // The consumer's eligibility check never fires such a trigger, so a test run must not
-        // pass it either, even though its property filters alone would match anything.
         const { result, logs } = await run(
             { type: 'internal-event', filters: { source: 'internal-events', events: [] } } as any,
             { event: '$slack_message_received' }
@@ -120,7 +112,6 @@ describe('TriggerHandler', () => {
     })
 
     it('continues an internal-event trigger with no property filters when the event name matches', async () => {
-        // A saved flow with no filters carries the server-compiled always-true bytecode.
         const { result } = await run(slackTrigger({ properties: [], bytecode: ['_h', 29] }), {
             event: '$slack_message_received',
         })
@@ -150,9 +141,6 @@ describe('TriggerHandler', () => {
     })
 
     it("does not treat another team's integration as this workflow's own app, even on an app_id match", async () => {
-        // integration_id and app_id come straight from the test-run payload, and getMany resolves
-        // an id across all teams. Without a team_id check, this is a cross-team oracle: a test
-        // run on any workflow can confirm another team's integration_id -> app_id pairing.
         const { result } = await run(
             slackTrigger({ properties: [], bytecode: ['_h', 29] }),
             { event: '$slack_message_received', properties: { integration_id: 1, app_id: 'A_OWN_APP' } },
@@ -162,7 +150,6 @@ describe('TriggerHandler', () => {
         expect(result.nextAction?.id).toEqual('exit')
     })
 
-    // A saved trigger with no row filters carries the server-compiled always-true bytecode.
     const NO_FILTERS_BYTECODE = ['_h', 29]
 
     const warehouseTableTrigger = (
@@ -190,9 +177,6 @@ describe('TriggerHandler', () => {
         }
     })
 
-    // A freshly created warehouse trigger has empty filters, which match unconditionally - so
-    // without a row-kind/table check any event would otherwise pass it, the same false positive
-    // this handler already closes for internal-event triggers.
     it.each([
         ['a non-warehouse event', '$pageview', {}],
         ['the wrong row kind', '$warehouse_view_row', { $source_table: 'postgres.public.accounts' }],

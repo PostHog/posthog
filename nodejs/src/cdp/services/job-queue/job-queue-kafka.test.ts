@@ -2,7 +2,6 @@ import { migrateKafkaCyclotronInvocation } from './job-queue-kafka'
 
 describe('CyclotronJobQueueKafka', () => {
     describe('migrateKafkaCyclotronInvocation', () => {
-        // Pulled from a real job in kafka
         const legacyFormat = {
             id: '01971158-5dd2-0000-2dde-9d3478269401',
             globals: {

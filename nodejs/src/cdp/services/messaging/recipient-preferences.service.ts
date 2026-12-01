@@ -17,16 +17,8 @@ type MessageFunctionActionType = 'function_email' | 'function_sms' | 'function_p
 
 type MessageAction = Extract<HogFlowAction, { type: MessageFunctionActionType }>
 
-// Why the send was skipped, so callers can render a user-facing log/metric that names the actual
-// reason instead of collapsing suppression and opt-out into a single "opted out" message.
 export type RecipientSkipReason = 'suppressed' | 'opted_out'
 
-// One Lua script, so two concurrent sends to one person cannot both pass with one slot left. Each slot
-// is keyed on the step visit. The email queue and send retries run the same step visit again, so a
-// visit that already holds a slot passes. That run also moves the slot score to now, because the email
-// queue can delay the actual send by hours and the window must start when the email goes out.
-// A capped call returns the time in ms when the next slot frees up: the oldest slot that must leave
-// the window before the count drops below the cap. An allowed call returns 0.
 const FREQUENCY_CAP_SCRIPT = `
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[1]) - tonumber(ARGV[2]))
 if not redis.call('ZSCORE', KEYS[1], ARGV[4]) then
@@ -41,14 +33,8 @@ redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return 0
 `
 
-export type FrequencyCapCheck =
-    | { capped: false }
-    // nextSlotAt is when the person can get a marketing message again, in ms. holdHours is how long the
-    // team lets a capped message wait for that slot; null means skip it.
-    | { capped: true; nextSlotAt: number; holdHours: number | null }
+export type FrequencyCapCheck = { capped: false } | { capped: true; nextSlotAt: number; holdHours: number | null }
 
-// An email address names the same person in any case, so an opt-out recorded earlier in the run applies to every
-// spelling of it. Push distinct IDs and phone numbers match exactly.
 const sameRecipient = (a: string, b: string, anyCase: boolean): boolean =>
     a === b || (anyCase && a.toLowerCase() === b.toLowerCase())
 
@@ -63,7 +49,6 @@ export class RecipientPreferencesService {
         }
     ) {}
 
-    /** Reports whether the person is at the cap. When they are not, records this send against the cap. */
     public async checkFrequencyCap(
         invocation: CyclotronJobInvocationHogFunction,
         action: HogFlowAction
@@ -124,8 +109,6 @@ export class RecipientPreferencesService {
             )
             return nextSlotAt ? { capped: true, nextSlotAt, holdHours: hold_hours } : { capped: false }
         } catch (error) {
-            // Fail open: a config or Valkey pool error must never block a send. failOpen above only
-            // covers errors inside the Valkey callback.
             logger.error(`Failed to check the frequency cap for team ${teamId}:`, error)
             return { capped: false }
         }
@@ -170,15 +153,10 @@ export class RecipientPreferencesService {
             return null
         }
 
-        // Suppression is mostly a deliverability signal, not a messaging preference. We check it even for
-        // transactional messages, and before the transactional opt-out bypass below. For those, only a hard
-        // bounce blocks the send, because then the address can't receive mail.
         if (await this.isRecipientSuppressed(invocation, action)) {
             return 'suppressed'
         }
 
-        // Transactional messages are not eligible for opt-outs, so they send regardless of
-        // whether the recipient has opted out of this category or of all marketing messaging.
         if (action.config.message_category_type === 'transactional') {
             return null
         }
@@ -190,13 +168,10 @@ export class RecipientPreferencesService {
         invocation: CyclotronJobInvocationHogFunction,
         action: MessageAction
     ): Promise<boolean> {
-        // Suppression is driven by email bounces, so it only applies to email sends.
         if (action.type !== 'function_email') {
             return false
         }
 
-        // Skip only when `to` is suppressed and no cc address can take its place. EmailService
-        // removes the other suppressed addresses at send time, and the email still goes to the rest.
         const emailInputs = {
             ...invocation.state.globals.inputs?.email,
             ...acceptedSendEmailFields(invocation.state.send),
@@ -215,7 +190,6 @@ export class RecipientPreferencesService {
         return result.skip
     }
 
-    // A generic function step saved through the API can run the push template, and it then sends like a push step.
     private asMessageAction(action: HogFlowAction): MessageAction | null {
         if (['function_email', 'function_sms', 'function_push'].includes(action.type)) {
             return action as MessageAction
@@ -238,9 +212,6 @@ export class RecipientPreferencesService {
         } else if (action.type === 'function_email') {
             identifier = invocation.state.globals.inputs?.email?.to?.email
         } else if (action.type === 'function_push') {
-            // Push has no email/phone "to" field. Key the opt-out on the person the push is delivered to:
-            // the person the Distinct ID input names, or the run's person when it names them. Fall back to
-            // the event distinct_id when the run's person has no resolved one.
             const { globals } = invocation.state
             identifier =
                 pushRecipientOtherThanRunPerson(globals.inputs?.distinctId, globals) ??
@@ -249,7 +220,6 @@ export class RecipientPreferencesService {
         }
 
         if (!identifier) {
-            // EmailService skips a send with no `to` and records email_missing_recipient, so let it through.
             if (action.type === 'function_email') {
                 return false
             }
@@ -258,7 +228,6 @@ export class RecipientPreferencesService {
             )
         }
 
-        // Grab the recipient preferences for the action category
         const categoryId = action.config.message_category_id || '$all'
         const trimmedIdentifier = String(identifier).trim()
         if (
@@ -279,23 +248,12 @@ export class RecipientPreferencesService {
             })
 
             if (!recipient) {
-                /**
-                 * If the recipient lookup succeeded and the recipient doesn't exist, default to `false`
-                 * as it is the Messaging customer's responsibility to ensure new users opt-in to messaging
-                 * during onboarding.
-                 */
                 return false
             }
 
             const messageCategoryPreference = this.recipientsManager.getPreference(recipient, categoryId)
             const allMarketingPreferences = this.recipientsManager.getAllMarketingMessagingPreference(recipient)
 
-            /**
-             * NB: A recipient may have opted out of all marketing messaging but NOT a specific category,
-             * so we always check both.
-             *
-             * This would commonly happen if the recipient opted out before the category was created.
-             */
             return messageCategoryPreference === 'OPTED_OUT' || allMarketingPreferences === 'OPTED_OUT'
         } catch (error) {
             logger.error(`Failed to fetch recipient preferences for ${identifier}:`, error)

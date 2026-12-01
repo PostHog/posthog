@@ -19,20 +19,6 @@ import {
 } from './rust-vm'
 import { RustVmBatchScheduler } from './rust-vm-batch-scheduler'
 
-/**
- * Executes transformation invocations on the Rust HogVM (via the `@posthog/hogvm-node` napi
- * addon) as the primary executor, producing the same `CyclotronJobInvocationResult` shape the
- * Node executor does. Invocations the Rust VM can't run — the addon isn't built, or the program
- * calls a host function the binding doesn't implement — return null so the caller falls back to
- * the Node VM.
- *
- * Two execution paths: `execute` runs one invocation synchronously on the JS thread
- * (`executeRegisteredSync`); `executeBatched` enqueues into a {@link RustVmBatchScheduler} that
- * coalesces same-program invocations into one `executeRegisteredBatch` FFI crossing per tick,
- * executed off the JS event loop. Both execute a program the addon registered once per distinct
- * bytecode, so the per-event cost is the globals crossing, not re-marshalling and re-decoding.
- */
-
 export const rustVmExecution = new Counter({
     name: 'hogvm_rust_execution_total',
     help: 'Outcomes of transformation executions where the Rust HogVM is the primary executor',
@@ -50,7 +36,6 @@ export const rustVmProgramRegistrations = new Counter({
     help: 'Programs registered with the Rust HogVM after a miss in the handle cache',
 })
 
-/** Bounds the Rust-side registry: one entry per distinct program, shared by every function with that bytecode. */
 export const MAX_REGISTERED_PROGRAMS = 500
 
 type RegistryBindings = Required<
@@ -60,26 +45,18 @@ type RegistryBindings = Required<
 export class RustVmExecutor {
     private scheduler: RustVmBatchScheduler
 
-    /**
-     * Handles by bytecode content: every team has its own hog function row, so one template arrives
-     * as thousands of functions with identical bytecode and registers once. `dispose` is the single
-     * owner of releasing handles, so no caller releases directly and no handle is released twice.
-     */
     private handles: LRUCache<string, number>
 
     constructor(private options: { mmdb: MmdbSource }) {
         this.scheduler = new RustVmBatchScheduler(async (bytecode, events) => {
             const module_ = this.getModule()
             if (!module_) {
-                // Unreachable in practice: executeBatched checks the module before enqueueing.
                 throw new Error('Rust HogVM native module unavailable')
             }
             const registry = this.registryOf(module_)
             if (!registry) {
                 return module_.executeBatch(bytecode, events, { parallel: true, maxSteps: RUST_MAX_STEPS })
             }
-            // Resolve the handle in the same synchronous span as the FFI call: `handleFor`
-            // re-registers an evicted program, and nothing can release the handle before the call.
             const handle = this.handleFor(registry, bytecode)
             return registry.executeRegisteredBatch(handle, events, { parallel: true, maxSteps: RUST_MAX_STEPS })
         })
@@ -93,10 +70,6 @@ export class RustVmExecutor {
         return loadHogvmNodeModule({ mmdb: this.options.mmdb })
     }
 
-    /**
-     * All four registry bindings, or null when the addon predates them: it is built and shipped
-     * separately from this code, and the caller then executes unregistered instead of throwing.
-     */
     private registryOf(module_: HogvmNodeModule): RegistryBindings | null {
         const { registerProgram, releaseProgram, executeRegisteredSync, executeRegisteredBatch } = module_
         if (!registerProgram || !releaseProgram || !executeRegisteredSync || !executeRegisteredBatch) {
@@ -118,10 +91,6 @@ export class RustVmExecutor {
         return handle
     }
 
-    /**
-     * Count and log a fallback so every node-vm handoff is attributable to a function. Returns
-     * null for the caller to pass through.
-     */
     private fallback(
         outcome: 'fallback_unsupported' | 'fallback_exception',
         invocation: CyclotronJobInvocationHogFunction,
@@ -133,29 +102,17 @@ export class RustVmExecutor {
             outcome,
             functionId: invocation.functionId,
             teamId: invocation.teamId,
-            // Same redaction as hog print logs: marshalling errors and panic messages can embed
-            // values from the invocation globals, which include secret inputs.
             error: error !== undefined ? sanitizeLogMessage([String(error)], sensitiveValues) : undefined,
         })
         return null
     }
 
-    /**
-     * Execute one transformation invocation on the Rust VM. Returns null when the Node VM must
-     * run it instead.
-     *
-     * Runs through `executeRegisteredSync` on the JS thread — the same threading model as the Node VM's
-     * exec, minus the work. Executions are sub-millisecond and bounded by the step budget, so a
-     * libuv thread-hop per invocation would cost more than the execution it offloads.
-     */
     public execute(
         invocation: CyclotronJobInvocationHogFunction,
         sensitiveValues: string[]
     ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | null {
         const module_ = this.getModule()
         if (!module_) {
-            // No per-invocation log: a missing addon affects every invocation and the loader
-            // already warned once with the load error.
             rustVmExecution.inc({ outcome: 'fallback_unavailable' })
             return null
         }
@@ -173,25 +130,12 @@ export class RustVmExecutor {
                       maxSteps: RUST_MAX_STEPS,
                   })
         } catch (error) {
-            // A throw here is the boundary or the native side, not the program's own error path —
-            // marshalling failures (e.g. globals containing NaN or Infinity, which serde_json
-            // can't represent), rust panics, addon bugs. Deliberately broad: the node vm can run
-            // all of these, so correctness wins and the invocation falls back — while the warn log
-            // and the fallback_exception outcome carry the error so native faults stay visible
-            // rather than being silently healed.
             return this.fallback('fallback_exception', invocation, sensitiveValues, error)
         }
 
         return this.toInvocationResult(rust, invocation, sensitiveValues)
     }
 
-    /**
-     * Execute one transformation invocation via the batching scheduler: same-program invocations
-     * in flight during the same tick share one `executeRegisteredBatch` call, off the JS event loop.
-     * Returns null when the Node VM must run it instead — same fallback contract as `execute`,
-     * with a batch event that failed JS→JSON conversion (`marshal_error:`) treated like the sync
-     * path's boundary throw: that event alone falls back, having never executed.
-     */
     public async executeBatched(
         invocation: CyclotronJobInvocationHogFunction,
         sensitiveValues: string[]
@@ -206,7 +150,6 @@ export class RustVmExecutor {
         try {
             rust = await this.scheduler.execute(invocation.hogFunction.bytecode, invocation.state.globals)
         } catch (error) {
-            // A rejected batch never delivered results, so nothing executed — safe to fall back.
             return this.fallback('fallback_exception', invocation, sensitiveValues, error)
         }
 

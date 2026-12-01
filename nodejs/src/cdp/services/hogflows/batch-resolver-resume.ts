@@ -5,8 +5,6 @@ import { logger } from '~/common/utils/logger'
 
 import { HOGFLOW_BATCH_RESOLVE_QUEUE, deserializeResolverState, serializeResolverState } from './batch-resolver.types'
 
-// `job_<status>` covers a resolver that is not parked; `resumed` and `already_resumed` both mean
-// the run is on its way.
 export type BatchResolverResumeOutcome = 'resumed' | 'already_resumed' | 'job_missing' | `job_${string}`
 
 export const counterBatchResolverParked = new Counter({
@@ -20,10 +18,6 @@ export const counterBatchResolverResume = new Counter({
     labelNames: ['outcome'],
 })
 
-/**
- * Wakes a batch resolver parked until its realtime cohort finishes calculating. Clears the wait
- * from its state and makes it due now, the same way a step resume wakes a parked workflow step.
- */
 export async function resumeParkedBatchResolver(
     pool: Pool,
     { teamId, functionId, batchJobId }: { teamId: number; functionId: string; batchJobId: string }
@@ -53,7 +47,6 @@ async function resume(
             await client.query('COMMIT')
             return 'job_missing'
         }
-        // A running resolver owns its state, so a write here would be dropped by its flush.
         if (row.status !== 'available') {
             await client.query('COMMIT')
             return `job_${row.status}`

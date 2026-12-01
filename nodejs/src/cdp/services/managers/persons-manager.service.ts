@@ -11,7 +11,6 @@ import { getPersonDisplayName } from '../../utils'
 
 const CALLER_TAG = 'cdp/hogflow-person-enrichment'
 
-// One failed leader read pauses the reads for every person, so a leader that stops answering costs one timeout.
 const LEADER_READ_COOLDOWN_MS = 10_000
 
 const consistentReadsCounter = new Counter({
@@ -37,13 +36,10 @@ const fromValidKeys = (keys: string[]): PersonGetArgs[] =>
 
 export type PersonManagerPerson = {
     id: string
-    // The bigint row id, where `id` is the uuid.
     int_id: string
-    // Required properties that the leader did not have either, so each is asked for once per entry.
     absent_on_leader?: Set<string>
     properties: Record<string, any>
     team_id: number
-    // Populated by fetchPersonsByPersonIds when the person has at least one distinct_id
     distinct_id?: string
 }
 
@@ -87,12 +83,12 @@ export class PersonsManagerService {
         this.lazyLoaderByPersonId = new LazyLoader({
             name: 'person_manager_lookup_by_person_id',
             loader: async (ids) => await this.fetchPersonsByPersonIds(ids),
-            refreshAgeMs: 1000 * 60, // 1 minute, so that we don't hold stale person data for too long
+            refreshAgeMs: 1000 * 60,
         })
         this.lazyLoaderByDistinctId = new LazyLoader({
             name: 'person_manager_lookup_by_distinct_id',
             loader: async (ids) => await this.fetchPersonsByDistinctIds(ids),
-            refreshAgeMs: 1000 * 60, // 1 minute, so that we don't hold stale person data for too long
+            refreshAgeMs: 1000 * 60,
         })
     }
 
@@ -114,7 +110,6 @@ export class PersonsManagerService {
         const key = toKey({ teamId, id })
 
         if (options?.forceFresh) {
-            // Callers that would otherwise act on a stale read in a way nothing can correct later.
             if (kind === 'distinct_id') {
                 this.lazyLoaderByDistinctId.markForRefresh(key)
             } else {
@@ -142,7 +137,6 @@ export class PersonsManagerService {
         }
     }
 
-    /** A new person is an empty stub on the replica until the writer applies its first properties. */
     private async refreshPropertiesFromLeader(
         person: PersonManagerPerson,
         options: PersonLookupOptions | undefined
@@ -163,7 +157,6 @@ export class PersonsManagerService {
             const consistent = await this.readFromLeader(this.consistentPersonReader, person)
             consistentReadsCounter.inc({ reason, outcome: consistent ? 'found' : 'not_found' })
             if (consistent) {
-                // `person` is the cached entry, so a later lookup does not go back to older properties.
                 person.properties = consistent.properties
             }
             for (const key of options?.requiredProperties ?? []) {
@@ -172,7 +165,6 @@ export class PersonsManagerService {
                 }
             }
         } catch (error) {
-            // A failed consistent read must not fail the lookup.
             this.leaderReadsPausedUntil = Date.now() + LEADER_READ_COOLDOWN_MS
             consistentReadsCounter.inc({ reason, outcome: 'error' })
             logger.warn('[PersonManager]', 'Consistent person read failed, using the replica properties', {
@@ -210,7 +202,6 @@ export class PersonsManagerService {
             CALLER_TAG
         )
 
-        // Map results back to the original keys
         const result: Record<string, PersonManagerPersonWithDistinctId | undefined> = {}
 
         for (const row of personRows) {
@@ -238,9 +229,6 @@ export class PersonsManagerService {
             CALLER_TAG
         )
 
-        // Fetch one distinct_id per person so callers that need to identify the user
-        // (e.g. capture-based hog templates) can do so without a separate round-trip.
-        // Grouping by team lets us call the single-team RPC once per team in the batch.
         const intIdsByTeam = new Map<number, string[]>()
         for (const row of personRows) {
             const list = intIdsByTeam.get(row.team_id) ?? []
@@ -269,7 +257,6 @@ export class PersonsManagerService {
             }
         }
 
-        // Map results back to the original keys
         const result: Record<string, PersonManagerPerson | undefined> = {}
 
         for (const row of personRows) {

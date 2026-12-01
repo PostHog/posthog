@@ -63,7 +63,6 @@ describe('hash-properties.template', () => {
         expect(result.properties.email).toMatch(sha256('john@example.com'))
         expect(result.properties.safe_property).toBe('keep-me')
 
-        // Verify original values were hashed
         expect(result.distinct_id).not.toBe('105338229')
         expect(result.properties.userid).not.toBe('105338229')
         expect(result.properties.name).not.toBe('John Doe')
@@ -162,10 +161,10 @@ describe('hash-properties.template', () => {
 
         const result = response.execResult as EventResult
         expect(result.distinct_id).toMatch(sha256('105338229'))
-        expect(result.properties.userid).toBe(12345) // Non-string values should not be hashed
+        expect(result.properties.userid).toBe(12345)
         expect(result.properties.name).toBe(null)
         expect(result.properties.email).toMatch(sha256('john@example.com'))
-        expect(result.properties.age).toBe(30) // Non-string values should not be hashed
+        expect(result.properties.age).toBe(30)
     })
 
     it('should handle empty privateFields string', async () => {

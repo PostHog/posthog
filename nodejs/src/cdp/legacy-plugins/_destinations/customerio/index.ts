@@ -106,14 +106,12 @@ export const setupPlugin = async (meta: CustomerIoMeta) => {
         EVENTS_CONFIG_MAP[config.sendEventsFromAnonymousUsers || DEFAULT_SEND_EVENTS_FROM_ANONYMOUS_USERS]
     global.identifyByEmail = config.identifyByEmail === 'Yes'
 
-    // See https://www.customer.io/docs/api/#operation/getCioAllowlist
     await callCustomerIoApi(meta, 'GET', 'api.customer.io', '/v1/api/info/ip_addresses', global.authorizationHeader)
     logger.log('Successfully authenticated with Customer.io. Completing setupPlugin.')
 }
 
 export const onEvent = async (event: ProcessedPluginEvent, meta: CustomerIoMeta) => {
     const { global, config, logger } = meta
-    // KLUDGE: This shouldn't even run if setupPlugin failed. Needs to be fixed at the nodejs service level
     if (!global.eventNames) {
         throw new RetryError('Cannot run exportEvents because setupPlugin failed!')
     }
@@ -159,7 +157,6 @@ function resolveCustomer(meta: CustomerIoMeta, event: ProcessedPluginEvent): Cus
     return { status, email }
 }
 
-// The native Customer.io template gates on $is_identified, so match it rather than inventing a second rule
 function isIdentified(event: ProcessedPluginEvent): boolean {
     return event.event === '$identify' || String(event.properties?.$is_identified) === 'true'
 }
@@ -185,7 +182,6 @@ async function exportSingleEvent(
     host: string,
     identifyByEmail: boolean
 ) {
-    // Clean up properties
     if (event.properties) {
         delete event.properties['$set']
         delete event.properties['$set_once']
@@ -193,14 +189,11 @@ async function exportSingleEvent(
 
     const customerPayload: Record<string, any> = {
         ...(event.$set || {}),
-        // The endpoint upserts, so this flag only labels the write
         _update: true,
         identifier: event.distinct_id,
     }
 
     if ('created_at' in customerPayload) {
-        // Timestamp must be in seconds since UNIX epoch.
-        // See: https://customer.io/docs/journeys/faq-timestamps/.
         customerPayload.created_at = Date.parse(customerPayload.created_at) / 1000
     }
 
@@ -212,14 +205,10 @@ async function exportSingleEvent(
             id = customer.email
         }
     }
-    // Create or update customer
-    // See https://www.customer.io/docs/api/#operation/identify
     await callCustomerIoApi(meta, 'PUT', host, `/api/v1/customers/${id}`, authorizationHeader, customerPayload)
 
     const eventType = event.event === '$pageview' ? 'page' : event.event === '$screen' ? 'screen' : 'event'
     const eventTimestamp = (event.timestamp ? new Date(event.timestamp).valueOf() : Date.now()) / 1000
-    // Track event
-    // See https://www.customer.io/docs/api/#operation/track
     await callCustomerIoApi(meta, 'POST', host, `/api/v1/customers/${id}/events`, authorizationHeader, {
         name: event.event,
         type: eventType,
@@ -246,7 +235,6 @@ function getEmailFromEvent(event: ProcessedPluginEvent): string | null {
     if (isEmail(emailCandidate)) {
         return emailCandidate
     }
-    // Use distinct ID as a last resort
     if (isEmail(event.distinct_id)) {
         return event.distinct_id
     }

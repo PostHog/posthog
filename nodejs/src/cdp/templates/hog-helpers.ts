@@ -1,27 +1,7 @@
-/**
- * Hog snippets shared across templates. Prepended into a template's `code`, so the functions
- * they define are callable from the rest of that template's Hog source.
- */
-
-/**
- * Pulls the human-readable message out of a PostHog API error response, so a failing template
- * surfaces "Invalid API key" rather than a bare status code. Falls back to the whole body for
- * responses that don't use either of our standard error shapes.
- */
 export const hogApiErrorMessageFn = `fun apiErrorMessage(response) {
   return response.body.error ?? response.body.detail ?? response.body
 }`
 
-// Ticket trackers sit outside PostHog's access controls, and a GitHub or GitLab repository can be
-// public, so a frame line carries only a file name, the line and the function name. Cymbal marks a JS
-// frame without a source map as resolved, and an inline script's source is the page URL, which can end
-// in a token. So a file name shows only when it looks like a source file, and a function name only when
-// it uses identifier characters. Anything else, or any name that holds a UUID or a key-shaped run of
-// letters and digits, becomes [redacted]. The function
-// never reads code_variables or source context, which can hold user data or secrets.
-// Each frames[i] read makes the VM measure the whole array. To stay inside the execution time limit, the
-// loop reads at most the last 50 frames and skips stacks over 2000 frames. The try block keeps a bad trace
-// from losing the ticket.
 export const hogErrorTrackingStacktraceFn = `fun errorTrackingHasSecret(text) {
   if (match(text, '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}')) {
     return true

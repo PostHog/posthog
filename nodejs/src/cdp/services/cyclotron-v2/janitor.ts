@@ -12,27 +12,10 @@ import { v2JobToInvocation } from './job-codec'
 import { createCyclotronPool } from './pg-pool'
 import { CYCLOTRON_COUNTER_MAX, CyclotronV2CleanupResult, CyclotronV2JanitorConfig } from './types'
 
-// Stable, low-cardinality `error_kind` stamped on the failed invocation result
-// the janitor writes when it gives up on a poison pill. Lets operators target
-// exactly these give-ups from the rerun tooling (rerun filter `error_kind`).
 export const JANITOR_POISON_PILL_ERROR_KIND = 'janitor_poison_pill'
 
-// Only jobs on a real invocation queue carry a replayable invocation. Everything else on this
-// shared cyclotron_jobs table (the rerun + batch-resolve wrappers, and any future meta queue) has a
-// `function_id` pointing at a target function and a `state` that is not an invocation — recording
-// one as a give-up would tag it `function_kind='hog_flow'` and let the autodrain replay a real flow
-// with fabricated globals (see recordAndDeletePoisonPills). So the janitor records give-ups only for
-// this allow-list and drops everything else without a record. Keying off the canonical allow-list
-// (it *is* the `CyclotronJobQueueKind` type) is deliberately fail-safe: a new meta queue is dropped
-// by default, and a new invocation queue has to be added to this list to compile — no hand-kept
-// deny-list to fall out of sync (which is how the batch-resolve queue was missed originally).
 const INVOCATION_QUEUE_NAMES: string[] = [...CYCLOTRON_INVOCATION_JOB_QUEUES]
 
-// The first stall gets only this small jittered delay (not the full exponential
-// base), so a transient stall — a worker restart/deploy, where a healthy worker
-// should pick the job right back up — recovers in seconds rather than waiting a
-// full backoff step. The jitter still de-syncs a fleet-wide herd on that first
-// retry. Repeat stalls (a persistent signal) then pay the growing exponential.
 const STALL_BACKOFF_FIRST_RETRY_SPREAD_MS = 5000
 
 const janitorDeletedCounter = new Counter({
@@ -66,7 +49,6 @@ const janitorRunCounter = new Counter({
     help: 'Number of janitor cleanup runs completed',
 })
 
-// The name is load-bearing: dashboards and alerts query it, so it must not follow the code around.
 const conversionWatchersSweptCounter = new Counter({
     name: 'cdp_conversion_watchers_swept',
     help: 'Expired conversion watcher rows deleted. These are runs that reached the end of their attribution window without converting.',
@@ -77,7 +59,6 @@ const idempotencyKeysSweptCounter = new Counter({
     help: 'Expired idempotency key rows deleted by the janitor.',
 })
 
-// An alert fires when this stops advancing, so the name must not change.
 const janitorLastSuccessGauge = new Gauge({
     name: 'cdp_cyclotron_v2_janitor_last_success_timestamp_seconds',
     help: 'Unix time of the last janitor cycle in which at least one cyclotron stage succeeded',
@@ -101,8 +82,6 @@ interface PoisonRow {
     function_id: string | null
     queue_name: string
     priority: number
-    // pg returns these as ISO strings here (same as the worker's dequeue rows),
-    // not Date objects — parse with fromISO, never fromJSDate.
     scheduled: string
     created: string
     parent_run_id: string | null
@@ -114,7 +93,6 @@ export class CyclotronV2Janitor {
     private pool: Pool
     private intervalHandle: ReturnType<typeof setInterval> | null = null
     private tickInFlight = false
-    // Queue names this process has seen hold work, so a drained queue can report 0.
     private readonly seenQueues = new Set<string>()
 
     private readonly cleanupBatchSize: number
@@ -128,10 +106,6 @@ export class CyclotronV2Janitor {
 
     constructor(
         config: CyclotronV2JanitorConfig,
-        // Optional so the v1 postgres paths and unit tests that don't exercise
-        // the give-up path can construct a janitor without Kafka. When absent
-        // the janitor never deletes poison pills (it only resets/retries) — it
-        // refuses to drop a job it can't record a recovery row for.
         private invocationResults?: HogInvocationResultsService
     ) {
         this.pool = createCyclotronPool('janitor', {
@@ -145,9 +119,6 @@ export class CyclotronV2Janitor {
         this.maxTouchCount = config.maxTouchCount ?? 3
         this.cleanupGraceMs = config.cleanupGraceMs ?? 10000
         this.poisonRecoveryEnabled = config.poisonRecoveryEnabled ?? true
-        // Clamp against a misconfigured value: a non-positive base disables backoff
-        // (same as 0), and a non-positive cap falls back to the default — otherwise
-        // a negative cap would win the LEAST() and schedule the retry in the past.
         const backoffBaseMs = config.stallBackoffBaseMs ?? 60000
         const backoffMaxMs = config.stallBackoffMaxMs ?? 600000
         this.stallBackoffBaseMs = backoffBaseMs > 0 ? backoffBaseMs : 0
@@ -168,7 +139,6 @@ export class CyclotronV2Janitor {
         await this.tick()
     }
 
-    // A slow cycle must not overlap the next one: both would stack up on the same locked rows.
     private async tick(): Promise<void> {
         if (this.tickInFlight) {
             return
@@ -187,8 +157,6 @@ export class CyclotronV2Janitor {
         await this.sweepExpiredConversionWatchers()
         await this.sweepExpiredIdempotencyKeys()
 
-        // Each stage is isolated, so a failure on one query (a statement timeout on cyclotron_jobs) never
-        // skips stalled recovery or freezes the depth gauges.
         let succeeded = 0
         const stage = async <T>(name: string, run: () => Promise<T>, fallback: T): Promise<T> => {
             try {
@@ -205,18 +173,12 @@ export class CyclotronV2Janitor {
         const deletedCounts = await stage('cleanup', () => this.cleanupTerminalJobs(), {})
         const deleted = Object.values(deletedCounts).reduce((a, b) => a + b, 0)
 
-        // Give up on genuine poison pills. The kill-switch picks between two
-        // self-contained paths with no inline flag checks beyond this branch:
-        // the new record-then-delete path, or master's legacy mark-failed path.
-        // The legacy path (and the flag) can be deleted wholesale once we trust
-        // recording in production.
         const poisonedIds = await stage<string[] | null>(
             'poison',
             () => (this.poisonRecoveryEnabled ? this.recordAndDeletePoisonPills() : this.failPoisonPills()),
             null
         )
 
-        // When the poison stage failed, leave its jobs running rather than hand known poison pills back to workers.
         const stalled = await stage('stalled', () => this.resetStalledJobs(poisonedIds === null), 0)
         const depths = await stage('depths', () => this.measureQueueDepths(), new Map<string, number>())
 
@@ -266,14 +228,6 @@ export class CyclotronV2Janitor {
         return counts
     }
 
-    /**
-     * Kill-switch OFF path — restores master's pre-recovery behavior verbatim:
-     * mark poison pills `failed` (then `cleanupTerminalJobs` sweeps them like any
-     * other failed job) with no recovery record. A give-up here is lost to replay,
-     * exactly as before this change — that is what OFF means. Kept as a
-     * self-contained counterpart to `recordAndDeletePoisonPills` so this whole
-     * path, and the flag, can be deleted once recording is trusted in production.
-     */
     private async failPoisonPills(): Promise<string[]> {
         const heartbeatCutoff = new Date(Date.now() - this.stallTimeoutMs)
 
@@ -303,25 +257,9 @@ export class CyclotronV2Janitor {
         return ids
     }
 
-    /**
-     * Give up on poison pills: running jobs with a stale heartbeat that have
-     * been reset too many times. Each one is recorded as a `failed`, replayable
-     * invocation result (discoverable in the Invocations UI, re-runnable by the
-     * existing rerun tooling) and only then deleted — so there is never a window
-     * where the cyclotron row is gone but no recovery record exists. The
-     * original incident deleted these with no trace; here every give-up is
-     * logged with its id and recorded for replay.
-     */
     private async recordAndDeletePoisonPills(): Promise<string[]> {
         const heartbeatCutoff = new Date(Date.now() - this.stallTimeoutMs)
 
-        // Wrapper/meta jobs (rerun, batch-resolve, any future non-invocation queue) share this table.
-        // A wrapper is not a replayable invocation — recording one as a `failed` result would give it
-        // `function_kind='hog_flow'` with the target's `function_id` (poisonRowToInvocation always tags
-        // hogFlow), making it indistinguishable from a genuine poisoned flow, and the autodrain would
-        // then rediscover and replay a real flow with fabricated globals. So give up on anything not on
-        // an invocation queue separately: delete it with NO record. This is self-healing — the work a
-        // wrapper was driving is re-derived on its next run.
         await this.dropWrapperPoisonPills(heartbeatCutoff)
 
         const result = await this.pool.query<PoisonRow>(
@@ -343,8 +281,6 @@ export class CyclotronV2Janitor {
         }
 
         if (!this.invocationResults) {
-            // No way to record a recovery row — keep the jobs rather than drop
-            // them silently. resetStalledJobs will retry them this cycle.
             janitorGiveUpSkippedCounter.inc(result.rows.length)
             logger.warn('CyclotronV2Janitor cannot record poison pill recovery (no results service), keeping jobs', {
                 count: result.rows.length,
@@ -376,13 +312,6 @@ export class CyclotronV2Janitor {
             return []
         }
 
-        // Re-assert the FULL poison predicate (not just status='running') in the
-        // DELETE. Between the SELECT and here a row could have been reset to
-        // 'available' and re-dequeued by a worker — that re-dequeue stamps a
-        // fresh heartbeat, so the stale-heartbeat / touch-count guard no longer
-        // matches and we won't delete an actively-running job. RETURNING gives
-        // the rows actually removed, so the metric/log reflect real give-ups
-        // even if a concurrent janitor or worker raced us to some of them.
         const deleted = await this.pool.query<{ id: string }>(
             `DELETE FROM cyclotron_jobs
              WHERE id = ANY($1::uuid[])
@@ -405,20 +334,7 @@ export class CyclotronV2Janitor {
         return deletedIds
     }
 
-    /**
-     * Give up on poisoned wrapper/meta jobs — anything not on an invocation queue (rerun,
-     * batch-resolve, any future meta queue) — by deleting them with no replay record. See the
-     * rationale in recordAndDeletePoisonPills. A wrapper is not a replayable invocation, so there is
-     * nothing meaningful to record; dropping it is safe and self-healing (its work is re-derived on
-     * the next run).
-     */
     private async dropWrapperPoisonPills(heartbeatCutoff: Date): Promise<number> {
-        // Bound the delete to cleanupBatchSize and pick rows via FOR UPDATE SKIP
-        // LOCKED, mirroring the genuine-poison-pill path below. This runs first in
-        // the tick: an unbounded delete could both lock a large row set and block on
-        // a row a worker/other janitor holds, stalling the whole tick before genuine
-        // pills get recorded. Skipping locked rows and capping the batch keeps the
-        // wrapper drain from starving the rest of the sweep — leftovers drain next tick.
         const deleted = await this.pool.query<{ id: string }>(
             `DELETE FROM cyclotron_jobs
              WHERE id IN (
@@ -445,10 +361,6 @@ export class CyclotronV2Janitor {
         return count
     }
 
-    // Turn a raw poisoned row into a hog flow invocation the results service can
-    // serialize. postgres-v2 backs hog flows, so we tag it as such — the stub
-    // `hogFlow` carries only the id the lifecycle row needs (function_id), while
-    // the rerun path rebuilds the full flow from the function id on replay.
     private poisonRowToInvocation(row: PoisonRow): CyclotronJobInvocationHogFlow {
         const invocation = v2JobToInvocation({
             id: row.id,
@@ -469,17 +381,6 @@ export class CyclotronV2Janitor {
     private async resetStalledJobs(skipPoisonPills: boolean): Promise<number> {
         const heartbeatCutoff = new Date(Date.now() - this.stallTimeoutMs)
 
-        // Defer the reset job's next scheduled time so repeated stalls back off
-        // and a fleet-wide stall doesn't immediately re-flood the workers that
-        // just recovered. Two parts, both jittered to break a synchronized herd:
-        //   1. a small first-retry spread (0..FIRST_RETRY_SPREAD_MS) applied every
-        //      reset — on the FIRST stall it's the whole delay, so a transient
-        //      stall retries within seconds instead of a full backoff step;
-        //   2. an exponential term shifted by one (`2^touch_count - 1`), so it's 0
-        //      on the first stall and grows ~base, ~3x base, ... on repeats,
-        //      capped at max — half-jitter ([0.5, 1] x) on this part.
-        // Disabled when stallBackoffBaseMs <= 0 — scheduled is left untouched
-        // (immediate retry, the pre-backoff behavior).
         const backoffEnabled = this.stallBackoffBaseMs > 0
         const backoffClause = backoffEnabled
             ? `, scheduled = NOW() + (
@@ -518,25 +419,10 @@ export class CyclotronV2Janitor {
         return count
     }
 
-    /**
-     * Deletes conversion watchers whose attribution window has closed.
-     *
-     * Nothing else removes them: a watcher that converts is deleted by the matcher's claim, and one
-     * that never converts would otherwise live forever. This runs here rather than in the matcher
-     * because every matcher pod would run its own copy, all deleting from the same table.
-     *
-     * A failure is reported to error tracking and swallowed: an expired watcher has already stopped
-     * matching via the `expires_at` predicate, so a missed sweep costs space and never a conversion,
-     * and it must not stop the janitor finishing its cyclotron work. The report matters because the
-     * catch hides the failure from the run otherwise — a persistent one grows the table unbounded.
-     */
     sweepExpiredConversionWatchers(): Promise<number> {
-        // The matcher can hold an event for a moment before looking it up, and judges it by when it
-        // arrived, so a watcher has to outlive its expiry by longer than that hold.
         return this.sweepExpiredRows('conversion_watchers', conversionWatchersSweptCounter, '', 300)
     }
 
-    // Keeps a key while its job exists, so a repeat cannot insert a second job with the same id.
     sweepExpiredIdempotencyKeys(): Promise<number> {
         return this.sweepExpiredRows(
             'cyclotron_idempotency_keys',
@@ -545,7 +431,6 @@ export class CyclotronV2Janitor {
         )
     }
 
-    // SKIP LOCKED keeps the sweep from waiting on a writer, and the outer expiry check spares a row renewed meanwhile.
     private async sweepExpiredRows(
         table: 'conversion_watchers' | 'cyclotron_idempotency_keys',
         sweptCounter: Counter,
@@ -591,11 +476,6 @@ export class CyclotronV2Janitor {
             queueOldestDueAgeGauge.labels({ queue: row.queue_name }).set(row.oldest_due_age_ms)
         }
 
-        // GROUP BY returns no row for a queue that is empty. Without the write below,
-        // that queue keeps the last depth this process set, and an alert on the value
-        // fires while the queue is idle. Write 0 for every queue this process saw
-        // before. The set holds only observed queue names, so it needs no maintenance
-        // and it adds no series for a queue that does not use this table.
         for (const queue of this.seenQueues) {
             if (!depths.has(queue)) {
                 queueDepthGauge.labels({ queue }).set(0)

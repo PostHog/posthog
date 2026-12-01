@@ -7,11 +7,9 @@ import { template } from './openai.template'
 
 const EMAIL_SHA256 = '3d4eee8538a4bbbe2ef7912f90ee494c1280f74dd7fd81232e58deb9cb9997e3'
 const EXTERNAL_ID_SHA256 = 'c775e7b757ede630cd0aa1113bd102661ab38829ca52a6422ab782862f268646'
-// The fixture phone +1234567890 hashes as the digits 1234567890, the same string as the fixture external ID
 const PHONE_SHA256 = EXTERNAL_ID_SHA256
 const FIRST_NAME_SHA256 = '9baf3a40312f39849f46dad1040f2f039f1cffa1238c41e9db675315cfad39b6'
 const LAST_NAME_SHA256 = '32e83e92d45d71f69dcf9d214688f0375542108631b45d344e5df2eb91c11566'
-// OpenAI's sample hash for +1 (415) 555-2671 in its Conversions API docs
 const DOCS_PHONE_SHA256 = '758fbf68945f21c416814c539ab578876c8d98fb69e6da692def92cd52417fe0'
 const NO_PHONE_OR_NAME = { phone: null, first_name: null, last_name: null }
 
@@ -99,11 +97,9 @@ describe('openai template', () => {
         expect(response.error).toBeUndefined()
         const conversion = getBody(response).events[0]
         expect(conversion.type).toEqual('custom')
-        // 'Order Completed' normalized to OpenAI's [a-z0-9_-] custom event name format
         expect(conversion.custom_event_name).toEqual('order-completed')
         expect(conversion.data).toEqual({ type: 'custom' })
     })
-    // Each default mapping must send its OpenAI standard event type with the matching data shape
     it.each([
         ['Page viewed', 'page_viewed', 'contents'],
         ['Checkout started', 'checkout_started', 'contents'],
@@ -124,7 +120,6 @@ describe('openai template', () => {
         expect(conversion.action_source).toEqual('web')
         expect(conversion.data).toEqual({ type: dataType })
     })
-    // Standard event types without a default mapping must still be usable via the choice input
     it.each([
         ['lead_created', 'customer_action'],
         ['trial_started', 'plan_enrollment'],
@@ -140,7 +135,6 @@ describe('openai template', () => {
         expect(response.error).toBeUndefined()
         expect(getBody(response).events[0].data).toEqual({ type: dataType })
     })
-    // Any one strong identifier is enough for OpenAI to attribute, so none of them may gate the send
     it.each([
         [
             'oppref',
@@ -190,7 +184,6 @@ describe('openai template', () => {
         expect(response.error).toBeUndefined()
         assertIdentifiers(getBody(response).events[0])
     })
-    // Person properties keep their JSON type, so a numeric customer ID must hash like its string form
     it.each([
         ['a numeric', 1234567890, EXTERNAL_ID_SHA256],
         ['a zero', 0, '5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9'],
@@ -347,7 +340,6 @@ describe('openai template', () => {
         expect(response.finished).toEqual(true)
         expect(response.error).toContain(expectedError)
     })
-    // The app mappings must default to the mobile_app action source, or they would throw out of the box
     it.each([
         ['App installed', 'app_installed'],
         ['App opened', 'app_opened'],
