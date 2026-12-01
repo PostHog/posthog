@@ -32,10 +32,10 @@ export interface eventDefinitionReferencesLogicActions {
         errorObject?: any
     }
     loadReferencesSuccess: (
-        references: ResourceReferenceApi[] | null,
+        references: ResourceReferenceApi[],
         payload?: any
     ) => {
-        references: ResourceReferenceApi[] | null
+        references: ResourceReferenceApi[]
         payload?: any
     }
     setSearch: (search: string) => {

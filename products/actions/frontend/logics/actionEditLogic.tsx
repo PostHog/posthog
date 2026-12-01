@@ -366,7 +366,11 @@ export const actionEditLogic = kea<actionEditLogicType>([
     })),
 
     selectors({
-        referenceRows: [(s) => [s.references, s.referencesSearch], resourceReferenceRows],
+        referenceRows: [
+            (s) => [s.references, s.referencesSearch],
+            (references: ResourceReferenceApi[], search: string): ResourceReferenceApi[] =>
+                resourceReferenceRows(references, search),
+        ],
     }),
 
     listeners(({ values, actions, props }) => ({
