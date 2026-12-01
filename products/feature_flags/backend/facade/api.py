@@ -47,7 +47,7 @@ from products.feature_flags.backend.api.feature_flag import (
     validate_stored_cohort_references as _validate_stored_cohort_references,
 )
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
-from products.feature_flags.backend.facade.config import detect_config_format
+from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
 from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -474,8 +474,11 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
         F("updated_at").desc(nulls_last=True), "-id"
     )[:ROLLING_OUT_FLAGS_SCANNED]
     for flag in flags:
-        groups = (flag.filters or {}).get("groups") if isinstance(flag.filters, dict) else None
-        if not isinstance(groups, list) or not all(isinstance(group, dict) for group in groups):
+        try:
+            conditions = flag.conditions
+        except ConfigFormatError:
+            continue
+        if not isinstance(conditions, list) or not all(isinstance(condition, dict) for condition in conditions):
             continue
         summary = checker.get_rollout_summary(flag)
         if checker.rollout_state_and_variant(flag, summary)[0] != ROLLOUT_PARTIAL:
