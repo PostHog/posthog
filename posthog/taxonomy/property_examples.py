@@ -6,6 +6,7 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema_field
 from rest_framework import serializers
 
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.taxonomy.query_usage import (
     QUERY_USAGE_MAX_EXECUTION_SECONDS,
@@ -61,19 +62,22 @@ def fetch_example_values(team: "Team", keys: Sequence[str]) -> dict[str, list[st
     if not unique_keys:
         return {}
     try:
-        rows = sync_execute(
-            SELECT_EXAMPLE_VALUES_SQL,
-            {
-                "team_id": team.pk,
-                "keys": unique_keys,
-                "candidates": EXAMPLE_VALUE_CANDIDATES,
-                "per_key": EXAMPLE_VALUES_PER_PROPERTY,
-            },
-            settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
-            team_id=team.pk,
-            workload=Workload.ONLINE,
-            send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
-        )
+        with tags_context(
+            product=Product.PRODUCT_ANALYTICS, feature=Feature.PROPERTY_DEFINITION_SCENE, team_id=team.pk
+        ):
+            rows = sync_execute(
+                SELECT_EXAMPLE_VALUES_SQL,
+                {
+                    "team_id": team.pk,
+                    "keys": unique_keys,
+                    "candidates": EXAMPLE_VALUE_CANDIDATES,
+                    "per_key": EXAMPLE_VALUES_PER_PROPERTY,
+                },
+                settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
+                team_id=team.pk,
+                workload=Workload.ONLINE,
+                send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
+            )
     except QUERY_USAGE_UNAVAILABLE_ERRORS:
         return None
     examples: dict[str, list[str]] = {key: [] for key in unique_keys}
