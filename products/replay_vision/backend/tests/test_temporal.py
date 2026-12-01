@@ -61,8 +61,8 @@ from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
 from products.replay_vision.backend.core.scanners.summarizer import SummarizerOutput, SummarizerScanner
 from products.replay_vision.backend.enqueue_claims import (
     _RELEASE_GRACE_SECONDS,
+    pending_enqueue_claims,
     pending_enqueue_claims_for_scanner,
-    pending_enqueue_claims_for_team,
     try_claim_enqueue_slot,
 )
 from products.replay_vision.backend.models.replay_observation import (
@@ -387,12 +387,12 @@ class TestCreateObservationActivity:
         )
 
         # The claim decays: it overlaps its new row for the grace, then expires.
-        assert pending_enqueue_claims_for_team(scanner.team_id) == 1
+        assert pending_enqueue_claims(scanner.team_id)["team"] == 1
         with patch(
             "products.replay_vision.backend.enqueue_claims.time.time",
             return_value=time.time() + _RELEASE_GRACE_SECONDS + 1,
         ):
-            assert pending_enqueue_claims_for_team(scanner.team_id) == 0
+            assert pending_enqueue_claims(scanner.team_id)["team"] == 0
             assert pending_enqueue_claims_for_scanner(scanner.id) == 0
 
     def test_snapshot_is_frozen_against_later_scanner_edits(self) -> None:
