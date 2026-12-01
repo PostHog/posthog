@@ -507,6 +507,8 @@ mod tests {
             ("apostrophe_in_query_password", "GET https://example.com/a?password=pre'fix failed", "GET https://example.com/a?password=[REDACTED] failed"),
             ("apostrophe_in_query_password_in_json", r#"{"message":"GET 'https://example.com/a?password=pre'fix'"}"#, r#"{"message":"GET 'https://example.com/a?password=[REDACTED]"}"#),
             ("query_of_a_comma_joined_url", "hosts https://a.example.com/?page=1,https://b.example.com/?token=fake done", "hosts https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done"),
+            ("at_sign_in_nested_password", "GET https://example.com/cb?next=https://user:first@second@example.org/a&page=2 failed", "GET https://example.com/cb?next=https://example.org/a&page=2 failed"),
+            ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
