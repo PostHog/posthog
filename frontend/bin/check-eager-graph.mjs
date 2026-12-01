@@ -309,8 +309,9 @@ const ROOTS = [
     {
         root: 'src/scenes/web-analytics/WebAnalyticsScene.tsx',
         label: 'web analytics scene',
-        // 2026-11-10: 7.80 MiB, stable CSS included. ~2% headroom.
-        budgetBytes: 8_342_000,
+        // 2026-12-01: 7.97 MiB, stable CSS included. The quill branches of the shared query table's toolbar
+        // and row controls ship here until the today-rail-nav flag is removed. ~0.1% headroom.
+        budgetBytes: 8_372_000,
         forbidden: [
             QUILL_UMBRELLA_DIST,
             ...RICH_TEXT_STACK,
