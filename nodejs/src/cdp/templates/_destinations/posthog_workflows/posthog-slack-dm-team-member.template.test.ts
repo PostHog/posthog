@@ -43,9 +43,19 @@ describe('message team member on Slack template', () => {
         tester.mockInternalFetch
             .mockResolvedValueOnce({ status: 409, text: () => Promise.resolve('{"detail": "Already sending."}') })
             .mockResolvedValueOnce({ status: 200, text: () => Promise.resolve('{"detail": "The message was sent."}') })
-
-        let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
-        response = await tester.resumeInvocation(response.invocation)
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
+        let invoked
+        try {
+            let settled = false
+            const pending = tester.invoke(INPUTS, undefined, WORKFLOW_STEP).finally(() => (settled = true))
+            while (!settled) {
+                await jest.advanceTimersByTimeAsync(50)
+            }
+            invoked = await pending
+        } finally {
+            jest.useRealTimers()
+        }
+        const response = await tester.resumeInvocation(invoked.invocation)
 
         const [first, retry] = sentBodies(tester).map((body) => body.idempotency_key)
         expect(first).toEqual(expect.any(String))
@@ -66,14 +76,23 @@ describe('message team member on Slack template', () => {
     it('fails the step with the reason Django gives', async () => {
         tester.mockInternalFetchResponse({
             status: 422,
-            body: { detail: "The recipient 'x@example.com' is not a member of this project." },
+            body: { detail: "The recipient 'ada@example.com' is not a member of this project." },
         })
 
         let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
         response = await tester.resumeInvocation(response.invocation)
 
         expect(response.error).toEqual(
-            "Could not message the team member on Slack (422): The recipient 'x@example.com' is not a member of this project."
+            "Could not message the team member on Slack (422): The recipient 'ada@example.com' is not a member of this project."
         )
+    })
+    it('sends a numeric PostHog user ID as the recipient', async () => {
+        tester.mockInternalFetchResponse({ status: 200, body: { outcome: 'sent', detail: 'The message was sent.' } })
+
+        let response = await tester.invoke({ ...INPUTS, recipient: 1234 }, undefined, WORKFLOW_STEP)
+        response = await tester.resumeInvocation(response.invocation)
+
+        expect(sentBodies(tester)[0]).toMatchObject({ recipient: '1234' })
+        expect(response.error).toBeUndefined()
     })
 })

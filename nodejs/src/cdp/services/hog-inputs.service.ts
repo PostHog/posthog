@@ -6,6 +6,7 @@ import { CyclotronInputType } from '~/cdp/schema/cyclotron'
 import { ACCESS_TOKEN_PLACEHOLDER } from '~/common/config/constants'
 import { logger } from '~/common/utils/logger'
 
+import { template as slackDmTeamMemberTemplate } from '../templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import {
     HogFunctionInvocationGlobals,
     HogFunctionInvocationGlobalsWithInputs,
@@ -36,6 +37,8 @@ import { PreferencesTokenSource, RecipientTokensService } from './messaging/reci
 export const EXTEND_OBJECT_KEY = '$$_extend_object'
 
 const EMAIL_INPUT_TYPES = ['native_email', 'email']
+
+const PLAIN_TEXT_TEMPLATE_IDS = new Set([NATIVE_PUSH_TEMPLATE_ID, slackDmTeamMemberTemplate.id])
 
 // Email fields that become headers or the plain-text part, where an HTML entity shows up literally.
 // `html` and `preheader` are not here: both are written into the HTML body, so their output stays escaped.
@@ -113,10 +116,10 @@ export class HogInputsService {
                     const { design: _design, ...rest } = value
                     value = rest
                 }
-                // A device shows push text literally, so an HTML entity would reach the person as written.
+                // A device shows push text literally, and Django escapes the Slack DM text itself, so an HTML entity would reach the person as written.
                 const plainTextKeys = EMAIL_INPUT_TYPES.includes(schemaTypes[key])
                     ? new Set(EMAIL_PLAIN_TEXT_FIELDS.map((field) => `${key}.${field}`))
-                    : hogFunction.template_id === NATIVE_PUSH_TEMPLATE_ID
+                    : hogFunction.template_id && PLAIN_TEXT_TEMPLATE_IDS.has(hogFunction.template_id)
                       ? new Set([key])
                       : undefined
                 try {

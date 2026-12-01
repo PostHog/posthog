@@ -1125,6 +1125,18 @@ describe('Hog Inputs', () => {
             expect(inputs).toMatchObject({ title: `Try ${raw}`, body: raw, data: { url: `myapp://${raw}` } })
         })
 
+        it('renders liquid in a Slack team member message without html escaping', async () => {
+            globals.event.properties.url = 'https://example.com/?a=1&b=2'
+            hogFunction.template_id = 'template-posthog-slack-dm-team-member'
+            hogFunction.inputs = {
+                text: { templating: 'liquid', value: 'Open {{ event.properties.url }}' },
+            }
+            hogFunction.inputs_schema = [{ key: 'text', type: 'string', required: true }]
+
+            const inputs = await hogInputsService.buildInputs(hogFunction, globals)
+            expect(inputs.text).toEqual('Open https://example.com/?a=1&b=2')
+        })
+
         it('drops the editor design from a liquid email instead of rendering it', async () => {
             const tag = '{% if event.event == "test" %}Hi{% endif %}'
             hogFunction.inputs = {

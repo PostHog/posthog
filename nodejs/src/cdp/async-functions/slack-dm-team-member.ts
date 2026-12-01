@@ -24,7 +24,16 @@ type SlackDmTeamMemberPayload = {
     text: string
 }
 
-// The step test panel mocks async functions by default, so `mock` runs these checks too.
+const parseRecipient = (recipient: unknown): string => {
+    if (typeof recipient === 'number' && Number.isSafeInteger(recipient) && recipient > 0) {
+        return String(recipient)
+    }
+    if (recipient === undefined || recipient === null || typeof recipient === 'string') {
+        return (recipient ?? '').trim()
+    }
+    throw new Error('The team member must be an email address or a PostHog user ID')
+}
+
 const parsePayload = (args: any[]): SlackDmTeamMemberPayload => {
     const [payload] = args as [Record<string, unknown> | undefined]
     const integrationId = payload?.integration_id
@@ -37,7 +46,7 @@ const parsePayload = (args: any[]): SlackDmTeamMemberPayload => {
     }
     return {
         integration_id: integrationId,
-        recipient: typeof payload?.recipient === 'string' ? payload.recipient.trim() : '',
+        recipient: parseRecipient(payload?.recipient),
         text,
     }
 }
@@ -58,7 +67,6 @@ registerAsyncFunction('postHogSlackDmTeamMember', {
                 'Message team member on Slack is not configured. Set WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET on the worker and Django to matching keys.'
             )
         }
-        // A retry of the same step execution replays the first send, so Django never sends the message twice.
         await callInternalApi(context, result, {
             jwt,
             path: `/api/projects/${context.invocation.teamId}/workflow_slack_team_member_messages/`,
@@ -71,12 +79,21 @@ registerAsyncFunction('postHogSlackDmTeamMember', {
         })
     },
     mock: (args, logs) => {
-        parsePayload(args)
+        const { recipient } = parsePayload(args)
         logs.push({
             level: 'info',
             timestamp: DateTime.now(),
             message: 'Message team member on Slack was mocked. Nobody was sent a message.',
         })
-        return { status: 200, body: { outcome: 'sent', detail: 'The message was sent.', slack_user_id: 'U0MOCK' } }
+        if (!recipient) {
+            return {
+                status: 200,
+                body: { outcome: 'skipped', detail: 'The recipient is empty, so no Slack message was sent.' },
+            }
+        }
+        return {
+            status: 200,
+            body: { outcome: 'sent', detail: 'Mocked: no message was sent.', slack_user_id: 'U0MOCK' },
+        }
     },
 })
