@@ -125,7 +125,7 @@ def build_costed_jobs_query(jobs: str) -> str:
             vcpu,
             {render_multiplier("vcpu")} AS multiplier,
             {render_billable_seconds("provider", "os", "is_rerun_copy", "billed_seconds")} AS billable_seconds,
-            {render_estimated_cost_usd("provider", "os", "vcpu", "is_rerun_copy", "billed_seconds")} AS estimated_cost_usd
+            {render_estimated_cost_usd("provider", "os", "vcpu", "is_rerun_copy", "billed_seconds", "ci_engine")} AS estimated_cost_usd
         FROM (
             SELECT
                 {job_columns},
