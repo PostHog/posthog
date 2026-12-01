@@ -47,7 +47,13 @@
     {
         "name": "table function",
         "query": "select sum(number) from numbers(1000000) where {account_external_id} = {account_external_id}",
-        "error": "SQL account widgets do not support table functions in FROM.",
+        "error": "SQL account widgets do not support table functions or query tags.",
+        "valid": false
+    },
+    {
+        "name": "query tag",
+        "query": "select {account_external_id}, total from <HogQLQuery query='select sum(number) as total from numbers(1000000)' />",
+        "error": "SQL account widgets do not support table functions or query tags.",
         "valid": false
     }
 ]

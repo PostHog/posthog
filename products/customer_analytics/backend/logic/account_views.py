@@ -79,7 +79,9 @@ ACCOUNT_VIEW_NATIVE_PROPERTY_KEYS = {
 ACCOUNT_VIEW_MAX_PROPERTIES = 50
 
 
-class AccountSqlQueryTableFunctionFinder(TraversingVisitor):
+# Table functions such as numbers() and query tags such as <HogQLQuery /> can make every viewer of a saved
+# tile run a large scan. Query tags also expand only at compile time, so validation never sees their SQL.
+class AccountSqlQueryUnsupportedSourceFinder(TraversingVisitor):
     def __init__(self) -> None:
         super().__init__()
         self.found = False
@@ -87,6 +89,9 @@ class AccountSqlQueryTableFunctionFinder(TraversingVisitor):
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
         self.found = self.found or bool(node.table_args)
         super().visit_join_expr(node)
+
+    def visit_hogqlx_tag(self, node: ast.HogQLXTag) -> None:
+        self.found = True
 
 
 class InvalidAccountViewContent(ValueError):
@@ -269,10 +274,10 @@ def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
         return ["SQL account widgets only support the {account_external_id} placeholder."]
     if not placeholders.placeholder_fields:
         return ["SQL query must use {account_external_id} to filter results to the current account."]
-    table_functions = AccountSqlQueryTableFunctionFinder()
-    table_functions.visit(select)
-    if table_functions.found:
-        return ["SQL account widgets do not support table functions in FROM."]
+    unsupported_sources = AccountSqlQueryUnsupportedSourceFinder()
+    unsupported_sources.visit(select)
+    if unsupported_sources.found:
+        return ["SQL account widgets do not support table functions or query tags."]
     if "visualization" in config:
         from pydantic import ValidationError
 

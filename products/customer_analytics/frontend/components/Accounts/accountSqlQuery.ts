@@ -26,7 +26,7 @@ function getAccountSqlQueryPlaceholderUse(value: unknown): AccountSqlQueryPlaceh
             ? 'account'
             : 'unsupported'
     }
-    if (node.node === 'JoinExpr' && node.table_args?.length) {
+    if (node.node === 'HogQLXTag' || (node.node === 'JoinExpr' && node.table_args?.length)) {
         return 'unsupported'
     }
     let use: AccountSqlQueryPlaceholderUse = 'none'
@@ -92,7 +92,7 @@ export async function getAccountSqlQueryConfigError(config: AccountViewTileConfi
     }
     return (await hasAccountSqlQueryPlaceholder(query))
         ? undefined
-        : `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. Other placeholders and table functions are not supported.`
+        : `Enter a valid SQL query that uses ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. Other placeholders, table functions, and query tags are not supported.`
 }
 
 export async function createAccountSqlQueryNode(query: string, externalId: string): Promise<DataTableNode | null> {
