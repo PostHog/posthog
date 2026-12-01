@@ -42,6 +42,19 @@ describe('accountSqlQueryEditorLogic', () => {
         useMocks({
             get: {
                 '/api/projects/:team_id/external_data_sources/connections/': [],
+                '/api/projects/:team_id/user_customer_analytics_config/@me/': { pinned_properties: [] },
+                '/api/projects/:team_id/account_relationship_definitions/': { count: 0, results: [] },
+                '/api/projects/:team_id/custom_property_definitions/': {
+                    count: 2,
+                    results: [
+                        { id: 'arr', name: 'ARR', key: 'arr', target_type: 'account' },
+                        { id: 'created-during-deploy', name: 'No key yet', key: null, target_type: 'account' },
+                    ],
+                },
+                '/api/projects/:project_id/accounts/:account_id/custom_property_values/': [
+                    { definition_id: 'arr', value: 1200 },
+                ],
+                '/api/projects/:project_id/accounts/:account_id/relationships/': [],
                 '/api/projects/:project_id/accounts/:account_id/': ({ params }) => ({
                     id: params.account_id,
                     name: 'Example account',
@@ -81,6 +94,8 @@ describe('accountSqlQueryEditorLogic', () => {
         }).toFinishAllListeners()
         await expectLogic(logic).toMatchValues({
             account: expect.objectContaining({ external_id: `example-org-${accountId}` }),
+            availableDefinitions: expect.objectContaining({ customProperties: expect.any(Array) }),
+            propertyData: expect.objectContaining({ customValues: expect.any(Array) }),
         })
         const editor = sqlEditorLogic({ tabId, mode: SQLEditorMode.Embedded, captureQueryTelemetry: false })
         return { logic, editor, onChange }
@@ -99,6 +114,7 @@ describe('accountSqlQueryEditorLogic', () => {
         )
         expect(editor.values.placeholders).toEqual([
             { name: 'account_external_id', description: 'The current account', previewValue: 'example-org-one' },
+            { name: 'custom_arr', description: 'ARR', previewValue: '1200' },
         ])
         logic.actions.runPreview()
         expect(logic.values.previewConfig).toEqual(config)
@@ -228,6 +244,7 @@ describe('accountSqlQueryEditorLogic', () => {
         expect(getConnectionSelectorValue(false, editor.values.selectedConnectionId)).toBe(nextId ?? POSTHOG_WAREHOUSE)
         expect(editor.values.placeholders).toEqual([
             { name: 'account_external_id', description: 'The current account', previewValue: 'example-org-one' },
+            { name: 'custom_arr', description: 'ARR', previewValue: '1200' },
         ])
         expect(capture).toHaveBeenCalledWith(AccountsEvents.SqlQueryConnectionSelected, {
             connection_engine: nextId ? 'postgres' : 'posthog_warehouse',

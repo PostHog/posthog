@@ -6,6 +6,8 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { LemonBanner, Spinner } from '@posthog/lemon-ui'
 
+import { projectLogic } from 'scenes/projectLogic'
+
 import { Query } from '~/queries/Query/Query'
 import { DataVisualizationNode, NodeKind } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
@@ -20,6 +22,7 @@ import { accountSqlQueryLogic } from './accountSqlQueryLogic'
 import type { AccountViewTileConfig } from './accountViewTileConfig'
 
 interface AccountSqlQueryTileProps {
+    projectId?: number
     accountId: string
     externalId: string
     instanceId?: string
@@ -29,6 +32,7 @@ interface AccountSqlQueryTileProps {
 }
 
 export function AccountSqlQueryTile({
+    projectId: suppliedProjectId,
     accountId,
     externalId,
     instanceId,
@@ -37,14 +41,18 @@ export function AccountSqlQueryTile({
     onLoadingChange,
 }: AccountSqlQueryTileProps): JSX.Element {
     const [resultLoading, setResultLoading] = useState(true)
+    const { currentProjectId } = useValues(projectLogic)
+    const projectId = suppliedProjectId ?? currentProjectId ?? 0
     const query = getAccountSqlQuery(initialConfig)
     const connectionId = initialConfig?.connectionId
     const connectionError = getAccountSqlQueryConnectionError(connectionId)
-    const {
-        queryNode: node,
-        queryNodeLoading,
-        queryKey,
-    } = useValues(accountSqlQueryLogic({ accountId, externalId, instanceId, query, connectionId }))
+    const { queryResult, queryResultLoading, queryKey, customPropertyValuesLoadFailed } = useValues(
+        accountSqlQueryLogic({ projectId, accountId, externalId, instanceId, query, connectionId })
+    )
+    const node = queryResult?.kind === 'ready' ? queryResult.node : null
+    const waitingForCustomProperties =
+        queryResult?.kind === 'needs-custom-property-values' && !customPropertyValuesLoadFailed
+    const queryNodeLoading = queryResultLoading || !queryResult || waitingForCustomProperties
     const visualization = useMemo(
         () =>
             node && node.source.kind === NodeKind.HogQLQuery && (initialConfig?.visualization || onVisualizationChange)
@@ -75,9 +83,9 @@ export function AccountSqlQueryTile({
     if (!node) {
         return (
             <LemonBanner type="warning" className="mb-2">
-                {externalId.trim()
-                    ? `Couldn't validate this query. Edit this tile and use ${ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to this account.`
-                    : "This account isn't linked to analytics data yet, so the query can't be filtered to it."}
+                {queryResult?.kind === 'invalid'
+                    ? queryResult.message
+                    : "Couldn't load this account's custom properties. Refresh the page to try again."}
             </LemonBanner>
         )
     }

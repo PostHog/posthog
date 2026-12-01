@@ -37,7 +37,9 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
                         <code>SELECT * FROM system.accounts WHERE external_id = {ACCOUNT_SQL_QUERY_PLACEHOLDER}</code>.
                         For warehouse tables, compare it with the column that stores the account's external ID. Joins,
                         subqueries, and CTEs work too. Only the placeholder's presence is checked, so make sure the
-                        query filters by it.
+                        query filters by it. To use one of the account's custom properties, insert it from Placeholders,
+                        for example <code>{'{custom_arr}'}</code>. A property with no value is NULL. Date values are
+                        text, so wrap them in <code>toDateTime()</code> for date functions.
                     </>
                 }
             >
@@ -77,6 +79,7 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
                     <LemonLabel>Preview for this account</LemonLabel>
                     <AccountSqlQueryTile
                         key={previewRevision}
+                        projectId={props.projectId}
                         accountId={props.accountId}
                         externalId={account.external_id}
                         instanceId={`${tabId}-preview-${previewRevision}`}
