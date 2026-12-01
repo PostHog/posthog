@@ -186,9 +186,19 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
     })
 
     it.each([
-        { name: 'at once with the retry off', retryBudgetMs: 0, refuses: (enqueue: number) => enqueue === 0 },
-        { name: 'once the retry budget runs out', retryBudgetMs: 300, refuses: () => true },
-    ])('fails the batch $name and queues nothing', async ({ retryBudgetMs, refuses }) => {
+        {
+            name: 'at once with the retry off',
+            retryBudgetMs: 0,
+            refuses: (enqueue: number) => enqueue === 0,
+            retried: false,
+        },
+        {
+            name: 'once the retry budget runs out',
+            retryBudgetMs: 300,
+            refuses: () => true,
+            retried: true,
+        },
+    ])('fails the batch $name and queues nothing', async ({ retryBudgetMs, refuses, retried }) => {
         await insertEventFlow()
         const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs })
         plan = { refuses, lostCommitReplies: 0 }
@@ -196,7 +206,22 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
 
         expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
+        expect(enqueuesSeen > 1).toBe(retried)
         expect(await queuedJobIds()).toEqual([])
+    })
+
+    it('fails the batch once the enqueues settle, without waiting for a flush that has not', async () => {
+        await insertEventFlow()
+        const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 300 })
+        const flush = jest
+            .spyOn(consumer['invocationResultsService'].invocationResultsRowsService, 'flush')
+            .mockReturnValue(new Promise(() => {}))
+        plan = { refuses: () => true, lostCommitReplies: 0 }
+
+        const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+
+        flush.mockRestore()
+        expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
     })
 
     it('stops retrying an enqueue once a destination enqueue of the batch fails after the first refusal', async () => {

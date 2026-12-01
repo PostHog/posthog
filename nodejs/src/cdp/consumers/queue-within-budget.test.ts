@@ -65,6 +65,7 @@ describe('queueWithinBudget', () => {
         { name: 'a refused table', first: refusedTable },
         { name: 'a full queue', first: queueFull },
         { name: 'a refused connect', first: connectRefused },
+        { name: 'a server still starting up', first: () => pgError('57P03') },
     ])('queues a chunk that a retry inserts after $name', async ({ first }) => {
         const result = await run(invocationsOf(2), (attempt) => (attempt === 0 ? first() : undefined))
 
@@ -108,6 +109,29 @@ describe('queueWithinBudget', () => {
             expect(result.provenNotQueued).toEqual([])
         }
     )
+
+    it('stops retrying a refused chunk once another chunk of the batch may have committed', async () => {
+        const refusedOnce = new Set<string>()
+        const lost = connectionLost()
+        const result = await run(
+            invocationsOf(2),
+            (_, ids) => {
+                if (ids[0] === 'run-1') {
+                    return lost
+                }
+                if (!refusedOnce.has(ids[0])) {
+                    refusedOnce.add(ids[0])
+                    return refusedTable()
+                }
+                return undefined
+            },
+            { chunkSize: 1 }
+        )
+
+        expect(result.failure).toBe(lost)
+        expect(result.stored).toEqual([])
+        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0'])
+    })
 
     it.each([
         { name: 'with the failed attempt', closeAfterMs: 0, close: (fence: AbortController) => fence.abort() },

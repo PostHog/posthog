@@ -207,7 +207,7 @@ export class CdpEventsConsumer<
                 fence.abort(error)
                 throw error
             })
-        const tasks = [
+        const queueTasks = [
             fenced(
                 instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
                     this.hogQueue.queueInvocations(hogInvocations)
@@ -218,6 +218,8 @@ export class CdpEventsConsumer<
                     this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release, fence.signal)
                 )
             ),
+        ]
+        const flushTasks = [
             fenced(this.flushMonitoring()),
             fenced(
                 instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
@@ -229,7 +231,9 @@ export class CdpEventsConsumer<
         return {
             // This is all IO so we can set them off in the background and start processing the next batch
             backgroundTask:
-                this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0 ? settleThenThrow(tasks) : Promise.all(tasks),
+                this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0
+                    ? Promise.all([settleThenThrow(queueTasks), ...flushTasks])
+                    : Promise.all([...queueTasks, ...flushTasks]),
             invocations: [...hogInvocations, ...hogflowInvocations],
         }
     }

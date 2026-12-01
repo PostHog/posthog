@@ -30,11 +30,20 @@ export async function queueWithinBudget(
 ): Promise<BudgetedEnqueueResult> {
     const deadline = Date.now() + budgetMs
     const chunks = chunk(invocations, chunkSize)
-    const outcomes = parallel
-        ? await Promise.all(chunks.map((invocationChunk) => queueChunk(invocationChunk, queue, deadline, fence)))
-        : await queueInOrder(chunks, queue, deadline, fence)
+    const unclear = new AbortController()
+    const stop = AbortSignal.any([fence, unclear.signal])
+    const queueOnce = async (invocationChunk: CyclotronJobInvocation[]): Promise<ChunkOutcome> => {
+        const outcome = await queueChunk(invocationChunk, queue, deadline, stop)
+        if (outcome.status === 'unknown') {
+            unclear.abort(outcome.error)
+        }
+        return outcome
+    }
+    const outcomes = parallel ? await Promise.all(chunks.map(queueOnce)) : await queueInOrder(chunks, queueOnce, stop)
 
-    const failed = outcomes.find((outcome) => outcome.status !== 'queued')
+    const failed =
+        outcomes.find((outcome) => outcome.status === 'unknown') ??
+        outcomes.find((outcome) => outcome.status !== 'queued')
     return {
         failure: failed && 'error' in failed ? failed.error : undefined,
         provenNotQueued: chunks.flatMap((invocationChunk, index) =>
@@ -45,8 +54,7 @@ export async function queueWithinBudget(
 
 async function queueInOrder(
     chunks: CyclotronJobInvocation[][],
-    queue: BudgetedEnqueue['queue'],
-    deadline: number,
+    queueOnce: (invocationChunk: CyclotronJobInvocation[]) => Promise<ChunkOutcome>,
     fence: AbortSignal
 ): Promise<ChunkOutcome[]> {
     const outcomes: ChunkOutcome[] = []
@@ -57,7 +65,7 @@ async function queueInOrder(
         } else if (fence.aborted) {
             outcomes.push({ status: 'refused', error: fence.reason })
         } else {
-            outcomes.push(await queueChunk(invocationChunk, queue, deadline, fence))
+            outcomes.push(await queueOnce(invocationChunk))
         }
     }
     return outcomes
@@ -82,7 +90,7 @@ async function queueChunk(
                 return outcome
             }
             await delayUnlessAborted(retryDelayMs, fence)
-            if (fence.aborted) {
+            if (fence.aborted || Date.now() >= deadline) {
                 return outcome
             }
         }

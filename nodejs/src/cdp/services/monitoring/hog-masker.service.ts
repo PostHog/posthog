@@ -18,7 +18,10 @@ const REDIS_KEY_TOKENS = `${BASE_REDIS_KEY}/mask`
 const MASKER_MAX_TTL_HOG_FUNCTION = 60 * 60 * 24
 const MASKER_MAX_TTL_HOG_FLOW = 60 * 60 * 24 * 365 * 3 // 3 years
 const MASKER_MIN_TTL = 1
-const RELEASE_LIVE_CLAIM_SCRIPT = `if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('INCRBY', KEYS[1], ARGV[1]) end return nil`
+const RELEASE_LIVE_CLAIM_SCRIPT = `if redis.call('EXISTS', KEYS[1]) == 0 then return nil end
+local count = redis.call('INCRBY', KEYS[1], ARGV[1])
+if count < 0 then redis.call('SET', KEYS[1], 0, 'KEEPTTL') return 0 end
+return count`
 
 type MaskContext = {
     hogFunctionId: string
