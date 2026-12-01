@@ -19,6 +19,7 @@ import { toast } from '@posthog/quill'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
 import { buildUserScopedPersistenceConfig } from 'lib/logic/persistence'
+import { addProjectIdIfMissing } from 'lib/utils/kea-router'
 import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import type { SeasonalChecklistApi, SeasonalChecklistItemApi } from '../generated/api.schemas'
@@ -209,6 +210,8 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                     capture(EVENTS.actionClicked, { item_key: key, action_kind: item.action.kind })
                     if (item.action.kind === 'ask_ai' && item.action.prompt) {
                         void openAiPrompt(item.action.prompt, { target: 'scene' })
+                    } else if (item.action.kind === 'open_page' && item.action.path) {
+                        router.actions.push(addProjectIdIfMissing(item.action.path))
                     }
                 },
                 dismissChecklist: () => {

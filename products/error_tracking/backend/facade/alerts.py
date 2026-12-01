@@ -52,6 +52,10 @@ def _to_alert(alert: ErrorTrackingAlertModel) -> contracts.ErrorTrackingAlert:
     )
 
 
+def has_issue_created_alert(team_id: int) -> bool:
+    return _alerts.has_issue_created_alert(team_id)
+
+
 def list_alerts(team_id: int) -> list[contracts.ErrorTrackingAlert]:
     return [_to_alert(alert) for alert in _alerts.list_alerts(team_id)]
 

@@ -114,7 +114,9 @@ __all__ = [
     "CreatedFlag",
     "FlagCallSummary",
     "FlagCalls",
+    "PartialRollouts",
     "list_flags_created_by",
+    "partial_rollouts",
     "summarize_flag_calls",
 ]
 
@@ -132,3 +134,34 @@ def _scheduled_flag_ids(team_id: int, flags: list[FeatureFlag]) -> set[int]:
         .filter(active)
         .values_list("record_id", flat=True)
     }
+
+
+@frozen
+class PartialRollouts:
+    flags: int
+    unscheduled: int
+
+
+PARTIAL_ROLLOUT_SCAN_LIMIT = 500
+
+
+def _is_partly_rolled_out(filters: dict | None) -> bool:
+    groups = (filters or {}).get("groups") or []
+    return any(
+        0 < (group.get("rollout_percentage") if group.get("rollout_percentage") is not None else 100) < 100
+        for group in groups
+    )
+
+
+def partial_rollouts(team: Team) -> PartialRollouts:
+    flags = [
+        flag
+        for flag in FeatureFlag.objects.filter(team=team, active=True).only("id", "filters")[
+            :PARTIAL_ROLLOUT_SCAN_LIMIT
+        ]
+        if _is_partly_rolled_out(flag.filters)
+    ]
+    if not flags:
+        return PartialRollouts(flags=0, unscheduled=0)
+    scheduled = _scheduled_flag_ids(team.id, flags)
+    return PartialRollouts(flags=len(flags), unscheduled=sum(1 for flag in flags if flag.id not in scheduled))

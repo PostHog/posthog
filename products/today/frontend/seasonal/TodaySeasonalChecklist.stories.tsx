@@ -33,7 +33,7 @@ const checklist: SeasonalChecklistApi = {
             title: 'Hear about new errors first',
             description: 'Send each new exception to Slack.',
             icon: 'bug',
-            action: { kind: 'ask_ai', prompt: 'Send new exceptions to Slack.' },
+            action: { kind: 'open_page', path: '/error_tracking/configuration/alerting', button_text: 'Set up alerts' },
             done: null,
         },
         {
@@ -41,7 +41,7 @@ const checklist: SeasonalChecklistApi = {
             title: 'Check flags that are mid-rollout',
             description: 'Pause partly rolled out flags or schedule the next step.',
             icon: 'toggle',
-            action: { kind: 'ask_ai', prompt: 'List my partly rolled out flags.' },
+            action: { kind: 'open_page', path: '/feature_flags', button_text: 'Review flags' },
             done: null,
         },
         {
@@ -49,7 +49,7 @@ const checklist: SeasonalChecklistApi = {
             title: 'Ask PostHog from your phone',
             description: 'Connect the PostHog MCP to Claude or ChatGPT.',
             icon: 'plug',
-            action: { kind: 'ask_ai', prompt: 'Help me connect the PostHog MCP.' },
+            action: { kind: 'ask_ai', prompt: 'Help me connect PostHog to the Claude app or ChatGPT.' },
             done: true,
         },
     ],

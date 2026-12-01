@@ -1,4 +1,6 @@
 from datetime import timedelta
+from types import SimpleNamespace
+from typing import cast
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -9,8 +11,10 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
+from products.signals.backend.facade.inbox_status import InboxSetupState
 from products.today.backend.admin import SeasonalCampaignItemForm
 from products.today.backend.logic.seasonal_checklist import InvalidActionSettings, parse_action_settings
+from products.today.backend.logic.seasonal_rules import Facts, RuleResult, declared_facts, evaluate, select
 from products.today.backend.models import SeasonalCampaign, SeasonalCampaignItem
 
 BOTH_FLAGS = frozenset({"today-rail-nav", "today-seasonal-checklist"})
@@ -31,11 +35,12 @@ def make_campaign(**overrides: object) -> SeasonalCampaign:
     return SeasonalCampaign.objects.create(**fields)
 
 
-def add_item(campaign: SeasonalCampaign, key: str, order: int, settings: object) -> None:
+def add_item(campaign: SeasonalCampaign, key: str, order: int, settings: object, rule: str = "always") -> None:
     SeasonalCampaignItem.objects.create(
         campaign=campaign,
         key=key,
         order=order,
+        rule=rule,
         title=f"Item {key}",
         description="Why it matters.",
         icon="bell",
@@ -57,6 +62,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         add_item(campaign, "broken", 1, {"prompt": ""})
         add_item(campaign, "first", 0, {"prompt": "Connect Slack"})
+        add_item(campaign, "errors", 3, {"prompt": "Alert on new errors"}, rule="error_alerts")
 
         response = self._get(BOTH_FLAGS)
 
@@ -65,8 +71,8 @@ class TestSeasonalChecklistAPI(APIBaseTest):
         assert body["campaign"] == "winter-2026"
         assert body["accessories"] == ["xmas-hat"]
         assert [(item["key"], item["action"], item["done"]) for item in body["items"]] == [
-            ("first", {"kind": "ask_ai", "prompt": "Connect Slack"}, None),
-            ("second", {"kind": "ask_ai", "prompt": "Set up an alert"}, None),
+            ("first", {"kind": "ask_ai", "prompt": "Connect Slack", "path": None, "button_text": None}, None),
+            ("second", {"kind": "ask_ai", "prompt": "Set up an alert", "path": None, "button_text": None}, None),
         ]
 
     @parameterized.expand(
@@ -76,11 +82,16 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             ("inactive campaign", BOTH_FLAGS, {"is_active": False}),
             ("campaign not started", BOTH_FLAGS, {"starts_at": timedelta(days=1)}),
             ("campaign ended", BOTH_FLAGS, {"ends_at": timedelta(days=-1)}),
+            ("one item left after the rules", BOTH_FLAGS, {"second_rule": "error_alerts"}),
         ]
     )
     def test_hides_the_checklist(self, _name: str, flags: frozenset[str], overrides: dict[str, object]) -> None:
+        overrides = dict(overrides)
+        second_rule = str(overrides.pop("second_rule", "always"))
         dates = {name: timezone.now() + value for name, value in overrides.items() if isinstance(value, timedelta)}
-        add_item(make_campaign(**{**overrides, **dates}), "only", 0, {"prompt": "Set up an alert"})
+        campaign = make_campaign(**{**overrides, **dates})
+        add_item(campaign, "first", 0, {"prompt": "Set up an alert"})
+        add_item(campaign, "second", 1, {"prompt": "Alert on new errors"}, rule=second_rule)
 
         assert self._get(flags).status_code == status.HTTP_404_NOT_FOUND
 
@@ -94,6 +105,9 @@ class TestParseActionSettings(SimpleTestCase):
             ("missing prompt", "ask_ai", {}),
             ("unknown setting", "ask_ai", {"prompt": "x", "url": "https://example.com"}),
             ("settings not an object", "ask_ai", ["x"]),
+            ("page on another site", "open_page", {"path": "https://example.com/x", "label": "Open"}),
+            ("protocol-relative page", "open_page", {"path": "//example.com/x", "label": "Open"}),
+            ("page without a label", "open_page", {"path": "/error_tracking"}),
         ]
     )
     def test_rejects(self, _name: str, kind: str, settings: object) -> None:
@@ -118,3 +132,90 @@ class TestSeasonalCampaignItemForm(SimpleTestCase):
 
         assert not form.is_valid()
         assert "action_settings" in form.errors
+
+
+def facts(**values: object) -> Facts:
+    defaults: dict[str, object] = {
+        "uses_error_tracking": False,
+        "has_new_issue_alert": False,
+        "viewed_trends_insight": False,
+        "has_insight_alert": False,
+        "inbox": SimpleNamespace(setup_state=InboxSetupState.NOT_STARTED, can_configure=True),
+        "has_partial_rollout": False,
+        "partial_rollouts_scheduled": False,
+        "has_running_experiment": False,
+        "has_chat_connector": False,
+    }
+    return cast(Facts, SimpleNamespace(**{**defaults, **values}))
+
+
+def inbox(state: InboxSetupState, can_configure: bool = True) -> SimpleNamespace:
+    return SimpleNamespace(setup_state=state, can_configure=can_configure)
+
+
+class TestSeasonalRules(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("always", {}, RuleResult(shown=True)),
+            ("error_alerts", {}, RuleResult(shown=False)),
+            ("error_alerts", {"uses_error_tracking": True}, RuleResult(shown=True, done=False)),
+            (
+                "error_alerts",
+                {"uses_error_tracking": True, "has_new_issue_alert": True},
+                RuleResult(shown=True, done=True),
+            ),
+            ("metric_alert", {"has_insight_alert": True}, RuleResult(shown=False)),
+            ("metric_alert", {"viewed_trends_insight": True}, RuleResult(shown=True, done=False)),
+            (
+                "metric_alert",
+                {"viewed_trends_insight": True, "has_insight_alert": True},
+                RuleResult(shown=True, done=True),
+            ),
+            ("scout", {}, RuleResult(shown=True, done=False)),
+            ("scout", {"inbox": inbox(InboxSetupState.ACTIVE)}, RuleResult(shown=True, done=True)),
+            ("scout", {"inbox": inbox(InboxSetupState.AI_DISABLED)}, RuleResult(shown=False)),
+            ("scout", {"inbox": inbox(InboxSetupState.NOT_STARTED, can_configure=False)}, RuleResult(shown=False)),
+            ("flags_rollout", {}, RuleResult(shown=False)),
+            ("flags_rollout", {"has_partial_rollout": True}, RuleResult(shown=True, done=False)),
+            (
+                "flags_rollout",
+                {"has_partial_rollout": True, "partial_rollouts_scheduled": True},
+                RuleResult(shown=True, done=True),
+            ),
+            ("running_experiments", {}, RuleResult(shown=False)),
+            ("running_experiments", {"has_running_experiment": True}, RuleResult(shown=True)),
+            ("chat_connector", {}, RuleResult(shown=True, done=False)),
+            ("chat_connector", {"has_chat_connector": True}, RuleResult(shown=True, done=True)),
+            ("a rule the code does not know", {}, RuleResult(shown=False)),
+        ]
+    )
+    def test_rule(self, rule: str, values: dict[str, object], expected: RuleResult) -> None:
+        assert evaluate(rule, facts(**values)) == expected
+
+    def test_every_fact_the_rules_read_is_declared_by_its_product(self) -> None:
+        assert set(declared_facts()) == {
+            "error_tracking.has_issues",
+            "error_tracking.has_new_issue_alert",
+            "experiments.has_own_running_experiment",
+            "feature_flags.has_partial_rollout",
+            "feature_flags.partial_rollouts_scheduled",
+        }
+
+
+class TestSelect(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("open items first, then done", [("a", True), ("b", None), ("c", False)], ["b", "c", "a"]),
+            ("at most four items", [(key, None) for key in "abcde"], ["a", "b", "c", "d"]),
+            (
+                "done items never push out open ones",
+                [("a", True), *[(key, None) for key in "bcde"]],
+                ["b", "c", "d", "e"],
+            ),
+            ("one open item is not a checklist", [("a", None), ("b", True), ("c", True)], None),
+            ("nothing shown", [], None),
+        ]
+    )
+    def test_select(self, _name: str, candidates: list[tuple[str, bool | None]], expected: list[str] | None) -> None:
+        picked = select(candidates)
+        assert (None if picked is None else [key for key, _ in picked]) == expected

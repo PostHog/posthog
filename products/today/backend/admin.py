@@ -10,7 +10,7 @@ from .models import SeasonalCampaign, SeasonalCampaignItem
 class SeasonalCampaignItemForm(forms.ModelForm):
     class Meta:
         model = SeasonalCampaignItem
-        fields = ("order", "key", "title", "description", "icon", "action_kind", "action_settings")
+        fields = ("order", "key", "rule", "title", "description", "icon", "action_kind", "action_settings")
 
     def clean(self) -> dict[str, Any]:
         cleaned = super().clean() or {}

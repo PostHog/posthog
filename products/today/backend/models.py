@@ -6,7 +6,7 @@ from django.db import models
 from posthog.models.scoping.product_mixin import ProductTeamModel
 from posthog.models.utils import uuid7
 
-from .facade.enums import HighlightsStatus, HogAccessory, SeasonalActionKind, SeasonalItemIcon
+from .facade.enums import HighlightsStatus, HogAccessory, SeasonalActionKind, SeasonalItemIcon, SeasonalItemRule
 
 
 class TodayHighlights(ProductTeamModel):
@@ -85,11 +85,17 @@ class SeasonalCampaignItem(models.Model):
     title = models.CharField(max_length=200)
     description = models.TextField()
     icon = models.CharField(max_length=32, choices=SeasonalItemIcon.choices, blank=True)
+    rule = models.CharField(
+        max_length=32,
+        choices=SeasonalItemRule.choices,
+        default=SeasonalItemRule.ALWAYS,
+        help_text="Who sees the item and when it counts as done. The rules live in code.",
+    )
     action_kind = models.CharField(max_length=32, choices=SeasonalActionKind.choices)
     action_settings = models.JSONField(
         default=dict,
         blank=True,
-        help_text='JSON for the action. Do it with PostHog AI: {"prompt": "..."}.',
+        help_text='JSON for the action. Do it with PostHog AI: {"prompt": "..."}. Open a page: {"path": "/error_tracking", "label": "Set up alerts"}.',
     )
 
     class Meta:

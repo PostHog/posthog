@@ -14,6 +14,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
 
+from products.cdp.backend.facade.models import HogFunction, HogFunctionType
 from products.cdp.backend.filters import compile_filters_bytecode
 from products.error_tracking.backend.logic.ids import parse_uuid
 from products.error_tracking.backend.models import ErrorTrackingAlert, ErrorTrackingAlertDestination
@@ -54,6 +55,21 @@ class AlertValidationError(Exception):
 
 def list_alerts(team_id: int) -> QuerySet[ErrorTrackingAlert]:
     return ErrorTrackingAlert.objects.for_team(team_id).prefetch_related("destinations").order_by("-created_at")
+
+
+def has_issue_created_alert(team_id: int) -> bool:
+    native = ErrorTrackingAlert.objects.for_team(team_id).filter(
+        enabled=True, triggers__contains=[ErrorTrackingAlert.Trigger.ISSUE_CREATED]
+    )
+    if native.exists():
+        return True
+    return HogFunction.objects.filter(
+        team_id=team_id,
+        type=HogFunctionType.INTERNAL_DESTINATION,
+        enabled=True,
+        deleted=False,
+        filters__contains={"events": [{"id": "$error_tracking_issue_created"}]},
+    ).exists()
 
 
 def get_alert(team_id: int, alert_id: UUID | str) -> Optional[ErrorTrackingAlert]:

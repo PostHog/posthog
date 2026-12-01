@@ -18,7 +18,13 @@ from posthog.models.team import Team
 
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
-from products.feature_flags.backend.facade.usage import FlagCalls, list_flags_created_by, summarize_flag_calls
+from products.feature_flags.backend.facade.usage import (
+    FlagCalls,
+    PartialRollouts,
+    list_flags_created_by,
+    partial_rollouts,
+    summarize_flag_calls,
+)
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
@@ -148,3 +154,28 @@ class TestSummarizeFlagCalls(ClickhouseTestMixin, BaseTest):
         Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team, name="Staging")
 
         self.assertFalse(summarize_flag_calls(self.team, self.user).covers_all_environments)
+
+
+class TestPartialRollouts(BaseTest):
+    def test_counts_active_flags_mid_rollout_and_those_without_a_next_step(self) -> None:
+        def flag(key: str, percentages: list[int | None], **fields: Any) -> FeatureFlag:
+            groups: list[dict[str, Any]] = [
+                {"properties": [], "rollout_percentage": percentage} for percentage in percentages
+            ]
+            return FeatureFlag.objects.create(team=self.team, key=key, filters={"groups": groups}, **fields)
+
+        scheduled = flag("half-scheduled", [50])
+        ScheduledChange.objects.create(
+            team=self.team,
+            record_id=str(scheduled.id),
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            scheduled_at=timezone.now() + timedelta(days=1),
+        )
+        flag("one-group-partial", [100, 10])
+        flag("everyone", [100])
+        flag("no-percentage", [None])
+        flag("nobody", [0])
+        flag("paused", [50], active=False)
+        flag("gone", [50], deleted=True)
+
+        assert partial_rollouts(self.team) == PartialRollouts(flags=2, unscheduled=1)

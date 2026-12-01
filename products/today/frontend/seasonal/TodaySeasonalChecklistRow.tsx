@@ -50,6 +50,27 @@ const ICONS: Record<SeasonalItemIconEnumApi, typeof IconBell> = {
     warning: IconWarning,
 }
 
+function TodaySeasonalActionButton({
+    item,
+    primary,
+    onClick,
+}: {
+    item: SeasonalChecklistItemApi
+    primary: boolean
+    onClick: () => void
+}): JSX.Element | null {
+    const text = item.action.kind === 'open_page' ? item.action.button_text : 'Do it with PostHog AI'
+    if (!text) {
+        return null
+    }
+    return (
+        <Button variant={primary ? 'primary' : 'outline'} onClick={onClick} data-attr="today-seasonal-checklist-action">
+            {item.action.kind === 'ask_ai' ? <IconSparkles /> : null}
+            {text}
+        </Button>
+    )
+}
+
 export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistItemApi }): JSX.Element {
     const { doneKeys, nextItemKey } = useValues(todaySeasonalChecklistLogic)
     const { setItemDone, itemActionClicked } = useActions(todaySeasonalChecklistLogic)
@@ -79,16 +100,13 @@ export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistIte
             <ItemActions>
                 {done ? (
                     <Badge variant="completed">Done</Badge>
-                ) : item.action.kind === 'ask_ai' ? (
-                    <Button
-                        variant={nextItemKey === item.key ? 'primary' : 'outline'}
+                ) : (
+                    <TodaySeasonalActionButton
+                        item={item}
+                        primary={nextItemKey === item.key}
                         onClick={() => itemActionClicked(item.key)}
-                        data-attr="today-seasonal-checklist-action"
-                    >
-                        <IconSparkles />
-                        Do it with PostHog AI
-                    </Button>
-                ) : null}
+                    />
+                )}
             </ItemActions>
         </Item>
     )
