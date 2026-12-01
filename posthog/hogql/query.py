@@ -38,6 +38,7 @@ from posthog.hogql.cost.fingerprint import fingerprint_query
 from posthog.hogql.cost.read_signature import read_signature
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
+from posthog.hogql.database.request_scope import invalidate_shared_databases
 from posthog.hogql.database.schema.duckdb_table_functions import (
     GenerateSeriesTable,
     OpaqueFunctionCallTable,
@@ -67,6 +68,7 @@ from posthog.hogql.direct_sql import (
     get_adapter_for_source,
     get_raw_adapter_for_source,
 )
+from posthog.hogql.direct_sql.result_limit import execute_with_result_limit
 from posthog.hogql.errors import (
     FIELD_NOT_FOUND_MESSAGE,
     UNRESOLVED_FIELD_MESSAGE,
@@ -821,7 +823,8 @@ class HogQLQueryExecutor:
         )
 
         query_stats.notify_query_started()
-        result = adapter.execute(
+        result = execute_with_result_limit(
+            adapter,
             DirectQueryRequest(
                 source=source,
                 team=self.team,
@@ -840,7 +843,7 @@ class HogQLQueryExecutor:
                     else None
                 ),
                 cancellation_token=cancellation_token,
-            )
+            ),
         )
 
         self.results = result.results
@@ -1326,6 +1329,9 @@ class HogQLQueryExecutor:
         except (CHQueryErrorUnknownIdentifier, QueryError) as error:
             if not names_a_missing_column(error) or not self._refreshed_stale_view_columns(started_at):
                 raise
+            # Shared catalogs were built from the columns the refresh just replaced, so the retry and later queries in a
+            # batch must not reuse them.
+            invalidate_shared_databases()
             return self._with_fresh_database(query).execute()
 
     def _refreshed_stale_view_columns(self, started_at: datetime) -> bool:

@@ -90,6 +90,7 @@ from products.alerts_platform.backend.facade.platform_metrics import (
     increment_checks_skipped,
     increment_state_transition,
     record_batch_duration,
+    record_ingestion_checkpoint_lag,
     safe_record,
 )
 from products.alerts_platform.backend.facade.scheduling import is_utc_datetime_blocked, parse_blocked_windows_tuples
@@ -217,6 +218,10 @@ def evaluate_metrics_alert_batch(team_id: int, slot: str, cutoff: datetime) -> S
             )
         finally:
             release_token(query_pool, token)
+        if checkpoint is not None:
+            safe_record(
+                record_ingestion_checkpoint_lag, SOURCE.value, max(0, int((cutoff - checkpoint).total_seconds()))
+            )
         return _evaluate_admitted(
             team, slot, checks, pool=query_pool, reach=reach, cutoff=cutoff, started_at=started_at
         )

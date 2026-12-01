@@ -111,6 +111,7 @@ import type {
     SyncFrequencyBoundsApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 import type { EndpointPlanClampApi } from 'products/endpoints/frontend/generated/api.schemas'
+import type { QueryUsageApi } from 'products/event_definitions/frontend/generated/api.schemas'
 import type { ExperimentFeatureFlagInputApi } from 'products/experiments/frontend/generated/api.schemas'
 import type { IntegrationConfigApi } from 'products/integrations/frontend/generated/api.schemas'
 import type { CommentSlackThreadRefApi } from 'products/platform_features/frontend/generated/api.schemas'
@@ -378,6 +379,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
+    readonly type?: 'human' | 'service_account'
     uuid: string
     distinct_id: string
     first_name: string
@@ -4721,6 +4723,8 @@ export interface EventDefinition {
     media_preview_urls?: string[]
     /** Name of a single property on this event to display alongside it in PostHog UI surfaces. */
     primary_property?: string | null
+    /** Only set when the request asked for `include=query_usage`. */
+    query_usage?: QueryUsageApi | null
 }
 
 export interface EventDefinitionMetrics {
@@ -4797,6 +4801,10 @@ export interface PropertyDefinition {
     virtual?: boolean
     // Provenance when a person property is populated from a data warehouse source. Read-only.
     warehouse_origin?: WarehousePropertyOrigin | null
+    /** Only set when the request asked for `include=query_usage` or sorted by query usage. */
+    query_usage?: QueryUsageApi | null
+    /** Up to three recent values, only set on the list when the request asked for `include=example_values`. */
+    example_values?: string[] | null
 }
 
 export interface WarehousePropertyOrigin {
@@ -4918,6 +4926,7 @@ export interface Experiment {
     saved_metrics: any[]
     parameters: {
         custom_exposure_filter?: FilterType
+        minimum_detectable_effect?: number
         variant_screenshot_media_ids?: Record<string, string[]>
         variant_notes?: Record<string, string>
         /** Present when the experiment was created from an LLM prompt via /create_from_prompt/. */
@@ -5248,7 +5257,11 @@ export interface InstanceSetting {
     value_type: 'bool' | 'str' | 'int' | 'list[int]'
     description?: string
     editable: boolean
-    is_secret: boolean
+}
+
+export interface MovedInstanceSetting {
+    key: string
+    status: 'env_var_not_set' | 'env_var_differs'
 }
 
 export enum FunnelMathType {
@@ -5447,6 +5460,7 @@ export const INTEGRATION_KINDS = [
     'google-pubsub',
     'google-cloud-service-account',
     'google-cloud-storage',
+    'google-admob',
     'google-ads',
     'google-analytics',
     'google-calendar',
@@ -6006,6 +6020,7 @@ export enum ActivityScope {
     SIGNAL_SOURCE_CONFIG = 'SignalSourceConfig',
     SIGNAL_TEAM_CONFIG = 'SignalTeamConfig',
     STAMPHOG_REPO_CONFIG = 'StamphogRepoConfig',
+    STAMPHOG_PROJECT_SETTINGS = 'StamphogProjectSettings',
     REVIEW_REPOSITORY = 'ReviewRepository',
     REVIEW_PROJECT_SETTINGS = 'ReviewProjectSettings',
     REVIEW_INSTALLATION_CLAIM = 'ReviewInstallationClaim',
@@ -7342,6 +7357,8 @@ export type HogFunctionType = {
     /** Config staged for review by an agent, not live until published. Null when nothing is staged. */
     draft?: HogFunctionDraftType | null
     draft_updated_at?: string | null
+    /** Incremented every time the live config changes. */
+    version?: number
 }
 
 export type HogFunctionDraftType = Partial<

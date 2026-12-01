@@ -26,10 +26,10 @@ from posthog.models import PersonalAPIKey, Team, User
 from posthog.models.personal_api_key import hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.highlights.backend.facade.contracts import HighlightFindings, HighlightSource
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.facade import api as signals
 from products.signals.backend.models import SignalActorKind, SignalReport, SignalReportArtefact
-from products.today.backend.facade.contracts import HighlightFindings, HighlightSource
 from products.today.backend.logic import highlights, pinned
 from products.today.backend.logic.jev import JevPick
 from products.today.backend.temporal.inputs import (

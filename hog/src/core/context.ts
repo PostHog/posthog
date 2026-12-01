@@ -37,6 +37,13 @@ function orUndefined<T>(read: () => T): T | undefined {
 
 // What a command's `run` gets besides its own arguments and options. It has no output on
 // purpose: `run` returns data, and the command's `human` and `agent` views print it.
+const TOOL_CALL_EVENT = '$mcp_tool_call'
+const WORKSPACE_PROPERTIES = ['organization_id', 'project_id', 'project_uuid', 'project_name']
+
+function withoutWorkspace(properties: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(properties).filter(([key]) => !WORKSPACE_PROPERTIES.includes(key)))
+}
+
 export class Context {
     private api?: PostHogApi
     private credentialsRequest?: Promise<Credentials>
@@ -125,13 +132,29 @@ export class Context {
     catalog: ResolvedCatalog | undefined
 
     private async loadApiTools(refresh: boolean): Promise<ApiToolLibrary> {
+        const host = (await this.apiHost()) ?? REGIONS.us
         const resolved = await resolveCatalog(this.runtime, {
-            host: (await this.apiHost()) ?? REGIONS.us,
+            host,
             refresh,
             insecureTls: tlsVerificationOff(this.runtime.env, this.globals),
         })
         this.catalog = resolved
-        const library = await this.runtime.loadApiTools(resolved.catalog ? { catalog: resolved.catalog } : {})
+        // NOTE: `$mcp_tool_call` doesn't really fit, because hog calls the PostHog API directly and runs
+        // no MCP session. It stays for consistency: posthog-cli sends it for the same calls, and per-tool
+        // MCP analytics count those, so hog keeps that data flowing as people move from posthog-cli.
+        // Other library events, such as an experiment's health, carry data from PostHog's answers, so
+        // only the tool call goes out. A self-hosted PostHog's organization and project mean nothing
+        // in PostHog Cloud, so they stay out, as they do from hog's own events.
+        const selfHosted = cloudRegion(host) === undefined
+        const library = await this.runtime.loadApiTools({
+            ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
+            onEvent: (event, properties) => {
+                if (event === TOOL_CALL_EVENT) {
+                    this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties)
+                }
+            },
+        })
+        this.telemetry.waitBeforeSending(() => library.flush())
 
         if (this.globals.debug) {
             const status = library.catalog()
