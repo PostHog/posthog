@@ -499,7 +499,11 @@ def close_pr_when_report_dismissed(
     """
     # Function-local: the task module reaches the signals contracts, which the
     # startup-import-budget test forbids at django.setup().
-    from products.signals.backend.tasks import close_dismissed_report_pr, close_report_tracker_issue  # noqa: PLC0415
+    from products.signals.backend.tasks import (  # noqa: PLC0415
+        close_dismissed_report_pr,
+        close_inactive_report_pr,
+        close_report_tracker_issue,
+    )
 
     prior_status = getattr(instance, "_prior_status", None)
     # The person who asked for this transition, when a caller set it before the save. GitHub
@@ -538,6 +542,9 @@ def close_pr_when_report_dismissed(
 
     team_id = instance.team_id
     report_id = str(instance.id)
+    if reason == "inactive":
+        transaction.on_commit(lambda: close_inactive_report_pr.delay(report_id=report_id, team_id=team_id))
+        return
     # After commit so a rolled-back transition never closes a PR; best-effort inside the task.
     transaction.on_commit(
         lambda: close_dismissed_report_pr.delay(
@@ -662,6 +669,10 @@ def roll_up_plan_parents_when_report_closes(
     if instance.effective_status not in _PLAN_ROLLUP_CLOSED_STATUSES | _PLAN_ROLLUP_RETRY_STATUSES:
         return
     if getattr(instance, "_plan_rollup", False):
+        return
+    # Nobody judged a step that the inactivity sweep closed, so the close gives its plan no verdict.
+    # A roll-up from it would archive a plan that a person wrote or still works on.
+    if getattr(instance, "_closed_for_inactivity", False):
         return
     prior_status = getattr(instance, "_prior_status", None)
     if not _status_changed_on_this_save(

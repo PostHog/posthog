@@ -11,7 +11,9 @@ from parameterized import parameterized
 
 from posthog.models.team.team import Team
 
-from products.signals.backend.artefact_schemas import Dismissal
+from products.signals.backend.artefact_attribution import ArtefactAttribution
+from products.signals.backend.artefact_schemas import Dismissal, ReportLink
+from products.signals.backend.enums import ReportLinkKind
 from products.signals.backend.models import (
     SignalActorKind,
     SignalReport,
@@ -23,6 +25,7 @@ from products.signals.backend.models import (
 from products.signals.backend.report_auto_close import (
     AUTO_CLOSE_DEFAULT_ON_FROM,
     REPORT_INACTIVITY_WINDOW,
+    _close_inactive_report,
     close_inactive_reports,
 )
 
@@ -50,11 +53,22 @@ class TestCloseInactiveReports(BaseTest):
         SignalReport.objects.filter(pk=report.pk).update(updated_at=timezone.now() - untouched_for)
         return report
 
-    def _artefact(self, report: SignalReport, artefact_type: str, *, age: timedelta, **fields: Any) -> None:
+    def _artefact(
+        self,
+        report: SignalReport,
+        artefact_type: str,
+        *,
+        age: timedelta,
+        edited: timedelta | None = None,
+        **fields: Any,
+    ) -> None:
         artefact = SignalReportArtefact.objects.create(
             team=self.team, report=report, type=artefact_type, content="{}", **fields
         )
-        SignalReportArtefact.objects.filter(pk=artefact.pk).update(created_at=timezone.now() - age)
+        now = timezone.now()
+        SignalReportArtefact.objects.filter(pk=artefact.pk).update(
+            created_at=now - age, updated_at=now - (edited if edited is not None else age)
+        )
 
     def _note(self, report: SignalReport) -> None:
         self._artefact(report, SignalReportArtefact.ArtefactType.NOTE, age=_ONE_DAY)
@@ -64,6 +78,19 @@ class TestCloseInactiveReports(BaseTest):
 
     def _old_note(self, report: SignalReport) -> None:
         self._artefact(report, SignalReportArtefact.ArtefactType.NOTE, age=_PAST_THE_WINDOW)
+
+    def _edited_old_note(self, report: SignalReport) -> None:
+        self._artefact(report, SignalReportArtefact.ArtefactType.NOTE, age=_PAST_THE_WINDOW, edited=_ONE_DAY)
+
+    def _step_of(self, step: SignalReport, plan: SignalReport) -> None:
+        SignalReportArtefact.add_log(
+            team_id=self.team.id,
+            report_id=str(step.id),
+            content=ReportLink(kind=ReportLinkKind.PART_OF, report_id=str(plan.id)),
+            attribution=ArtefactAttribution.system(),
+        )
+        long_ago = timezone.now() - _PAST_THE_WINDOW
+        SignalReportArtefact.objects.filter(report=step).update(created_at=long_ago, updated_at=long_ago)
 
     def _view(self, report: SignalReport) -> None:
         SignalReportAction.objects.for_team(self.team.id).create(
@@ -91,7 +118,7 @@ class TestCloseInactiveReports(BaseTest):
         )
 
     def _sweep(self) -> tuple[int, MagicMock]:
-        with patch("products.signals.backend.tasks.close_dismissed_report_pr") as close_pr:
+        with patch("products.signals.backend.tasks.close_inactive_report_pr") as close_pr:
             with self.captureOnCommitCallbacks(execute=True):
                 closed = close_inactive_reports(deadline=time.monotonic() + 60)
         return closed, close_pr
@@ -107,9 +134,7 @@ class TestCloseInactiveReports(BaseTest):
         dismissal = SignalReportArtefact.objects.get(report=report, type=SignalReportArtefact.ArtefactType.DISMISSAL)
         assert Dismissal.model_validate_json(dismissal.content) == Dismissal(state="suppressed", reason="inactive")
         assert dismissal.actor_kind == SignalActorKind.SYSTEM
-        close_pr.delay.assert_called_once_with(
-            report_id=str(report.id), team_id=self.team.id, reason="inactive", actor_user_id=None
-        )
+        close_pr.delay.assert_called_once_with(report_id=str(report.id), team_id=self.team.id)
 
     @parameterized.expand(
         [
@@ -117,6 +142,7 @@ class TestCloseInactiveReports(BaseTest):
             ("ranking_rescore", "_ranking_score", {}, True),
             ("pending_input", None, {"status": SignalReport.Status.PENDING_INPUT}, True),
             ("recent_work_log_entry", "_note", {}, False),
+            ("edited_work_log_entry", "_edited_old_note", {}, False),
             ("recent_view", "_view", {}, False),
             ("recent_pull_request_event", "_pull_request_event", {}, False),
             ("recent_signal", None, {"untouched_for": _ONE_DAY}, False),
@@ -160,3 +186,26 @@ class TestCloseInactiveReports(BaseTest):
         assert closed == (1 if closes else 0)
         report.refresh_from_db()
         assert (report.status == SignalReport.Status.SUPPRESSED) is closes
+
+    def test_report_stays_open_when_the_project_turns_the_setting_off_after_the_listing(self) -> None:
+        report = self._report()
+        SignalTeamConfig.objects.create(team=self.team, auto_close_inactive_reports=False)
+
+        closed = _close_inactive_report(self.team.id, report.id, cutoff=timezone.now() - REPORT_INACTIVITY_WINDOW)
+
+        assert closed is False
+        report.refresh_from_db()
+        assert report.status == SignalReport.Status.READY
+
+    def test_closing_an_inactive_step_leaves_its_plan_open(self) -> None:
+        plan = self._report(untouched_for=_ONE_DAY, user_authored=True)
+        step = self._report()
+        self._step_of(step, plan)
+
+        closed, _ = self._sweep()
+
+        assert closed == 1
+        step.refresh_from_db()
+        plan.refresh_from_db()
+        assert step.status == SignalReport.Status.SUPPRESSED
+        assert plan.status == SignalReport.Status.READY

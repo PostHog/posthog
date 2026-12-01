@@ -34,10 +34,13 @@ A Monitoring attempt saves the person who completed the implementation. When ver
 PR-driven dismissals emit `dismissal_cause=pr_closed_without_merge` when all linked implementation PRs are closed without a merge. This also covers reconciliation after attaching an already-closed PR. Dismissal queries should prefer `dismissal_cause` and fall back to `dismissal_reason`, which remains the caller's feedback. The cause identifies automatic reconciliation, not who closed the PR or why they closed it.
 
 With the project's `auto_close_inactive_reports` setting on, an hourly sweep dismisses a Ready or Pending input report that had no activity for 14 days.
-Activity is a new signal or research pass, a work-log entry other than a ranking rescore, a person's view or feedback, or a GitHub event on a linked PR.
+Activity is a new signal or research pass, a new or edited work-log entry other than a ranking rescore, a person's view or feedback, or a GitHub commit, review or state event on a linked PR.
+A plain conversation comment on the PR does not count, because no webhook records it.
 The sweep skips reports that a person wrote.
 The dismissal carries the reason `inactive` and emits `dismissal_cause=inactive`.
 It closes the open PRs that PostHog opened for the report, with a comment that names the setting.
+These closes use the batch GitHub lane and retry up to five times, and a retry does not comment twice.
+A step closed this way does not roll up into its plan, so the plan stays open.
 A person can restore the report, and a later matching signal starts a new report linked to it.
 A project that never chose has the setting on only when the project was created on or after 2026-12-01.
 

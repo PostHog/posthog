@@ -69,7 +69,11 @@ def _covered_by_sweep() -> Q:
 
 
 def _inactive_reports(cutoff: datetime) -> QuerySet[SignalReport]:
-    recent_work = SignalReportArtefact.objects.filter(report_id=OuterRef("pk"), created_at__gte=cutoff).exclude(
+    recent_work = SignalReportArtefact.objects.filter(
+        # An edit to an existing entry changes only `updated_at`.
+        Q(created_at__gte=cutoff) | Q(updated_at__gte=cutoff),
+        report_id=OuterRef("pk"),
+    ).exclude(
         # The ranking model rescores every open report on its own schedule.
         type=SignalReportArtefact.ArtefactType.RANKING_SCORE
     )
@@ -78,6 +82,7 @@ def _inactive_reports(cutoff: datetime) -> QuerySet[SignalReport]:
         report_id=OuterRef("pk"), pull_request__updated_at__gte=cutoff
     )
     return SignalReport.objects.filter(
+        _covered_by_sweep(),
         ~Exists(recent_work),
         ~Exists(recent_attention),
         ~Exists(recent_pull_request_event),
@@ -90,13 +95,14 @@ def _inactive_reports(cutoff: datetime) -> QuerySet[SignalReport]:
 
 def _close_inactive_report(team_id: int, report_id: UUID, *, cutoff: datetime) -> bool:
     with transaction.atomic():
-        # The conditions are read again under the lock, because a signal, a note, or a dismissal
-        # can land between the listing and this write. FOR NO KEY UPDATE, because an artefact
-        # insert holds KEY SHARE on its report and FOR UPDATE would wait behind it.
+        # The conditions are read again under the lock, because a signal, a note, a dismissal, or
+        # the team turning the setting off can land between the listing and this write. FOR NO KEY
+        # UPDATE, because an artefact insert holds KEY SHARE on its report and FOR UPDATE would wait
+        # behind it. Only the report row is locked, because the setting sits behind an outer join.
         report = (
             _inactive_reports(cutoff)
             .filter(team_id=team_id, id=report_id)
-            .select_for_update(no_key=True, skip_locked=True)
+            .select_for_update(no_key=True, skip_locked=True, of=("self",))
             .first()
         )
         if report is None:

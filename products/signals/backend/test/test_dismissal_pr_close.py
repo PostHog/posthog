@@ -3,8 +3,10 @@ import uuid
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from celery.exceptions import Retry
 from parameterized import parameterized
 
+from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -25,7 +27,7 @@ from products.signals.backend.models import (
 )
 from products.signals.backend.recurrence import fixed_dismissal_at
 from products.signals.backend.report_assignments import update_assignments_for_pull_request
-from products.signals.backend.tasks import close_dismissed_report_pr
+from products.signals.backend.tasks import close_dismissed_report_pr, close_inactive_report_pr
 from products.tasks.backend.models import Task, TaskRun
 
 _PR_URL = "https://github.com/PostHog/posthog/pull/123"
@@ -223,6 +225,68 @@ class TestCloseDismissedReportPrTask(BaseTest):
         with patch("products.signals.backend.tasks.close_implementation_pr_for_report") as mock_close:
             close_dismissed_report_pr(report_id="report-1", team_id=self.team.id, reason="snoozed")
         mock_close.assert_called_once_with(self.team.id, "report-1", reason="snoozed", actor_user_id=None)
+
+
+class TestCloseInactiveReportPrTask(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.report = SignalReport.objects.create(
+            team=self.team, status=SignalReport.Status.SUPPRESSED, title="Test report", summary="Test summary"
+        )
+        SignalReportAssignment.all_teams.create(
+            team=self.team,
+            report=self.report,
+            actor_kind=SignalActorKind.SYSTEM,
+            pr_url=_PR_URL,
+            repository="posthog/posthog",
+            pr_number=123,
+            pr_state=SignalReportAssignment.PrState.OPEN,
+        )
+        self.github = MagicMock()
+        self.github.get_pull_request.return_value = {"success": True, "state": "open", "merged": False}
+        self.github.has_pull_request_comment.return_value = False
+        self.github.comment_on_pull_request.return_value = {"success": True}
+        self.github.close_pull_request.return_value = {"success": True, "number": 123, "state": "closed"}
+
+    def _run_task(self) -> MagicMock:
+        with patch(
+            "products.signals.backend.implementation_pr.GitHubIntegration.first_for_team_repository",
+            return_value=self.github,
+        ) as resolve:
+            close_inactive_report_pr(report_id=str(self.report.id), team_id=self.team.id)
+        return resolve
+
+    @parameterized.expand([("first_attempt", False, 1), ("retry_after_the_comment_landed", True, 0)])
+    def test_closes_the_pr_on_the_batch_lane_and_comments_once(
+        self, _name: str, already_commented: bool, comments: int
+    ) -> None:
+        self.github.has_pull_request_comment.return_value = already_commented
+
+        resolve = self._run_task()
+
+        assert resolve.call_args.kwargs["priority"] == Priority.BATCH
+        assert self.github.comment_on_pull_request.call_count == comments
+        self.github.close_pull_request.assert_called_once_with("PostHog/posthog", 123)
+
+    @parameterized.expand(
+        [
+            ("close_failed", {"return_value": {"success": False, "error": "server error"}}),
+            ("rate_limited", {"side_effect": GitHubRateLimitError("rate limited", retry_after=120)}),
+        ]
+    )
+    def test_retries_a_close_that_did_not_go_through(self, _name: str, close_outcome: dict) -> None:
+        self.github.close_pull_request.configure_mock(**close_outcome)
+
+        with patch.object(close_inactive_report_pr, "retry", side_effect=Retry()), self.assertRaises(Retry):
+            self._run_task()
+
+    def test_leaves_the_pr_open_when_the_report_was_restored(self) -> None:
+        SignalReport.objects.filter(pk=self.report.pk).update(status=SignalReport.Status.READY)
+
+        self._run_task()
+
+        self.github.close_pull_request.assert_not_called()
+        self.github.comment_on_pull_request.assert_not_called()
 
 
 class TestCloseImplementationPrForReport(BaseTest):
