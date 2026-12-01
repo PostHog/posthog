@@ -15,6 +15,7 @@ from products.data_catalog.backend.logic.proposed_metrics_gate import (
     OrganizationConsent,
     compute_list,
     eligible_organization_ids,
+    team_may_compute,
     teams_due_for_proposed_metrics,
 )
 
@@ -58,7 +59,7 @@ class TestComputeGate(SimpleTestCase):
             ("id_not_a_uuid", {"organization_ids": [str(LISTED), "org-7"]}, None),
         ]
     )
-    @override_settings(DEBUG=False)
+    @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
     def test_a_malformed_list_takes_no_organization(
         self, _name: str, payload: object, expected: frozenset[UUID] | None
     ) -> None:
@@ -69,13 +70,23 @@ class TestComputeGate(SimpleTestCase):
             else:
                 assert compute_list() == expected
 
+    @parameterized.expand([("cloud", "US", ComputeListUnavailable), ("self_hosted", None, None)])
     @override_settings(DEBUG=False)
-    def test_a_failed_flag_read_takes_no_organization(self) -> None:
-        with patch(f"{_MODULE}.posthoganalytics.evaluate_flags", side_effect=TimeoutError("flags timed out")):
-            with self.assertRaises(ComputeListUnavailable):
-                compute_list()
+    def test_a_failed_flag_read_takes_no_organization_and_raises_only_on_cloud(
+        self, _name: str, cloud_deployment: str | None, error: type[Exception] | None
+    ) -> None:
+        with (
+            self.settings(CLOUD_DEPLOYMENT=cloud_deployment),
+            patch(f"{_MODULE}.posthoganalytics.evaluate_flags", side_effect=TimeoutError("flags timed out")),
+        ):
+            if error is None:
+                assert compute_list() == frozenset()
+            else:
+                with self.assertRaises(error):
+                    compute_list()
 
 
+@override_settings(CLOUD_DEPLOYMENT="US")
 class TestTeamsDue(BaseTest):
     def test_takes_the_project_teams_of_listed_organizations_that_approved_ai(self) -> None:
         Team.objects.create(organization=self.organization, name="child environment", parent_team=self.team)
@@ -89,3 +100,8 @@ class TestTeamsDue(BaseTest):
             due = teams_due_for_proposed_metrics()
 
         assert due == [self.team.id]
+
+    def test_the_per_team_check_takes_a_team_with_consent_and_skips_a_deleted_team(self) -> None:
+        deleted_team_id = Team.objects.order_by("-id").values_list("id", flat=True)[0] + 1
+
+        assert (team_may_compute(self.team.id), team_may_compute(deleted_team_id)) == (True, False)

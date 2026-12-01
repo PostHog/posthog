@@ -12,6 +12,7 @@ from django.conf import settings
 import structlog
 import posthoganalytics
 
+from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
 from posthog.models import Organization, Team
 
@@ -63,7 +64,13 @@ def parse_compute_list(payload: object) -> frozenset[UUID]:
 
 
 def compute_list() -> frozenset[UUID]:
-    """The organizations on the compute list. Raises ComputeListUnavailable instead of returning a guess."""
+    """The organizations on the compute list. Raises ComputeListUnavailable instead of returning a guess.
+
+    Outside Cloud the list is empty, because only Cloud defines the flag. So a self-hosted install gets no run and no
+    error.
+    """
+    if not is_cloud() and not settings.DEBUG:
+        return frozenset()
     try:
         flags = posthoganalytics.evaluate_flags(_LIST_DISTINCT_ID, flag_keys=[PROPOSED_METRICS_COMPUTE_FLAG_KEY])
         payload = flags.get_flag_payload(PROPOSED_METRICS_COMPUTE_FLAG_KEY)
@@ -100,5 +107,9 @@ def teams_due_for_proposed_metrics() -> list[int]:
 
 def team_may_compute(team_id: int) -> bool:
     """The consent check that every run repeats for each team, because the setting can change after the list was read."""
-    organization_id = Team.objects.values_list("organization_id", flat=True).get(id=team_id)
-    return any(may_compute(organization) for organization in _consents([organization_id]))
+    organization_id = Team.objects.filter(id=team_id).values_list("organization_id", flat=True).first()
+    # A team deleted after the list was read gets no run, so its step ends without a retry.
+    if organization_id is None:
+        return False
+    consents = _consents([organization_id])
+    return bool(consents) and may_compute(consents[0])
