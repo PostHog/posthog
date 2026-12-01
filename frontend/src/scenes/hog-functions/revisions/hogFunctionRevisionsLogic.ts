@@ -50,9 +50,9 @@ export interface hogFunctionRevisionsLogicActions {
     } // hogFunctionConfigurationLogic
     confirmRestoreRevision: (
         version: number,
-        expectedDraftUpdatedAt: string | null
+        overwrite: boolean
     ) => {
-        expectedDraftUpdatedAt: string | null
+        overwrite: boolean
         version: number
     }
     loadRevisions: () => any
@@ -111,10 +111,7 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
     })),
     actions({
         restoreRevision: (version: number) => ({ version }),
-        confirmRestoreRevision: (version: number, expectedDraftUpdatedAt: string | null) => ({
-            version,
-            expectedDraftUpdatedAt,
-        }),
+        confirmRestoreRevision: (version: number, overwrite: boolean) => ({ version, overwrite }),
         setRestoringVersion: (version: number | null) => ({ version }),
     }),
     reducers({
@@ -162,19 +159,15 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
             if (values.restoringVersion !== null) {
                 return
             }
-            // The stamp of the draft this confirmation is about. The restore sends it as a fence, so a
-            // draft staged or edited after this dialog opened returns 409 instead of being replaced.
-            const expectedDraftUpdatedAt = values.hogFunction?.draft
-                ? (values.hogFunction.draft_updated_at ?? null)
-                : null
+            const hasDraft = !!values.hogFunction?.draft
             LemonDialog.open({
                 title: `Restore version ${version} as draft?`,
-                description: values.hogFunction?.draft
+                description: hasDraft
                     ? 'This replaces your current staged draft with this version. The live destination keeps running until you publish.'
                     : 'This version opens as a draft. The live destination keeps running until you publish.',
                 primaryButton: {
                     children: 'Restore as draft',
-                    onClick: () => actions.confirmRestoreRevision(version, expectedDraftUpdatedAt),
+                    onClick: () => actions.confirmRestoreRevision(version, hasDraft),
                     'data-attr': 'hog-function-revision-restore-confirm',
                 },
                 secondaryButton: {
@@ -182,19 +175,18 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
                 },
             })
         },
-        confirmRestoreRevision: async ({ version, expectedDraftUpdatedAt }, breakpoint) => {
+        confirmRestoreRevision: async ({ version, overwrite }, breakpoint) => {
             if (values.restoringVersion !== null) {
                 return
             }
             actions.setRestoringVersion(version)
             try {
-                // Without a draft at confirm time there is nothing to overwrite, so a draft staged since
-                // returns 409 instead of being silently replaced.
+                // Overwrite only a draft the dialog warned about, so one staged while it was open returns 409.
                 const hogFunction = await hogFunctionsRevisionsRestoreCreate(
                     String(values.currentTeamIdStrict),
                     props.id,
                     version,
-                    { overwrite: expectedDraftUpdatedAt !== null, expected_draft_updated_at: expectedDraftUpdatedAt }
+                    { overwrite }
                 )
                 breakpoint()
                 lemonToast.success(`Version ${version} restored as draft`)
@@ -204,7 +196,7 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
                 router.actions.push(urls.hogFunction(props.id, 'configuration'))
             } catch (error) {
                 if (error instanceof ApiError && error.status === 409) {
-                    lemonToast.error('The staged draft changed while you were confirming. Review it and try again.')
+                    lemonToast.error('A draft was staged while you were confirming. Review it and try again.')
                     actions.loadHogFunction()
                 } else if (error instanceof ApiError) {
                     lemonToast.error('Could not restore this version. Try again.')
