@@ -328,3 +328,62 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
         },
     })
 }
+
+const OUTPUT_FORMAT_FIELD = 'output_format'
+
+interface CombinedQueryWrapperConfig {
+    name: string
+    /** The query wrappers whose kinds this tool runs. Each kind keeps its own wrapper's handling. */
+    combines: (() => ToolBase<ZodObjectAny>)[]
+    uiResourceUri?: string
+}
+
+/**
+ * One tool that runs several query kinds. The tool takes `query` (a union keyed on `kind`) and
+ * hands it to the wrapper that owns that kind, so the output format, URL and test-account
+ * handling stay the same as calling that wrapper directly. `output_format` sits at the top
+ * level, where the tool result builder reads it.
+ */
+export function createCombinedQueryWrapper(config: CombinedQueryWrapperConfig): () => ToolBase<ZodObjectAny> {
+    const tools = config.combines.map((make) => make())
+    const toolsByKind = new Map<string, ToolBase<ZodObjectAny>>()
+    const kindSchemas: z.ZodObject<z.ZodRawShape>[] = []
+    for (const tool of tools) {
+        if (!(tool.schema instanceof z.ZodObject)) {
+            throw new Error(`Query wrapper "${tool.name}" has no object schema to combine`)
+        }
+        const kind = tool.schema.shape.kind instanceof z.ZodLiteral ? tool.schema.shape.kind.value : undefined
+        if (typeof kind !== 'string') {
+            throw new Error(`Query wrapper "${tool.name}" has no literal \`kind\` to combine on`)
+        }
+        toolsByKind.set(kind, tool)
+        kindSchemas.push(
+            OUTPUT_FORMAT_FIELD in tool.schema.shape ? tool.schema.omit({ [OUTPUT_FORMAT_FIELD]: true }) : tool.schema
+        )
+    }
+    const schema = z.object({
+        query: z.discriminatedUnion(
+            'kind',
+            kindSchemas as [z.ZodObject<z.ZodRawShape>, ...z.ZodObject<z.ZodRawShape>[]]
+        ),
+        [OUTPUT_FORMAT_FIELD]: z
+            .enum(['optimized', 'json'])
+            .optional()
+            .describe(
+                'Output format. "optimized" returns a human-readable summary when the query kind has one. "json" returns the raw query results as JSON.'
+            ),
+    })
+    return () => ({
+        name: config.name,
+        schema,
+        handler: async (context: Context, rawParams: unknown) => {
+            const { query, output_format } = schema.parse(rawParams) as {
+                query: Record<string, unknown> & { kind: string }
+                output_format?: 'optimized' | 'json'
+            }
+            const tool = toolsByKind.get(query.kind)!
+            return tool.handler(context, { ...query, ...(output_format ? { output_format } : {}) })
+        },
+        _meta: config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {},
+    })
+}

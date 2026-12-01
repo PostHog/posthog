@@ -34,6 +34,7 @@ import {
     type CategoryConfig,
     CategoryConfigSchema,
     type EnabledToolConfig,
+    type EnabledCombinedQueryWrapperConfig,
     type EnabledQueryWrapperToolConfig,
     type QueryWrappersConfig,
     QueryWrappersConfigSchema,
@@ -2076,6 +2077,12 @@ function generateCategoryFile(
                 console.error(`Enabled query wrapper "${name}" is missing required "annotations"`)
                 process.exit(1)
             }
+            if (wrapperConfig.schema_ref === undefined) {
+                console.error(
+                    `Query wrapper "${name}": \`combines\` is only supported in a query wrapper file such as products/product_analytics/mcp/query-wrappers.yaml`
+                )
+                process.exit(1)
+            }
             if (!querySchema.definitions[wrapperConfig.schema_ref]) {
                 console.error(
                     `Query wrapper "${name}": schema_ref "${wrapperConfig.schema_ref}" not found in schema.json`
@@ -2531,8 +2538,10 @@ function generateQueryWrapperFile(
 ): {
     code: string
     enabledWrappers: [string, EnabledQueryWrapperToolConfig][]
+    combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][]
 } {
     const enabledWrappers: [string, EnabledQueryWrapperToolConfig][] = []
+    const combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][] = []
 
     for (const [name, toolConfig] of Object.entries(config.wrappers)) {
         if (!toolConfig.enabled) {
@@ -2546,7 +2555,11 @@ function generateQueryWrapperFile(
             console.error(`Enabled query wrapper "${name}" is missing required "annotations"`)
             process.exit(1)
         }
-        if (!querySchema.definitions[toolConfig.schema_ref]) {
+        if (toolConfig.combines) {
+            combinedWrappers.push([name, toolConfig as EnabledCombinedQueryWrapperConfig])
+            continue
+        }
+        if (!querySchema.definitions[toolConfig.schema_ref!]) {
             console.error(`Query wrapper "${name}": schema_ref "${toolConfig.schema_ref}" not found in schema.json`)
             process.exit(1)
         }
@@ -2643,7 +2656,7 @@ ${mapEntries}
 }
 `
 
-    return { code, enabledWrappers }
+    return { code, enabledWrappers, combinedWrappers }
 }
 
 /** Extract the `kind` const value from a schema.json definition */
@@ -2658,13 +2671,17 @@ function extractKindFromSchemaRef(querySchema: JsonSchemaRoot, schemaRef: string
 
 function generateQueryWrapperDefinitionsJson(
     config: QueryWrappersConfig,
-    enabledWrappers: [string, EnabledQueryWrapperToolConfig][],
+    enabledWrappers: [string, EnabledQueryWrapperToolConfig | EnabledCombinedQueryWrapperConfig][],
     yamlDir: string
 ): Record<string, unknown> {
     const definitions: Record<string, unknown> = {}
     for (const [name, toolConfig] of enabledWrappers) {
+        const fallbackDescription =
+            'combines' in toolConfig
+                ? `Run a query with one of ${toolConfig.combines.join(', ')}`
+                : `Run a ${toolConfig.schema_ref} query`
         definitions[name] = {
-            description: resolveDescription(toolConfig, yamlDir, `Run a ${toolConfig.schema_ref} query`),
+            description: resolveDescription(toolConfig, yamlDir, fallbackDescription),
             category: config.category,
             feature: config.feature,
             summary: toolConfig.title || name,
@@ -2690,6 +2707,70 @@ function generateQueryWrapperDefinitionsJson(
         }
     }
     return definitions
+}
+
+/**
+ * The barrel that merges every generated module into `GENERATED_TOOL_MAP`. A combined query wrapper
+ * is built here rather than in its own module, because the wrappers it combines can live in any module.
+ */
+function generateBarrelCode(
+    modules: string[],
+    combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][],
+    queryWrapperNames: Set<string>
+): string {
+    const combinedNames = new Set(combinedWrappers.map(([name]) => name))
+    for (const [name, config] of combinedWrappers) {
+        for (const combined of config.combines) {
+            if (!queryWrapperNames.has(combined) || combinedNames.has(combined)) {
+                throw new Error(
+                    `Combined query wrapper "${name}": "${combined}" is not an enabled query wrapper with a schema_ref`
+                )
+            }
+        }
+    }
+
+    const sortedModules = [...modules].sort()
+    const imports = sortedModules.map((m) => `import { GENERATED_TOOLS as ${toCamelCase(m)} } from './${m}'`).join('\n')
+    const spreads = sortedModules.map((m) => `    ...${toCamelCase(m)},`).join('\n')
+    if (combinedWrappers.length === 0) {
+        return `// AUTO-GENERATED — do not edit
+import type { ToolBase, ZodObjectAny } from '@/tools/types'
+
+${imports}
+
+export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
+${spreads}
+}
+`
+    }
+
+    const combinedEntries = combinedWrappers
+        .map(([name, config]) => {
+            const parts = [
+                `name: '${name}'`,
+                `combines: [${config.combines.map((combined) => `TOOLS['${combined}']!`).join(', ')}]`,
+            ]
+            if (config.ui_resource_uri) {
+                parts.push(`uiResourceUri: '${config.ui_resource_uri}'`)
+            }
+            return `    '${name}': createCombinedQueryWrapper({ ${parts.join(', ')} }),`
+        })
+        .join('\n')
+    return `// AUTO-GENERATED — do not edit
+import { createCombinedQueryWrapper } from '@/tools/query-wrapper-factory'
+import type { ToolBase, ZodObjectAny } from '@/tools/types'
+
+${imports}
+
+const TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
+${spreads}
+}
+
+export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
+    ...TOOLS,
+${combinedEntries}
+}
+`
 }
 
 // ------------------------------------------------------------------
@@ -2719,6 +2800,7 @@ function main(): void {
 
     // Accumulate query wrapper definitions separately
     const queryWrapperDefinitions: Record<string, unknown> = {}
+    const allCombinedWrappers: [string, EnabledCombinedQueryWrapperConfig][] = []
     let querySchema: JsonSchemaRoot | undefined
 
     for (const def of definitionSources) {
@@ -2743,7 +2825,12 @@ function main(): void {
 
             const config = result.data
             const label = path.relative(REPO_ROOT, def.filePath)
-            const { code, enabledWrappers } = generateQueryWrapperFile(config, label, querySchema)
+            const { code, enabledWrappers, combinedWrappers } = generateQueryWrapperFile(config, label, querySchema)
+            allCombinedWrappers.push(...combinedWrappers)
+            Object.assign(
+                queryWrapperDefinitions,
+                generateQueryWrapperDefinitionsJson(config, combinedWrappers, path.dirname(def.filePath))
+            )
 
             if (enabledWrappers.length > 0) {
                 generatedModules.push(def.moduleName)
@@ -2811,18 +2898,17 @@ ${hookModules.map((name, index) => `    '${name}': hooks${index},`).join('\n')}
     fs.writeFileSync(path.join(GENERATED_DIR, 'hooks.ts'), hooksCode)
 
     // Barrel index
-    const sortedModules = [...generatedModules].sort()
-    const imports = sortedModules.map((m) => `import { GENERATED_TOOLS as ${toCamelCase(m)} } from './${m}'`).join('\n')
-    const spreads = sortedModules.map((m) => `    ...${toCamelCase(m)},`).join('\n')
-    const barrelCode = `// AUTO-GENERATED — do not edit
-import type { ToolBase, ZodObjectAny } from '@/tools/types'
-
-${imports}
-
-export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
-${spreads}
-}
-`
+    const queryWrapperNames = new Set([
+        ...Object.keys(queryWrapperDefinitions),
+        ...allCategories.flatMap((c) => c.enabledWrappers.map(([name]) => name)),
+    ])
+    let barrelCode: string
+    try {
+        barrelCode = generateBarrelCode(generatedModules, allCombinedWrappers, queryWrapperNames)
+    } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error))
+        process.exit(1)
+    }
     fs.writeFileSync(path.join(GENERATED_DIR, 'index.ts'), barrelCode)
 
     // Tool definitions JSON (merge OpenAPI-based + query wrapper definitions)
@@ -2860,6 +2946,7 @@ export {
     buildResponseFilter,
     composeToolSchema,
     extractPathParams,
+    generateBarrelCode,
     generateCategoryFile,
     generateCustomSchemaToolCode,
     generateDefinitionsJson,

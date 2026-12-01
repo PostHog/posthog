@@ -199,6 +199,24 @@ To change a section:
 A new section, or a change to where or when a section appears, is a change to the formatter.
 Agree it in `#team-context-and-mcp` first, as `AGENTS.md` describes.
 
+## Combining query tools
+
+A query wrapper file, such as `products/product_analytics/mcp/query-wrappers.yaml`, can define a tool that runs several query kinds.
+Give it `combines` instead of `schema_ref`, and list enabled query wrappers from any product:
+
+```yaml
+query-analytics:
+  combines: [query-trends, query-funnel, query-web-overview]
+  enabled: true
+  scopes: [query:read]
+  annotations: { readOnly: true, destructive: false, idempotent: true }
+  description_file: ./prompts/query-analytics.md
+  ui_resource_uri: ui://posthog/query-results.html
+```
+
+The tool takes `query`, keyed on `kind`, and runs it the way the wrapper for that kind does.
+The combined wrappers stay registered, so to compare layouts, put the combined tool behind a `feature_flag` variant and hide the wrappers it replaces with `feature_flag_behavior: disable` on the same flag.
+
 ## Client support
 
 The server follows the MCP spec, and that spec is the contract for every client.

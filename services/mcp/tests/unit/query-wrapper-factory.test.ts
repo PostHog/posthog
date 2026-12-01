@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { buildToolResultPayload } from '@/lib/build-tool-result'
 import { MCP_TOOL_OUTPUT_CHAR_BUDGET } from '@/lib/constants'
 import { PostHogValidationError } from '@/lib/errors'
-import { createQueryWrapper } from '@/tools/query-wrapper-factory'
+import { createCombinedQueryWrapper, createQueryWrapper } from '@/tools/query-wrapper-factory'
 import type { Context } from '@/tools/types'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY } from '@/tools/types'
 
@@ -888,5 +888,62 @@ describe('createQueryWrapper columns', () => {
         const result = (await tool.handler(contextWithRunQuery({ results: [] }), { breakdownBy: 'Page' })) as any
 
         expect(result).not.toHaveProperty('columns')
+    })
+})
+
+describe('createCombinedQueryWrapper', () => {
+    const trends = createQueryWrapper({
+        name: 'query-trends',
+        schema: z.object({
+            kind: z.literal('TrendsQuery'),
+            series: z.array(z.string()),
+            output_format: z.enum(['optimized', 'json']).default('optimized').optional(),
+        }),
+        kind: 'TrendsQuery',
+        outputFormat: 'optimized',
+    })
+    const webOverview = createQueryWrapper({
+        name: 'query-web-overview',
+        schema: z.object({ kind: z.literal('WebOverviewQuery'), properties: z.array(z.string()) }),
+        kind: 'WebOverviewQuery',
+        outputFormat: 'json',
+    })
+    const tool = createCombinedQueryWrapper({ name: 'query-analytics', combines: [trends, webOverview] })()
+
+    function createMockContext(runQuery: ReturnType<typeof vi.fn>): Context {
+        return {
+            api: {
+                query: vi.fn().mockReturnValue({ runQuery }),
+                getProjectBaseUrl: vi.fn().mockReturnValue('http://localhost:8010/project/1'),
+            },
+            stateManager: { getProjectId: vi.fn().mockResolvedValue('1') },
+        } as unknown as Context
+    }
+
+    it.each([
+        [{ kind: 'TrendsQuery', series: ['$pageview'] }, 'formatted-text'],
+        [{ kind: 'WebOverviewQuery', properties: [] }, undefined],
+    ])('runs %o with the settings of the tool that owns its kind', async (query, formatted) => {
+        const runQuery = vi.fn().mockResolvedValue({ results: [], formatted_results: 'formatted-text' })
+
+        const result = (await tool.handler(createMockContext(runQuery), { query })) as any
+
+        expect(runQuery.mock.calls[0]![0].query).toMatchObject(query)
+        expect(result[POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]).toBe(formatted)
+    })
+
+    it('passes a top-level output_format to the kind it runs', async () => {
+        const runQuery = vi.fn().mockResolvedValue({ results: [], formatted_results: 'formatted-text' })
+
+        const result = (await tool.handler(createMockContext(runQuery), {
+            query: { kind: 'TrendsQuery', series: ['$pageview'] },
+            output_format: 'json',
+        })) as any
+
+        expect(result[POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]).toBeUndefined()
+    })
+
+    it('rejects a kind none of its tools runs', () => {
+        expect(tool.schema.safeParse({ query: { kind: 'FunnelsQuery', series: [] } }).success).toBe(false)
     })
 })

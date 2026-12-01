@@ -4,6 +4,7 @@ import {
     buildResponseFilter,
     composeToolSchema,
     extractPathParams,
+    generateBarrelCode,
     generateCategoryFile,
     generateDefinitionsJson,
     generateQueryWrapperDefinitionsJson,
@@ -12,7 +13,12 @@ import {
 } from '../../scripts/generate-tools'
 import type { OpenApiSpec, ResolvedOperation } from '../../scripts/generate-tools'
 import { QueryWrapperToolConfigSchema, ToolConfigSchema } from '../../scripts/yaml-config-schema'
-import type { EnabledQueryWrapperToolConfig, EnabledToolConfig, ToolConfig } from '../../scripts/yaml-config-schema'
+import type {
+    EnabledCombinedQueryWrapperConfig,
+    EnabledQueryWrapperToolConfig,
+    EnabledToolConfig,
+    ToolConfig,
+} from '../../scripts/yaml-config-schema'
 
 function makeSpec(overrides: Partial<OpenApiSpec> = {}): OpenApiSpec {
     return {
@@ -2903,5 +2909,36 @@ describe('hooks', () => {
         })
 
         expect(result.success).toBe(false)
+    })
+})
+
+describe('generateBarrelCode with combined query wrappers', () => {
+    const combined = (combines: string[]): [string, EnabledCombinedQueryWrapperConfig] => [
+        'query-analytics',
+        {
+            combines,
+            enabled: true,
+            scopes: ['query:read'],
+            annotations: { readOnly: true, destructive: false, idempotent: true },
+        },
+    ]
+    const wrapperNames = new Set(['query-trends', 'query-web-overview', 'query-analytics'])
+
+    it('builds a combined wrapper from wrappers in other modules', () => {
+        const code = generateBarrelCode(
+            ['query-wrappers', 'web_analytics'],
+            [combined(['query-trends', 'query-web-overview'])],
+            wrapperNames
+        )
+
+        expect(code).toContain(
+            "'query-analytics': createCombinedQueryWrapper({ name: 'query-analytics', combines: [TOOLS['query-trends']!, TOOLS['query-web-overview']!] }),"
+        )
+    })
+
+    it.each([['query-gone'], ['query-analytics']])('fails when it combines %s', (missing) => {
+        expect(() =>
+            generateBarrelCode(['query-wrappers'], [combined(['query-trends', missing])], wrapperNames)
+        ).toThrow(`"${missing}" is not an enabled query wrapper`)
     })
 })
