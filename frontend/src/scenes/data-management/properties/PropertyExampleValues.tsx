@@ -5,7 +5,7 @@ export function PropertyExampleValues({ values }: { values: string[] | null | un
         return <span className="text-secondary">-</span>
     }
     return (
-        <div className="flex flex-wrap gap-1">
+        <div className="ph-no-capture flex flex-wrap gap-1">
             {values.map((value) => (
                 <LemonTag key={value} type="muted" className="font-mono max-w-40 truncate" title={value}>
                     {value}
