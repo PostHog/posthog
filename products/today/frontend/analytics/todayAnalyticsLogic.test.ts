@@ -92,6 +92,15 @@ describe('todayAnalyticsLogic', () => {
         ['Growth/Q4', 'Q4/Q1', ['fs-Growth-Q4 -> Growth/Q4\\/Q1'], null],
         ['Growth', 'Finance', [], 'A collection named “Finance” already exists. Choose another name.'],
         ['Growth', '  ', [], 'Enter a name for the collection.'],
+        ['Growth', 'Unfiled', [], '“Unfiled” is a reserved name. Choose another name.'],
+        ['Growth', 'Users', [], '“Users” is a reserved name. Choose another name.'],
+        ['Growth/Q4', 'Unfiled', ['fs-Growth-Q4 -> Growth/Unfiled'], null],
+        [
+            'Growth',
+            'Racing',
+            ['fs-Growth -> Racing'],
+            'A collection named “Racing” already exists. Choose another name.',
+        ],
     ])('renames %s to %j', async (path, name, expectedMoves, expectedError) => {
         const folders = ['Growth', 'Finance', 'Growth/Q4']
         const moves: string[] = []
@@ -114,8 +123,12 @@ describe('todayAnalyticsLogic', () => {
             },
             post: {
                 '/api/projects/:team_id/file_system/:id/move/': async ({ params, request }) => {
-                    const body = (await request.json()) as { new_path: string }
+                    const body = (await request.json()) as { new_path: string; reject_merge?: boolean }
+                    expect(body.reject_merge).toBe(true)
                     moves.push(`${params.id} -> ${body.new_path}`)
+                    if (body.new_path === 'Racing') {
+                        return [409, { type: 'invalid_request', code: 'folder_exists', detail: 'Taken', attr: null }]
+                    }
                     return { id: params.id, path: body.new_path }
                 },
             },
@@ -131,6 +144,41 @@ describe('todayAnalyticsLogic', () => {
         expect(moves).toEqual(expectedMoves)
         expect(logic.values.renameFolderError).toEqual(expectedError)
         expect(logic.values.renameFolderDialogPath).toEqual(expectedError ? path : null)
+        expect(logic.values.renamingFolder).toBeNull()
+    })
+
+    it('ignores a second rename while the first is still saving', async () => {
+        const moves: string[] = []
+        useMocks({
+            get: {
+                '/api/projects/:team_id/file_system/': ({ request }) => {
+                    const requested = new URL(request.url).searchParams.get('path')
+                    return {
+                        results:
+                            requested === 'Growth'
+                                ? [{ id: 'fs-Growth', path: 'Growth', type: 'folder', meta: {} }]
+                                : [],
+                        next: null,
+                    }
+                },
+            },
+            post: {
+                '/api/projects/:team_id/file_system/:id/move/': async ({ params, request }) => {
+                    const body = (await request.json()) as { new_path: string }
+                    moves.push(`${params.id} -> ${body.new_path}`)
+                    return { id: params.id, path: body.new_path }
+                },
+            },
+        })
+        const logic = todayAnalyticsLogic()
+        logic.mount()
+
+        await expectLogic(logic, () => {
+            logic.actions.renameFolder('Growth', 'Marketing', 'title')
+            logic.actions.renameFolder('Growth', 'Sales', 'title')
+        }).toDispatchActions(['folderRenamed'])
+
+        expect(moves).toEqual(['fs-Growth -> Marketing'])
         expect(logic.values.renamingFolder).toBeNull()
     })
 })

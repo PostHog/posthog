@@ -4,11 +4,13 @@ import posthog from 'posthog-js'
 
 import { toast } from '@posthog/quill'
 
-import api from 'lib/api'
+import api, { ApiError } from 'lib/api'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import {
     AnalyticsItem,
     FromPostHogItem,
+    UNFILED_FOLDER,
+    USERS_FOLDER,
     fileSystemEntryToAnalytics,
     fromPostHogItems,
 } from 'scenes/analytics/analyticsUtils'
@@ -31,6 +33,8 @@ export const TODAY_ANALYTICS_RECENTS_LIMIT = 3
 
 /** Where a rename started: the editable title of a collection's page, or a row's menu. */
 export type FolderRenameSource = 'title' | 'menu'
+
+const RESERVED_COLLECTION_NAMES: string[] = [UNFILED_FOLDER, USERS_FOLDER]
 
 export interface FolderRename {
     path: string
@@ -282,7 +286,7 @@ export const todayAnalyticsLogic = kea<todayAnalyticsLogicType>([
                 recentsHasLoaded ? fresh : saved.filter((item) => !pinnedShortcutIds.has(pinKey(item.type, item.id))),
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         toggleSection: ({ section }) => {
             // pinned: analytics event name and properties. Renaming them breaks dashboards.
             posthog.capture('analytics section toggled', {
@@ -296,6 +300,11 @@ export const todayAnalyticsLogic = kea<todayAnalyticsLogicType>([
             const path = parent ? `${parent}/${escapePath(name.trim())}` : escapePath(name.trim())
             if (!name.trim()) {
                 actions.folderCreationFailed()
+                return
+            }
+            if (!parent && RESERVED_COLLECTION_NAMES.includes(name.trim())) {
+                actions.folderCreationFailed()
+                toast.error({ title: `“${name.trim()}” is a reserved name. Choose another name.` })
                 return
             }
             try {
@@ -319,8 +328,15 @@ export const todayAnalyticsLogic = kea<todayAnalyticsLogicType>([
             const segments = splitPath(path)
             const noun = segments.length === 1 ? 'collection' : 'folder'
             const trimmed = name.trim()
+            if (cache.renamingPath) {
+                return
+            }
             if (!trimmed) {
                 actions.folderRenameFailed(`Enter a name for the ${noun}.`)
+                return
+            }
+            if (segments.length === 1 && RESERVED_COLLECTION_NAMES.includes(trimmed)) {
+                actions.folderRenameFailed(`“${trimmed}” is a reserved name. Choose another name.`)
                 return
             }
             // One name is one segment: a slash in it must not move the folder somewhere else.
@@ -329,6 +345,8 @@ export const todayAnalyticsLogic = kea<todayAnalyticsLogicType>([
                 actions.closeRenameFolder()
                 return
             }
+            const nameTaken = `A ${noun} named “${trimmed}” already exists. Choose another name.`
+            cache.renamingPath = path
             try {
                 const [current, taken] = await Promise.all([
                     api.fileSystem.list({ type: 'folder', path }),
@@ -341,18 +359,24 @@ export const todayAnalyticsLogic = kea<todayAnalyticsLogicType>([
                 }
                 // Moving a folder onto one with the same name merges the two, which a rename must never do.
                 if (taken.results.some((entry) => entry.type === 'folder' && entry.path === newPath)) {
-                    actions.folderRenameFailed(`A ${noun} named “${trimmed}” already exists. Choose another name.`)
+                    actions.folderRenameFailed(nameTaken)
                     return
                 }
-                await api.fileSystem.move(folder.id, newPath)
+                await api.fileSystem.move(folder.id, newPath, { rejectMerge: true })
                 // The project tree re-paths its rows and reloads the pins, which the server moved with the folder.
                 actions.movedItem(folder, path, newPath)
                 actions.folderRenamed(path, newPath)
                 // pinned: analytics event name and properties. Renaming them breaks dashboards.
                 posthog.capture('analytics folder renamed', { nested: segments.length > 1, source })
                 toast.success({ title: noun === 'collection' ? 'Collection renamed' : 'Folder renamed' })
-            } catch {
-                actions.folderRenameFailed(`Couldn’t rename the ${noun}. Try again.`)
+            } catch (error) {
+                actions.folderRenameFailed(
+                    error instanceof ApiError && error.code === 'folder_exists'
+                        ? nameTaken
+                        : `Couldn’t rename the ${noun}. Try again.`
+                )
+            } finally {
+                cache.renamingPath = null
             }
         },
         folderRenameFailed: ({ error }) => {

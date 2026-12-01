@@ -6296,11 +6296,19 @@ export const FileSystemMoveCreateParams = () => zod.object({
         ),
 })
 
+export const fileSystemMoveCreateBodyRejectMergeDefault = false
+
 export const FileSystemMoveCreateBody = () => zod.object({
     new_path: zod
         .string()
         .describe(
             "Full new path for the entry, including its own name as the last segment, such as 'Experiments\/Q4\/Weekly signups'. Missing parent folders are created. Escape a '\/' inside a name as '\\\/'."
+        ),
+    reject_merge: zod
+        .boolean()
+        .default(fileSystemMoveCreateBodyRejectMergeDefault)
+        .describe(
+            "Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path."
         ),
 })
 

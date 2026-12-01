@@ -277,8 +277,10 @@ function AnalyticsListContent(): JSX.Element {
                         ? renamingFolder.name
                         : (spaceName ?? (scope === 'mine' ? 'My work' : 'View all'))
                 }
-                canEdit={canRename}
-                onNameChange={canRename ? (name) => renameFolder(filters.folder!, name, 'title') : undefined}
+                canEdit={canRename && !renamingFolder}
+                onNameChange={
+                    canRename && !renamingFolder ? (name) => renameFolder(filters.folder!, name, 'title') : undefined
+                }
                 renameDebounceMs={0}
                 saveOnBlur
                 description={
