@@ -12,6 +12,7 @@ import { SesClientOptions, SesSendOutcome, SesTransport } from './ses-transport'
 
 const SDK_SOCKETS_PER_HOST = 50
 const SENDS_QUEUED_FOR_A_SOCKET_GIVE_UP_MS = 10_000
+const WITHOUT_A_CONNECTION_TIMEOUT_THE_SEND_HANGS_MS = 10_000
 
 const LOOPBACK_ONLY_TEST_KEY = `-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg42UWsxxJds3SJDeC
@@ -278,6 +279,32 @@ describe('SesTransport', () => {
                 counted: (await metricValue('cdp_ses_send_results_total', labels)) - before,
             }).toEqual({ outcome: 'not_sent:never_reached_ses', message: expect.stringContaining(reason), counted: 1 })
         }
+    )
+
+    it.each([...sendKinds, 'an email of a team off the list'] as const)(
+        'ends %s that never connects within the connection timeout of the AWS defaults mode, as never reaching SES',
+        async (kind) => {
+            lookupAnswers('ses.never-answers.test', () => {})
+            process.env.AWS_DEFAULTS_MODE = 'in-region'
+            try {
+                transport = sesTransportFor({ endpoint: 'http://ses.never-answers.test' })
+
+                const outcome = await transport.send(
+                    kind === 'an email of a team off the list' ? { email, oneAttempt: false } : sends[kind]()
+                )
+
+                expect({
+                    outcome: outcomeName(outcome),
+                    message: 'message' in outcome ? outcome.message : undefined,
+                }).toEqual({
+                    outcome: 'not_sent:never_reached_ses',
+                    message: expect.stringContaining('did not establish a connection'),
+                })
+            } finally {
+                delete process.env.AWS_DEFAULTS_MODE
+            }
+        },
+        WITHOUT_A_CONNECTION_TIMEOUT_THE_SEND_HANGS_MS
     )
 
     const sesErrorHeaders = (errorType: string | undefined): Record<string, string> => ({

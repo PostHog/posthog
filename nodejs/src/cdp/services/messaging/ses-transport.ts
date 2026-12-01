@@ -90,11 +90,17 @@ class HttpsAgentThatMarksEarlyFailures extends HttpsAgent {
     }
 }
 
-const connectionsOf = (agent: AgentOptions): NodeHttpHandler =>
-    new NodeHttpHandler({
-        httpAgent: new HttpAgentThatMarksEarlyFailures(agent),
-        httpsAgent: new HttpsAgentThatMarksEarlyFailures(agent),
-    })
+const withConnectionsOf = (client: SESv2Client, agent: AgentOptions): SESv2Client => {
+    const handler = client.config.requestHandler
+    if (!(handler instanceof NodeHttpHandler)) {
+        throw new Error('The SES client did not build a Node HTTP handler')
+    }
+    handler.updateHttpClientConfig('httpAgent', new HttpAgentThatMarksEarlyFailures(agent))
+    handler.updateHttpClientConfig('httpsAgent', new HttpsAgentThatMarksEarlyFailures(agent))
+    return client
+}
+
+const SDK_CONNECTION_TIMEOUT_MESSAGE = 'did not establish a connection with the server'
 
 type FailedSend = Exclude<SesSendOutcome, { kind: 'accepted' }>
 
@@ -133,6 +139,9 @@ const sesSendDurationMs = new Histogram({
 const errorNameOf = (error: unknown): string | undefined => (error instanceof Error ? error.name : undefined)
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+const isTheSdkConnectionTimeout = (error: unknown): boolean =>
+    errorNameOf(error) === 'TimeoutError' && messageOf(error).includes(SDK_CONNECTION_TIMEOUT_MESSAGE)
 
 const isOneOf = <T extends string>(names: readonly T[], name: string | undefined): name is T =>
     (names as readonly (string | undefined)[]).includes(name)
@@ -178,7 +187,7 @@ function watchTheAttempts(command: SendEmailCommand): () => Attempts {
                 }
                 return httpAnswer
             } catch (error) {
-                if (isObject(error) && failuresBeforeTheRequestLeft.has(error)) {
+                if (isObject(error) && (failuresBeforeTheRequestLeft.has(error) || isTheSdkConnectionTimeout(error))) {
                     attempt = {
                         reached: 'never_left_the_worker',
                         why: connectionTriesOf(error).map(messageOf).join('; '),
@@ -263,14 +272,11 @@ export class SesTransport {
 
     constructor(options: SesClientOptions) {
         const { region, endpoint, credentials } = options
-        this.oneAttempt = new SESv2Client({
-            region,
-            endpoint,
-            credentials,
-            maxAttempts: 1,
-            requestHandler: connectionsOf(ONE_REQUEST_PER_CONNECTION),
-        })
-        this.pooled = new SESv2Client({ ...options, requestHandler: connectionsOf(SDK_DEFAULT_POOL) })
+        this.oneAttempt = withConnectionsOf(
+            new SESv2Client({ region, endpoint, credentials, maxAttempts: 1 }),
+            ONE_REQUEST_PER_CONNECTION
+        )
+        this.pooled = withConnectionsOf(new SESv2Client(options), SDK_DEFAULT_POOL)
     }
 
     async send(send: SesSend): Promise<SesSendOutcome> {
