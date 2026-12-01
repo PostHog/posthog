@@ -1,20 +1,16 @@
-from collections.abc import Iterator
+import itertools
 from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
 
+import aiohttp
 import pyarrow as pa
 import pyarrow.parquet as pq
 import botocore.exceptions
-from aiobotocore.response import AioReadTimeoutError
-from aiohttp import ClientPayloadError
 from fsspec.implementations.memory import MemoryFileSystem
 from parameterized import parameterized
 
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
-    TransientObjectStoreError,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.hogql_schema import HogQLSchema
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import reader
 
@@ -22,32 +18,10 @@ _READER = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pi
 
 
 @pytest.fixture(autouse=True)
-def _fresh_shared_client() -> Iterator[None]:
+def _fresh_shared_client():
     reader._shared_s3 = None
     yield
     reader._shared_s3 = None
-
-
-@pytest.fixture(autouse=True)
-def _no_retry_delay() -> Iterator[None]:
-    with patch(f"{_READER}._TRANSIENT_READ_RETRY_DELAY_SECONDS", 0):
-        yield
-
-
-_ENDPOINT = "https://bucket.s3.amazonaws.com/a.parquet"
-_TRANSIENT_READS: list[tuple[str, Exception]] = [
-    (
-        "aiohttp_payload",
-        ClientPayloadError(
-            "Response payload is not completed: <ContentLengthError: 400, "
-            "message='Not enough data to satisfy content length header.'>"
-        ),
-    ),
-    ("botocore_streaming", botocore.exceptions.ResponseStreamingError(error="Connection broken")),
-    ("botocore_incomplete", botocore.exceptions.IncompleteReadError(actual_bytes=10, expected_bytes=20)),
-    ("body_read_timeout", AioReadTimeoutError(endpoint_url=_ENDPOINT, error=TimeoutError())),
-    ("connection_closed", botocore.exceptions.ConnectionClosedError(endpoint_url=_ENDPOINT)),
-]
 
 
 def _client(open_error: Exception | None = None) -> MagicMock:
@@ -72,13 +46,10 @@ class TestReadParquetClientReuse:
 
         mock_get_client.assert_called_once_with(skip_instance_cache=True)
 
-    @parameterized.expand([("loop_closed", RuntimeError("Event loop is closed")), *_TRANSIENT_READS])
     @patch(f"{_READER}.pq.read_table", return_value=pa.table({"id": [1]}))
     @patch(f"{_READER}.get_s3_client")
-    def test_a_failed_read_is_retried_once_on_a_new_client(
-        self, _name: str, error: Exception, mock_get_client: MagicMock, _read: MagicMock
-    ) -> None:
-        dead, live = _client(error), _client()
+    def test_a_client_whose_loop_is_gone_is_rebuilt_once(self, mock_get_client: MagicMock, _read: MagicMock) -> None:
+        dead, live = _client(RuntimeError("Event loop is closed")), _client()
         mock_get_client.side_effect = [dead, live]
 
         table = reader.read_parquet("s3://bucket/a.parquet")
@@ -87,31 +58,13 @@ class TestReadParquetClientReuse:
         assert mock_get_client.call_count == 2
         live.open.assert_called_once_with("bucket/a.parquet", "rb")
 
-    @parameterized.expand(_TRANSIENT_READS)
-    @patch(f"{_READER}.get_s3_client")
-    def test_a_read_that_fails_twice_raises_a_transient_object_store_error(
-        self, _name: str, error: Exception, mock_get_client: MagicMock
-    ) -> None:
-        mock_get_client.side_effect = [_client(error), _client(error)]
-
-        with pytest.raises(TransientObjectStoreError) as exc_info:
-            reader.read_parquet("s3://bucket/a.parquet")
-
-        assert exc_info.value.__cause__ is error
-
-    @parameterized.expand(
-        [
-            ("other_runtime_error", RuntimeError("parquet footer is corrupt")),
-            ("missing_object", FileNotFoundError("bucket/a.parquet")),
-            ("permission", PermissionError("denied")),
-            ("ssl", botocore.exceptions.SSLError(endpoint_url=_ENDPOINT, error="certificate verify failed")),
-            ("unexpected_send_failure", botocore.exceptions.HTTPClientError(error=ValueError("bad header"))),
-        ]
+    @pytest.mark.parametrize(
+        "error",
+        [RuntimeError("parquet footer is corrupt"), FileNotFoundError("bucket/a.parquet"), PermissionError("denied")],
+        ids=["other_runtime_error", "missing_object", "permission"],
     )
     @patch(f"{_READER}.get_s3_client")
-    def test_other_read_failures_keep_the_client_and_propagate(
-        self, _name: str, error: Any, mock_get_client: MagicMock
-    ) -> None:
+    def test_other_read_failures_keep_the_client_and_propagate(self, mock_get_client: MagicMock, error: Any) -> None:
         # A missing or forbidden object is not a client fault; rebuilding would only hide it and cost a
         # session per failing batch.
         mock_get_client.return_value = _client(error)
@@ -121,6 +74,83 @@ class TestReadParquetClientReuse:
 
         mock_get_client.assert_called_once()
         assert reader._shared_s3 is mock_get_client.return_value
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            aiohttp.ClientPayloadError("Response payload is not completed"),
+            botocore.exceptions.ResponseStreamingError(error=Exception("peer closed connection")),
+        ],
+        ids=["client_payload_error", "response_streaming_error"],
+    )
+    @patch("tenacity.nap.time.sleep")
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_transient_read_error_retries_and_succeeds(
+        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock, error: Exception
+    ) -> None:
+        # ClientPayloadError reaches read_parquet raw (a dropped connection before all of the
+        # promised content-length bytes arrive). ResponseStreamingError is aiobotocore's own
+        # translation of the same kind of drop when it happens mid-read instead. Neither becomes a
+        # RuntimeError "loop" error, so the existing client-rebuild branch wouldn't have retried it.
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = [error, pa.table({"id": [1]})]
+
+        table = reader.read_parquet("s3://bucket/a.parquet")
+
+        assert table.num_rows == 1
+        assert mock_read_table.call_count == 2
+        mock_get_client.assert_called_once()
+
+    @patch("tenacity.nap.time.sleep")
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_dropped_connection_mid_read_reraises_once_retries_are_spent(
+        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock
+    ) -> None:
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = aiohttp.ClientPayloadError("Response payload is not completed")
+
+        with pytest.raises(aiohttp.ClientPayloadError):
+            reader.read_parquet("s3://bucket/a.parquet")
+
+        # A fast failure (the default here, with no simulated elapsed time) gets one extra
+        # attempt, bounded by stop_after_attempt(2).
+        assert mock_read_table.call_count == 2
+
+    @patch("tenacity.time.monotonic", side_effect=itertools.count(0, 10))
+    @patch("tenacity.nap.time.sleep")
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_slow_transient_read_error_does_not_retry(
+        self, mock_get_client: MagicMock, mock_read_table: MagicMock, _mock_sleep: MagicMock, _mock_monotonic: MagicMock
+    ) -> None:
+        # s3fs already retries this error class internally (fs.retries) before it ever reaches
+        # here, so a failure that took a while to surface already spent a comparable budget; a
+        # second attempt at the same cost isn't worth it. stop_after_delay(5) catches that case:
+        # the coarse fake clock makes every attempt look slow, so this must not retry at all.
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = aiohttp.ClientPayloadError("Response payload is not completed")
+
+        with pytest.raises(aiohttp.ClientPayloadError):
+            reader.read_parquet("s3://bucket/a.parquet")
+
+        assert mock_read_table.call_count == 1
+
+    @patch(f"{_READER}.pq.read_table")
+    @patch(f"{_READER}.get_s3_client")
+    def test_does_not_retry_ssl_error(self, mock_get_client: MagicMock, mock_read_table: MagicMock) -> None:
+        # SSLError is a ConnectionError subclass but usually means a bad or expired certificate,
+        # so retrying only delays a failure that happens on every attempt.
+        mock_get_client.return_value = _client()
+        mock_read_table.side_effect = botocore.exceptions.SSLError(
+            endpoint_url="https://example.com/a.parquet", error=Exception("certificate verify failed")
+        )
+
+        with pytest.raises(botocore.exceptions.SSLError):
+            reader.read_parquet("s3://bucket/a.parquet")
+
+        assert mock_read_table.call_count == 1
 
 
 def _hogql_types(table: pa.Table) -> dict[str, str]:

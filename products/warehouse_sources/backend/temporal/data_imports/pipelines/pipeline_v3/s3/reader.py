@@ -1,22 +1,23 @@
-import time
 import threading
 from collections.abc import Callable
 from typing import Any
 
+import aiohttp
 import pyarrow as pa
 import structlog
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import botocore.exceptions
-from aiohttp import ClientPayloadError
+from tenacity import (
+    RetryCallState,
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    stop_after_delay,
+    wait_exponential_jitter,
+)
 
 from products.data_warehouse.backend.facade.api import get_s3_client
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
-    TransientObjectStoreError,
-)
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.ops import (
-    OBJECT_STORE_TRANSIENT_MESSAGE,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.common import strip_s3_protocol
 
 logger = structlog.get_logger(__name__)
@@ -27,19 +28,6 @@ logger = structlog.get_logger(__name__)
 # client and credential resolution, which is why it is not rebuilt per batch.
 _shared_lock = threading.Lock()
 _shared_s3: Any = None
-
-# A body that S3 closed early or stopped sending before the declared length arrived. s3fs retries these
-# inside one call, so one of them reaching us means those retries are spent. The object is intact, so a
-# new read after a short pause usually succeeds. Only the HTTPClientError subclasses are listed, because
-# aiobotocore raises the bare base class for any unexpected send failure, and that must stay reportable.
-_TRANSIENT_READ_ERRORS = (
-    ClientPayloadError,
-    botocore.exceptions.IncompleteReadError,
-    botocore.exceptions.ResponseStreamingError,
-    botocore.exceptions.ConnectionClosedError,
-    botocore.exceptions.ReadTimeoutError,
-)
-_TRANSIENT_READ_RETRY_DELAY_SECONDS = 1.0
 
 
 def _get_shared_s3() -> Any:
@@ -119,11 +107,55 @@ def _read_first_values(s3: Any, path: str) -> pa.Table:
     )
 
 
+def _is_transient_s3_read_error(exc: BaseException) -> bool:
+    # aiobotocore streams the GetObject body straight from aiohttp. A connection the remote end
+    # drops mid-read, or a read that times out, gets aiobotocore's own translation into a plain
+    # botocore HTTPClientError/ConnectionError (aiobotocore/response.py's StreamingBody.read()).
+    # SSLError is a ConnectionError subclass but usually means a bad certificate, not a blip, so
+    # it is excluded here too, matching s3/writer.py's _is_transient_s3_write_error. aiohttp's
+    # ClientPayloadError is not a ClientConnectionError subclass, so aiobotocore never translates
+    # it; it reaches here raw instead.
+    if isinstance(exc, botocore.exceptions.SSLError):
+        return False
+    if isinstance(exc, botocore.exceptions.HTTPClientError | botocore.exceptions.ConnectionError):
+        return True
+    return isinstance(exc, aiohttp.ClientPayloadError)
+
+
+def _log_transient_read_retry(retry_state: RetryCallState) -> None:
+    # Mirrors the "parquet_read_client_rebuilt" log below for the same kind of recovery, so a
+    # worsening S3/network problem is visible before it starts failing whole batches.
+    exception = retry_state.outcome.exception() if retry_state.outcome else None
+    logger.warning(
+        "parquet_read_retrying",
+        s3_path=retry_state.args[-1] if retry_state.args else None,
+        attempt=retry_state.attempt_number,
+        error=str(exception),
+    )
+
+
+@retry(
+    retry=retry_if_exception(_is_transient_s3_read_error),
+    # s3fs already retries each range fetch internally for this exact class of error before it
+    # ever reaches here, so a failure that does reach here already outlasted that whole budget,
+    # which can itself run to several minutes under a sustained read timeout. Giving up once
+    # either attempt has run (stop_after_attempt) bounds the count, but a second attempt can still
+    # cost as much as the first; stop_after_delay cuts that short once the failure is already slow,
+    # so only a failure that was fast the first time around gets the extra attempt.
+    stop=stop_after_attempt(2) | stop_after_delay(5),
+    wait=wait_exponential_jitter(initial=1, max=10),
+    before_sleep=_log_transient_read_retry,
+    reraise=True,
+)
+def _retrying_read(read: Callable[[Any, str], pa.Table], s3: Any, path: str) -> pa.Table:
+    return read(s3, path)
+
+
 def _with_shared_s3(read: Callable[[Any, str], pa.Table], s3_path: str) -> pa.Table:
     s3_path_without_protocol = strip_s3_protocol(s3_path)
     s3 = _get_shared_s3()
     try:
-        return read(s3, s3_path_without_protocol)
+        return _retrying_read(read, s3, s3_path_without_protocol)
     except RuntimeError as e:
         # The RuntimeError s3fs raises here is a session whose event loop is gone. A fresh client is
         # the fix, and a single retry keeps a genuine fault from looping.
@@ -131,20 +163,7 @@ def _with_shared_s3(read: Callable[[Any, str], pa.Table], s3_path: str) -> pa.Ta
             raise
         logger.warning("parquet_read_client_rebuilt", s3_path=s3_path, error=str(e))
         _discard_shared_s3(s3)
-        return read(_get_shared_s3(), s3_path_without_protocol)
-    except _TRANSIENT_READ_ERRORS as e:
-        logger.warning("parquet_read_transient_error_retrying", s3_path=s3_path, error=str(e))
-
-    # The retry runs after the except block, so the first error's traceback is released before the
-    # second read. A new client also drops a pooled connection that the failed read can leave broken.
-    _discard_shared_s3(s3)
-    time.sleep(_TRANSIENT_READ_RETRY_DELAY_SECONDS)
-    try:
-        return read(_get_shared_s3(), s3_path_without_protocol)
-    except _TRANSIENT_READ_ERRORS as retry_error:
-        # NonReportable, so the batch consumer still retries the batch but a long outage does not
-        # open an error tracking issue when the batch uses all of its attempts.
-        raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from retry_error
+        return _retrying_read(read, _get_shared_s3(), s3_path_without_protocol)
 
 
 def read_parquet(s3_path: str) -> pa.Table:
