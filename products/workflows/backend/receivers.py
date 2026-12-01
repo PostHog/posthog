@@ -7,6 +7,7 @@ from posthog.models import Team
 
 from products.cohorts.backend.facade.ready_signals import connect_realtime_cohort_ready
 from products.workflows.backend.models import HogFlow, HogFlowOptimization, TeamWorkflowsConfig
+from products.workflows.backend.services.ab_tests import start_ab_tests
 
 
 def _sync_after_commit(team_id: int) -> None:
@@ -48,6 +49,13 @@ def workflow_saved(sender: type, instance: HogFlow, **kwargs: object) -> None:
         and HogFlowOptimization.objects.unscoped().filter(hog_flow_id=instance.id, enabled=True).exists()
     ):
         _sync_after_commit(instance.team_id)
+
+
+@receiver(post_save, sender=HogFlow, dispatch_uid="workflows_live_workflow_starts_ab_tests")
+def live_workflow_starts_ab_tests(sender: type, instance: HogFlow, **kwargs: object) -> None:
+    # Inside the workflow's own write, so a save that fails leaves its tests in draft.
+    if instance.status == HogFlow.State.ACTIVE and isinstance(instance.actions, list):
+        start_ab_tests(instance.team_id, instance.actions)
 
 
 def _resume_runs_waiting_for_cohort(sender: object, *, team_id: int, cohort_id: int, **kwargs: object) -> None:

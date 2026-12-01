@@ -162,6 +162,23 @@ class TestABTestSteps(APIBaseTest):
         test.refresh_from_db()
         assert (test.status, test.started_at is not None) == (test_status, test_status == "running")
 
+    def test_a_refused_go_live_leaves_the_test_in_draft(self) -> None:
+        TeamWorkflowsConfig.objects.update_or_create(
+            team=self.team, defaults={"capture_workflows_engagement_events": True}
+        )
+        flow = self._flow()
+        test = self._test(flow)
+        flow.actions = _graph(test.id)["actions"]
+        flow.save()
+        broken_goal = {"events": [{"filters": {"events": [{"id": "signed_up", "type": "events"}], "properties": "x"}}]}
+
+        with _flag(True):
+            response = self._save(flow, status="active", conversion=broken_goal)
+
+        assert response.status_code == 400, response.json()
+        test.refresh_from_db()
+        assert (test.status, test.started_at) == ("draft", None)
+
     @parameterized.expand(
         [
             ("holdout_arm_sends", "delay_b", {}, "must go straight to an exit"),

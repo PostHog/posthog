@@ -93,6 +93,21 @@ def validate_ab_test_flow(
         )
 
 
+def start_ab_tests(team_id: int, actions: list[dict[str, Any]]) -> None:
+    """Move the draft tests of a live workflow's ab_test steps to running. The judge counts days from here."""
+    test_ids = [
+        str(test_id)
+        for action in actions
+        if isinstance(action, dict)
+        and action.get("type") == AB_TEST_ACTION_TYPE
+        and _is_uuid(test_id := (action.get("config") or {}).get("test_id"))
+    ]
+    if test_ids:
+        HogFlowABTest.objects.unscoped().filter(
+            team_id=team_id, id__in=test_ids, status=HogFlowABTest.Status.DRAFT
+        ).update(status=HogFlowABTest.Status.RUNNING, started_at=timezone.now())
+
+
 def missing_arm_edges(actions: list[dict[str, Any]], edges: list[dict[str, Any]]) -> list[str]:
     """One message per ab_test step that lacks a branch edge for one of its arms."""
     wired = {(edge.get("from"), edge.get("index")) for edge in edges if edge.get("type") == "branch"}
@@ -149,9 +164,8 @@ def refuse_ab_test_start(
     conversion: Optional[Mapping[str, Any]],
     team: Team,
 ) -> None:
-    """Refuse to put a workflow live with an A/B test that couldn't be judged, else start its draft tests."""
+    """Refuse to put a workflow live with an A/B test that couldn't be judged."""
     steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
-    tests: list[HogFlowABTest] = []
     if not steps:
         return
     actions_by_id = {action.get("id"): action for action in actions}
@@ -170,7 +184,6 @@ def refuse_ab_test_start(
         )
         if test is None:
             raise serializers.ValidationError({"actions": f'The "{name}" step has no A/B test. Create one first.'})
-        tests.append(test)
         if (
             test.metric == HogFlowABTest.Metric.CONVERSION
             and not (conversion or {}).get("filters")
@@ -195,11 +208,6 @@ def refuse_ab_test_start(
                             "click tracking off, so the test couldn't count its clicks. Turn click tracking on."
                         }
                     )
-    # The judge counts days from here. A status save validates before its write, so a write that then fails
-    # starts the clock early.
-    HogFlowABTest.objects.unscoped().filter(
-        id__in=[test.id for test in tests], status=HogFlowABTest.Status.DRAFT
-    ).update(status=HogFlowABTest.Status.RUNNING, started_at=timezone.now())
 
 
 def create_ab_test(
