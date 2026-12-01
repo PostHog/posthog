@@ -371,6 +371,8 @@ function ConfigureStep(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
+            {scannerScope && scanner.scanner_type !== 'experiment' ? <ScannerScopeField scannerId={scannerId} /> : null}
+
             {isNew && goalDraft?.rationale ? (
                 <div
                     className="flex items-start gap-2 rounded border border-[var(--color-ai)] p-3 text-sm"
@@ -381,7 +383,7 @@ function ConfigureStep(): JSX.Element {
                 </div>
             ) : null}
             {isTypeSelectable ? (
-                <LemonField name="scanner_type" label="Scanner type" className="items-start">
+                <LemonField name="scanner_type" label="Scanner output type" className="items-start">
                     <LemonSelect
                         data-attr="vision-editor-type-select"
                         value={scanner.scanner_type}
@@ -422,7 +424,7 @@ function ConfigureStep(): JSX.Element {
                 </LemonField>
             ) : (
                 <div className="space-y-1">
-                    <label className="block text-sm font-medium">Scanner type</label>
+                    <label className="block text-sm font-medium">Scanner output type</label>
                     <LemonTag type="option">
                         {SCANNER_TYPE_OPTIONS.find((o) => o.value === scanner.scanner_type)?.label ??
                             scanner.scanner_type}
@@ -430,7 +432,7 @@ function ConfigureStep(): JSX.Element {
                     <div className="text-xs text-muted">
                         {isNew
                             ? 'A scanner started from an experiment is an experiment scanner.'
-                            : 'Scanner type is fixed after creation.'}
+                            : 'Scanner output type is fixed after creation.'}
                     </div>
                 </div>
             )}
@@ -445,8 +447,6 @@ function ConfigureStep(): JSX.Element {
             </div>
 
             <ScannerTypeConfigEditor scannerId={scannerId} />
-
-            {scannerScope && scanner.scanner_type !== 'experiment' ? <ScannerScopeField scannerId={scannerId} /> : null}
 
             <LemonField name="emits_signals">
                 {({ value, onChange }) => (
