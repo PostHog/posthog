@@ -363,7 +363,7 @@ export interface SuggestionPayload {
     rejectText?: string
     diffShowRunButton?: boolean
     readOnly?: boolean
-    source?: 'max_ai' | 'hogql_fixer' | 'query_history' | 'unsaved_changes'
+    source?: 'max_ai' | 'hogql_fixer' | 'query_history' | 'unsaved_changes' | 'outdated_draft'
     onAccept: (
         shouldRunQuery: boolean,
         actions: sqlEditorLogicType['actions'],
@@ -389,6 +389,16 @@ export type UpdateViewPayload = Partial<DatabaseSchemaViewTable> & {
 
 type LegacyDataVisualizationNode = DataVisualizationNode & {
     connectionId?: string
+}
+
+function isDraftOutdated(
+    draft: { baseline_query?: string; edited_history_id?: string },
+    view: DataWarehouseSavedQuery
+): boolean {
+    if (draft.edited_history_id && view.latest_history_id) {
+        return draft.edited_history_id !== view.latest_history_id
+    }
+    return draft.baseline_query !== undefined && draft.baseline_query !== (view.query?.query ?? '')
 }
 
 function hasOwnProperty(object: Record<string, any>, key: string): boolean {
@@ -752,7 +762,7 @@ export interface sqlEditorLogicValues {
     sourceQuery: DataVisualizationNode
     splitQueryRanges: QueryRange[]
     suggestedQueryInput: string
-    suggestedSource: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | null
+    suggestedSource: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | 'outdated_draft' | null
     suggestionPayload: SuggestionPayload | null
     upstream: {
         edges: DataModelingEdge[]
@@ -1289,7 +1299,7 @@ export interface sqlEditorLogicActions {
         suggestedQueryInput: string,
         source?: SuggestionPayload['source']
     ) => {
-        source: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | undefined
+        source: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | 'outdated_draft' | undefined
         suggestedQueryInput: string
     }
     setUpstreamViewMode: (mode: 'graph' | 'table') => {
@@ -1345,7 +1355,7 @@ export interface sqlEditorLogicMeta {
         placeholderValues: (placeholders: SQLEditorPlaceholder[]) => Record<string, string> | null
         suggestedSource: (
             suggestionPayload: SuggestionPayload | null
-        ) => 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | null
+        ) => 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | 'outdated_draft' | null
         diffShowRunButton: (suggestionPayload: SuggestionPayload | null) => boolean | undefined
         acceptText: (suggestionPayload: SuggestionPayload | null) => string
         rejectText: (suggestionPayload: SuggestionPayload | null) => string
@@ -4457,17 +4467,24 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                         return
                     }
 
+                    const savedViewQuery = view.query?.query ?? ''
+                    const outdatedDraftQuery =
+                        localDraft && isDraftOutdated(localDraft, view) && localDraft.q !== undefined
+                            ? String(localDraft.q)
+                            : null
                     const queryToOpen =
-                        searchParams.open_query ??
-                        (hasOwnProperty(hashParams, 'q') ? String(hashParams.q) : (view.query?.query ?? ''))
+                        outdatedDraftQuery !== null
+                            ? savedViewQuery
+                            : (searchParams.open_query ??
+                              (hasOwnProperty(hashParams, 'q') ? String(hashParams.q) : savedViewQuery))
 
-                    if (localDraft?.baseline_query !== undefined) {
+                    if (outdatedDraftQuery === null && localDraft?.baseline_query !== undefined) {
                         view = {
                             ...view,
                             query: { ...view.query, kind: NodeKind.HogQLQuery, query: localDraft.baseline_query },
                         }
                     }
-                    if (localDraft?.edited_history_id) {
+                    if (outdatedDraftQuery === null && localDraft?.edited_history_id) {
                         actions.setInProgressViewEdit(view.id, localDraft.edited_history_id)
                     }
                     if (outputTabFromUrl) {
@@ -4484,6 +4501,19 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     }
                     if (hasFiltersHashParam) {
                         actions.setSourceQuery(applyFiltersFromUrl(values.sourceQuery))
+                    }
+                    if (outdatedDraftQuery !== null && outdatedDraftQuery !== savedViewQuery) {
+                        lemonToast.info('This view changed after your last edit.')
+                        actions._setSuggestionPayload({
+                            suggestedValue: outdatedDraftQuery,
+                            originalValue: savedViewQuery,
+                            acceptText: 'Keep my edits',
+                            rejectText: 'Use saved version',
+                            diffShowRunButton: false,
+                            onAccept: queryHistorySuggestionOnAccept,
+                            onReject: queryHistorySuggestionOnReject,
+                            source: 'outdated_draft',
+                        })
                     }
                     actions.setViewLoading(false)
                     actions.setViewQueryLoading(false)

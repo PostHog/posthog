@@ -509,11 +509,11 @@ describe('sqlEditorLogic', () => {
             logic.unmount()
             initKeaTests()
             mountEditor()
-            serverViewQuery = 'SELECT latest_saved'
             await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
                 .toDispatchActions(['createTab', 'setQueryInput'])
                 .toFinishAllListeners()
                 .toMatchValues({ queryInput: 'SELECT unfinished', hasEditorChanges: true })
+            serverViewQuery = 'SELECT latest_saved'
 
             await expectLogic(logic, () => {
                 logic.actions.discardChanges()
@@ -783,44 +783,54 @@ describe('sqlEditorLogic', () => {
             expect(queryRequests[0].variables).toEqual({ 'region-id': selectedVariable })
         })
 
-        it('preserves the view revision the recovered edits were based on', async () => {
-            serverViewHistoryId = 'original-revision'
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-            logic.actions.setQueryInput('SELECT unfinished')
-            logic.unmount()
-            initKeaTests()
-            serverViewHistoryId = 'new-revision'
-            serverViewQuery = 'SELECT another_edit'
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-            expect(logic.values.inProgressViewEdits[MOCK_VIEW.id]).toEqual('original-revision')
-            expect(
-                sqlEditorDraftStorage(MOCK_DEFAULT_USER.uuid, MOCK_DEFAULT_TEAM.id, `view:${MOCK_VIEW.id}`)?.get()
-            ).toMatchObject({ edited_history_id: 'original-revision' })
-            await expectLogic(logic, () =>
-                logic.actions.updateView({
-                    id: MOCK_VIEW.id,
-                    query: { kind: NodeKind.HogQLQuery, query: 'SELECT unfinished' },
-                    edited_history_id: 'original-revision',
-                    types: [],
+        it.each([
+            ['keeps the recovered edits on top of', 'accept', 'SELECT unfinished'],
+            ['drops the recovered edits for', 'reject', 'SELECT another_edit'],
+        ])(
+            '%s the newer saved view when the view changed after the edits began',
+            async (_name, choice, expectedQuery) => {
+                serverViewHistoryId = 'original-revision'
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+                logic.actions.setQueryInput('SELECT unfinished')
+                logic.unmount()
+                initKeaTests()
+                serverViewHistoryId = 'new-revision'
+                serverViewQuery = 'SELECT another_edit'
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+
+                expect(logic.values).toMatchObject({
+                    savedQueryInput: 'SELECT another_edit',
+                    suggestionPayload: {
+                        originalValue: 'SELECT another_edit',
+                        suggestedValue: 'SELECT unfinished',
+                        acceptText: 'Keep my edits',
+                        rejectText: 'Use saved version',
+                    },
                 })
-            )
-                .toDispatchActions(['_setSuggestionPayload'])
-                .toFinishAllListeners()
-                .toNotHaveDispatchedActions([
-                    'updateViewSuccess',
-                    dataWarehouseViewsLogic.actionTypes.updateDataWarehouseSavedQuery,
-                ])
-            expect(logic.values.suggestionPayload).toMatchObject({
-                originalValue: 'SELECT another_edit',
-                suggestedValue: 'SELECT unfinished',
-            })
-        })
+
+                if (choice === 'accept') {
+                    logic.props.editor!.getValue = () => logic.values.suggestedQueryInput
+                    logic.actions.onAcceptSuggestedQueryInput()
+                } else {
+                    logic.actions.onRejectSuggestedQueryInput()
+                }
+                await expectLogic(logic).toFinishAllListeners()
+                expect(logic.values).toMatchObject({
+                    queryInput: expectedQuery,
+                    savedQueryInput: 'SELECT another_edit',
+                    suggestionPayload: null,
+                })
+                if (choice === 'accept') {
+                    expect(logic.values.inProgressViewEdits[MOCK_VIEW.id]).toEqual('new-revision')
+                }
+            }
+        )
 
         it('clears the local draft after reverting to the saved query', async () => {
             mountEditor()
