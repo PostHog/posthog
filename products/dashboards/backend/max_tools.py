@@ -515,7 +515,9 @@ class UpsertDashboardTool(MaxTool):
             else:
                 insight = resolved
 
-            check_can_add_insight_to_dashboard(self._user, dashboard, insight.query, self.user_access_control)
+            check_can_add_insight_to_dashboard(
+                self._user, dashboard, insight.query, self.user_access_control, insight=insight
+            )
 
             tile, created = DashboardTile.objects_including_soft_deleted.get_or_create(
                 dashboard=dashboard,
@@ -587,7 +589,9 @@ class UpsertDashboardTool(MaxTool):
             existing_tile = short_id_to_tile.get(insight_id)
             becomes_live = existing_tile is None or existing_tile.deleted
             if becomes_live:
-                check_can_add_insight_to_dashboard(self._user, dashboard, insight.query, self.user_access_control)
+                check_can_add_insight_to_dashboard(
+                    self._user, dashboard, insight.query, self.user_access_control, insight=insight
+                )
 
             if existing_tile:
                 # Restore if soft deleted

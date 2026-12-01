@@ -43,6 +43,16 @@ class InsightSummary:
 
 
 @dataclass(frozen=True)
+class InsightAccessRow:
+    """What a share gate needs to decide whether a user may see an insight, and which query it runs."""
+
+    id: int
+    team_id: int
+    created_by_id: int | None
+    query: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
 class InsightVariableDefinition:
     """A saved query variable, as callers outside product analytics read it.
 

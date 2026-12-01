@@ -853,7 +853,10 @@ def _place_insight_tile(
     # The dashboard's public link or subscription must not expose a query the editor can't run.
     from posthog.api.sharing_publish_gate import check_can_add_insight_to_dashboard
 
-    check_can_add_insight_to_dashboard(user, _to_summary(dashboard), query, user_access_control)
+    from products.product_analytics.backend.facade.api import insights_in_project
+
+    insight = next(iter(insights_in_project(project_id=dashboard.team.project_id, insight_ids=[insight_id])), None)
+    check_can_add_insight_to_dashboard(user, _to_summary(dashboard), query, user_access_control, insight=insight)
 
     return insight_membership_logic.restore_or_create_insight_tile(dashboard=dashboard, insight_id=insight_id)
 
