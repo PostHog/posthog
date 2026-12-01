@@ -12,6 +12,7 @@ interface RequestArgs {
     body?: Record<string, unknown>
 }
 
+const WORKFLOW_UUID = '01a23285-1d74-0000-17e9-9e6ba19527b9'
 const BATCH_FILTERS = { properties: [{ key: 'email', value: 'is_set', type: 'person' }] }
 
 /**
@@ -163,7 +164,7 @@ describe('workflows batch handlers', () => {
                 })
 
                 const refusal = runBatchTool.handler(context, {
-                    workflow_id: 'wf-1',
+                    workflow_id: WORKFLOW_UUID,
                     acknowledged_affected_count: 5001,
                     confirm_token: 'tok-123',
                 })
@@ -265,7 +266,7 @@ describe('workflows batch handlers', () => {
             })
 
             const refusal = scheduleCreateTool.handler(context, {
-                workflow_id: 'wf-1',
+                workflow_id: WORKFLOW_UUID,
                 rrule: 'FREQ=DAILY;INTERVAL=1',
                 starts_at: '2026-06-01T00:00:00Z',
                 timezone: 'UTC',
