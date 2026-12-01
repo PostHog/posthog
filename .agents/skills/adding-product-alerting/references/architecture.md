@@ -52,10 +52,10 @@ A source kind is one product's alerts on the platform, such as insight, logs, me
 
 A product's own alert row and its platform copy share one `owner`: `source` or `platform`. The owner is the only stack that evaluates, delivers and writes the alert. `legacy_configuration_id` links the copy to the source row.
 
-- Ownership changes through `take_ownership` and `give_back_ownership` in the platform facade, which write the copy. The caller writes `owner` and `owner_changed_at` on its own row in the same transaction. For insight, `hand_over` and `roll_back_team` in `products/alerts/backend/platform_cutover.py` do this for the cutover and rollback commands and for new alerts.
-- An edit to a platform-owned alert goes through the source's API and is mirrored into the copy. `products/alerts/backend/platform_ownership.py` holds the insight version.
-- A new alert in a team that has cut over starts on the platform. Behind a flag, an insight alert can be created with no source row at all.
-- After a cutover, the source stack keeps evaluating the moved alerts for a shadow week without delivering, so the two stacks can be compared.
+- Ownership moves one way, through `take_ownership` in the platform facade, which writes the copy. The caller writes `owner` and `owner_changed_at` on its own row in the same transaction. `hand_over` does this for new alerts: in `products/alerts/backend/platform_cutover.py` for insight, and in `products/logs/backend/platform_ownership.py` for logs. Nothing hands an alert back to its source stack.
+- An edit to a platform-owned alert goes through the source's API, starts from the copy's settings, and writes only the copy. The source row keeps what the source still needs, such as an insight alert's insight and subscriptions. `products/alerts/backend/platform_ownership.py` holds the insight version, and `products/logs/backend/platform_ownership.py` the logs one.
+- A new alert starts on the platform when the platform can run it. Behind a flag, an insight alert can be created with no source row at all.
+- The source stack does not evaluate a platform-owned alert after the move. An insight copy the insight stack still owns gets none of its alert's edits, so the platform switches it off at its next check.
 
 ### Destinations and delivery
 

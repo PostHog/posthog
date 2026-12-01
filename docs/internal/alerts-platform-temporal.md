@@ -375,6 +375,13 @@ The write happens after the Postgres transaction commits, not inside it.
 ClickHouse outage costs a gap in history rather than an alert left due with its state unwritten.
 `alerts_platform_history_rows_dropped_total` counts that gap.
 
+Some rows come from no check.
+`copy_logs_alert_history_to_platform` and `copy_insight_alert_history_to_platform` copy a source stack's own alert history into the table, so it outlives the source's rows.
+A copied row's evaluation key is `legacy:<row id>`, after the source history row it came from, so a rerun copies only the rows the table lacks, and a copy never shares a key or a deduplication token with a row the platform recorded.
+Its condition and settings snapshots are empty, because the source kept no snapshot of what it checked against and today's settings would read as the ones the check ran under.
+It has no firing start, so delivery never reads a copy as the opening of a firing it resolves.
+These rows go through `insert_backfilled_events`, which raises on a ClickHouse failure, because a copy that dropped rows silently would report history that never landed.
+
 `platform_alert_events` is a plain `ReplicatedMergeTree`, because every row is a distinct check
 and nothing supersedes anything.
 A `ReplacingMergeTree` would have made every count over the table wrong on any part a merge had
@@ -572,7 +579,7 @@ Every other check gets one 12-minute attempt.
 AI and forecast detector checks call the AI gateway on both stacks while both run, and each call is billed to the project, so the backfill leaves those alerts out.
 Pass `--include-ai-detector` to copy both kinds, with `--team-id` or `--ids-file` for an internal project, until the insight cutover.
 An AI or forecast detector alert created or turned back on later waits for the next backfill run with the flag.
-A copy made without the flag is switched off at its next check when its alert has since moved to the AI or forecast detector.
+A copy the insight stack still owns is switched off at its next check, whatever its detector, because the insight cutover is final and its alert's edits no longer reach it.
 The AI queue's worker needs `CLICKHOUSE_ALERTS_PLATFORM_INSIGHT_USER` and its token file too, or those checks query as the worker's own ClickHouse user.
 Run it only after the evaluation worker's chart sets `CLICKHOUSE_ALERTS_PLATFORM_INSIGHT_USER` and its token file.
 Insight checks tag their queries with `ClickHouseUser.ALERTS_PLATFORM_INSIGHT`, a user of their own, so the parallel run never takes from the per-user budget of the user that production insight alerts query as.
@@ -580,27 +587,26 @@ Without that env the tag resolves to the worker's default user, which other work
 Logs checks use their own user, `alerts_platform_logs`, on the logs cluster.
 Logs checks also wait for room in a fleet-wide pool of batches, `ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES` (default 5). A batch runs its cohort queries one after another, so this bounds the parallel run's concurrent logs queries however many teams are copied. A batch the pool turns away waits on a workflow timer and tries again for up to 20 seconds, so it usually still runs within its own minute. The wait holds no worker slot, because it is a timer in the workflow rather than a sleep in the evaluation activity. A batch still without a slot after that keeps its due time and a later tick picks it up, so a pool that is too small shows up as scheduler lag for `source=logs` and as `alerts_platform_checks_deferred_total{source="logs"}`.
 
-Every copy adds ClickHouse load beside production's, so roll it out in steps.
-A full logs backfill hit ClickHouse's per-user concurrent query limit and had to be removed.
+Two pools bound insight checks:
 
-1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
-2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
-3. Watch scheduler lag for `source=insight`, and the `capacity` skip reason on the platform's skipped-check counter. Capacity skips mean ClickHouse refused the query for load.
-4. Widen the sample only while both stay flat. Two pools bound the parallel run, whatever the sample size:
-   - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick.
-   - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS` caps the checks admitted at once, and defaults to the query cap. An admitted check also locks itself, so a later run never starts the same check while it runs. An admitted check holds an evaluation worker slot until it ends, including while it waits for a query slot, so keep this cap inside the workers' activity slots.
+- `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick.
+- `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS` caps the checks admitted at once, and defaults to the query cap. An admitted check also locks itself, so a later run never starts the same check while it runs. An admitted check holds an evaluation worker slot until it ends, including while it waits for a query slot, so keep this cap inside the workers' activity slots.
 
-   Each worker reads both caps from its own environment, so set them to the same values on every worker that runs insight checks, the AI detector worker included.
-   A batch refills the check slots its finished checks free, in rounds within its tick, so the caps limit concurrency rather than checks per minute.
-   `ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK` bounds how many teams' batches start each minute, so a larger sample can need it raised. Sixty times its value must cover the batch keys due per hour. Otherwise the checks due at the top of the hour start later and later, while ClickHouse stays idle.
+Each worker reads both caps from its own environment, so set them to the same values on every worker that runs insight checks, the AI detector worker included.
+A batch refills the check slots its finished checks free, in rounds within its tick, so the caps limit concurrency rather than checks per minute.
+`ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK` bounds how many teams' batches start each minute. Sixty times its value must cover the batch keys due per hour. Otherwise the checks due at the top of the hour start later and later, while ClickHouse stays idle.
+Raise the query cap from its default of 10 only while the daily count of refused queries, `exception_code = 202` in `query_log`, stays flat for `alerts_platform_insight`. Do not size it from per-second concurrency, which overcounts because short queries that run back to back inside one second read as concurrent. Code 202 also covers the server-wide limit, so a rise is a reason to look rather than proof that the cap caused it.
+Scheduler lag for `source=insight` and the `capacity` skip reason on the skipped-check counter show a pool that is too small. Capacity skips mean ClickHouse refused the query for load.
+The platform's insight queries carry a `client_query_id` that starts with `alerts-platform-insight:` in `query_log`.
 
-5. Raise that cap from its default of 10 only while the daily count of refused queries, `exception_code = 202` in `query_log`, stays flat for both `alerts_platform_insight` and the user that production insight alerts query as. The first shows the parallel run's own contention. The second shows whether it reaches production through the server-wide limit. Do not size it from per-second concurrency, which overcounts because short queries that run back to back inside one second read as concurrent. Code 202 also covers the server-wide limit, so a rise is a reason to look rather than proof that the cap caused it.
+Both backfills first ran as parallel runs beside the logs and insight stacks' own checks, widened by `--sample-percent` in steps because a full logs backfill once hit ClickHouse's per-user concurrent query limit. The logs and insight cutovers ended both parallel runs.
 
-To stop either parallel run, logs or insight, pass `--disable` to its backfill, with `--team-id` to stop one team.
-Pass `--ids-file` to either backfill, with one alert id per line, to copy only those alerts or, with `--disable`, to switch only their copies off. A rollout uses it to retire the alerts a comparison has enough evidence for and spend the load on the ones it still lacks.
-It switches the copies off and keeps their rows, state and history. Checks already running finish.
-Running the backfill again turns them back on at the production alert's next due time.
-An hourly alert on the platform checks on a UTC grid, while production checks it at the alert's creation minute, so the two stacks check an hourly alert at different minutes.
+Pass `--disable` to either backfill, with `--team-id` for one team, to switch its copies off.
+Since the cutovers a copy is the alert itself, so this stops the alert's checks.
+It keeps their rows, state and history. Checks already running finish.
+Pass `--ids-file` to either backfill, with one alert id per line, to copy only those alerts or, with `--disable`, to switch only their copies off.
+Running the backfill again turns them back on at the source alert's next due time.
+An hourly alert on the platform checks on a UTC grid, where the insight stack checked it at the alert's creation minute.
 
 ## Evaluation fleet capacity
 
