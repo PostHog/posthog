@@ -1,0 +1,151 @@
+import pytest
+import unittest.mock
+
+import pyarrow as pa
+import deltalake
+import structlog
+from structlog.testing import capture_logs
+
+from posthog.sync import database_sync_to_async
+
+from products.data_modeling.backend.facade.contracts import SnapshotDisabledError, SnapshotRunConflictError
+from products.data_modeling.backend.facade.models import DataModelingJob
+from products.data_modeling.backend.logic.snapshot import begin_snapshot_run
+from products.data_modeling.backend.temporal.activities.incremental_write import DuplicateUniqueKeyError
+from products.data_modeling.backend.temporal.activities.materialize_view import get_aws_storage_options
+from products.data_modeling.backend.temporal.activities.snapshot_write import (
+    VALID_FROM,
+    VALID_TO,
+    SnapshotContractError,
+    SnapshotEmptyResultError,
+    SnapshotHistoryUnreadableError,
+)
+from products.data_modeling.backend.temporal.tests.test_materialize_view_incremental import _run, _settings
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
+
+MATERIALIZE_VIEW = "products.data_modeling.backend.temporal.activities.materialize_view"
+PLAN_FIELDS: list[pa.Field] = [pa.field("id", pa.int64()), pa.field("plan", pa.string())]
+SNAPSHOT = {"strategy": "check", "unique_key": ["id"]}
+TYPES = [("id", "Int64"), ("plan", "String")]
+
+
+def _batch(rows: list[tuple[int | None, str]]) -> pa.RecordBatch:
+    return pa.RecordBatch.from_pylist(
+        [{"id": id, "plan": plan} for id, plan in rows],
+        schema=pa.schema(PLAN_FIELDS),
+    )
+
+
+def _enabled(enabled: bool = True):
+    return unittest.mock.patch(f"{MATERIALIZE_VIEW}.snapshot_materialization_enabled", return_value=enabled)
+
+
+async def _configure(asaved_query, state: dict | None = None) -> None:
+    asaved_query.snapshot_config = SNAPSHOT
+    asaved_query.snapshot_state = state
+    await database_sync_to_async(asaved_query.save)(update_fields=["snapshot_config", "snapshot_state"])
+
+
+async def _new_job(ateam, asaved_query) -> DataModelingJob:
+    return await database_sync_to_async(DataModelingJob.objects.create)(
+        team=ateam, saved_query=asaved_query, status=DataModelingJob.Status.RUNNING, workflow_id="test-workflow"
+    )
+
+
+async def _snapshot_run(activity_environment, ateam, anode, job, adag, rows):
+    return await _run(activity_environment, ateam, anode, job, adag, _batch(rows), column_types=TYPES)
+
+
+def _versions(history_table_uri: str) -> list[tuple[int, str, bool]]:
+    table = deltalake.DeltaTable(history_table_uri, storage_options=get_aws_storage_options()).to_pyarrow_table()
+    rows = table.sort_by([("id", "ascending"), (VALID_FROM, "ascending")]).to_pylist()
+    return [(row["id"], row["plan"], row[VALID_TO] is None) for row in rows]
+
+
+@pytest.mark.usefixtures("minio_client")
+class TestSnapshotMaterialization:
+    async def test_runs_keep_the_current_table_and_record_every_version(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        second_job = await _new_job(ateam, asaved_query)
+
+        with _settings(bucket_name), _enabled(), capture_logs() as logs:
+            with unittest.mock.patch(f"{MATERIALIZE_VIEW}.LOGGER", structlog.get_logger(MATERIALIZE_VIEW)):
+                await _snapshot_run(activity_environment, ateam, anode, ajob, adag, [(1, "free"), (2, "free")])
+                result = await _snapshot_run(
+                    activity_environment, ateam, anode, second_job, adag, [(1, "paid"), (3, "free")]
+                )
+
+        current = deltalake.DeltaTable(result.table_uri, storage_options=get_aws_storage_options()).to_pyarrow_table()
+        assert sorted(current.to_pylist(), key=lambda row: row["id"]) == [
+            {"id": 1, "plan": "paid"},
+            {"id": 3, "plan": "free"},
+        ]
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        state = asaved_query.snapshot_state
+        assert (state["run_sequence"], state.get("lock_job_id")) == (2, None)
+        assert _versions(state["history_table_uri"]) == [
+            (1, "free", False),
+            (1, "paid", True),
+            (2, "free", False),
+            (3, "free", True),
+        ]
+        messages = [entry["event"] for entry in logs]
+        assert "Snapshot run 2: 1 added, 1 changed, 1 removed, 0 unchanged, in 1 key bucket(s)" in messages
+
+    @pytest.mark.parametrize(
+        "rows,error",
+        [
+            pytest.param([(1, "free"), (1, "paid")], DuplicateUniqueKeyError, id="duplicate_key"),
+            pytest.param([(None, "free")], SnapshotContractError, id="null_key"),
+            pytest.param([], SnapshotEmptyResultError, id="empty_result"),
+        ],
+    )
+    async def test_a_result_without_a_history_fails_before_the_history_changes(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag, rows, error
+    ):
+        await _configure(asaved_query)
+        second_job = await _new_job(ateam, asaved_query)
+
+        with _settings(bucket_name), _enabled():
+            await _snapshot_run(activity_environment, ateam, anode, ajob, adag, [(1, "free")])
+            await database_sync_to_async(asaved_query.refresh_from_db)()
+            history_table_uri = asaved_query.snapshot_state["history_table_uri"]
+            with pytest.raises(error):
+                await _snapshot_run(activity_environment, ateam, anode, second_job, adag, rows)
+
+        assert _versions(history_table_uri) == [(1, "free", True)]
+
+    async def test_a_recorded_history_that_cannot_be_read_is_never_started_over(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        missing = f"s3://{bucket_name}/gone/history"
+        await _configure(asaved_query, {"run_sequence": 1, "run_job_id": "earlier", "history_table_uri": missing})
+
+        with _settings(bucket_name), _enabled():
+            with pytest.raises(SnapshotHistoryUnreadableError):
+                await _snapshot_run(activity_environment, ateam, anode, ajob, adag, [(1, "free")])
+
+        assert not deltalake.DeltaTable.is_deltatable(missing, storage_options=get_aws_storage_options())
+
+    async def test_a_run_fails_while_another_run_holds_the_model(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        await database_sync_to_async(begin_snapshot_run)(asaved_query.id, "another-job")
+
+        with _settings(bucket_name), _enabled(), pytest.raises(SnapshotRunConflictError):
+            await _snapshot_run(activity_environment, ateam, anode, ajob, adag, [(1, "free")])
+
+    async def test_a_run_fails_closed_when_snapshots_are_off(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+
+        with _settings(bucket_name), _enabled(False), pytest.raises(SnapshotDisabledError):
+            await _snapshot_run(activity_environment, ateam, anode, ajob, adag, [(1, "free")])
+
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert asaved_query.snapshot_state is None
