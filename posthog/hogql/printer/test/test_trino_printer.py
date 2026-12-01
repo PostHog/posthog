@@ -441,6 +441,10 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
         ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
         ("groupArray(greatest(now() - created_at, now() - created_at))[1]", "SELECT element_at(array_agg(greatest("),
+        ("[assumeNotNull(empty(user_id))][1]", 'SELECT element_at(ARRAY[("users"."user_id" IS NULL'),
+        ("[assumeNotNull(isValidJSON(user_id))][1]", "SELECT element_at(ARRAY[(TRY(json_parse("),
+        ("[greatest(empty(user_id), empty(user_id))][1]", "SELECT element_at(ARRAY[greatest("),
+        ("[arrayMin([empty(user_id)])][1]", "SELECT element_at(ARRAY[array_min("),
         ("arrayMap(s -> empty(s), [user_id])[1]", 'SELECT element_at(transform(ARRAY["users"."user_id"], "s" ->'),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
@@ -3873,6 +3877,14 @@ def test_curated_array_field_over_a_text_column_compares_as_text(structure: str,
             "`id` String, `tiers` Nullable(String)",
             "SELECT groupArray(tiers)[1] FROM prices",
             "cardinality(__hogql_array_read[1])), '', element_at(",
+        ),
+        *(
+            (structure, "SELECT tiers[1] FROM prices", 'SELECT element_at("prices"."tiers", 1)')
+            for structure in (
+                "`id` String, `tiers` Array(Tuple(a Int64, b String))",
+                "`id` String, `tiers` Array(Array(Int64))",
+                "`id` String, `tiers` Array(UUID)",
+            )
         ),
         (
             "`id` String, `tiers` Array(String)",

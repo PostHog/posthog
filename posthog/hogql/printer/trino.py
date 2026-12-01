@@ -456,6 +456,12 @@ def _array_read_default(item_type: ast.ConstantType) -> str | None:
     return None
 
 
+def _type_shape(constant_type: ast.ConstantType) -> tuple[type, ...]:
+    if isinstance(constant_type, ast.ArrayType):
+        return (ast.ArrayType, *_type_shape(constant_type.item_type))
+    return (type(constant_type),)
+
+
 def _bounds_checked_read(array: str, index: str, default: str, *, literal_index: bool) -> str:
     out_of_range = f"{index} > cardinality({array}) OR {index} < -cardinality({array})"
     if not literal_index:
@@ -5131,6 +5137,15 @@ class TrinoPrinter(PostgresPrinter):
         cache[id(node)] = (node, proven)
         return proven
 
+    def _resolver_agrees_with_printer(self, node: ast.Expr) -> bool:
+        while isinstance(node, ast.Alias):
+            node = node.expr
+        resolver_type = node.type.resolve_constant_type(self.context) if node.type is not None else None
+        printer_type = self._resolve_type(node)
+        if resolver_type is None or printer_type is None:
+            return False
+        return _type_shape(resolver_type) == _type_shape(printer_type)
+
     def _prints_resolved_type_uncached(self, node: ast.Expr) -> bool:
         while isinstance(node, ast.Alias):
             node = node.expr
@@ -5148,7 +5163,12 @@ class TrinoPrinter(PostgresPrinter):
             return self._prints_resolved_type(operands.left) and self._prints_resolved_type(operands.right)
         if isinstance(node, ast.Call):
             values = _branch_values(node)
-            return all(self._prints_resolved_type(value) for value in (node.args if values is None else values))
+            if values is not None:
+                return all(self._prints_resolved_type(value) for value in values)
+            return all(
+                self._prints_resolved_type(argument) and self._resolver_agrees_with_printer(argument)
+                for argument in node.args
+            )
         if isinstance(node, (ast.Array, ast.Tuple)):
             return all(self._prints_resolved_type(value) for value in node.exprs)
         return False
