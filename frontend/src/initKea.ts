@@ -38,8 +38,6 @@ const ERROR_FILTER_ALLOW_LIST = [
     'fetchSpans',
     'fetchSparkline',
     'loadInboxSummary', // The inbox summary has an inline retry control.
-    'loadRecentLlmChats', // The ticket sidebar widget has an inline retry control.
-    'loadRecentLlmChatPreviews', // A chat without a preview falls back to its trace name.
     'loadOfflineExperiments', // Offline views provide inline retry states.
     'loadOfflineScorerOptions',
     'loadOfflineSuggestedScorers',

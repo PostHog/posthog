@@ -12,7 +12,7 @@ import { SessionRecordingPanel } from '../../scenes/ticket/SessionRecordingPanel
 import { StaffActionsPanel } from '../../scenes/ticket/StaffActionsPanel'
 import { supportTicketSceneLogic } from '../../scenes/ticket/supportTicketSceneLogic'
 import { TicketActivityPanel } from '../../scenes/ticket/TicketActivityPanel'
-import { RecentLlmChatsPanel } from '../RecentLlmChatsPanel/RecentLlmChatsPanel'
+import { recentLlmChatsSlot } from '../RecentLlmChatsPanel/recentLlmChatsSlot'
 import { TicketSidebarWidgetSlots } from '../TicketSidebarWidgets/ticketSidebarLayout'
 import { TicketSidebarWidgets } from '../TicketSidebarWidgets/TicketSidebarWidgets'
 
@@ -75,10 +75,7 @@ export function SupportTicketSidebarWidgets({ ticketId }: { ticketId: string }):
             ) : null,
             unavailableReason: WIDGET_TICKET_ONLY,
         },
-        llm_chats: {
-            content: personUuid ? <RecentLlmChatsPanel personId={personUuid} /> : null,
-            unavailableReason: 'This ticket has no linked person.',
-        },
+        llm_chats: recentLlmChatsSlot(personUuid),
         previous_tickets: {
             content: isWidgetTicket ? (
                 <PreviousTicketsPanel

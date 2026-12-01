@@ -1,6 +1,5 @@
 import { expectLogic } from 'kea-test-utils'
 
-import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -85,7 +84,6 @@ describe('recentLlmChatsLogic', () => {
     })
 
     afterEach(() => {
-        resumeKeaLoadersErrors()
         logic?.unmount()
         logic = undefined
     })
@@ -112,7 +110,6 @@ describe('recentLlmChatsLogic', () => {
     })
 
     it('still lists the chats when their previews fail to load', async () => {
-        silenceKeaLoadersErrors()
         previewsAnswer = () => [500, { detail: 'failed' }]
 
         const mounted = await mountAndLoad()
@@ -124,7 +121,6 @@ describe('recentLlmChatsLogic', () => {
     })
 
     it('reports a failed load and recovers on the next one', async () => {
-        silenceKeaLoadersErrors()
         const succeed = listAnswer
         listAnswer = () => [500, { detail: 'failed' }]
 

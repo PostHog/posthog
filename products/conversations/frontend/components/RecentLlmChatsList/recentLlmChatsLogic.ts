@@ -80,10 +80,10 @@ export interface recentLlmChatsLogicActions {
         errorObject?: any
     }
     loadRecentLlmChatsSuccess: (
-        traces: TraceListItemApi[],
+        traces: TraceListItemApi[] | null,
         payload?: any
     ) => {
-        traces: TraceListItemApi[]
+        traces: TraceListItemApi[] | null
         payload?: any
     }
 }
@@ -125,32 +125,42 @@ export const recentLlmChatsLogic: LogicWrapper<recentLlmChatsLogicType> = kea<re
         traces: [
             null as TraceListItemApi[] | null,
             {
+                // A failed read answers null and does not reject, so the panel shows its own retry and the
+                // app-wide toast for a failed loader stays quiet.
                 loadRecentLlmChats: async () => {
-                    const page = await aiObservabilityApi.aiObservabilityTracesList(
-                        String(ApiConfig.getCurrentProjectId()),
-                        {
-                            person_id: props.personId,
-                            date_from: `-${RECENT_LLM_CHATS_DAYS}d`,
-                            limit: RECENT_LLM_CHATS_LIMIT,
-                            // The customer on a ticket can be one of the project's test accounts, and the agent
-                            // still needs their chats. Without this the server applies the project's own setting.
-                            filter_test_accounts: false,
-                        }
-                    )
-                    return page.items
+                    try {
+                        const page = await aiObservabilityApi.aiObservabilityTracesList(
+                            String(ApiConfig.getCurrentProjectId()),
+                            {
+                                person_id: props.personId,
+                                date_from: `-${RECENT_LLM_CHATS_DAYS}d`,
+                                limit: RECENT_LLM_CHATS_LIMIT,
+                                // The customer on a ticket can be one of the project's test accounts, and the agent
+                                // still needs their chats. Without this the server applies the project's own setting.
+                                filter_test_accounts: false,
+                            }
+                        )
+                        return page.items
+                    } catch {
+                        return null
+                    }
                 },
             },
         ],
         previews: [
             null as Record<string, TracePreviewApi> | null,
             {
-                loadRecentLlmChatPreviews: async (traceIds: string[], breakpoint) => {
-                    const { items } = await aiObservabilityApi.aiObservabilityTracesPreviewsCreate(
-                        String(ApiConfig.getCurrentProjectId()),
-                        { trace_ids: traceIds }
-                    )
-                    breakpoint()
-                    return Object.fromEntries(items.map((preview) => [preview.traceId, preview]))
+                // A chat is still worth listing without its message, so a failed read answers with no previews.
+                loadRecentLlmChatPreviews: async (traceIds: string[]) => {
+                    try {
+                        const { items } = await aiObservabilityApi.aiObservabilityTracesPreviewsCreate(
+                            String(ApiConfig.getCurrentProjectId()),
+                            { trace_ids: traceIds }
+                        )
+                        return Object.fromEntries(items.map((preview) => [preview.traceId, preview]))
+                    } catch {
+                        return {}
+                    }
                 },
             },
         ],
@@ -160,13 +170,11 @@ export const recentLlmChatsLogic: LogicWrapper<recentLlmChatsLogicType> = kea<re
             false,
             {
                 loadRecentLlmChats: () => false,
-                loadRecentLlmChatsFailure: () => true,
+                loadRecentLlmChatsSuccess: (_, { traces }) => traces === null,
             },
         ],
         previews: {
             loadRecentLlmChats: () => null,
-            // A chat is still worth listing without its message, so a failed preview read is an answer with no previews.
-            loadRecentLlmChatPreviewsFailure: () => ({}),
         },
     }),
     selectors({
@@ -185,9 +193,12 @@ export const recentLlmChatsLogic: LogicWrapper<recentLlmChatsLogicType> = kea<re
     }),
     listeners(({ actions }) => ({
         loadRecentLlmChatsSuccess: ({ traces }) => {
-            posthog.capture(CHATS_LOADED_EVENT, { chat_count: traces?.length ?? 0 })
+            if (!traces) {
+                return
+            }
+            posthog.capture(CHATS_LOADED_EVENT, { chat_count: traces.length })
             // The previews endpoint refuses an empty list of trace IDs.
-            if (traces?.length) {
+            if (traces.length) {
                 actions.loadRecentLlmChatPreviews(traces.map((trace) => trace.id))
             }
         },
