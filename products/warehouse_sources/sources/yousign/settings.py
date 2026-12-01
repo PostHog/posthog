@@ -45,8 +45,8 @@ class YousignEndpointConfig:
     page_size: int = DEFAULT_PAGE_SIZE
     # Stable creation-time field for datetime partitioning; never an updated-style field.
     partition_key: Optional[str] = None
-    # Pages arrive newest-first on signature_requests (observed, undocumented). Endpoints whose
-    # order is unverified set None.
+    # Pages arrive newest-first on signature_requests (observed, undocumented). Incremental
+    # endpoints whose order is unverified set None. Full refresh ignores the value.
     sort_mode: Optional[Literal["asc", "desc"]] = "desc"
     params: dict[str, Any] = field(default_factory=dict)
     fanout: Optional[DependentEndpointConfig] = None

@@ -35,6 +35,14 @@ from products.warehouse_sources.sources.yousign.yousign import (
 )
 
 TEAM_ID = 1
+
+# signature_requests pages arrive newest-first. The consumption records order is unverified, so
+# those tables must not claim one.
+EXPECTED_SORT_MODES: dict[str, str | None] = {
+    "invited_signer_consumption_records": None,
+    "identification_consumption_records": None,
+    "electronic_seal_consumption_records": None,
+}
 JOB_ID = "job-1"
 
 
@@ -122,9 +130,7 @@ class TestYousignSourceResponse:
         expected_keys = config.primary_key if isinstance(config.primary_key, list) else [config.primary_key]
         assert response.name == endpoint
         assert response.primary_keys == expected_keys
-        # Yousign has no sort param; declaring "asc" would corrupt the incremental watermark after
-        # the first batch.
-        assert response.sort_mode != "asc"
+        assert response.sort_mode == EXPECTED_SORT_MODES.get(endpoint, "desc")
         if config.partition_key:
             assert response.partition_keys == [config.partition_key]
             assert response.partition_mode == "datetime"

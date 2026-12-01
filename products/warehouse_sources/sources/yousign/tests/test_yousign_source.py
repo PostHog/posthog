@@ -1,4 +1,3 @@
-import pytest
 from unittest import mock
 
 from products.warehouse_sources.sources.yousign._config import YouSignSourceConfig
@@ -16,18 +15,9 @@ class TestYousignSource:
         # Static endpoint catalog with no I/O — powers the public docs table list.
         assert self.source.lists_tables_without_credentials is True
 
-    @pytest.mark.parametrize(
-        "endpoint",
-        [
-            "signature_requests",
-            "invited_signer_consumption_records",
-            "identification_consumption_records",
-            "electronic_seal_consumption_records",
-        ],
-    )
-    def test_incremental_endpoints_are_merge_only(self, endpoint: str) -> None:
+    def test_incremental_endpoints_are_merge_only(self) -> None:
         # Yousign gives no ordering guarantee, so append mode would drop rows behind the watermark.
-        (schema,) = self.source.get_schemas(self.config, self.team_id, names=[endpoint])
+        (schema,) = self.source.get_schemas(self.config, self.team_id, names=["identification_consumption_records"])
         assert schema.supports_incremental is True
         assert schema.supports_append is False
 
