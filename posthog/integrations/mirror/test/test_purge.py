@@ -221,23 +221,41 @@ class TestPurgeIntegrationMirror(BaseTest):
 
     @parameterized.expand(
         [
-            ("kind_enabled", {"kinds": ["slack"]}, False, [], "for 1 selected teams, and could not be evaluated for 0"),
+            (
+                "kind_enabled",
+                {"kinds": ["slack"]},
+                False,
+                [],
+                "kind on in the rollout flag: 1. Selected teams whose flag could not be evaluated: 0.",
+            ),
             (
                 "every_kind_enabled",
                 {"kinds": ["*"]},
                 False,
                 [],
-                "for 1 selected teams, and could not be evaluated for 0",
+                "kind on in the rollout flag: 1. Selected teams whose flag could not be evaluated: 0.",
             ),
             (
                 "named_team_enabled",
                 {"kinds": ["slack"]},
                 False,
                 ["--team", "ours"],
-                "for 1 selected teams, and could not be evaluated for 0",
+                "kind on in the rollout flag: 1. Selected teams whose flag could not be evaluated: 0.",
             ),
-            ("evaluation_fails", EVALUATION_FAILS, False, [], "for 0 selected teams, and could not be evaluated for 1"),
-            ("sdk_disabled", None, True, [], "for 0 selected teams, and could not be evaluated for 2"),
+            (
+                "evaluation_fails",
+                EVALUATION_FAILS,
+                False,
+                [],
+                "kind on in the rollout flag: 0. Selected teams whose flag could not be evaluated: 1.",
+            ),
+            (
+                "sdk_disabled",
+                None,
+                True,
+                [],
+                "kind on in the rollout flag: 0. Selected teams whose flag could not be evaluated: 2.",
+            ),
         ]
     )
     def test_command_refuses_unless_the_flag_is_known_off(
@@ -270,7 +288,7 @@ class TestPurgeIntegrationMirror(BaseTest):
         assert dual_write_kinds(self.team.id) == frozenset()
         self.flag_payloads = {self.team.id: {"kinds": ["slack"]}}
 
-        with self.assertRaisesMessage(CommandError, "for 1 selected teams"):
+        with self.assertRaisesMessage(CommandError, "kind on in the rollout flag: 1."):
             self._command()
 
         assert self.ours in self.stub.mirrored

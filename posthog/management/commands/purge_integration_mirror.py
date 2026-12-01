@@ -47,9 +47,9 @@ class Command(BaseCommand):
             return
         if plan.blocked and not options["force"]:
             raise CommandError(
-                f"The rollout flag still enables {kind} for {len(plan.enabled_team_ids)} selected teams, "
-                f"and could not be evaluated for {len(plan.unknown_team_ids)}. "
-                "Turn the kind off in the flag first, or pass --force."
+                f"Refusing to purge {kind}. Selected teams with the kind on in the rollout flag: "
+                f"{len(plan.enabled_team_ids)}. Selected teams whose flag could not be evaluated: "
+                f"{len(plan.unknown_team_ids)}. Turn the kind off in the flag first, or pass --force."
             )
         if not settings.CREDENTIALS_SERVICE_URL:
             self.stderr.write(
