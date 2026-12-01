@@ -1837,6 +1837,9 @@ const scoutConfigCreate = (): ToolBase<ReturnType<typeof ScoutConfigCreateSchema
         if (params.max_messages_per_day !== undefined) {
             body['max_messages_per_day'] = params.max_messages_per_day
         }
+        if (params.combine_messages !== undefined) {
+            body['combine_messages'] = params.combine_messages
+        }
         if (params.lifecycle_locked !== undefined) {
             body['lifecycle_locked'] = params.lifecycle_locked
         }
@@ -2109,6 +2112,9 @@ const scoutConfigUpdate = (): ToolBase<
         }
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
+        }
+        if (params.combine_messages !== undefined) {
+            body['combine_messages'] = params.combine_messages
         }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
@@ -3690,6 +3696,9 @@ const signalsScoutConfigCreate = (): ToolBase<
         if (params.max_messages_per_day !== undefined) {
             body['max_messages_per_day'] = params.max_messages_per_day
         }
+        if (params.combine_messages !== undefined) {
+            body['combine_messages'] = params.combine_messages
+        }
         if (params.lifecycle_locked !== undefined) {
             body['lifecycle_locked'] = params.lifecycle_locked
         }
@@ -3871,6 +3880,9 @@ const signalsScoutConfigUpdate = (): ToolBase<
         }
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
+        }
+        if (params.combine_messages !== undefined) {
+            body['combine_messages'] = params.combine_messages
         }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
