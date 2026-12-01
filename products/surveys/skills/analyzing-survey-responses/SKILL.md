@@ -7,18 +7,25 @@ description: 'Reads and analyzes the responses to PostHog surveys: what responde
 
 # Analyzing survey responses
 
-Survey responses are direct user voice. Five people who describe the same problem can matter more than a large move in an analytics chart.
-A score on a small sample moves a lot by chance, so the opposite mistake is as easy: reading a trend into noise.
-This skill covers how to read responses, how to measure a score, and how to tell a real change from a small sample.
+This skill has two halves and they're equally important:
+
+1. **Anomaly watch** on active surveys — score regressions (NPS / CSAT / rating drops), response-volume drops, abandonment spikes (`survey dismissed` rising as share of `survey shown`), and targeting drift (impressions far above or below baseline).
+2. **Theme aggregation** on open-text responses — cluster what respondents are actually saying. The single most useful result is to surface "five different users in the last week complained about the same checkout step" before the team notices.
+
+Surveys are direct user voice. A theme that clears the bar is high-impact even when the response count is small (5–10 converging responses can outweigh a 1000-event analytics signal). Conversely, NPS drift on a noisy survey is easy to over-call — small samples wobble a lot.
+
+Surveys are personal data; the panic radius for a wrong "users hate feature X" finding is high.
 
 For a survey that does not show or does not record responses, use `debugging-surveys`. To create one, use `creating-surveys`.
 
 ## Find the survey
 
-Do not start with `surveys-get-all` on a busy project. One survey object can be 30 to 50 KB (questions, targeting, appearance), and a project can have more than 100 of them.
+Orient on surveys. Order matters — busy projects can have 100+ active surveys, and `surveys-get-all` is **never the right cold-start move** there. Each survey object is 30–50 KB (questions, internal targeting flag, appearance theme, creator metadata) and even `limit: 5` returns ~30 KB. Listing the lot blows the token budget before you've made a single decision.
 
-1. `surveys-global-stats`: project-wide counts for the last 30 days. If `survey sent` is zero, there are no responses to analyze.
-2. Rank surveys by recent responses:
+Right order:
+
+1. `surveys-global-stats` (last 30d) — cheap project-wide check: are surveys converting at all? If `survey sent` total is zero, there are no recent responses. For a survey whose responses are older, widen the window or go straight to that survey.
+2. **Rank candidates by recent activity, not by config.** Use `execute-sql` to find the top survey ids by `survey sent` volume in the last 30d:
 
    ```sql
    SELECT
@@ -33,56 +40,64 @@ Do not start with `surveys-get-all` on a busy project. One survey object can be 
    LIMIT 20
    ```
 
-3. `survey-get` on the few you need: the questions with their IDs and types, the survey `type`, targeting, schedule, and `updated_at`.
-4. `survey-stats {"survey_id": "<id>"}`: `survey shown`, `survey dismissed`, and `survey sent` counts with unique persons, plus `response_rate` and `dismissal_rate`.
+3. `survey-get {id}` on the top 5–10 ids only — full config when you actually need to read questions / targeting / iteration / type. Never `surveys-get-all` on a project where step 2 returns more than ~20 distinct ids.
+4. `survey-stats {id}` per candidate for `shown` / `dismissed` / `sent` counts.
 
-To find a survey by name, use `surveys-get-all {"search": "..."}`.
+Use `surveys-get-all {"limit": 5}` only as a last resort when discovering a survey by name, and prefer `surveys-get-all {"search": "..."}` over a blind page walk.
 
-## Read the responses
+## Read responses with the native tools first
 
-- `surveys-responses-list {"id": "<survey id>"}`: one row per response, with each answer next to its question text. Start here. Filter with `question_id`, `since` and `until`, and `score_lte` for a rating question (`score_lte: 6` on an NPS question lists the detractors). Each row has `distinct_id` and `session_id`, so you can open that person's recording or events next.
-- `surveys-summarize-responses-create`: an LLM summary of the themes for one question (`question_id`), or of the whole survey when you pass no question.
-- `execute-sql` for what the tools cannot do: a score per day, a count per answer, a comparison across iterations. Read [`references/response-querying.md`](references/response-querying.md) before you write any response SQL. Answers are stored under two property key schemes, and one submission can be several events. A query that misses either one returns "no responses" or counts a response twice.
+- `surveys-responses-list {"id": "<survey id>", "since": "<date>"}` — one row per response, with each answer next to its question text. Pass `since` (and `until`) so a long-running survey is not read from its first day. Filter with `question_id`, and `score_lte` for a rating question (`score_lte: 6` on an NPS question lists the detractors).
+- `surveys-summarize-responses-create` — an LLM summary of the themes for one question (`question_id`), or of the whole survey when you pass no question.
+- Use `execute-sql` for what the tools cannot return: a score per day, a count per answer, a comparison across iterations.
 
-## Find themes in open-text answers
+### Profile shape — what's loud today?
 
-Read the answers. Do not report a theme from a summary alone.
+| Pattern                                                                                         | What it usually means                                                          |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `survey-stats` shows `dismissed / shown` ratio sharply above the trailing baseline              | Targeting / fatigue regression — the survey is wearing out                     |
+| `survey-stats` shows `sent / shown` (response rate) cratering on a previously-converting survey | Question changed, UX regression, or audience shift                             |
+| Open-text responses cluster around a single recent product change                               | Highest-value finding — qualitative confirmation of a user impact              |
+| Rating score drops materially against the survey's own trailing baseline                        | Report-worthy if the drop clears the tiered bar (see Score regression section) |
+| Survey running > 90 days with steadily declining responses                                      | Stale survey — recommendation to retire / refresh, not an anomaly              |
+| `survey shown` count diverges sharply from prior baseline (up or down)                          | Targeting drift — feature flag / cohort condition changed upstream             |
+| Recent activity-log entries near the inflection point of a score drop                           | Connect the qualitative to a deploy — file with timing as evidence             |
 
-- **Convergence.** Several people name the same feature, page, or step.
-- **Direction.** Keep complaints, praise, and feature requests apart. "Users said things about dashboards" is not a finding.
-- **Specificity.** "It's slow" is too general. "The dashboard list is slow with more than 10 dashboards" is something a team can act on.
+### Explore
 
-A theme is worth reporting when about five or more different respondents state it within about 14 days.
-Three is enough when the theme matches a change the project made in the same period (see "Match a change to its cause").
-One person's complaint is one person's complaint.
+Patterns to watch — starting points, not a checklist.
 
-State the theme as a claim, and quote two or three answers that show it. Cut a long answer at a sentence boundary, and leave out anything that identifies a person.
+#### Score regression on an NPS / CSAT / rating survey
 
-Remove test answers before you count: `test`, `asdf`, single characters, and repeated submissions from the team's own people.
+Surveys with rating questions (NPS 0–10, CSAT 1–5, single rating) are the cleanest quantitative signal. For each rating-style active survey, pull the last 30 days of `survey sent` events and compute the score trend.
 
-## Measure a rating score
+**Two mechanical traps make response SQL non-obvious — read [`references/response-querying.md`](references/response-querying.md) before writing any.** Answers land under two property key schemes (id-based `$survey_response_<question_id>` and legacy index-based `$survey_response` / `$survey_response_<n>`) that must be coalesced — querying the id-based key alone reads as "no responses" on legacy surveys — and newer clients can emit multiple `survey sent` events per submission, so every count needs the `$survey_submission_id` dedupe. The reference has the copy-ready rating-trend SQL with both handled.
 
-For an NPS (0 to 10), CSAT (1 to 5), or other rating question, compute the score per day from `survey sent` events with the rating trend query in the reference.
-How many responses you need depends on the survey's normal volume:
+What counts as "enough responses" depends on the survey's normal volume. Flagship NPS surveys can hit 100+/week; a feature-specific widget survey running at 15–25 responses/month is also normal. Use a tiered bar:
 
-| Normal volume       | Enough to judge               | A real drop                                    | Compare with                        |
-| ------------------- | ----------------------------- | ---------------------------------------------- | ----------------------------------- |
-| 30 or more a week   | 30 or more in the last week   | 10% of the scale (1 point on NPS, 0.5 on CSAT) | the previous 21 days                |
-| 5 to 30 a week      | 8 or more in the last 14 days | 15% of the scale                               | the survey's own previous 60 days   |
-| Fewer than 5 a week | Too few for a trend           |                                                | Read the answers for themes instead |
+- **High-volume surveys** (baseline ≥ 30 responses/week): require ≥ 30 in the recent week, score drop ≥ 10% of scale (1 point NPS, 0.5 CSAT), holds across the most recent 7 days vs the prior trailing 21 days.
+- **Low-volume surveys** (baseline 5–30/week): require ≥ 8 in the recent 14 days, score drop ≥ 15% of scale, comparing against the survey's own trailing 60-day baseline rather than week-over-week. Smaller samples need a larger effect to outrun noise.
+- **Very low-volume surveys** (< 5/week): rating trends are too noisy to act on. Treat as theme-aggregation only.
 
-Compare a survey with its own history first. A small survey that falls from 6.0 to 5.2 on 12 responses can matter more than a large one that moves from 32 to 31 on 400.
-Check `survey-get` for `updated_at` before you compare periods. A change to the question wording makes the two periods different questions.
+In all tiers, anchor on the survey's own trailing baseline before any global rule of thumb. A widget survey with a 6.0 trailing average that drops to 5.2 on N=12 is more interesting than a popover at NPS 32 → 31 on N=400 — and the job is to spot the meaningful one.
 
-## Check response rate and dismiss rate
+#### Response-rate cratering
 
-`survey shown` is an impression, `survey dismissed` is a close without an answer, and `survey sent` is a response. What they mean depends on the survey `type`, so read it from `survey-get` first:
+`survey-stats` returns `shown` and `sent` counts. A survey that converted at 8% last month and 0.5% this week is broken — usually because the question wording changed, the target audience changed, or the survey is being shown in a different context (a flag flipped, a page was redesigned). Pair the stats with `survey-get` to check the `updated_at` and questions; if the survey config was edited near the inflection, that's the cause. If not, suspect upstream.
 
-- **`popover`**: `survey shown` fires when the popover appears by itself. A high dismiss rate means people see it and close it.
-- **`widget`**: `survey shown` fires only when the person clicks the widget. A dismiss rate of 50 to 70% is common, and it means the person opened it and changed their mind.
-- **`api`**: `survey shown` comes from the team's own SDK calls, so its meaning depends on their code.
+Disqualifier: a survey at the end of its scheduled window naturally tails off. Check `schedule.end_date` before treating low recent response rate as a regression.
 
-The daily counts for one survey:
+#### Abandonment spike (dismissed / shown ratio)
+
+`survey shown` events are impressions; `survey dismissed` are explicit close-outs; `survey sent` are completions. Their meaning **depends on the survey's `type`**, so read `type` from `survey-get` before interpreting any ratio:
+
+- **`popover`** — `survey shown` fires when the popover auto-renders. A high dismiss rate is genuine signal: users are seeing it and immediately killing it.
+- **`widget`** — `survey shown` only fires when the user clicks the widget trigger. A high dismiss rate means users opened the widget and changed their mind, not that the team is spamming them. Baseline dismiss rates are naturally higher (50–70% is common; the Logs Feedback widget on PostHog itself runs at 64% with healthy NPS) and shouldn't be flagged as fatigue.
+- **`api`** — `survey shown` fires from SDK calls. Semantics depend on the integrating product; check `survey-get` to see how it's wired before interpreting trends.
+
+If the dismiss rate jumps sharply on a `popover` survey (e.g. baseline 30%, recent 70%), users are seeing it and immediately killing it. Common causes: the survey now appears at a worse moment in the user journey, or fatigue from displaying too often.
+
+For `widget` and `api` surveys, treat dismiss-rate shifts as low signal unless they're paired with a response-volume drop — that's when something upstream of the click changed.
 
 ```sql
 SELECT
@@ -99,67 +114,90 @@ GROUP BY day
 ORDER BY day
 ```
 
-- **Response rate falls sharply** (for example from 8% to 0.5%): the question changed, the audience changed, or the survey now shows in a different place. Check whether the survey was edited near that day.
-- **Dismiss rate jumps on a popover** (for example from 30% to 70%): it shows at a worse moment, or too often.
-- **`survey shown` moves by several times, up or down**: the audience changed. See the next section.
+A dismiss rate can be structurally high (e.g. an exit-intent survey naturally has high dismiss). That is not a regression.
 
-A survey near its `schedule.end_date` gets fewer responses as it ends. That is not a regression.
+#### Recurring theme in open-text responses
 
-## Check what changed the audience
+This is the highest-value pattern — and the one with the highest false-positive risk. For each survey with at least one open-text question, pull recent responses (the open-text pull SQL — key coalesce and submission dedupe included — is in [`references/response-querying.md`](references/response-querying.md)) and look for clustering.
 
-Four settings on the survey decide who sees it. Read them from `survey-get`:
+Read the responses. Look for:
 
-- `linked_flag_id`: the survey shows only when this feature flag is on. A change to the flag's rollout changes the audience.
-- `targeting_flag_id`: the cohort and property targeting the team set.
-- `linked_insight_id`: the survey shows to people who view one insight. If the insight is deleted or broken, the survey stops.
-- `conditions`: a URL pattern, an event trigger, or repeated activation.
+- **Convergence on a noun phrase or feature name** — five users mentioning "checkout", "the new editor", "API key page" within 14 days is a real theme.
+- **Sentiment polarity** — separate complaints from praise from feature requests. Don't combine them into a single "users said things" finding.
+- **Specificity** — "it's slow" is too generic; "the dashboard list page is slow when I have > 10 dashboards" is concrete. The latter is report-worthy.
 
-`internal_targeting_flag` is different. PostHog manages it to stop showing the survey to people who already answered or dismissed it. A change there is expected.
+Theme is report-worthy when:
 
-When one of the four changed near the day the counts moved, the audience changed and the survey did not get worse. Say that the sample is not comparable across that day.
+- ≥ 5 distinct respondents converge on the same theme within 14 days, OR
+- ≥ 3 distinct respondents converge AND the theme matches a recent activity-log entry (deploy, flag flip, new feature) within the same window — strong qualitative confirmation of an impact.
 
-## Compare iterations of a recurring survey
+When you report a theme, quote 2–3 representative responses verbatim (no PII; truncate at sentence level if a response is long). Name the theme as a concrete claim ("Users report the dashboard list is slow with > 10 dashboards"), not a vague summary ("Users have feedback about dashboards").
 
-A recurring survey tags each response with `$survey_iteration`. Filter by it (the reference has the filter) to compare one iteration with the next:
+Don't report a theme when:
 
-- A theme that grows from one iteration to the next is a growing problem, not a new one.
-- A theme that first appears in a later iteration points at a recent change.
-- A score that shifts between iterations is a more durable change than a move inside one.
+- Responses are mostly NPS rating-only with no text — there's no theme to find.
+- Themes are evenly split (some users complaining, others praising the same feature) — the signal cancels itself.
+- The team already saw the same theme and acted on it.
 
-Name the iteration when you report a result.
+#### Targeting drift
 
-## Match a change to its cause
+`survey shown` count diverging sharply from baseline (up 5x or down 5x) usually means an upstream targeting condition changed. Four sources to check via `survey-get`:
 
-`advanced-activity-logs-list` shows what the project changed: flag rollouts, survey edits, and other configuration. When a theme or a score drop starts in the same week as a change that fits it, say so.
-The timing is a hint, not proof. Write "matches", not "caused by".
+- **`linked_flag_id`** — survey shows only when this flag evaluates true. A flag rollout change directly resizes the audience.
+- **`targeting_flag_id`** — user-configured cohort / property targeting. Same effect; also subject to cohort recomputation lag.
+- **`linked_insight_id`** — survey gates on viewing a specific insight. If the insight is deleted or its query is broken, the survey goes dead. Cross-check with `insight-get`.
+- **`conditions`** — URL pattern, event-trigger, or `repeatedActivation` — config changes here directly resize the trigger surface.
 
-## What to tell the user
+If the upstream changed near the inflection, flag it as targeting drift, not a survey regression. (Note: the auto-managed `internal_targeting_flag` is a separate construct that suppresses already-responded / already-dismissed users — not a targeting source the team controls, and changes to it are usually expected.)
 
-- the survey, by name and ID, and the question
-- for a theme: the claim, how many different respondents, the period, and two or three quotes
-- for a score: the value, the change, the number of responses behind each side, and the period compared
-- for a rate: the survey type, the counts, and what changed on that day if anything did
-- the iteration, for a recurring survey
+Worth raising when the survey is load-bearing (e.g. NPS the team reports on publicly), so the team knows the sample frame changed.
+
+#### Stale or abandoned surveys
+
+A survey created > 90 days ago with steadily declining response volume and no `updated_at` activity is probably forgotten. A recommendation, not an anomaly: suggest the team retire it, refresh the question, or rotate the audience.
+
+#### Theme correlated with recent change
+
+When a theme emerges, cross-check `advanced-activity-logs-list` for the period around the inflection. If a deploy / flag flip / feature change in the same week matches the theme content, the finding lands much harder ("4 users complained about checkout slowness on $date; deploy of `checkout-rewrite-v2` flag rolled to 100% on $date-1"). Timing is hint, not proof — say "matches" rather than "caused by".
+
+#### Theme drift across survey iterations
+
+Recurring surveys (`schedule: recurring`, `iteration_count > 1`, `iteration_frequency_days > 0`) cycle iterations every N days, and each iteration's responses are tagged with `$survey_iteration`. Comparing themes across iterations on the same survey is itself a signal:
+
+- Theme volume rising in iteration N+1 vs N on the same survey = the issue is growing, not new.
+- New theme appearing in iteration N+1 that wasn't in earlier iterations = recent product change introduced something.
+- Score baseline shifting between iterations = sustainable change in user perception, more interesting than within-iteration noise.
+
+Filter open-text and rating queries by `$survey_iteration` to compare cleanly:
+
+```sql
+AND JSONExtractString(properties, '$survey_iteration') = '<n>'
+```
+
+When reporting on a recurring survey, name the iteration explicitly ("iteration 3 of `nps-q1-2026`, last 14d") so the team reads it against the right baseline.
 
 ## What is not a finding
 
-- **A score change on too few responses.** See the table above.
-- **A theme split evenly** between praise and complaints about the same thing.
-- **One rant or one off-topic answer.**
-- **Test and placeholder answers.**
-- **A survey that is ending, paused, or still a draft.**
-- **A high dismiss rate on a widget or an exit survey.** That is how those surveys behave.
+- **Survey at the end of its scheduled window** — natural tail-off in responses; not a regression. Check `schedule.end_date` before flagging.
+- **NPS / CSAT drift on < 30 responses in the recent window** — sample too small to trust.
+- **Themes evenly split between positive and negative** — they cancel each other; no single direction to surface.
+- **One-off rant or off-topic response** — a single user typing "AAAA" or quoting song lyrics isn't signal. Themes need ≥ 3 distinct respondents.
+- **Internal test / placeholder responses** — `TEST`, `TEST FEEDBACK DELETE!`, `qwe`, `asdf`, single-character submissions, repeated submissions from the survey author or the host org's own users. These are endemic on real projects and will skew theme counts if you don't strip them. A `WHERE length(response) > 5 AND lower(response) NOT IN ('test', 'qwe', 'asdf')` guard plus an `email NOT LIKE '%@<host_org_domain>%'` person-property filter catches most of it.
+- **Survey paused or in draft** — not user-facing right now; check `archived` / status / `start_date` before treating zero responses as a regression.
+- **PII or sensitive content in responses** — never put verbatim PII in an answer. Quote the themed claim, not the raw text, if responses contain personal data.
 
-Responses are personal data. Do not repeat names, emails, or other identifying text from an answer. Describe the theme instead.
+## What to tell the user
+
+The natural fits are a single validated theme (≥ 5 converging respondents, with 2–3 verbatim quotes — no PII) or one survey's score / response-rate / abandonment regression that clears the tiered bar, with concrete survey ids, question ids, response counts, and score deltas (sample-size matters more here than other domains — a finding on 10 responses needs to be tighter than one on 200).
 
 ## Tools
 
-- `surveys-global-stats`: counts and rates across all surveys.
-- `survey-stats`: one survey's shown, dismissed, and sent counts, unique persons, and rates. Accepts a date filter.
-- `survey-get`: one survey's questions, type, targeting, schedule, and iteration settings.
-- `surveys-get-all`: find a survey by name with `search`. Avoid a blind listing.
-- `surveys-responses-list`: the responses, one row each, with question text resolved.
-- `surveys-summarize-responses-create`: a theme summary for one question or the whole survey.
-- `execute-sql` against `events`: score trends and counts. The reference has the queries and the property list.
-- `read-data-schema` (`event_property_values`): confirm a response property exists before a heavy query.
-- `advanced-activity-logs-list`: what changed in the project, to compare with the day a result moved.
+- `surveys-global-stats` — project-wide aggregate. **Start here** every cold start; cheap sanity check on overall survey health before any per-survey work.
+- `survey-stats` — per-survey response statistics: `shown` / `dismissed` / `sent` counts, unique respondents, conversion rates, timing. Date-filterable.
+- `survey-get` — full survey config for a candidate: questions (with ids and types), `type` (popover / widget / api — affects how `survey shown` semantics read), targeting (`linked_flag_id` / `targeting_flag_id` / `linked_insight_id` / `conditions`), schedule (`start_date`, `end_date`), iteration config, `updated_at`. Read this before drawing conclusions about score changes — question wording changes invalidate trend comparisons.
+- `surveys-get-all` — last-resort discovery. Each survey object is 30–50 KB and busy projects have 100+ active surveys; calling this with `limit > 5` will blow your token budget. Prefer `surveys-global-stats` + an `execute-sql` ranking query (see "Get oriented" above) to find the candidate set, then `survey-get` per id. Use `surveys-get-all {"search": "..."}` if you need to resolve a name from a memory entry.
+- `execute-sql` against `events` — for raw response analysis (rating trends, theme aggregation). The property reference, the dual response-key coalesce, and the `$survey_submission_id` dedupe SQL are all in [`references/response-querying.md`](references/response-querying.md).
+- `read-data-schema event_property_values` — sample response values to confirm property keys exist and have the shape you expect before running heavy aggregations.
+- `query-trends` — confirm `survey shown` / `survey sent` volume trends with weekly comparisons. Cheaper than a full SQL aggregation when you just need the shape.
+- `advanced-activity-logs-list` — correlate themes / score drops with recent product changes.
+- `surveys-responses-list` / `surveys-summarize-responses-create` — the responses themselves, and a theme summary. See "Read responses with the native tools first".
