@@ -645,6 +645,7 @@ tools:
             destructive: false
             idempotent: true
         enrich_url: '{params.issueId}'
+        hooks: signals/errorTrackingIssueReportsHooks
         title: Query error tracking issue
         description_file: ./prompts/query-error-tracking-issue.md
         system_prompt_hint: Error issue details and impact (error-tracking category)
@@ -659,6 +660,7 @@ tools:
             destructive: false
             idempotent: true
         enrich_url: '{params.issueId}'
+        hooks: signals/errorTrackingIssueReportsHooks
         title: Query error tracking issue events
         description_file: ./prompts/query-error-tracking-issue-events.md
         system_prompt_hint: Error event samples, stack traces, code variables, and session IDs (error-tracking category)
