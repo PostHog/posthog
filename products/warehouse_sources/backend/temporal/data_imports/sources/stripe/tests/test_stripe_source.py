@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Optional, cast
 
 import pytest
+import time_machine
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -432,7 +433,12 @@ class TestStripeApiVersionDispatch:
 
 
 class TestStripeLatestObjectsOldestFirst:
-    def _sync(self, resource: str, objects: list[dict[str, Any]], field: str, watermark: int) -> DriveResult:
+    @pytest.fixture(autouse=True)
+    def _clock_past_every_object(self):
+        with time_machine.travel(NOW + 3600, tick=False):
+            yield
+
+    def _sync(self, resource: str, objects: list[dict[str, Any]], field: str, watermark: int | None) -> DriveResult:
         result = SourceDriver(
             StripeSource(),
             StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test")),
@@ -472,18 +478,60 @@ class TestStripeLatestObjectsOldestFirst:
             for i, timestamp in enumerate(timestamps)
         ]
         loaded: list[str] = []
-        runs = 0
-        with patch.object(stripe_module, "INCREMENTAL_RUN_SECONDS", run_seconds):
+        stopped_early: list[bool] = []
+        with (
+            patch.object(stripe_module, "INCREMENTAL_RUN_SECONDS", run_seconds),
+            patch.object(WebhookSourceManager, "record_catch_up_incomplete", autospec=True) as record_incomplete,
+        ):
             while rows := [
                 row for table in self._sync(resource, objects, field, watermark).items for row in table.to_pylist()
             ]:
-                runs += 1
+                stopped_early.append(record_incomplete.call_count > 0)
+                record_incomplete.reset_mock()
                 loaded.extend(row["id"] for row in rows)
                 # The pipeline stages the newest value a desc source read as the run's watermark.
                 watermark = max(row[field] for row in rows)
 
         assert sorted(loaded) == sorted(obj["id"] for obj in objects[2:])
-        assert (runs > 1) is several_runs
+        assert (len(stopped_early) > 1) is several_runs
+        # A catch-up poll that stops at its budget must say so, or the webhook takes over with rows still unread.
+        assert stopped_early == [True] * (len(stopped_early) - 1) + [False]
+
+    @pytest.mark.parametrize("watermark", [None, NOW - 86_400], ids=["first_sync", "from_watermark"])
+    def test_an_object_listed_late_in_its_second_loads_once(self, watermark: int | None) -> None:
+        earlier = {"id": "ch_0", "object": "charge", "created": NOW - 3600}
+        listed = {"id": "ch_1", "object": "charge", "created": NOW}
+        late = {"id": "ch_2", "object": "charge", "created": NOW}
+        loaded: list[str] = []
+        for clock, charges in ((NOW + 5, [earlier, listed]), (NOW + 300, [earlier, listed, late])):
+            with time_machine.travel(clock, tick=False):
+                result = self._sync(CHARGE_RESOURCE_NAME, charges, "created", watermark)
+            rows = [row for table in result.items for row in table.to_pylist()]
+            loaded.extend(row["id"] for row in rows)
+            watermark = max((row["created"] for row in rows), default=watermark)
+
+        assert sorted(loaded) == ["ch_0", "ch_1", "ch_2"]
+
+    def test_a_watermark_newer_than_the_bound_sends_no_request(self) -> None:
+        charge = {"id": "ch_1", "object": "charge", "created": NOW + 1}
+        with time_machine.travel(NOW + 5, tick=False):
+            result = self._sync(CHARGE_RESOURCE_NAME, [charge], "created", NOW)
+
+        assert result.requests == []
+        assert result.items == []
+
+    def test_an_initial_webhook_sync_loads_an_object_created_seconds_ago(self) -> None:
+        async def schema_is_webhook(_manager: WebhookSourceManager) -> bool:
+            return True
+
+        charge = {"id": "ch_1", "object": "charge", "created": NOW}
+        with (
+            patch.object(WebhookSourceManager, "schema_is_webhook", schema_is_webhook),
+            time_machine.travel(NOW + 5, tick=False),
+        ):
+            result = self._sync(CHARGE_RESOURCE_NAME, [charge], "created", None)
+
+        assert [row["id"] for table in result.items for row in table.to_pylist()] == ["ch_1"]
 
     def test_a_backlog_with_nothing_at_or_before_the_watermark_loads_in_one_run(self) -> None:
         charges: list[dict[str, Any]] = [
@@ -656,7 +704,7 @@ class TestStripeSource:
             # text names an app scope the user can't grant on the token.
             (
                 "PermissionError: Request req_abc123: This application does not have the required permissions for "
-                "this endpoint on account 'acct_example'. Having the 'read_only' permission would allow this "
+                "this endpoint on account 'acct_example'. Having the 'read_only' scope would allow this "
                 "request to continue.",
                 "syncing for it was turned off",
             ),
@@ -926,11 +974,10 @@ class TestStripeSource:
                 "oauth",
                 {
                     "Event": "This application does not have the required permissions for this endpoint on account "
-                    "'acct_123'. Having the 'read_only' permission would allow this request to continue."
+                    "'acct_123'. Having the 'read_only' scope would allow this request to continue."
                 },
-                "The PostHog Stripe app doesn't have access to Event. If your Stripe dashboard shows a pending "
-                "permission update for the PostHog app, approve it. Otherwise, connect with a restricted API key that "
-                "has read access to this table.",
+                "The PostHog Stripe app doesn't have access to Event. "
+                "Connect Stripe with a restricted API key that has read access instead.",
             ),
             (
                 "oauth",
@@ -995,7 +1042,7 @@ class TestStripeSource:
                         "error": {
                             "type": "invalid_request_error",
                             "message": "This application does not have the required permissions for this endpoint "
-                            "on account 'acct_example'. Having the 'read_only' permission would allow this request "
+                            "on account 'acct_example'. Having the 'read_only' scope would allow this request "
                             "to continue.",
                         }
                     },
@@ -1012,7 +1059,7 @@ class TestStripeSource:
         if shows_oauth_guidance:
             assert result["Event"] == STRIPE_OAUTH_MISSING_SCOPE_ERROR
         else:
-            assert "Having the 'read_only' permission" in (result["Event"] or "")
+            assert "Having the 'read_only' scope" in (result["Event"] or "")
 
     @pytest.mark.parametrize(
         "stripe_error,expected_start",

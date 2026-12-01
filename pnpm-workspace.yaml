@@ -82,7 +82,6 @@ overrides:
     # 3.972.70 pulls @aws-sdk/nested-clients@3.997.40, which imports exports that the pinned
     # @smithy/core above does not have, so the web identity (STS) path cannot load or bundle.
     '@aws-sdk/credential-provider-ini@3.972.5>@aws-sdk/credential-provider-web-identity': 3.972.5
-    rolldown: 1.1.4
     '@tiptap/core': 3.20.6
     '@tiptap/extensions': 3.20.6
     '@tiptap/html': 3.20.6
@@ -226,10 +225,11 @@ catalog:
     typescript: 7.1.0-beta
     typescript-native: npm:typescript@7.1.0-beta
     oxfmt: ^0.57.0
-    vite: ^8.1.4
+    vite: ^8.1.7
     '@vitejs/plugin-react': ^6.2.1
     # Testing
     jest: ^29.7.0
+    vitest: ^4.1.12
     jest-junit: ^16.0.0
     '@types/jest': ^29.5.12
     '@types/node': ^26.6.6

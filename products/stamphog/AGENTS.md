@@ -104,6 +104,9 @@ It reads a run's outcome only when `verdict_posted_at` is set, or `may_publish()
 Every read that decides what the message shows, or whether to post it, is writer-pinned.
 A broadcast ask reviews a head whose newest run is a delivered engine WAIT again at most `_BROADCAST_REVISITS_PER_HEAD` times, so repeated asks cannot start an unbounded series of LLM reviews.
 A stamphog approval ends a request only while GitHub still shows it, because a maintainer dismissing it by hand updates nothing in the product DB.
+The channel a request goes to comes from `logic/broadcast_settings.py` only: the project channel (`StamphogProjectSettings`) while the repo config's `broadcast_enabled` is null, the repo's own channel when it is true, and none when it is false.
+Every gate, post, freeze and link match reads it through `broadcast_channel` or `broadcasting_to`, never from the repo config's fields, or a repository that follows the project reads as having no Broadcast.
+The project channel takes the `manager` level, because it reaches every repository of the project, including one an editor adds later.
 A request from a pull request link posted in the Broadcast channel (`requested_via=slack_link`) starts no review and waits for none. A run that has not decided reads as OPEN, so the only stamphog outcome that changes the request is an approval.
 
 ## Sandbox credentials and egress
@@ -248,6 +251,7 @@ A refusal writes nothing to GitHub and creates no run, so it cannot leave or rem
 
 A request for a head whose covering run is a completed refusal or escalation reviews that head again only on new evidence (`logic/rerun_evidence.py`).
 A gate denial is stored as a GATED WAIT, so it is never re-run this way.
+A gate denial on migrations alone (`_is_migrations_only_gate_denial`) is the exception: the head is reviewed again up to `_MIGRATION_GATE_REVISITS_PER_HEAD` times, without new evidence, because a re-run of the `Migration risk` check can lift it. Every other gate denial covers the head.
 The evidence is the title, the body, and what people with a trusted association wrote in reviews, the discussion and unresolved threads, plus resolving or reopening a thread, a bot's finding included.
 Bots never count otherwise, stamphog's own verdicts and machine users included, so a verdict posted after the context read, or a new bot finding, cannot unlock a re-run.
 Unlike `decision_fingerprint`, the hash leaves out the engine and the policy, so a deploy never re-rolls a refusal.
@@ -333,7 +337,8 @@ A field added to the engine context belongs in the fingerprint, or a stale verdi
   and its review policy (`review_mode`, `trigger_label`, `review_on_clean_external_review`, `broadcast_enabled`,
   `broadcast_slack_channel_id`, `broadcast_slack_channel_name`) resets to the model defaults: all of those
   fields were set by someone who never proved GitHub access, so a pre-selected review mode, label or Broadcast
-  channel would otherwise go live the moment someone enables the row. `add_repository` resets a placeholder's
+  channel would otherwise go live the moment someone enables the row. A `broadcast_enabled: false` survives the reset,
+  because it only narrows Broadcast and the default would join the project channel. `add_repository` resets a placeholder's
   policy the same way when it binds one. Reinstall rebinds keep settings — those
   were configured under a verified binding. Such a row is also kept out of the digest candidates:
   a blank installation can fetch no routing file, and every candidate is read, so leaving it in let
