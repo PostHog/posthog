@@ -20,13 +20,27 @@ from posthog.tasks.utils import CeleryQueue
 logger = structlog.get_logger(__name__)
 
 
-@shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)
+class LLMGatewayOrgEntryNotWritten(Exception):
+    pass
+
+
+# A new team has no expiry marker, so the hourly refresh never picks it up. When its write fails, or PostHog can't
+# tell whether its organization has the flag, this task tries again.
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    autoretry_for=(Exception,),
+    retry_backoff=30,
+    retry_backoff_max=300,
+    max_retries=3,
+)
 @skip_team_scope_audit
 def update_team_llm_gateway_org_cache_task(team_id: int) -> None:
     team = Team.objects.filter(id=team_id).only("id", "organization_id").first()
     if team is None:
         return
-    update_team_llm_gateway_org_cache(team)
+    if not update_team_llm_gateway_org_cache(team):
+        raise LLMGatewayOrgEntryNotWritten(str(team_id))
 
 
 # A Redis error part way through leaves the organization's other teams on their old settings. Billing sends the same

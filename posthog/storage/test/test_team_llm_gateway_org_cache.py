@@ -29,7 +29,10 @@ from posthog.storage.team_llm_gateway_org_cache import (
     update_organization_llm_gateway_org_cache,
     update_team_llm_gateway_org_cache,
 )
-from posthog.tasks.team_llm_gateway_org import update_organization_llm_gateway_org_cache_task
+from posthog.tasks.team_llm_gateway_org import (
+    update_organization_llm_gateway_org_cache_task,
+    update_team_llm_gateway_org_cache_task,
+)
 
 GATEWAY_REDIS = "redis://localhost:6379/1"
 PERIOD = ["2026-10-01T00:00:00Z", "2026-11-01T00:00:00Z"]
@@ -218,6 +221,15 @@ class TestLLMGatewayOrgProjectionTask(BaseTest):
             result = update_organization_llm_gateway_org_cache_task.apply(args=[str(self.organization.id)], throw=False)
 
         assert (project.call_count, result.successful()) == (2, True)
+
+    def test_a_team_whose_entry_was_not_written_tries_again(self):
+        # A new team has no expiry marker, so the hourly refresh never picks it up.
+        with patch(
+            "posthog.tasks.team_llm_gateway_org.update_team_llm_gateway_org_cache", side_effect=[False, True]
+        ) as write:
+            result = update_team_llm_gateway_org_cache_task.apply(args=[self.team.id], throw=False)
+
+        assert (write.call_count, result.successful()) == (2, True)
 
 
 class TestLLMGatewayOrgSignals(BaseTest):
