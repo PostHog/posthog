@@ -1,0 +1,20 @@
+# Files that log a URL without scrubUrlForLogs, and how many findings each file has.
+# Rule: .semgrep/rules/ratchet/log-url-not-scrubbed-ts.yaml. The count only goes down:
+# after you wrap a file's URLs in scrubUrlForLogs, lower its count or remove its line.
+nodejs/src/cdp/legacy-plugins/_destinations/salesforce/index.ts 1
+nodejs/src/cdp/legacy-plugins/_transformations/posthog-plugin-snowplow-referer-parser/index.ts 1
+nodejs/src/cdp/legacy-plugins/_transformations/posthog-url-normalizer-plugin/index.ts 1
+nodejs/src/cdp/services/hog-executor.service.ts 3
+nodejs/src/cdp/services/hogflows/hogflow-executor.service.ts 1
+nodejs/src/cdp/services/messaging/email.service.ts 1
+nodejs/src/cdp/services/messaging/helpers/sns-envelope.ts 1
+nodejs/src/common/metrics/otel-metrics.ts 1
+nodejs/src/common/services/internal-capture.ts 1
+nodejs/src/ingestion/pipelines/errortracking/cymbal/client.ts 2
+nodejs/src/ingestion/pipelines/sessionreplay/ml-mirror-image-scrub-sidecar/dev/make-code-corpus.ts 1
+nodejs/src/ingestion/pipelines/sessionreplay/ml-mirror-image-scrub-sidecar/dev/make-corpus.ts 1
+nodejs/src/ingestion/pipelines/sessionreplay/ml-mirror-image-scrub-sidecar/dev/text-det-corpus.ts 1
+nodejs/src/session-replay/recording-api/recording-service.ts 2
+nodejs/src/session-replay/recording-rasterizer/capture/player.ts 1
+nodejs/src/session-replay/recording-rasterizer/capture/request-interceptor.ts 2
+nodejs/src/session-replay/recording-rasterizer/temporal/activities.ts 1

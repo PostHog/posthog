@@ -1,0 +1,78 @@
+rules:
+    - id: log-url-not-scrubbed-ts
+      message: |
+          A URL reaches a log without `scrubUrlForLogs`. A URL can carry a credential in its user info,
+          its query string or its path, and a log keeps it in plain text.
+
+          Wrap the URL: `scrubUrlForLogs(url)` from `~/common/utils/scrub-url-for-logs`. It strips user
+          info and the fragment, and redacts credential parameters and secret key shapes. Log
+          `new URL(url).origin` or `.hostname` when the host is all the log needs. When the value is
+          not a URL, add `// nosemgrep: log-url-not-scrubbed-ts` with the reason.
+      # INFO keeps the rule out of the severity-filtered passes. The semgrep-ratchet job runs it
+      # against baselines/log-url-not-scrubbed-ts.txt, so existing findings pass and new ones fail.
+      severity: INFO
+      languages: [typescript]
+      paths:
+          include:
+              - '/nodejs/src/**'
+          exclude:
+              - '*.test.ts'
+              - '/nodejs/src/**/__tests__/**'
+              - '/nodejs/src/**/_tests/**'
+      mode: taint
+      options:
+          # A call's result is not a URL just because an argument was one, such as a database pool
+          # built from a connection URL. The propagators below name the calls that keep the text.
+          taint_assume_safe_functions: true
+      pattern-sources:
+          - patterns:
+                - pattern-either:
+                      - pattern: $OBJ.$NAME
+                      - pattern: $OBJ?.$NAME
+                      - pattern: $NAME
+                - metavariable-regex:
+                      metavariable: $NAME
+                      regex: (?i)^\w*(url|uri|href)$
+          - pattern: $OBJ['$current_url']
+          - pattern: $OBJ?.['$current_url']
+      pattern-propagators:
+          - pattern: $ARRAY.push(..., $VALUE, ...)
+            from: $VALUE
+            to: $ARRAY
+      pattern-sanitizers:
+          - pattern: scrubUrlForLogs(...)
+          - pattern: loggableOrigin(...)
+          - patterns:
+                - pattern: $OBJ.$PART
+                - metavariable-regex:
+                      metavariable: $PART
+                      regex: ^(origin|host|hostname|protocol|port|length)$
+      pattern-sinks:
+          - patterns:
+                - pattern-either:
+                      - pattern: $LOGGER.$LEVEL(...)
+                      - pattern: $LOGGER.$LEVEL`...`
+                - metavariable-regex:
+                      metavariable: $LOGGER
+                      regex: ^(this\.)?(logger|console|log)$
+                - metavariable-regex:
+                      metavariable: $LEVEL
+                      regex: ^(trace|debug|info|log|warn|error|fatal)$
+          - pattern: addLog(...)
+          - pattern: $X.addLog(...)
+          - pattern: logEntry(...)
+          - pattern: $X.logs.push(...)
+          - pattern: logs.push(...)
+          # Safe functions return clean values, so `messages.join(' ')` is clean even when a URL
+          # was pushed into `messages`. This sink checks the joined array itself.
+          - patterns:
+                - pattern-either:
+                      - pattern-inside: addLog(...)
+                      - pattern-inside: $X.addLog(...)
+                      - pattern-inside: logEntry(...)
+                      - pattern-inside: logger.$LEVEL(...)
+                      - pattern-inside: console.$LEVEL(...)
+                - pattern: $ARRAY.join(...)
+                - focus-metavariable: $ARRAY
+      metadata:
+          category: security
