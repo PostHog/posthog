@@ -458,6 +458,26 @@ describe('MessageDelivery', () => {
         })
     })
 
+    it.each<[DeliveryMode, string, number]>([
+        ['shadow', 'attempt_started', 2],
+        ['enforce', 'sent', 3],
+    ])('a settle refused once is retried only in %s mode', async (mode, expectedState, checkouts) => {
+        const messageId = uuidv7()
+        const firstSettleRefused = instrumentedPool({ 2: 'refuse' })
+
+        try {
+            const result = await delivery(mode, { pool: firstSettleRefused.pool }).deliverOnce(
+                await attemptFor(messageId),
+                provider(ACCEPTED).call
+            )
+            expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+        } finally {
+            await firstSettleRefused.pool.end()
+        }
+        expect(firstSettleRefused.stats.requested).toBe(checkouts)
+        expect(await rowOf(messageId)).toMatchObject({ state: expectedState })
+    })
+
     describe('a claim that cannot be written', () => {
         it('reschedules without sending, then gives up after the retry budget', async () => {
             const messageId = uuidv7()
