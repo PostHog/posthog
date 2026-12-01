@@ -3086,10 +3086,10 @@ Note: Vendor's own swagger.json in the chatwoot/chatwoot repo, 90 paths. Coverag
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/chatwoot/chatwoot/develop/swagger/swagger.json>
 
-- [ ] `Campaigns (GET /api/v1/accounts/{account_id}/campaigns)` — outbound and ongoing message campaigns with inbox and status (medium)
-- [ ] `Canned responses (GET /api/v1/accounts/{account_id}/canned_responses)` — saved reply templates agents use (low)
-- [ ] `Automation rules (GET /api/v1/accounts/{account_id}/automation_rules)` — rules that auto-label, assign or reply, useful to explain conversation changes (low)
-- [ ] `Agent bots (GET /api/v1/accounts/{account_id}/agent_bots)` — bots that handle inbox conversations (low)
+- [x] `Campaigns (GET /api/v1/accounts/{account_id}/campaigns)` — outbound and ongoing message campaigns with inbox and status (medium). Added as `campaigns`, full refresh
+- [x] `Canned responses (GET /api/v1/accounts/{account_id}/canned_responses)` — saved reply templates agents use (low). Added as `canned_responses`, full refresh
+- [x] `Automation rules (GET /api/v1/accounts/{account_id}/automation_rules)` — rules that auto-label, assign or reply, useful to explain conversation changes (low). Added as `automation_rules`, full refresh
+- [x] `Agent bots (GET /api/v1/accounts/{account_id}/agent_bots)` — bots that handle inbox conversations (low). Added as `agent_bots`, full refresh
 - [ ] `Help center portals (GET /api/v1/accounts/{account_id}/portals)` — knowledge base portals for the account (low)
 
 Note (2026-11-19): Diffed the 70-route swagger.json against the current tables and earlier appendix. Account reports under /api/v2 were already skipped. Custom filters, webhooks and integrations apps were excluded as config. Portals list only the portals, the swagger has no article list route.
