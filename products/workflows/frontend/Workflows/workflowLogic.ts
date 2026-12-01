@@ -4224,7 +4224,7 @@ export const workflowLogic = kea<workflowLogicType>([
                         {} as Record<string, HogFunctionTemplateType>
                     )
 
-                    return allTemplatesById
+                    return { ...values.hogFunctionTemplatesById, ...allTemplatesById }
                 },
                 // The list stops at one page, so a step whose template sorts past it would read as "Template not found".
                 loadMissingHogFunctionTemplates: async (templateIds: string[]) => {

@@ -75,6 +75,7 @@ describe('workflowLogic load errors', () => {
     it('keeps the template a step switched to when the template list answers after it', async () => {
         let answerList: () => void = () => {}
         const listAnswered = new Promise<void>((resolve) => (answerList = resolve))
+        let templateFetches = 0
         useMocks({
             get: {
                 '/api/environments/:team_id/hog_flows/:id/': {
@@ -92,9 +93,11 @@ describe('workflowLogic load errors', () => {
                     await listAnswered
                     return [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 2 }]
                 },
-                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': {
-                    id: 'template-posthog-slack-dm-team-member',
-                    name: 'Message team member on Slack',
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': () => {
+                    templateFetches += 1
+                    return templateFetches === 1
+                        ? [200, { id: 'template-posthog-slack-dm-team-member', name: 'Message team member on Slack' }]
+                        : [500, { detail: 'Server error' }]
                 },
             },
             patch: {
@@ -115,7 +118,61 @@ describe('workflowLogic load errors', () => {
         answerList()
 
         await expectLogic(logic)
-            .toDispatchActions(['loadHogFunctionTemplatesByIdSuccess', 'loadMissingHogFunctionTemplatesSuccess'])
+            .toDispatchActions(['loadHogFunctionTemplatesByIdSuccess'])
+            .toMatchValues({
+                hogFunctionTemplatesById: expect.objectContaining({
+                    'template-slack': expect.objectContaining({ name: 'Slack' }),
+                    'template-posthog-slack-dm-team-member': expect.objectContaining({
+                        name: 'Message team member on Slack',
+                    }),
+                }),
+            })
+    })
+
+    it('loads the template of a staged draft step when the template list answers first', async () => {
+        let answerWorkflow: () => void = () => {}
+        const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))
+        let catalogRequests = 0
+        const slackStep = (templateId: string): Record<string, unknown> => ({
+            id: 'slack',
+            type: 'function',
+            config: { template_id: templateId, inputs: {} },
+        })
+        useMocks({
+            get: {
+                '/api/environments/:team_id/hog_flows/:id/': async () => {
+                    await workflowAnswered
+                    return [
+                        200,
+                        {
+                            id: 'active-slack-workflow',
+                            name: 'Slack',
+                            status: 'active',
+                            actions: [slackStep('template-slack')],
+                            draft: { actions: [slackStep('template-posthog-slack-dm-team-member')] },
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/hog_function_templates/': () => {
+                    catalogRequests += 1
+                    return catalogRequests === 1
+                        ? [200, { results: [{ id: 'template-slack', name: 'Slack' }], count: 2 }]
+                        : new Promise(() => {})
+                },
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': {
+                    id: 'template-posthog-slack-dm-team-member',
+                    name: 'Message team member on Slack',
+                },
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'active-slack-workflow' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadHogFunctionTemplatesByIdSuccess'])
+        answerWorkflow()
+
+        await expectLogic(logic)
+            .toDispatchActions(['loadWorkflowSuccess', 'loadMissingHogFunctionTemplatesSuccess'])
             .toMatchValues({
                 hogFunctionTemplatesById: expect.objectContaining({
                     'template-posthog-slack-dm-team-member': expect.objectContaining({
