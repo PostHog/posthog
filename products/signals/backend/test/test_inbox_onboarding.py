@@ -118,6 +118,7 @@ class TestInboxOnboarding(APIBaseTest):
         resume.assert_called_once_with(self.team.id)
         assert check_report_github_readiness(self.team.id, str(report.pk))
         config = SignalTeamConfig.objects.get(team=self.team)
+        assert config.onboarding is not None
         assert config.onboarding["github_disconnect_confirmation"]["user_id"] == self.user.pk
 
     @patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False)
