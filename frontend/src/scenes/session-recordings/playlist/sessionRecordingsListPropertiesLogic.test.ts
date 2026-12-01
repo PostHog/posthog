@@ -262,6 +262,24 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         })
     })
 
+    it('reads the entry medium for loaded sessions when the next page loads inside the debounce window', async () => {
+        useQueryMocks((query) => {
+            const rows = [S1_BASE_ROW, S2_BASE_ROW].filter((row) => query.includes(`'${row[0]}'`))
+            return { results: query.includes('$entry_utm_medium') ? rows.map((row) => [...row, 'email']) : rows }
+        })
+        await expectLogic(logic, () => {
+            logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
+        }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+
+        await expectLogic(logic, () => {
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'player_chip' })
+            logic.actions.maybeLoadPropertiesForSessions([mockSessons[1]])
+        }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+
+        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $entry_utm_medium: 'email' })
+        expect(logic.values.recordingPropertiesById['s2']).toMatchObject({ $entry_utm_medium: 'email' })
+    })
+
     it('reads the replay placement experiment without counting the viewer as exposed', async () => {
         // A page reports a flag's exposure once, so load fresh modules that have reported nothing yet.
         await jest.isolateModulesAsync(async () => {
@@ -405,7 +423,9 @@ describe('sessionRecordingsListPropertiesLogic', () => {
 
     it('reads the entry medium for experiment viewers when a pinned property fails to query', async () => {
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'player_chip' })
+        const issuedQueries: string[] = []
         useQueryMocks((query) => {
+            issuedQueries.push(query)
             if (query.includes('$channel_type')) {
                 return [400, { detail: 'unknown field' }]
             }
@@ -420,6 +440,10 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
             expect(logic.values.recordingPropertiesById[session.id]).toMatchObject({ $entry_utm_medium: 'email' })
         }
+        // the failed pin is remembered, so the second session skips it rather than failing again
+        const secondSessionQueries = issuedQueries.filter((query) => query.includes("'s2'"))
+        expect(secondSessionQueries).toHaveLength(1)
+        expect(secondSessionQueries[0].split('FROM events')[0]).not.toContain('$channel_type')
     })
 
     it('retries the extended query after a transient failure', async () => {

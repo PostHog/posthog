@@ -166,12 +166,19 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
         recordingProperties: [
             [] as SessionRecordingPropertiesType[],
             {
-                loadPropertiesForSessions: async ({ sessions }, breakpoint) => {
+                loadPropertiesForSessions: async ({ sessions: requestedSessions }, breakpoint) => {
+                    // a load inside the debounce window cancels the one before it, so it takes over that load's sessions
+                    const pendingSessions: Map<string, SessionRecordingType> = (cache.pendingSessions ??= new Map())
+                    // An id-less entry would interpolate `undefined` into the query and throw
+                    requestedSessions
+                        .filter((session) => session?.id)
+                        .forEach((session) => pendingSessions.set(session.id, session))
                     await breakpoint(100)
+                    const sessions = [...pendingSessions.values()]
+                    pendingSessions.clear()
 
                     const startTime = performance.now()
-                    // An id-less entry would interpolate `undefined` into the query and throw
-                    const sessionIds = sessions.map((x) => x?.id).filter(Boolean)
+                    const sessionIds = sessions.map((x) => x.id)
                     if (!sessionIds.length) {
                         return values.recordingProperties
                     }
