@@ -1,12 +1,15 @@
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from django.test import override_settings
 
 import pytest_asyncio
 from temporalio import activity
+from temporalio.client import Client, ScheduleDescription, ScheduleState, ScheduleUpdate, ScheduleUpdateInput
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
@@ -16,6 +19,7 @@ from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeLis
 from products.data_catalog.backend.temporal.proposed_metrics.activities import list_proposed_metrics_teams
 from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput, SuggestTeamInput
 from products.data_catalog.backend.temporal.proposed_metrics.workflows import DataCatalogProposedMetricsWorkflow
+from products.data_catalog.backend.temporal.schedule import create_data_catalog_proposed_metrics_schedule
 
 QUEUE = "test-data-catalog-proposed-metrics"
 
@@ -86,3 +90,40 @@ async def test_an_unreadable_compute_list_fails_the_run_instead_of_taking_no_tea
             await ActivityEnvironment().run(list_proposed_metrics_teams)
 
     assert raised.value.non_retryable
+
+
+def _schedule_client(description: MagicMock) -> MagicMock:
+    async def update(*, updater: Callable[[ScheduleUpdateInput], Awaitable[ScheduleUpdate | None]]) -> None:
+        result = await updater(ScheduleUpdateInput(description=description))
+        assert result is not None
+        description.schedule = result.schedule
+
+    client = MagicMock(spec=Client)
+    handle = client.get_schedule_handle.return_value
+    handle.describe = AsyncMock(return_value=description)
+    handle.update = AsyncMock(side_effect=update)
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paused,note", [(True, "Stop the model calls"), (False, None)])
+@override_settings(DEBUG=True)
+async def test_a_deploy_keeps_an_operator_pause_of_the_proposed_metrics_schedule(
+    paused: bool, note: str | None
+) -> None:
+    description = MagicMock(spec=ScheduleDescription, schedule=MagicMock(state=ScheduleState(paused=paused, note=note)))
+
+    await create_data_catalog_proposed_metrics_schedule(_schedule_client(description))
+
+    assert (description.schedule.state.paused, description.schedule.state.note) == (paused, note)
+
+
+@pytest.mark.asyncio
+@override_settings(DEBUG=False, CLOUD_DEPLOYMENT=None)
+async def test_a_self_hosted_install_registers_no_proposed_metrics_schedule() -> None:
+    client = MagicMock(spec=Client)
+
+    await create_data_catalog_proposed_metrics_schedule(client)
+
+    client.get_schedule_handle.assert_not_called()
+    client.create_schedule.assert_not_called()

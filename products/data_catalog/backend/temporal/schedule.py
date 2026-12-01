@@ -14,6 +14,7 @@ from temporalio.client import (
     ScheduleSpec,
 )
 
+from posthog.cloud_utils import is_cloud
 from posthog.temporal.common.schedule import a_create_schedule, a_schedule_exists, a_update_schedule
 
 from .effectiveness.types import EffectivenessInput
@@ -127,6 +128,11 @@ async def create_data_catalog_effectiveness_schedule(client: Client) -> None:
 
 
 async def create_data_catalog_proposed_metrics_schedule(client: Client) -> None:
+    # Outside DEBUG, a compute list flag with no payload fails the run, and a self-hosted install can get no payload.
+    # So this schedule registers where the AI schedules in posthog/temporal/schedule.py register: on cloud and on a
+    # local DEBUG install.
+    if not (settings.DEBUG or is_cloud()):
+        return
     schedule = Schedule(
         action=ScheduleActionStartWorkflow(
             PROPOSED_METRICS_WORKFLOW_NAME,
