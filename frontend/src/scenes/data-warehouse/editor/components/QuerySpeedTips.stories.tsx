@@ -7,15 +7,15 @@ import {
     PredicateScope,
 } from '~/queries/schema/schema-general'
 
-import { QueryIndexUsageBar } from './QueryIndexUsageBar'
+import { QuerySpeedTips } from './QuerySpeedTips'
 
-const meta: Meta<typeof QueryIndexUsageBar> = {
-    title: 'Scenes-App/Data Warehouse/Query index usage',
-    component: QueryIndexUsageBar,
+const meta: Meta<typeof QuerySpeedTips> = {
+    title: 'Scenes-App/Data Warehouse/Query speed tips',
+    component: QuerySpeedTips,
 }
 export default meta
 
-type Story = StoryObj<typeof QueryIndexUsageBar>
+type Story = StoryObj<typeof QuerySpeedTips>
 
 const PREDICATES: PredicateIndexUsage[] = [
     {
@@ -98,7 +98,12 @@ const PREDICATES: PredicateIndexUsage[] = [
 export const SomeFiltersScan: Story = {
     render: () => (
         <div className="max-w-3xl">
-            <QueryIndexUsageBar predicates={PREDICATES} onApplyQuickfix={() => {}} onFixWithAI={() => {}} />
+            <QuerySpeedTips
+                predicates={PREDICATES}
+                queryScan={null}
+                onApplyQuickfix={() => {}}
+                onFixWithAI={() => {}}
+            />
         </div>
     ),
 }
@@ -106,15 +111,15 @@ export const SomeFiltersScan: Story = {
 export const EveryFilterIndexed: Story = {
     render: () => (
         <div className="max-w-3xl">
-            <QueryIndexUsageBar predicates={[PREDICATES[0]]} />
+            <QuerySpeedTips predicates={[PREDICATES[0]]} queryScan={null} />
         </div>
     ),
 }
 
-export const RefreshingAfterAnEdit: Story = {
+export const FilterReadsEveryRowWithoutFix: Story = {
     render: () => (
         <div className="max-w-3xl">
-            <QueryIndexUsageBar predicates={PREDICATES} refreshing />
+            <QuerySpeedTips predicates={[PREDICATES[4]]} queryScan={null} />
         </div>
     ),
 }

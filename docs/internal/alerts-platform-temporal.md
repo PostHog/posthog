@@ -50,6 +50,11 @@ Parent completion does not prove either succeeded. Schedule creation also does n
 ### Error tracking rollout
 
 Keep `platform-alerts-source-error-tracking` closed until the evaluation binding, ingestion change-log producers, and delivery behavior are ready.
+The same flag gates alert creation and change-log recording for user actions, automation, and ingestion lifecycle activities.
+The separate `error-tracking-issue-change-log` flag no longer controls recording.
+Target the alert flag by project group ID so local flag evaluation can enable recording.
+Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
+Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 
@@ -786,7 +791,7 @@ Two signals catch a missed check whatever held it back:
 
 The SLO, measured over 1 hour:
 
-- p90 completion lag is at most 60 seconds for logs, metrics, and traces, and at most 300 seconds for insight.
+- p90 completion lag is at most 60 seconds for logs, metrics, traces, and error tracking, and at most 300 seconds for insight.
 - `alerts_platform_configurations_overdue{owner="platform"} == 0`.
   Source-owned configurations are listed too, but their due times belong to the source's own stack.
 

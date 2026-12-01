@@ -470,6 +470,7 @@ def _pipeline_to_contract(
         effective_agent_reasoning_effort=agent_config.reasoning_effort,
         training_phase=schedule.phase,
         next_research_at=schedule.next_research_at,
+        research_backoff_failed_runs=schedule.backoff_failed_runs,
         not_promoted_reason=(
             activity.not_promoted_reason
             if row.status == AutoresearchPipeline.Status.BOOTSTRAPPING and champion is None

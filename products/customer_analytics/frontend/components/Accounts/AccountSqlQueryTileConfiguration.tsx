@@ -31,12 +31,11 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
             <LemonLabel
                 info={
                     <>
-                        Filter an account ID column in every SELECT's WHERE clause, including subqueries and UNION
-                        branches. For example:{' '}
+                        Use {ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. For example:{' '}
                         <code>SELECT * FROM system.accounts WHERE external_id = {ACCOUNT_SQL_QUERY_PLACEHOLDER}</code>.
-                        For warehouse tables, choose the column that stores the account's external ID. The validator
-                        relies on your column choice. Every OR branch must keep this filter. Use the column directly,
-                        without a SELECT or WITH alias. Joins are not supported.
+                        For warehouse tables, compare it with the column that stores the account's external ID. Joins,
+                        subqueries, and CTEs work too. Only the placeholder's presence is checked, so make sure the
+                        query filters by it.
                     </>
                 }
             >
@@ -67,7 +66,7 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
                     runQueryTooltip="Preview for this account"
                 />
             </div>
-            {previewConfig && account?.external_id ? (
+            {previewConfig && account?.external_id && (
                 <div className="min-h-80">
                     <LemonLabel>Preview for this account</LemonLabel>
                     <AccountSqlQueryTile
@@ -79,8 +78,6 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
                         onVisualizationChange={setVisualization}
                     />
                 </div>
-            ) : (
-                <p className="m-0 text-xs text-secondary">Run the query to preview its results and choose a chart.</p>
             )}
         </div>
     )
