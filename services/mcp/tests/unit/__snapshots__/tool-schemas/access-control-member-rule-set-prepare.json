@@ -51,6 +51,7 @@
                 "export",
                 "external_data_source",
                 "feature_flag",
+                "feature_request",
                 "heatmap",
                 "hog_flow",
                 "inbox",

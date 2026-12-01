@@ -50,6 +50,7 @@ const CLUSTERS_URL = '/api/projects/:team_id/ai_observability/traces/:id/cluster
 const FEEDBACK_URL = '/api/projects/:team_id/ai_observability/traces/:id/feedback/'
 const DATASETS_URL = '/api/projects/:team_id/datasets/'
 const PULL_REQUEST_URL = '/api/projects/:team_id/ai_observability/traces/:id/pull_request/'
+const DISTRIBUTED_TRACES_URL = '/api/projects/:team_id/ai_observability/traces/:id/distributed_traces/'
 const SEARCH_URL = '/api/projects/:team_id/ai_observability/traces/:id/search/'
 const SUMMARY_URL = '/api/projects/:team_id/ai_observability/traces/:id/summary/'
 const REVIEW_URL = '/api/projects/:team_id/ai_observability/traces/:id/review/'
@@ -111,6 +112,7 @@ const evaluationsMock = { [EVALUATIONS_URL]: () => [200, makeEvaluationResults()
 let clusters: TraceClusterApi[] = []
 const clustersMock = { [CLUSTERS_URL]: () => [200, { clusters }] }
 const feedbackMock = { [FEEDBACK_URL]: () => [200, makeFeedback({ scores: [], responses: [] })] }
+const distributedTracesMock = { [DISTRIBUTED_TRACES_URL]: () => [200, { trace: null, steps: [] }] }
 const reviewMock = {
     [REVIEW_URL]: () => [200, { review: null, queue: null }],
     [REVIEW_QUEUES_URL]: () => [200, { count: 0, next: null, previous: null, results: [] }],
@@ -124,21 +126,20 @@ function findElement(container: HTMLElement, dataAttr: string): HTMLElement {
     return element
 }
 
+const AI_OBSERVABILITY_EDITOR = { [AccessControlResourceType.LlmAnalytics]: AccessControlLevel.Editor }
+
 let accessToRestore: { saved: Record<AccessControlResourceType, AccessControlLevel> } | null = null
 
 function renderNewView(
     flags: Record<string, boolean> = {},
     params: Record<string, string> = {},
-    aiObservabilityAccess: AccessControlLevel | null = null
+    access: Partial<Record<AccessControlResourceType, AccessControlLevel>> | null = null
 ): ReturnType<typeof render> {
     initKeaTests()
-    if (aiObservabilityAccess) {
+    if (access) {
         const appContext = window.POSTHOG_APP_CONTEXT!
         accessToRestore = { saved: appContext.resource_access_control }
-        appContext.resource_access_control = {
-            ...appContext.resource_access_control,
-            llm_analytics: aiObservabilityAccess,
-        }
+        appContext.resource_access_control = { ...appContext.resource_access_control, ...access }
     }
     featureFlagLogic.mount()
     featureFlagLogic.actions.setFeatureFlags(
@@ -201,6 +202,7 @@ describe('TraceScene', () => {
                     ...evaluationsMock,
                     ...clustersMock,
                     ...feedbackMock,
+                    ...distributedTracesMock,
                     ...reviewMock,
                 },
             })
@@ -554,6 +556,29 @@ describe('TraceScene', () => {
             expect(datasetListRequests > 0).toBe(enabled)
         })
 
+        it('offers the distributed trace links the server returns on the header and the selected step', async () => {
+            const distributedTraceId = '4bf92f3577b34da6a3ce929d0e0e4736'
+            useMocks({
+                get: {
+                    [DISTRIBUTED_TRACES_URL]: () => [
+                        200,
+                        {
+                            trace: { traceId: distributedTraceId },
+                            steps: [{ nodeId: 'gen-2', traceId: distributedTraceId, spanId: '00f067aa0ba902b7' }],
+                        },
+                    ],
+                },
+            })
+            const { container } = renderNewView(
+                {},
+                {},
+                { [AccessControlResourceType.Tracing]: AccessControlLevel.Viewer }
+            )
+
+            expect(await waitFor(() => findElement(container, 'trace-view-step-open-distributed-trace'))).toBeTruthy()
+            expect(findElement(container, 'trace-view-open-distributed-trace')).toBeTruthy()
+        })
+
         it('keeps the dataset list loaded while an unread step loads', async () => {
             const { container, findByText } = renderNewView({ [DATASETS_FLAG]: true })
             await waitFor(() => findElement(container, 'save-to-dataset-open'))
@@ -578,7 +603,7 @@ describe('TraceScene', () => {
                     },
                 },
             })
-            const { container, findByText } = renderNewView({ [DATASETS_FLAG]: true }, {}, AccessControlLevel.Editor)
+            const { container, findByText } = renderNewView({ [DATASETS_FLAG]: true }, {}, AI_OBSERVABILITY_EDITOR)
 
             fireEvent.click(await findByText('gen-1'))
             await waitFor(() => expect(nodeRequests).toContain('gen-1'))
@@ -589,7 +614,7 @@ describe('TraceScene', () => {
         })
 
         it('reads the selected step as a dataset item when the dropdown opens', async () => {
-            const { container } = renderNewView({ [DATASETS_FLAG]: true }, {}, AccessControlLevel.Editor)
+            const { container } = renderNewView({ [DATASETS_FLAG]: true }, {}, AI_OBSERVABILITY_EDITOR)
 
             fireEvent.click(await waitFor(() => findElement(container, 'save-to-dataset-open')))
 
@@ -599,7 +624,7 @@ describe('TraceScene', () => {
         })
 
         it('reads the step selected now after moving to another step', async () => {
-            const { container, findByText } = renderNewView({ [DATASETS_FLAG]: true }, {}, AccessControlLevel.Editor)
+            const { container, findByText } = renderNewView({ [DATASETS_FLAG]: true }, {}, AI_OBSERVABILITY_EDITOR)
             const openButton = (): Promise<HTMLElement> => waitFor(() => findElement(container, 'save-to-dataset-open'))
             fireEvent.click(await openButton())
             await waitFor(() => expect(datasetItemRequests.map(({ nodeId }) => nodeId)).toEqual(['gen-2']))
@@ -661,7 +686,7 @@ describe('TraceScene', () => {
                             : [500, { detail: 'nope' }],
                 },
             })
-            const { findByText, queryByText } = renderNewView({}, {}, AccessControlLevel.Editor)
+            const { findByText, queryByText } = renderNewView({}, {}, AI_OBSERVABILITY_EDITOR)
             expect(await findByText('Change queue')).toBeTruthy()
             fireEvent.click(await findByText('Review'))
             expect(await findByText('Review trace')).toBeTruthy()
@@ -693,7 +718,7 @@ describe('TraceScene', () => {
                     },
                 },
             })
-            const { container, findByText } = renderNewView({}, {}, AccessControlLevel.Editor)
+            const { container, findByText } = renderNewView({}, {}, AI_OBSERVABILITY_EDITOR)
             await findByText('Support QA')
             const remove = container.querySelector('[data-attr="trace-view-remove-from-queue"]')
             if (!remove) {
@@ -748,6 +773,7 @@ describe('TraceScene', () => {
                     ...evaluationsMock,
                     ...clustersMock,
                     ...feedbackMock,
+                    ...distributedTracesMock,
                     ...reviewMock,
                 },
             })

@@ -250,7 +250,7 @@ async def _fetch_inkeep_payload(client: AsyncOpenAI, query: str) -> dict | None:
 
 
 async def _run_docs_search(query: str, team: Team) -> str:
-    library_response = await docs_library_response(team, query, include_system_reminder=False)
+    library_response = await docs_library_response(team, query, surface="mcp", include_system_reminder=False)
     if library_response is not None:
         return library_response
     if not settings.INKEEP_API_KEY:

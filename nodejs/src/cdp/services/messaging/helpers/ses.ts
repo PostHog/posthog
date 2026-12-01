@@ -17,7 +17,7 @@ import {
     TRACKING_CODE_HEADER_NAME,
     trackingCodeFormatCounter,
 } from './tracking-code'
-import { sentTransactionalEmailIdentity } from './transactional-email-identity'
+import { sentCallerEmailTags, sentTransactionalEmailIdentity } from './transactional-email-identity'
 
 // Below the default, so a batch records well within the 30s heartbeat health check.
 export const SES_NOTIFICATIONS_PER_BATCH = 200
@@ -680,7 +680,11 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     $email_message_id: rec.mail.messageId,
                     ...(isSensitive ? {} : { $email_subject: rec.mail.commonHeaders?.subject }),
                     ...(isTransactionalMail(rec.mail)
-                        ? { $email_transactional: true, ...sentTransactionalEmailIdentity(rec.mail.tags) }
+                        ? {
+                              $email_transactional: true,
+                              ...sentTransactionalEmailIdentity(rec.mail.tags),
+                              ...sentCallerEmailTags(rec.mail.tags),
+                          }
                         : {}),
                 }
 

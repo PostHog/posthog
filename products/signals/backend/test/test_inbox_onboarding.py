@@ -109,6 +109,38 @@ class TestInboxOnboarding(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("test", False, True),
+            ("control", False, True),
+            (None, False, False),
+            ("test", True, False),
+        ]
+    )
+    def test_github_optional_experiment_exposes_projects_without_github_once(
+        self, variant: str | None, connected: bool, exposed: bool
+    ) -> None:
+        if connected:
+            Integration.objects.create(team=self.team, kind="github")
+        with (
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=variant),
+            patch("products.signals.backend.github_optional.ph_background_capture") as background_capture,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            for _ in range(2):
+                response = self.client.post(f"{self.url}expose/", {}, format="json")
+                assert response.status_code == 200, response.json()
+        capture = background_capture.return_value
+        if not exposed:
+            capture.assert_not_called()
+            return
+        capture.assert_called_once()
+        assert capture.call_args.kwargs["event"] == "$experiment_exposure"
+        assert capture.call_args.kwargs["distinct_id"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["groups"]["project"] == str(self.team.uuid)
+        assert capture.call_args.kwargs["properties"]["$feature/self-driving-github-optional"] == variant
+        assert capture.call_args.kwargs["properties"]["$feature_flag_response"] == variant
+
+    @parameterized.expand(
+        [
             ("github",),
             ("source",),
             ("disabled_source",),
