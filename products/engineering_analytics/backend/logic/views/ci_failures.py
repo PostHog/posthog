@@ -45,10 +45,10 @@ FIELDS: dict[str, FieldOrTable] = {
 _SELECT = """
     SELECT
         `timestamp`,
-        -- Turbo runs a product's pytest from products/<dir>/ and prefixes each line with the package
-        -- name, which the product scaffold derives from <dir> with '_' written as '-'. Rebuilding the
-        -- repo-relative path keeps the id equal to the per-test spans and apart from a same-named
-        -- test in another product.
+        -- Turbo runs a product's pytest from products/<dir>/, so the node id is relative to that
+        -- directory. Turbo prefixes each line with the package name, which is <dir> with '_' written
+        -- as '-'. The repo-relative id matches the per-test spans and keeps same-named tests in two
+        -- products apart.
         if(
             product_package = '',
             node_id,
