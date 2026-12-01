@@ -31,5 +31,23 @@
         "name": "string placeholder",
         "query": "select * from engagements where name = '{account_external_id}'",
         "valid": false
+    },
+    {
+        "name": "other placeholder",
+        "query": "select {foo}, count() from events where org_id = {account_external_id}",
+        "error": "SQL account widgets only support the {account_external_id} placeholder.",
+        "valid": false
+    },
+    {
+        "name": "placeholder expression",
+        "query": "select * from {if(account_external_id = '', events, persons)} where org_id = {account_external_id}",
+        "error": "SQL account widgets only support the {account_external_id} placeholder.",
+        "valid": false
+    },
+    {
+        "name": "table function",
+        "query": "select sum(number) from numbers(1000000) where {account_external_id} = {account_external_id}",
+        "error": "SQL account widgets do not support table functions in FROM.",
+        "valid": false
     }
 ]

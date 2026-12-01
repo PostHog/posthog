@@ -186,7 +186,9 @@ class TestAccountViewContentValidation(SimpleTestCase):
                     {"query": case["query"]},
                     None
                     if case["valid"]
-                    else "SQL query must use {account_external_id} to filter results to the current account.",
+                    else case.get(
+                        "error", "SQL query must use {account_external_id} to filter results to the current account."
+                    ),
                 )
                 for case in json.loads(
                     (Path(__file__).parents[2] / "frontend/components/Accounts/accountSqlQuery.test.json").read_text()
@@ -352,14 +354,6 @@ class TestAccountViews(APIBaseTest):
         )
         with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
             response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
-        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
-        assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
-
-    def test_sql_widget_write_rejects_unknown_placeholder(self) -> None:
-        content = account_view_content(
-            '<SqlQuery nodeId="sql-one" config={{"query":"SELECT name, {other_value} FROM system.accounts WHERE external_id = {account_external_id}"}} />'
-        )
-        response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
 

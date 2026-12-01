@@ -11,8 +11,10 @@ from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from posthog.hogql import ast
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.parser import parse_program, parse_select
+from posthog.hogql.visitor import TraversingVisitor
 
 from products.customer_analytics.backend.facade.enums import AccountViewVisibility
 from products.customer_analytics.backend.models.account_view import AccountView
@@ -75,6 +77,16 @@ ACCOUNT_VIEW_NATIVE_PROPERTY_KEYS = {
     "known_emails",
 }
 ACCOUNT_VIEW_MAX_PROPERTIES = 50
+
+
+class AccountSqlQueryTableFunctionFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        self.found = self.found or bool(node.table_args)
+        super().visit_join_expr(node)
 
 
 class InvalidAccountViewContent(ValueError):
@@ -246,8 +258,21 @@ def validate_sql_query_widget_config(config: dict[str, Any]) -> list[str]:
         return ["Enter a valid SQL query."]
     from posthog.hogql.placeholders import find_placeholders  # noqa: PLC0415 -- keep the HogVM stdlib off startup
 
-    if ["account_external_id"] not in find_placeholders(select).placeholder_fields:
+    placeholders = find_placeholders(select)
+    # Placeholder expressions run at save time against an empty value and at view time against the real one,
+    # so they could make the authorized query differ from the one viewers run.
+    if (
+        placeholders.has_filters
+        or placeholders.placeholder_expressions
+        or any(field != ["account_external_id"] for field in placeholders.placeholder_fields)
+    ):
+        return ["SQL account widgets only support the {account_external_id} placeholder."]
+    if not placeholders.placeholder_fields:
         return ["SQL query must use {account_external_id} to filter results to the current account."]
+    table_functions = AccountSqlQueryTableFunctionFinder()
+    table_functions.visit(select)
+    if table_functions.found:
+        return ["SQL account widgets do not support table functions in FROM."]
     if "visualization" in config:
         from pydantic import ValidationError
 
