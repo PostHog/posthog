@@ -80,15 +80,14 @@ describe('createWarnAiContentRemovedStep', () => {
     })
 
     it.each([
+        ['an unknown string', 'content_was_removed'],
         ['an oversized string', 'x'.repeat(65)],
         ['an object', { content: 'secret' }],
-        ['an array', ['a']],
-    ])('omits the reason detail when it is %s', async (_name, reason) => {
+        ['an array', ['event_too_large']],
+    ])('does not warn when the reason is %s', async (_name, reason) => {
         const input = createEvent({ $ai_content_removal_reason: reason, $ai_event_bytes_before_removal: 5 })
 
-        expect(await step(input)).toEqual(
-            ok(input, [], [{ type: 'ai_content_removed', details: expect.not.objectContaining({ reason }) }])
-        )
+        expect(await step(input)).toEqual(ok(input))
     })
 
     it.each([
