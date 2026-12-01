@@ -235,6 +235,10 @@ REPARTITION_REFUSAL_STATUS: dict[RepartitionRefusal, int] = {
 }
 
 
+# Repartition requests one user can send in an hour.
+REPARTITION_REQUESTS_PER_HOUR = 10
+
+
 class RepartitionRateThrottle(UserRateThrottle):
     """Counts every repartition request per user, refused ones included, for session users and API keys.
 
@@ -243,7 +247,7 @@ class RepartitionRateThrottle(UserRateThrottle):
     """
 
     scope = "warehouse_repartition"
-    rate = "10/hour"
+    rate = f"{REPARTITION_REQUESTS_PER_HOUR}/hour"
 
     def get_cache_key(self, request: Request, view: Any) -> str | None:
         authenticator = request.successful_authenticator

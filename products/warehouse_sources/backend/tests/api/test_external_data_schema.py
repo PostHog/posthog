@@ -66,10 +66,10 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 from products.warehouse_sources.backend.models.repartition_history import ExternalDataSchemaRepartition
 from products.warehouse_sources.backend.presentation.partitioning_serializers import RepartitionSchemaRequestSerializer
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
+    REPARTITION_REQUESTS_PER_HOUR,
     UNREADABLE_SOURCE_CONFIG_ERROR,
     ExternalDataSchemaSerializer,
     ExternalDataSchemaViewset,
-    RepartitionRateThrottle,
     live_query_unavailable_reason,
     masked_columns_error,
     schema_display_status,
@@ -7866,7 +7866,7 @@ class TestExternalDataSchemaPartitioning(APIBaseTest):
             )
             self.client.logout()
             headers = {"authorization": f"Bearer {value}"}
-        allowed = RepartitionRateThrottle().num_requests
+        allowed = REPARTITION_REQUESTS_PER_HOUR
 
         with self._flag(), self._repartition_boundaries({"0": 100}) as start:
             refused = [
@@ -7888,7 +7888,7 @@ class TestExternalDataSchemaPartitioning(APIBaseTest):
     def test_repartition_throttle_counts_each_user_on_its_own(self) -> None:
         schema = self._schema()
         other = create_user("other@example.com", "password", self.organization)
-        allowed = RepartitionRateThrottle().num_requests
+        allowed = REPARTITION_REQUESTS_PER_HOUR
 
         with self._flag(), self._repartition_boundaries({"0": 100}) as start:
             for _ in range(allowed):
