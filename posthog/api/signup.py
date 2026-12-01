@@ -112,6 +112,9 @@ SIGNUP_BLOCKED_DETAIL = (
 
 DELEGATED_ONBOARDING_NEXT = "/onboarding"
 
+# The confirm-creation page reads this code and offers a new social login instead of a retry
+SOCIAL_SESSION_EXPIRED_CODE = "social_session_expired"
+
 # No max_length on these: they are only compared against known AI sources, so an oversized value
 # matches nothing, and a length error would refuse a signup over analytics data.
 INITIAL_REFERRING_DOMAIN_HELP_TEXT = (
@@ -1010,12 +1013,12 @@ class SocialSignupSerializer(serializers.Serializer):
     def validate_organization_name(self, value: str) -> str:
         return validate_display_name(value)
 
-    def create(self, validated_data, **kwargs):
+    def create(self, validated_data: dict[str, Any], **kwargs: Any) -> dict[str, str]:
         request = self.context["request"]
 
         if not request.session.get("backend"):
             raise serializers.ValidationError(
-                "Inactive social login session. Go to /login and log in before continuing."
+                "Your login session expired. Log in again to continue.", code=SOCIAL_SESSION_EXPIRED_CODE
             )
 
         from social_django.models import Partial
@@ -1033,7 +1036,9 @@ class SocialSignupSerializer(serializers.Serializer):
             )
             or (partial.backend in IDP_SSO_BACKENDS and not is_email_available(with_absolute_urls=True))
         ):
-            raise serializers.ValidationError("Please log in again to verify your email.")
+            raise serializers.ValidationError(
+                "Please log in again to verify your email.", code=SOCIAL_SESSION_EXPIRED_CODE
+            )
 
         organization_name = validated_data["organization_name"]
         role_at_organization = validated_data["role_at_organization"]
@@ -1518,6 +1523,7 @@ def social_create_user(
                 "organization_name": organization_name or "",
                 "first_name": full_name or "",
                 "email": email or "",
+                "backend": backend.name,
                 "next": next_url or "",
             }
             query_params_string = urlencode(query_params)

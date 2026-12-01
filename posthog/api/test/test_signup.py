@@ -886,7 +886,7 @@ class TestSignupAPI(APIBaseTest):
 
     @mock.patch("social_core.backends.base.BaseAuth.request")
     @pytest.mark.ee
-    def test_api_can_use_social_login_to_create_organization_if_enabled(self, mock_request):
+    def test_api_can_use_social_login_to_create_organization_if_enabled(self, mock_request: mock.MagicMock) -> None:
         Organization.objects.create(name="Test org")
 
         try:
@@ -916,7 +916,7 @@ class TestSignupAPI(APIBaseTest):
             self.assertEqual(response.status_code, status.HTTP_200_OK)  # because `follow=True`
             self.assertRedirects(
                 response,
-                "/organization/confirm-creation?organization_name=&first_name=John%20Doe&email=testemail%40posthog.com",
+                "/organization/confirm-creation?organization_name=&first_name=John%20Doe&email=testemail%40posthog.com&backend=gitlab",
             )  # page where user will create a new org
 
     @mock.patch("social_core.backends.base.BaseAuth.request")
@@ -958,19 +958,19 @@ class TestSignupAPI(APIBaseTest):
             (
                 "without_next",
                 {},
-                "/organization/confirm-creation?organization_name=HogFlix&first_name=John%20Doe&email=testemail%40posthog.com",
+                "/organization/confirm-creation?organization_name=HogFlix&first_name=John%20Doe&email=testemail%40posthog.com&backend=github",
                 "same-origin",
             ),
             (
                 "with_vercel_connect_next",
                 {"next": "/connect/vercel/link?session=abc"},
-                "/organization/confirm-creation?organization_name=HogFlix&first_name=John%20Doe&email=testemail%40posthog.com&next=%2Fconnect%2Fvercel%2Flink%3Fsession%3Dabc",
+                "/organization/confirm-creation?organization_name=HogFlix&first_name=John%20Doe&email=testemail%40posthog.com&backend=github&next=%2Fconnect%2Fvercel%2Flink%3Fsession%3Dabc",
                 "unsafe-none",
             ),
             (
                 "with_next_to_another_project",
                 {"next": "/project/12345/dashboard/1"},
-                "/organization/confirm-creation?organization_name=HogFlix&first_name=John%20Doe&email=testemail%40posthog.com",
+                "/organization/confirm-creation?organization_name=HogFlix&first_name=John%20Doe&email=testemail%40posthog.com&backend=github",
                 "same-origin",
             ),
         ]
@@ -1505,7 +1505,9 @@ class TestSignupAPI(APIBaseTest):
     @mock.patch("social_core.backends.base.BaseAuth.request")
     @mock.patch("posthog.api.authentication.get_instance_available_sso_providers")
     @pytest.mark.ee
-    def test_social_signup_to_existing_org_without_allowed_domain_on_cloud(self, mock_sso_providers, mock_request):
+    def test_social_signup_to_existing_org_without_allowed_domain_on_cloud(
+        self, mock_sso_providers: mock.MagicMock, mock_request: mock.MagicMock
+    ) -> None:
         with self.is_cloud(True):
             mock_sso_providers.return_value = {"google-oauth2": True}
             Organization.objects.create(name="Hogflix Movies")
@@ -1527,7 +1529,7 @@ class TestSignupAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # because `follow=True`
         self.assertRedirects(
             response,
-            "/organization/confirm-creation?organization_name=&first_name=jane&email=jane%40hogflix.posthog.com",
+            "/organization/confirm-creation?organization_name=&first_name=jane&email=jane%40hogflix.posthog.com&backend=google-oauth2",
         )  # page where user will create a new org
 
         # User and org are not created
@@ -3575,7 +3577,7 @@ class TestInviteSignupAPI(APIBaseTest):
     @parameterized.expand(
         [("missing_partial", "missing"), ("different_backend", "backend"), ("different_email", "email")]
     )
-    def test_social_signup_rejects_session_fields_from_another_flow(self, _name: str, mismatch: str):
+    def test_social_signup_rejects_session_fields_from_another_flow(self, _name: str, mismatch: str) -> None:
         Organization.objects.all().delete()
         session = self.client.session
         session.update({"backend": "google-oauth2", "email": "member@example.com"})
@@ -3589,10 +3591,11 @@ class TestInviteSignupAPI(APIBaseTest):
         session.save()
         response = self.client.post("/api/social_signup/", {"organization_name": "Example", "first_name": "Member"})
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "social_session_expired")
         self.assertFalse(User.objects.filter(email__in=["member@example.com", "other@example.com"]).exists())
         self.assertNotIn("_auth_user_id", self.client.session)
 
-    def test_cannot_use_social_invite_sign_up_if_social_session_is_not_active(self):
+    def test_cannot_use_social_invite_sign_up_if_social_session_is_not_active(self) -> None:
         Organization.objects.all().delete()  # Can only create organizations in fresh instances
 
         response = self.client.post(
@@ -3604,12 +3607,31 @@ class TestInviteSignupAPI(APIBaseTest):
             response.json(),
             {
                 "type": "validation_error",
-                "code": "invalid_input",
-                "detail": "Inactive social login session. Go to /login and log in before continuing.",
+                "code": "social_session_expired",
+                "detail": "Your login session expired. Log in again to continue.",
                 "attr": None,
             },
         )
         self.assertEqual(len(self.client.session.keys()), 0)  # Nothing is saved in the session
+
+    def test_social_signup_retry_with_the_session_from_before_signup_is_reported_expired(self) -> None:
+        Organization.objects.all().delete()
+        session = self.client.session
+        session.update({"backend": "google-oauth2", "email": "retry@example.com"})
+        _store_social_signup_partial(session)
+        session.save()
+        pre_signup_session_key = session.session_key or ""
+        signup = {"organization_name": "Example", "first_name": "Example"}
+        self.assertEqual(self.client.post("/api/social_signup/", signup).status_code, status.HTTP_201_CREATED)
+
+        self.client.cookies["sessionid"] = pre_signup_session_key
+        # Self-hosted refuses a second organization before the session check runs
+        with self.is_cloud(True):
+            response = self.client.post("/api/social_signup/", signup)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "social_session_expired")
+        self.assertEqual(User.objects.filter(email="retry@example.com").count(), 1)
 
     def test_cannot_use_social_invite_sign_up_without_required_attributes(self):
         Organization.objects.all().delete()  # Can only create organizations in fresh instances

@@ -139,8 +139,6 @@ test.describe('Signup', () => {
         await page.locator('.Popover li').filter({ hasText: 'Engineering' }).click()
         await expect(page.locator('[data-attr=signup-role-at-organization]')).toContainText('Engineering')
         await page.locator('[type=submit]').click()
-        await expect(page.locator('.Toastify [data-attr="error-toast"]')).toContainText(
-            'Inactive social login session.'
-        )
+        await expect(page.locator('.Toastify [data-attr="error-toast"]')).toContainText('Your login session expired.')
     })
 })
