@@ -17,6 +17,7 @@ from django.utils import timezone
 import aiohttp
 import pyarrow as pa
 import deltalake
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from opentelemetry import trace
 from pyarrow.lib import concat_batches
@@ -1388,7 +1389,6 @@ class _WrittenRows:
     watermark: IncrementalKeyValue | None = None
     # The schema of the batch that created the table, for an empty parquet when no rows came back.
     schema: pa.Schema | None = None
-    rows_replaced: int = 0
 
 
 def _window_deadline_seconds() -> float:
@@ -1679,15 +1679,16 @@ async def _write_window(
     target_schema: pa.Schema | None,
     key_columns: frozenset[str],
     progress: _AttemptProgress,
+    build_tracker: UniqueKeyTracker | None,
 ) -> None:
     """Write one window. Without a ``target_schema`` the window seeds the table: its first batch
     creates the table and the rest append. Otherwise every batch is upserted.
 
-    The unique key is checked within the window. A key that repeats a key of an earlier window
-    replaces that row, the same as a key repeated across two incremental runs, because a check over
-    every window would hold every key of the table."""
+    A first build passes the tracker that holds every key it wrote, so a key repeated in a later
+    window fails the run as it does in one query. An update checks only its own window: a key it
+    repeats from an earlier run or window replaces that row."""
     seeding = target_schema is None
-    tracker = UniqueKeyTracker(config.unique_key)
+    tracker = build_tracker if build_tracker is not None else UniqueKeyTracker(config.unique_key)
     try:
         async for batch, ch_types in batches:
             progress.enter("converting the batch")
@@ -1734,7 +1735,6 @@ async def _write_window(
                         config.unique_key,
                         commit_metadata={"posthog_job_id": str(objects.job.id)},
                     )
-                written.rows_replaced += getattr(stats, "rows_updated", 0) or 0
                 stats_fields = upsert_stats_fields(stats)
 
             if config.incremental_key in batch.schema.names:
@@ -1746,7 +1746,30 @@ async def _write_window(
             await logger.ainfo(progress.finish_batch(batch.num_rows), **stats_fields)
             progress.enter("reading from ClickHouse")
     finally:
-        tracker.close()
+        if build_tracker is None:
+            tracker.close()
+
+
+def _seed_unique_keys(
+    tracker: UniqueKeyTracker,
+    table_uri: str,
+    storage_options: dict[str, str],
+    config: IncrementalConfig,
+    below: IncrementalKeyValue,
+    *,
+    include_null_keys: bool,
+) -> None:
+    """Load the unique keys a build already wrote below ``below`` into ``tracker``.
+
+    Rows at or above ``below`` are read again by the window that starts there, so they are left out
+    or each would count as its own repeat. The rows stream with only their key columns."""
+    dataset = deltalake.DeltaTable(table_uri, storage_options=storage_options).to_pyarrow_dataset()
+    key = pc.field(config.incremental_key)
+    written_below = key < below
+    if include_null_keys:
+        written_below = written_below | key.is_null()
+    for batch in dataset.to_batches(columns=list(config.unique_key), filter=written_below):
+        tracker.check(batch)
 
 
 async def _materialize_in_windows(
@@ -1796,6 +1819,33 @@ async def _materialize_in_windows(
     async def has_rows_between(since: IncrementalKeyValue, until: IncrementalKeyValue) -> bool:
         return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
 
+    async def keys_written_below(below: IncrementalKeyValue) -> UniqueKeyTracker:
+        tracker = UniqueKeyTracker(config.unique_key)
+        try:
+            progress.enter("reading the keys already written")
+            # Rows with no key are only ever written by the first window of a build, so they are
+            # already in the table unless that window is the one starting now.
+            await asyncio.to_thread(
+                _seed_unique_keys,
+                tracker,
+                table_uri,
+                storage_options,
+                config,
+                below,
+                include_null_keys=not seeding,
+            )
+        except BaseException:
+            tracker.close()
+            raise
+        return tracker
+
+    # A first build checks every key it writes, across all windows, as a build in one query does.
+    build_tracker: UniqueKeyTracker | None = None
+    if windows.resumed_first_build:
+        build_tracker = await keys_written_below(start)
+    elif windows.first_build:
+        build_tracker = UniqueKeyTracker(config.unique_key)
+
     try:
         while True:
             until = None if fits_in_one_window(start, windows.end, span) else advance(start, span.size)
@@ -1822,8 +1872,12 @@ async def _materialize_in_windows(
                         target_schema=target_schema,
                         key_columns=key_columns,
                         progress=progress,
+                        build_tracker=build_tracker,
                     )
             except (ClickHouseQueryTimeoutError, UniqueKeyCapError, TimeoutError) as error:
+                if isinstance(error, UniqueKeyCapError) and build_tracker is not None:
+                    # The check spans the whole build, so a smaller window holds no fewer keys.
+                    raise
                 smaller = span.halved()
                 if smaller is None:
                     raise WindowCannotShrinkError(
@@ -1834,8 +1888,11 @@ async def _materialize_in_windows(
                 await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
                 span = smaller
                 # Rows a failed window streamed are read again by its retry, so they must not move the
-                # saved watermark past rows the retry has not written yet.
+                # saved watermark past rows the retry has not written yet, nor sit in the key check.
                 written = before
+                if build_tracker is not None:
+                    build_tracker.close()
+                    build_tracker = UniqueKeyTracker(config.unique_key) if seeding else await keys_written_below(start)
                 continue
 
             if written.watermark is not None:
@@ -1861,20 +1918,17 @@ async def _materialize_in_windows(
                 start = await skip_empty_ranges(has_rows_between, until, span.size, windows.end)
             if window_seconds < FAST_WINDOW.total_seconds():
                 span = span.grown()
-    except DuplicateUniqueKeyError:
-        # See _materialize_incrementally: a rebuild would fail on the same repeat.
+    except (DuplicateUniqueKeyError, UniqueKeyCapError):
+        # See _materialize_incrementally: a rebuild would fail on the same keys.
         raise
     except (IncrementalWriteError, IncrementalFilterError) as err:
         await _drop_watermark_and_say_why(objects.saved_query, objects.job, _failed_update_reason(err))
         if isinstance(err, SchemaDriftError):
             await logger.awarning(f"Rebuilding after schema drift: {err}")
         raise
-
-    if windows.rebuilds and written.rows_replaced:
-        await logger.ainfo(
-            f"{written.rows_replaced:,} rows repeated the unique key of a row an earlier window wrote, and replaced it",
-            rows_deduped=written.rows_replaced,
-        )
+    finally:
+        if build_tracker is not None:
+            build_tracker.close()
 
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)

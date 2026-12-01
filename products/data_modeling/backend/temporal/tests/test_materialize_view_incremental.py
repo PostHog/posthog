@@ -6,7 +6,9 @@ would assert our idea of deltalite rather than deltalite.
 """
 
 import asyncio
+import functools
 import threading
+import contextlib
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -29,6 +31,7 @@ from posthog.temporal.common.clickhouse import ClickHouseQueryTimeoutError
 from products.data_modeling.backend.facade.api import get_incremental_state, set_incremental_state
 from products.data_modeling.backend.temporal.activities import (
     MaterializeViewInputs,
+    incremental_write,
     materialize_view as materialize_view_module,
     materialize_view_activity,
 )
@@ -1118,6 +1121,18 @@ async def _run_windowed(
         )
 
 
+@contextlib.contextmanager
+def _unique_key_disk_budget_of_nothing():
+    # Budgets of zero make the first batch move the keys to disk and the disk check refuse them.
+    with (
+        unittest.mock.patch(
+            f"{MATERIALIZE_VIEW}.UniqueKeyTracker", functools.partial(incremental_write.UniqueKeyTracker, max_bytes=0)
+        ),
+        unittest.mock.patch.object(incremental_write, "MAX_UNIQUE_KEY_SPILL_BYTES", 0),
+    ):
+        yield
+
+
 def _captured_run_log():
     # The module logger may be cached against a configuration capture_logs cannot see.
     return unittest.mock.patch(f"{MATERIALIZE_VIEW}.LOGGER", structlog.get_logger(MATERIALIZE_VIEW))
@@ -1135,12 +1150,12 @@ class TestWindowedMaterialization:
     ):
         await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
         windows: list[Any] = []
-        source = _WindowedSource([(RECENT_0, 1), (None, 5), (RECENT_2, 1)], windows=windows)
+        source = _WindowedSource([(RECENT_0, 1), (None, 5), (RECENT_2, 2)], windows=windows)
 
         with _settings(bucket_name), _captured_run_log(), capture_logs() as logs:
             result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
 
-        assert _rows(result.table_uri) == [(RECENT_2, 1), (None, 5)]
+        assert _rows(result.table_uri) == [(RECENT_0, 1), (RECENT_2, 2), (None, 5)]
         assert len(windows) > 1
         assert windows[0].since <= RECENT_0 and windows[0].include_null_keys
         assert not any(window.include_null_keys for window in windows[1:])
@@ -1153,7 +1168,65 @@ class TestWindowedMaterialization:
         assert result.incremental is False
         finished = [entry["event"] for entry in logs if entry["event"].startswith("Finished window")]
         assert len(finished) == len(windows)
-        assert any(entry.get("rows_deduped") == 1 for entry in logs)
+
+    async def test_a_unique_key_repeated_in_a_later_window_fails_the_first_build(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
+        windows: list[Any] = []
+        source = _WindowedSource([(RECENT_0, 1), (RECENT_2, 1)], windows=windows)
+
+        with _settings(bucket_name), pytest.raises(DuplicateUniqueKeyError, match="does not identify a single row"):
+            await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
+
+        assert not any(_in_window(RECENT_0, window) and _in_window(RECENT_2, window) for window in windows)
+
+    async def test_a_unique_key_repeated_against_an_earlier_attempt_fails_after_resume(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
+        # Integer keys keep the window bounds independent of the clock.
+        rows = [(0, 1), (20, 2), (40, 1)]
+        failing = _WindowedSource(
+            rows,
+            windows=[],
+            integer_keys=True,
+            fail=_fails_when_window_holds(40, RuntimeError("worker restarted")),
+        )
+
+        with _settings(bucket_name):
+            with pytest.raises(RuntimeError, match="worker restarted"):
+                await _run_windowed(activity_environment, ateam, anode, ajob, adag, failing, (0, 63))
+            interrupted = await _state(asaved_query)
+
+            with pytest.raises(DuplicateUniqueKeyError, match="does not identify a single row"):
+                await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=[], integer_keys=True),
+                    (0, 63),
+                )
+
+        assert interrupted.watermark == 20, "the repeated key must be below the resume start"
+
+    async def test_a_first_build_over_the_unique_key_disk_budget_fails_without_halving(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        windows: list[Any] = []
+        source = _WindowedSource([(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)], windows=windows)
+
+        with (
+            _settings(bucket_name),
+            _unique_key_disk_budget_of_nothing(),
+            pytest.raises(UniqueKeyCapError, match="too many unique keys to verify"),
+        ):
+            await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
+
+        assert len({window.since for window in windows}) == len(windows)
 
     @pytest.mark.parametrize(
         "rows,key_range,failing_key,integer_keys",
@@ -1222,7 +1295,6 @@ class TestWindowedMaterialization:
         "error",
         [
             pytest.param(ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), id="timeout"),
-            pytest.param(UniqueKeyCapError("too many unique keys"), id="unique_key_cap"),
             pytest.param(HANG, id="stream_never_returns"),
         ],
     )
@@ -1244,6 +1316,31 @@ class TestWindowedMaterialization:
 
         assert _rows(result.table_uri) == rows
         assert result.row_count == len(rows)
+        holding = [window for window in windows if window.until is not None and _in_window(RECENT_1, window)]
+        assert _width(holding[-1]) <= timedelta(days=1)
+
+    async def test_a_catch_up_window_over_the_unique_key_cap_is_halved(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        seeded = (RECENT_0 - timedelta(days=2), 1)
+        rows = [(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)]
+        windows: list[Any] = []
+        source = _WindowedSource(
+            rows,
+            windows=windows,
+            fail=_fails_when_window_holds(
+                RECENT_1, UniqueKeyCapError("too many unique keys"), wider_than=timedelta(days=1)
+            ),
+            partial_on_failure=True,
+        )
+
+        with _settings(bucket_name):
+            await _run(activity_environment, ateam, anode, ajob, adag, _batch([seeded[0]], [seeded[1]]))
+            result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
+
+        assert result.incremental is True
+        assert _rows(result.table_uri) == [seeded, *rows]
         holding = [window for window in windows if window.until is not None and _in_window(RECENT_1, window)]
         assert _width(holding[-1]) <= timedelta(days=1)
 
