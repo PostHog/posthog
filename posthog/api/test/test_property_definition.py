@@ -1380,13 +1380,11 @@ class TestPropertyDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
 
 class TestPropertyDefinitionExampleValues(ClickhouseTestMixin, APIBaseTest):
     def test_lists_the_first_values_of_visible_event_properties(self) -> None:
-        from ee.models.property_definition import EnterprisePropertyDefinition
-
         PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.EVENT)
         PropertyDefinition.objects.create(team=self.team, name="never_seen", type=PropertyDefinition.Type.EVENT)
-        EnterprisePropertyDefinition.objects.create(
-            team=self.team, name="secret", type=PropertyDefinition.Type.EVENT, hidden=True
-        )
+        secret = PropertyDefinition.objects.create(team=self.team, name="secret", type=PropertyDefinition.Type.EVENT)
+        hide = self.client.patch(f"/api/projects/{self.team.pk}/property_definitions/{secret.id}/", {"hidden": True})
+        assert hide.status_code == status.HTTP_200_OK, hide.json()
         now = datetime.now()
         sync_execute(
             "INSERT INTO property_values (team_id, property_type, property_key, property_value, property_count, last_seen) VALUES",
