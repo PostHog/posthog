@@ -46,7 +46,7 @@ _SHARDED_SQL = (
 )
 
 
-def MCP_INTENT_ASSIGNMENTS_DATA_TABLE_ENGINE() -> ReplacingMergeTree:
+def _data_table_engine() -> ReplacingMergeTree:
     return ReplacingMergeTree(
         MCP_INTENT_ASSIGNMENTS_DATA_TABLE, ver="timestamp", replication_scheme=ReplicationScheme.SHARDED
     )
@@ -55,7 +55,7 @@ def MCP_INTENT_ASSIGNMENTS_DATA_TABLE_ENGINE() -> ReplacingMergeTree:
 def MCP_INTENT_ASSIGNMENTS_DATA_TABLE_SQL() -> str:
     return _SHARDED_SQL.format(
         table_name=MCP_INTENT_ASSIGNMENTS_DATA_TABLE,
-        engine=MCP_INTENT_ASSIGNMENTS_DATA_TABLE_ENGINE(),
+        engine=_data_table_engine(),
     )
 
 
