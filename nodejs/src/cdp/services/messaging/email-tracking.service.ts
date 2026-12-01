@@ -686,6 +686,7 @@ export class EmailTrackingService {
 
     // Queues the Kafka writes; the caller flushes.
     private async recordSesNotification(envelope: SnsEnvelope): Promise<SesRecordingOutcome> {
+        let repeatSendsCounted: Promise<void> = Promise.resolve()
         try {
             const {
                 status,
@@ -703,7 +704,7 @@ export class EmailTrackingService {
                 return { outcome: 'rejected', status, body }
             }
 
-            const repeatSendsCounted = countRepeatSends(this.engagementRedis, sentMessages ?? [])
+            repeatSendsCounted = countRepeatSends(this.engagementRedis, sentMessages ?? [])
 
             for (const metric of metrics || []) {
                 await this.trackMetric({
@@ -813,11 +814,12 @@ export class EmailTrackingService {
                 emailTrackingErrorsCounter.inc({ error_type: 'suppression_update_failed', source: 'ses' })
             }
 
-            await repeatSendsCounted
             return { outcome: 'recorded', body }
         } catch (error) {
             countSesWebhookError(error)
             throw error
+        } finally {
+            await repeatSendsCounted
         }
     }
 

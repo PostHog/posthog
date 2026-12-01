@@ -1469,6 +1469,25 @@ describe('EmailTrackingService', () => {
                     }
                 )
 
+                it('finishes the repeat check before a recording failure fails the batch, and counts the repeat once across the redelivery', async () => {
+                    startWithAllowedTopics(sesTopicArn)
+                    const messageTag = new UUIDT().toString()
+                    await postProviderEvent({ eventType: 'Send', messageTag, sesMessageId: new UUIDT().toString() })
+                    await consumer.processBatch(queuedSesNotifications())
+                    mockProducerObserver.resetKafkaProducer()
+                    jest.spyOn(consumer['emailTrackingService'], 'trackMetric').mockRejectedValueOnce(
+                        new Error('metrics down')
+                    )
+                    const before = await repeatSendsAt('repeat')
+                    await postProviderEvent({ eventType: 'Bounce', messageTag, sesMessageId: new UUIDT().toString() })
+                    const batch = queuedSesNotifications()
+
+                    await expect(consumer.processBatch(batch)).rejects.toThrow('metrics down')
+                    expect(await repeatSendsAt('repeat')).toBe(before + 1)
+                    await consumer.processBatch(batch)
+                    expect(await repeatSendsAt('repeat')).toBe(before + 1)
+                })
+
                 it('writes the suppression list without waiting, counts the stalled check unchecked, and checks again on a new client, when Redis stops answering mid-call', async () => {
                     startWithAllowedTopics(sesTopicArn)
                     const valkey = new StallingValkeyProxy({
