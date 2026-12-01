@@ -36,10 +36,9 @@ const modalTitle = ({ kind, value }: CitationsLookup): string =>
  * A dialog on every screen size, because the answers table needs the width.
  */
 export const ContentAutopilotCitationsModal = (): JSX.Element => {
-    const { lookup, citations, citationsLoading, citationsFailed, hasMoreCitations, isOwnPage } = useValues(
-        contentAutopilotCitationsModalLogic
-    )
-    const { closeCitations, loadCitations, loadMoreCitations, openCitationPrompt } = useActions(
+    const { lookup, citations, citationsLoading, citationsFailed, hasMoreCitations, isOwnPage, fullAnswers } =
+        useValues(contentAutopilotCitationsModalLogic)
+    const { closeCitations, loadCitations, loadMoreCitations, openCitationPrompt, expandCitation } = useActions(
         contentAutopilotCitationsModalLogic
     )
     const title = lookup ? modalTitle(lookup) : ''
@@ -66,7 +65,9 @@ export const ContentAutopilotCitationsModal = (): JSX.Element => {
                     <ContentAutopilotCitationsTable
                         citations={citations?.results ?? []}
                         loading={citationsLoading && !citations}
+                        fullAnswers={fullAnswers}
                         onOpenPrompt={openCitationPrompt}
+                        onExpand={expandCitation}
                     />
                     {hasMoreCitations ? (
                         <div className="flex justify-center">
