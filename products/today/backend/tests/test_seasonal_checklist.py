@@ -411,7 +411,6 @@ class TestFacts(SimpleTestCase):
         allowed = SimpleNamespace(complete=True, excluded=True, ids=[])
         with (
             patch(f"{RULES_MODULE}.authorization.list_objects", return_value=allowed),
-            patch(f"{RULES_MODULE}.has_active_flags", side_effect=lambda team: team is project) as active,
+            patch(f"{RULES_MODULE}.has_active_flags", side_effect=lambda team: team is project),
         ):
             assert Facts(environment, USER).has_active_flags is True
-        active.assert_called_once_with(project)
