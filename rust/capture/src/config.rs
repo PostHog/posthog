@@ -400,10 +400,8 @@ pub struct Config {
     // (all $ai_gateway* props are stripped as untrusted).
     pub ai_gateway_signing_secret: Option<String>,
 
-    /// Publish the gateway signature result on v1 `$ai_*` events as Kafka `options`
-    /// (`ai_gateway_verified`, `ai_gateway_request_id`) instead of stamping or stripping
-    /// `$ai_gateway*` in the properties. Turn on only where every consumer of the capture
-    /// topics applies the options.
+    /// Publish the AI gateway signature result as Kafka `options` instead of editing
+    /// `$ai_gateway*` properties. Enable only after ingestion applies these options.
     #[envconfig(default = "false")]
     pub capture_v1_gateway_provenance_in_options: bool,
 

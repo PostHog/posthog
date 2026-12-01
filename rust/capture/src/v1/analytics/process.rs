@@ -269,7 +269,8 @@ fn apply_gateway_provenance(state: &router::State, context: &Context, events: &m
     let now = context.server_received_at;
 
     for ev in events.iter_mut() {
-        if ev.result != EventResult::Ok || !ev.event.event.starts_with("$ai_") {
+        // Any published `$ai_*` event without a result keeps a forged marker.
+        if !ev.should_publish() || !ev.event.event.starts_with("$ai_") {
             continue;
         }
 
@@ -290,9 +291,8 @@ fn apply_gateway_provenance(state: &router::State, context: &Context, events: &m
         let request_id = sig.map(|s| s.request_id.as_str()).unwrap_or_default();
         let trusted = outcome == gp::Provenance::Verified && !request_id.is_empty();
 
-        // Ingestion stamps or strips the `$ai_gateway*` properties from this result, so the
-        // properties stay untouched. Every `$ai_*` event carries it: an unverified event must
-        // still reach ingestion's strip, or a forged `$ai_gateway_verified` would survive.
+        // Ingestion stamps or strips `$ai_gateway*` from this result. Unverified events
+        // need it too, or a forged `$ai_gateway_verified` survives.
         if state.capture_v1_gateway_provenance_in_options {
             ev.is_gateway_verified = trusted;
             ev.gateway_provenance = Some(if trusted {
@@ -3829,6 +3829,30 @@ mod tests {
         );
         assert_eq!(events[0].event.properties.get(), properties);
         assert_eq!(events[0].result, EventResult::Ok);
+    }
+
+    #[rstest]
+    #[case::ok(EventResult::Ok, Some(GatewayProvenance::Unverified))]
+    #[case::warning(EventResult::Warning, Some(GatewayProvenance::Unverified))]
+    #[case::dropped(EventResult::Drop, None)]
+    #[tokio::test]
+    async fn gateway_provenance_covers_every_published_event(
+        #[case] result: EventResult,
+        #[case] expected: Option<GatewayProvenance>,
+    ) {
+        let state = TestStateBuilder::new()
+            .with_ai_gateway_signing_secret(GW_SECRET)
+            .with_gateway_provenance_in_options()
+            .build()
+            .state;
+        let ctx = gateway_context("phc_test_token", Utc::now(), None);
+        let mut event = ai_event("user-1", r#"{"$ai_gateway_verified": true}"#);
+        event.result = result;
+
+        let mut events = vec![event];
+        apply_gateway_provenance(&state, &ctx, &mut events);
+
+        assert_eq!(events[0].gateway_provenance, expected);
     }
 
     #[tokio::test]
