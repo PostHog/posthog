@@ -394,9 +394,7 @@ export class HogFlowExecutorService {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation, {
-                hogExecutorOptions: { isFirstActionInDequeue: result === null },
-            })
+            result = await this.executeCurrentAction(nextInvocation, { isFirstActionInDequeue: result === null })
 
             if (result.finished) {
                 if (result.error) {
@@ -739,6 +737,7 @@ export class HogFlowExecutorService {
         invocation: CyclotronJobInvocationHogFlow,
         options?: {
             hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+            isFirstActionInDequeue?: boolean
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         // queuePriority is carried over explicitly: createInvocationResult resets it to
@@ -803,6 +802,7 @@ export class HogFlowExecutorService {
                     action: currentAction,
                     result,
                     hogExecutorOptions: options?.hogExecutorOptions,
+                    isFirstActionInDequeue: options?.isFirstActionInDequeue,
                 })
 
                 // Stored before the error so `on_error: continue` still sees what the step returned.
