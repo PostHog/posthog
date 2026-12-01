@@ -18,9 +18,11 @@ import {
     HogFunctionType,
     MessageOptOutRecord,
     MinimalLogEntry,
+    isEmailQueue,
 } from '../../../types'
 import { HogExecutorExecuteAsyncOptions } from '../../hog-executor-async.service'
 import { isLiquidRenderTimeout } from '../../hog-inputs.service'
+import { getEmailQueuePriority } from '../../messaging/email-priority'
 import { EmailSkipReason, EmailStatusService } from '../../messaging/email-status.service'
 import { EmailValidationService } from '../../messaging/email-validation.service'
 import { FrequencyCapCheck, RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
@@ -224,6 +226,7 @@ export class HogFunctionHandler implements ActionHandler {
         action: step,
         result,
         hogExecutorOptions,
+        isFirstActionInDequeue,
     }: ActionHandlerOptions<Action>): Promise<ActionHandlerResult> {
         const action = withSendCategory(step, invocation.state.send)
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
@@ -231,6 +234,17 @@ export class HogFunctionHandler implements ActionHandler {
         // Resume before anything else: the dispatch already ran and was billed.
         if (awaiting) {
             return this.resumeAwaitedStep(invocation, action, result, awaiting)
+        }
+
+        if (
+            isFirstActionInDequeue === false &&
+            action.type === 'function_email' &&
+            isEmailQueue(invocation.queue) &&
+            !invocation.state.currentAction?.hogFunctionState
+        ) {
+            result.invocation.queuePriority = getEmailQueuePriority(action.config as HogFunctionType['metadata'])
+            result.invocation.state.currentAction!.routingOnlyReschedule = true
+            return { scheduledAt: DateTime.now() }
         }
 
         // Inputs are rendered once, on fresh entry into the action (continuations reuse the
@@ -342,7 +356,7 @@ export class HogFunctionHandler implements ActionHandler {
             // retries) out of this branch: both keep `queueScheduledAt` set OR leave the
             // queue unchanged, so they don't satisfy both halves of the condition.
             const queueChanged = functionResult.invocation.queue !== invocation.queue
-            if (functionResult.routingOnly || (queueChanged && !functionResult.invocation.queueScheduledAt)) {
+            if (queueChanged && !functionResult.invocation.queueScheduledAt) {
                 result.invocation.state.currentAction!.routingOnlyReschedule = true
             }
             return {
