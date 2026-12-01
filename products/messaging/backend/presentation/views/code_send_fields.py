@@ -295,8 +295,11 @@ class _NamedStringsField(serializers.Field):
         return value
 
     def get_value(self, dictionary: Any) -> Any:
-        # A form sends names as dotted keys, such as `headers.X-Note`, which this field refuses instead of dropping.
-        if html.is_html_input(dictionary) and any(str(key).startswith(f"{self.field_name}.") for key in dictionary):
+        # A form can't carry an object, so any form field for it, dotted such as `headers.X-Note` or empty, is refused
+        # instead of read as no entries.
+        if html.is_html_input(dictionary) and any(
+            key == self.field_name or str(key).startswith(f"{self.field_name}.") for key in dictionary
+        ):
             return f"{self.field_name} as form keys"
         return super().get_value(dictionary)
 
@@ -314,7 +317,11 @@ class CustomHeadersField(_NamedStringsField):
             and not lowered.startswith(RESERVED_HEADER_PREFIXES)
             and (lowered in LIST_HEADERS or lowered.startswith("x-"))
             and 0 < len(value) <= MAX_HEADER_VALUE_LENGTH
-            and (value.isascii() or len(value.encode()) <= MAX_NON_ASCII_HEADER_VALUE_BYTES)
+            # List and threading headers must stay parseable, so only an `X-` header takes non-ASCII text.
+            and (
+                value.isascii()
+                or (lowered.startswith("x-") and len(value.encode()) <= MAX_NON_ASCII_HEADER_VALUE_BYTES)
+            )
             and not CONTROL_CHARACTERS.search(value)
         )
 

@@ -98,6 +98,14 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
         assert not serializer.is_valid()
         assert serializer.errors["headers"][0].code == "invalid_header"
 
+    def test_refuses_an_empty_headers_form_field(self) -> None:
+        form = QueryDict(mutable=True)
+        form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi", "headers": ""})
+        serializer = SendEmailSerializer(data=form)
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+
     def test_refuses_headers_sent_as_dotted_form_keys(self) -> None:
         form = QueryDict(mutable=True)
         form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi"})
@@ -201,6 +209,12 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
             ),
             ("header_too_long_for_ses", {"headers": {"X-Note": "a" * 871}}, ("headers",), "invalid_header"),
             ("header_too_long_once_encoded", {"headers": {"X-Note": "é" * 101}}, ("headers",), "invalid_header"),
+            (
+                "list_id_with_non_ascii_text",
+                {"headers": {"List-Id": "Café <news.example.com>"}},
+                ("headers",),
+                "invalid_header",
+            ),
             ("header_that_is_not_a_string", {"headers": {"X-Count": 5}}, ("headers",), "invalid_header"),
             ("header_with_an_unpaired_surrogate", {"headers": {"X-Note": "\ud800"}}, ("headers",), "invalid_header"),
             ("too_many_attachments", {"attachments": [_attachment()] * 11}, ("attachments",), "max_length"),

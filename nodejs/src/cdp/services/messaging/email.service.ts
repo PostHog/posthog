@@ -619,7 +619,7 @@ function withCallerHeaders(own: MessageHeader[], headers: Record<string, string>
             Name,
             Value: PRINTABLE_ASCII.test(value)
                 ? value
-                : mimeFuncs.encodeWords(value, 'Q', RFC_2047_MAX_ENCODED_WORD_LENGTH),
+                : mimeFuncs.encodeWord(value, 'Q', RFC_2047_MAX_ENCODED_WORD_LENGTH),
         }))
     return [...own, ...callerHeaders]
 }

@@ -247,6 +247,13 @@ export const AcceptedSendSchema = z
             .refine((headers) => Object.keys(headers).length <= MAX_CUSTOM_HEADERS, {
                 message: `at most ${MAX_CUSTOM_HEADERS} headers`,
             })
+            .refine(
+                (headers) =>
+                    Object.entries(headers).every(
+                        ([name, value]) => /^[\x00-\x7f]*$/.test(value) || name.toLowerCase().startsWith('x-')
+                    ),
+                { message: 'only an X- header takes non-ASCII text' }
+            )
             .readonly()
             .optional(),
         category: z
