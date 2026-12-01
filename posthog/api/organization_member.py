@@ -36,6 +36,7 @@ from posthog.helpers.trigram_search import (
 )
 from posthog.helpers.verified_domain_enforcement import domain_enforcement_admitted_q
 from posthog.models import OrganizationMembership
+from posthog.models.organization import OrganizationMembershipQuerySet
 from posthog.models.user import User, UserType
 from posthog.models.utils import strict_fetch
 from posthog.models.webauthn_credential import WebauthnCredential
@@ -324,7 +325,11 @@ class OrganizationMemberViewSet(
                     levels = [int(level) for level in params["levels"].split(",") if level]
                 except ValueError:
                     raise serializers.ValidationError({"levels": "Must be a comma-separated list of integers."})
-                queryset = queryset.with_effective_level().filter(resolved_level__in=levels)
+                queryset = (
+                    cast(OrganizationMembershipQuerySet, queryset)
+                    .with_effective_level()
+                    .filter(resolved_level__in=levels)
+                )
 
             if "updated_after" in params:
                 queryset = queryset.filter(updated_at__gt=params["updated_after"])
