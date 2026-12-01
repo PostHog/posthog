@@ -211,6 +211,14 @@ describe('InstructionsFormatter prompt snapshots', () => {
             expected: { inboxFirstEnabled: false, inboxNudgeEnabled: true },
         },
         {
+            name: 'the nudge flag in its test variant with an empty inbox',
+            first: false,
+            nudge: 'test',
+            tools: ['inbox-reports-list', 'inbox-reports-retrieve'],
+            count: 0,
+            expected: { inboxFirstEnabled: false, inboxNudgeEnabled: false },
+        },
+        {
             name: 'the nudge flag in a variant that shows nothing',
             first: false,
             nudge: 'control',
@@ -269,13 +277,14 @@ describe('InstructionsFormatter prompt snapshots', () => {
         },
     ])(
         'derives the inbox sections from their flags, the advertised tools and the calling surface: $name',
-        ({ first, nudge, tools, caller, expected }) => {
+        ({ first, nudge, tools, count, caller, expected }) => {
             const state = {
                 allTools: tools.map((name) => ({ name })),
                 clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeCode' }),
                 requestContext: {},
                 apiKeyScopes: [],
                 toolFeatureFlags: { [MCP_INBOX_FIRST_FLAG]: first, [MCP_SELF_DRIVING_NUDGE_FLAG]: nudge },
+                inboxWaitingCount: count,
                 ...caller,
             } as unknown as ResolvedState
 

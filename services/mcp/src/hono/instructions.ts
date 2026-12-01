@@ -136,17 +136,20 @@ export class InstructionsBuilder {
                 state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG] === true &&
                 INBOX_FIRST_TOOLS.every((name) => state.allTools.some((tool) => tool.name === name)),
             inboxClaimEnabled: state.allTools.some((tool) => tool.name === INBOX_CLAIM_TOOL),
-            inboxNudgeEnabled: isInboxNudgeShown({
-                flag: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
-                tools: state.allTools,
-                surface: () => ({
-                    mcpConsumer: state.clientProfile.consumer,
-                    clientUserAgent: state.requestContext.clientUserAgent,
-                    apiKeyScopes: state.apiKeyScopes,
-                    oauthClientId: state.oauthClientId,
-                    taskOriginProduct: state.taskOriginProduct,
-                }),
-            }),
+            inboxNudgeEnabled: isInboxNudgeShown(
+                {
+                    flag: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
+                    tools: state.allTools,
+                    surface: () => ({
+                        mcpConsumer: state.clientProfile.consumer,
+                        clientUserAgent: state.requestContext.clientUserAgent,
+                        apiKeyScopes: state.apiKeyScopes,
+                        oauthClientId: state.oauthClientId,
+                        taskOriginProduct: state.taskOriginProduct,
+                    }),
+                },
+                state.inboxWaitingCount
+            ),
             inboxWaitingCount: state.inboxWaitingCount,
             metricCatalog: state.metricCatalog,
         }
