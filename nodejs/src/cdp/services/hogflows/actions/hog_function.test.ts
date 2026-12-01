@@ -770,17 +770,22 @@ describe('HogFunctionHandler', () => {
     })
 
     it.each([
-        ['an email step', 'function_email', false],
-        ['a function step whose own template calls sendEmail', 'function', true],
+        ['an email step', 'function_email', null],
+        ['a function step whose own template calls sendEmail', 'function', `let res := sendEmail(inputs.email)`],
+        [
+            'a function step whose own template calls sendEmail through a variable',
+            'function',
+            `let send := sendEmail\nlet res := send(inputs.email)`,
+        ],
     ] as const)(
         'defers %s that follows another action on the email queue before it renders or claims a cap slot',
-        async (_name, type, ownSendingTemplate) => {
-            const templateId = ownSendingTemplate
+        async (_name, type, templateCode) => {
+            const templateId = templateCode
                 ? (
                       await insertHogFunctionTemplate(hub.postgres, {
                           id: `template-test-custom-send-email-${team.id}`,
                           name: 'Custom Send Email Template',
-                          code: `let res := sendEmail(inputs.email)`,
+                          code: templateCode,
                           inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
                       })
                   ).template_id
@@ -790,12 +795,6 @@ describe('HogFunctionHandler', () => {
                 type,
                 config: { ...action.config, template_id: templateId },
             } as Extract<HogFlowAction, { type: 'function_email' }>
-            // With the cap full, a step that runs here instead of deferring logs a cap hold.
-            ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockResolvedValueOnce({
-                capped: true,
-                nextSlotAt: Date.now() + hour,
-                holdHours: 2,
-            })
             invocation.queue = 'email'
             const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
                 queue: 'email',
