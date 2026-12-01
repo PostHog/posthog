@@ -65,7 +65,7 @@ fn logs(req: Request, url: &str, webhook_url: String, config: Config) {
     tracing::info!("fetch failed (url={})", scrub_url_for_logs(&url));
 
     // ok: log-url-not-scrubbed-rust
-    info!("templates use {{url}} literally", 1);
+    info!("templates use {{url}} literally");
 
     // ok: log-url-not-scrubbed-rust
     let parsed = parse(url);

@@ -59,7 +59,7 @@ static SCHEME_RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
 static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
     let shapes = [
         format!("ph[sxarhe]{UNDERSCORE}{}+", body("A-Za-z0-9")),
-        format!(r"(?i:bearer)(?:\s+|%20|\+){}+", body("A-Za-z0-9._~+/=-")),
+        format!(r"(?i:bearer)(?:\s|%20|\+)+{}+", body("A-Za-z0-9._~+/=-")),
         format!(
             "ghs{UNDERSCORE}{}+{UNDERSCORE}{}+",
             body("A-Za-z0-9"),
@@ -111,9 +111,25 @@ fn strip_user_info(text: &str) -> Cow<'_, str> {
         }
     }
     match at {
+        Some(at) if sits_in_credential_value(&text[start..at]) => {
+            Cow::Owned(format!("{}{REDACTED}", &text[..start]))
+        }
         Some(at) => Cow::Owned(format!("{}{}", &text[..start], &text[at + 1..])),
         None => Cow::Borrowed(text),
     }
+}
+
+fn sits_in_credential_value(before_at: &str) -> bool {
+    let Some(params_start) = before_at.find(['?', '#']) else {
+        return false;
+    };
+    let param = before_at[params_start + 1..]
+        .rsplit(['&', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    param
+        .split_once('=')
+        .is_some_and(|(name, _)| is_credential_name(name))
 }
 
 fn authority_start(text: &str) -> Option<(usize, bool)> {
@@ -269,6 +285,21 @@ mod tests {
             ("rust_extra_slash_in_password_and_at_in_credential", "postgres://u:pa/ss@example.com/db?token=left@right".into(), "postgres://example.com/db?token=[REDACTED]".into()),
             ("rust_extra_invalid_percent_escape_in_name_kept", "https://example.com/?%+1oken=a&%zz=b".into(), "https://example.com/?%+1oken=a&%zz=b".into()),
             ("rust_extra_empty", "".into(), "".into()),
+            (
+                "rust_extra_fallback_at_in_credential_query_value",
+                "https://example.com:bad/path?token=part1@part2".into(),
+                "https://[REDACTED]".into(),
+            ),
+            (
+                "rust_extra_fallback_at_in_credential_fragment_value",
+                "https://example.com:bad/path#access_token=part1@part2".into(),
+                "https://[REDACTED]".into(),
+            ),
+            (
+                "rust_extra_bearer_with_mixed_separators",
+                "Bearer+ fake-token sent".into(),
+                "[REDACTED] sent".into(),
+            ),
         ];
 
         for (name, input, expected) in cases {
