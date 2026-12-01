@@ -12293,10 +12293,10 @@ Diffed against: <https://docs.ramp.com/openapi/developer-api.json>
 - [x] `entities` — Legal-entity lookup needed to split spend by entity in multi-entity orgs (high)
 - [x] `transfers` — Money movement in and out of the Ramp balance - the settlement side of card spend (medium)
 - [x] `statements` — Billing-period statements that reconcile transactions to what was actually charged (medium)
-- [ ] `cashbacks` — Rewards earned per period, a headline Ramp value metric (medium)
-- [ ] `accounting/fields and accounting/field-options` — Custom accounting dimensions and their allowed values - the breakdown dimensions for coded spend (medium)
-- [ ] `receipts and item-receipts` — Receipt records and line-item detail attached to transactions, for compliance reporting (medium)
-- [ ] `spend-programs / unified-requests` — Spend limits and the approval-request stream that explains why spend was allowed or blocked (medium)
+- [x] `cashbacks` — Rewards earned per period, a headline Ramp value metric (medium)
+- [x] `accounting/fields and accounting/field-options` — Custom accounting dimensions and their allowed values - the breakdown dimensions for coded spend (medium)
+- [x] `receipts and item-receipts` — Receipt records and line-item detail attached to transactions, for compliance reporting (medium)
+- [x] `spend-programs / unified-requests` — Spend limits and the approval-request stream that explains why spend was allowed or blocked (medium). unified-requests skipped: Ramp marks its response schema as not final, with breaking changes planned.
 - [x] `billing/statements` — Ramp billing statements per statement period, with the amount due and statement PDF link (medium)
 
 Note: Ramp publishes a full OpenAPI spec (2.1 MB) plus llms-api.txt; the docs HTML explicitly points machine readers at /openapi/developer-api.json. The spec has ~95 GET paths across ~40 resources; PostHog exposes 5. Also note PostHog syncs the legacy /cards path, which no longer appears in the current spec (now /cards/physical and /cards/virtual) - worth confirming it still returns data.
