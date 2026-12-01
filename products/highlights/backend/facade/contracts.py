@@ -14,7 +14,11 @@ from .enums import HighlightInterval, HighlightLabel, HighlightMetricReason, Hig
 if TYPE_CHECKING:
     from posthog.models import Team, User
 
-T = TypeVar("T")
+
+class DailyValue(Protocol): ...
+
+
+T = TypeVar("T", bound=DailyValue)
 
 
 @dataclass(frozen=True)

@@ -1727,11 +1727,6 @@ facade-signature	products.feature_flags.backend.facade.rules	experiment_rule_fro
 facade-signature	products.feature_flags.backend.facade.rules	experiment_rule_snapshot	return	typing.Any	1
 facade-signature	products.feature_flags.backend.facade.rules	same_rule_id	param:stored	builtins.object	1
 facade-signature	products.feature_flags.backend.facade.rules	same_rule_id	param:wanted	builtins.object	1
-facade-signature	products.highlights.backend.facade.contracts	HighlightContext.daily	param:compute	products.highlights.backend.facade.contracts.T	1
-facade-signature	products.highlights.backend.facade.contracts	HighlightContext.daily	return	products.highlights.backend.facade.contracts.T	1
-facade-signature	products.highlights.backend.facade.contracts	HighlightContext.guard	param:default	products.highlights.backend.facade.contracts.T	1
-facade-signature	products.highlights.backend.facade.contracts	HighlightContext.guard	param:provider	products.highlights.backend.facade.contracts.T	1
-facade-signature	products.highlights.backend.facade.contracts	HighlightContext.guard	return	products.highlights.backend.facade.contracts.T	1
 facade-signature	products.legal_documents.backend.facade.api	annotate_signed_baa	param:queryset	django.db.models.query.QuerySet	1
 facade-signature	products.legal_documents.backend.facade.api	annotate_signed_baa	return	django.db.models.query.QuerySet	1
 facade-signature	products.logs.backend.facade.retention	suggest_retention_rule_name	param:filter_group	typing.Any	1
