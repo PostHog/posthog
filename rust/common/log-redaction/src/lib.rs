@@ -164,7 +164,7 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
         let start = captures
             .name("colour")
             .map_or(found.start(), |colour| colour.end());
-        let mut end = found.end();
+        let mut end = extend_over_escaped_backslashes(text, found.end());
         if text[end..].starts_with('\'') && AUTHORITY_ENDED.is_match(&text[start..end]) {
             end = end_of_quoted_url(text, start);
         }
@@ -177,6 +177,29 @@ fn scrub_urls_in_text(text: &str) -> Cow<'_, str> {
     }
     scrubbed.push_str(&text[kept_until..]);
     Cow::Owned(scrubbed)
+}
+
+// A URL in text ends at a backslash, which in a JSON line starts an escape. An even run of
+// backslashes is escaped backslashes, which belong to the URL. In an odd run the last backslash
+// escapes the next character, such as a closing quote, so it stays outside and the JSON string
+// stays valid.
+fn extend_over_escaped_backslashes(text: &str, mut end: usize) -> usize {
+    loop {
+        let run = text[end..]
+            .bytes()
+            .take_while(|&byte| byte == b'\\')
+            .count();
+        if run % 2 == 1 {
+            return end + run - 1;
+        }
+        if run == 0 {
+            return end;
+        }
+        end += run;
+        end += text[end..]
+            .find(|c: char| closes_url(c) || matches!(c, '\''))
+            .unwrap_or(text.len() - end);
+    }
 }
 
 fn closes_url(c: char) -> bool {
@@ -281,10 +304,16 @@ fn strip_user_info(text: &str) -> Cow<'_, str> {
         let joined = COMMA_BEFORE_URL
             .find_at(text, start)
             .map(|joined| joined.start());
+        let query = text[end..]
+            .starts_with(['/', '\\'])
+            .then(|| text[end..].find(['?', '#']).map(|offset| end + offset))
+            .flatten();
+        let before =
+            |limit: Option<usize>, following: usize| limit.is_none_or(|limit| following < limit);
         if let Some(following) = text[end..]
             .find('@')
             .map(|offset| end + offset)
-            .filter(|&following| joined.is_none_or(|joined| following < joined))
+            .filter(|&following| before(joined, following) && before(query, following))
         {
             let limit = delimiter_after(text, following, special);
             at = text[start..limit].rfind('@').map(|offset| start + offset);
@@ -513,7 +542,7 @@ mod tests {
             ("rust_extra_at_in_first_segment_after_port", "https://example.com:8443/users@example.org/members".into(), "https://example.com:8443/users@example.org/members".into()),
             ("rust_extra_slash_in_password_and_at_in_credential", "postgres://u:pa/ss@example.com/db?token=left@right".into(), "postgres://example.com/db?token=[REDACTED]".into()),
             ("rust_extra_invalid_percent_escape_in_name_kept", "https://example.com/?%+1oken=a&%zz=b".into(), "https://example.com/?%+1oken=a&%zz=b".into()),
-            ("rust_extra_fallback_question_mark_in_credential_value", "https://example.com:bad/path?token=a?b@c".into(), "https://[REDACTED]".into()),
+            ("rust_extra_fallback_question_mark_in_credential_value", "https://example.com:bad?token=a?b@c".into(), "https://[REDACTED]".into()),
             ("rust_extra_redirect_url_in_query_value", "https://example.com/auth?next=https://u:pw@example.org/cb?token=fake&page=2".into(), "https://example.com/auth?next=https://example.org/cb?token=[REDACTED]&page=2".into()),
             ("rust_extra_at_colon_and_slash_in_password", "postgres://alice:pa@ss:word/rest@db.example.com/app".into(), "postgres://db.example.com/app".into()),
             ("rust_extra_authorization_param", "https://example.com/?Authorization=opaque&page=2".into(), "https://example.com/?Authorization=[REDACTED]&page=2".into()),
@@ -526,12 +555,12 @@ mod tests {
             ("rust_extra_empty", "".into(), "".into()),
             (
                 "rust_extra_fallback_at_in_credential_query_value",
-                "https://example.com:bad/path?token=part1@part2".into(),
+                "https://example.com:bad?token=part1@part2".into(),
                 "https://[REDACTED]".into(),
             ),
             (
                 "rust_extra_fallback_at_in_credential_fragment_value",
-                "https://example.com:bad/path#access_token=part1@part2".into(),
+                "https://example.com:bad#access_token=part1@part2".into(),
                 "https://[REDACTED]".into(),
             ),
             (
@@ -597,6 +626,9 @@ mod tests {
             ("apostrophe_and_comma_in_path", "GET https://example.com/a',b?token=fake failed", "GET https://example.com/a',b?token=[REDACTED] failed"),
             ("quoted_url_with_safe_last_param", "Event: 'https://example.com/p?token=fake&event=signup' done", "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done"),
             ("invalid_port_before_a_comma_joined_url_kept", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done"),
+            ("invalid_port_then_at_in_fragment_kept", "GET https://example.com:bad/manual#contact=alice@example.com failed", "GET https://example.com:bad/manual#contact=alice@example.com failed"),
+            ("json_escaped_quote_in_credential", r#"{"url":"https://example.com/?token=ab\"cd","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\"cd","status":500}"#),
+            ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]","status":500}"#),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
             ("comma_inside_a_credential_kept_redacted", "GET https://example.com/?token=fake,part&page=2 failed", "GET https://example.com/?token=[REDACTED]&page=2 failed"),
             ("non_ascii_letter_before_key", "認証phx_fakeSecret123 done", "認証[REDACTED] done"),
