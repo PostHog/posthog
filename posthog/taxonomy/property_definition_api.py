@@ -53,7 +53,6 @@ from posthog.taxonomy.query_usage import (
     QueryUsageFieldMixin,
     QueryUsageOrdering,
     QueryUsageUnavailable,
-    TooManyDefinitionsToOrderByUsage,
     UsedDefinition,
     fetch_query_usage_totals,
     plan_usage_page,
@@ -360,7 +359,7 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
         help_text=(
             "Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and "
             "`query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. "
-            f"Refused with a 400 when more than {MAX_DEFINITIONS_FOR_USAGE_ORDERING:,} properties match. "
+            f"Refused with a 400 when more than {MAX_DEFINITIONS_FOR_USAGE_ORDERING:,} properties have queries. "
             "Omit for the default order."
         ),
     )
@@ -971,8 +970,6 @@ class PropertyDefinitionViewSet(
             ordering = query.validated_data.get("ordering") if self.action == "list" else None
             span.set_attribute("ordering", ordering or "")
             if ordering:
-                if full_count > MAX_DEFINITIONS_FOR_USAGE_ORDERING:
-                    raise TooManyDefinitionsToOrderByUsage()
                 return self._usage_ordered_page(
                     queryset,
                     query_context,

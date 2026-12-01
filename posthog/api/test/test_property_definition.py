@@ -1330,8 +1330,8 @@ class TestPropertyDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             (
-                "too_many_definitions",
-                "posthog.taxonomy.property_definition_api.MAX_DEFINITIONS_FOR_USAGE_ORDERING",
+                "too_many_queried_properties",
+                "posthog.taxonomy.query_usage.MAX_DEFINITIONS_FOR_USAGE_ORDERING",
                 2,
                 status.HTTP_400_BAD_REQUEST,
                 "too_many_definitions_to_order_by_usage",

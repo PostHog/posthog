@@ -39,7 +39,8 @@ QUERY_USAGE_UNAVAILABLE_ERRORS = (
 COVERAGE_LOOKBACK_DAYS = 7
 COVERAGE_CACHE_TTL_SECONDS = 24 * 60 * 60
 QUERY_USAGE_CONTEXT_KEY = "query_usage_by_id"
-# Above this many matching definitions a list refuses to sort by query usage, and asks for a narrower filter.
+# Above this many definitions with queries a list refuses to sort by query usage, because their totals are read into
+# memory and passed to Postgres as one array.
 MAX_DEFINITIONS_FOR_USAGE_ORDERING = 250_000
 
 

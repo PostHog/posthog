@@ -156474,7 +156474,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and `query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. Refused with a 400 when more than 250,000 properties match. Omit for the default order.
+     * Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and `query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. Refused with a 400 when more than 250,000 properties have queries. Omit for the default order.
      *
      * * `-query_usage` - Most queried first
      * * `query_usage` - Least queried first
