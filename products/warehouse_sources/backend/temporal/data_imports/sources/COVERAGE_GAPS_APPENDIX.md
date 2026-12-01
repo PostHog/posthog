@@ -2339,14 +2339,14 @@ Diffed against: <https://storage.googleapis.com/cdn-bolddesk/api-docs/v1.0/opena
 
 - [x] `Ticket statuses (GET /api/v1/ticket_collections/statuses); priorities (GET /api/v1/ticket_collections/priorities); sources (GET /api/v1/ticket_collections/sources)` — lookups that resolve the status, priority and source IDs on the tickets we sync (high)
 - [x] `Ticket metrics (GET /api/v1/tickets/ticket_metrics)` — first response and resolution times per ticket, the headline support metrics (high)
-- [ ] `Ticket fields (GET /api/v1/ticket_fields)` — custom field definitions that explain custom values on tickets (medium)
-- [ ] `Ticket histories (GET /api/v1/tickets/histories)` — status, assignee and field change history across tickets (medium)
+- [x] `Ticket fields (GET /api/v1/ticket_fields)` — custom field definitions that explain custom values on tickets (medium)
+- [x] `Ticket histories (GET /api/v1/tickets/histories)` — status, assignee and field change history across tickets (medium)
 - [x] `SLAs (GET /api/v1/slas)` — SLA policy lookup for breach and compliance analysis (medium)
 - [x] `Knowledge base articles (GET /api/v1/kb/articles); categories (GET /api/v1/kb/categories); sections (GET /api/v1/kb/sections)` — help center content for deflection and article usage analysis (medium)
-- [ ] `Chat conversations (GET /api/v1/chat/conversations)` — the live chat channel, next to tickets (medium)
+- [x] `Chat conversations (GET /api/v1/chat/conversations)` — the live chat channel, next to tickets (medium)
 - [ ] `Roles (GET /api/v1/roles)` — agent role lookup for the agents we sync (low)
 - [ ] `Canned responses (GET /api/v1/canned_responses)` — saved reply library (low)
-- [ ] `Archived tickets (GET /api/v1/archived_tickets)` — older tickets that the live list no longer returns (low)
+- [x] `Archived tickets (GET /api/v1/archived_tickets)` — older tickets that the live list no longer returns (low)
 
 Note: The spec URL was found in the developer portal JavaScript, since the docs site has no llms.txt or sitemap. Parsed 223 operations. The ticket collections lookups, metrics and fields are the main missing pieces. Most list routes use Page, PerPage and RequiresCounts. Webhooks, integrations, locales, approvals, activities, deleted and spam tickets and per-id sub-resources were left out.
 
