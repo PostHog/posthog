@@ -456,6 +456,29 @@ export interface SlackChannelsResponseApi {
     has_more?: boolean
 }
 
+export interface SlackChannelJoinApi {
+    /**
+     * Slack ID of the selected public channel (e.g. C0123ABC456).
+     * @maxLength 64
+     * @pattern ^C[A-Z0-9]{8,}$
+     */
+    channel_id: string
+}
+
+export interface SlackChannelJoinErrorApi {
+    /** Error category. */
+    type: string
+    /** Machine-readable error code. */
+    code: string
+    /** What failed and how to recover. */
+    detail: string
+    /**
+     * Input field that caused the error, or null.
+     * @nullable
+     */
+    attr: string | null
+}
+
 /**
  * * `ses` - Amazon SES
  * * `maildev` - Maildev (local development only)

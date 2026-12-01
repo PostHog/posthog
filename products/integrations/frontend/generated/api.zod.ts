@@ -139,6 +139,18 @@ export const IntegrationsCreateBody = /* @__PURE__ */ zod
     })
     .describe('The request schema of a create. A create accepts only the public kinds, so the schema lists them.')
 
+export const integrationsChannelsJoinCreateBodyChannelIdMax = 64
+
+export const integrationsChannelsJoinCreateBodyChannelIdRegExp = new RegExp('^C[A-Z0-9]{8,}$')
+
+export const IntegrationsChannelsJoinCreateBody = /* @__PURE__ */ zod.object({
+    channel_id: zod
+        .string()
+        .max(integrationsChannelsJoinCreateBodyChannelIdMax)
+        .regex(integrationsChannelsJoinCreateBodyChannelIdRegExp)
+        .describe('Slack ID of the selected public channel (e.g. C0123ABC456).'),
+})
+
 /**
  * @summary Update an email sender
  */

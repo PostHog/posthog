@@ -26,6 +26,8 @@ describe('slackIntegrationLogic — loadAllSlackChannels search & pagination', (
     let nextChannelByIdResponse: SlackChannelType | null = null
     // Set by the out-of-order test so the by-id lookup answers only when it releases this.
     let holdChannelByIdLookup: Promise<void> | null = null
+    let holdInactiveRead: (() => Promise<void>) | null = null
+    const inactiveError = { code: 'slack_integration_inactive', detail: 'Reconnect Slack.' }
 
     const buildChannel = (id: string, name: string): SlackChannelType => ({
         id,
@@ -41,6 +43,7 @@ describe('slackIntegrationLogic — loadAllSlackChannels search & pagination', (
         lastChannelByIdQuery = {}
         nextChannelByIdResponse = null
         holdChannelByIdLookup = null
+        holdInactiveRead = null
         nextChannelsResponse = [
             { id: 'C1', name: 'general' },
             { id: 'C2', name: 'engineering' },
@@ -49,6 +52,10 @@ describe('slackIntegrationLogic — loadAllSlackChannels search & pagination', (
             get: {
                 '/api/environments/:team_id/integrations/:id/channels': async ({ request }) => {
                     const query = Object.fromEntries(new URL(request.url).searchParams.entries())
+                    if (holdInactiveRead) {
+                        await holdInactiveRead()
+                        return [400, inactiveError]
+                    }
                     if (query.channel_id) {
                         lastChannelByIdQuery = query
                         if (holdChannelByIdLookup) {
@@ -68,6 +75,15 @@ describe('slackIntegrationLogic — loadAllSlackChannels search & pagination', (
                             has_more: true,
                         },
                     ]
+                },
+                '/api/environments/:team_id/integrations/:id/users': async () => {
+                    await holdInactiveRead?.()
+                    return [400, inactiveError]
+                },
+            },
+            post: {
+                '/api/environments/:team_id/integrations/:id/channels/join': {
+                    channels: [buildChannel('C123456789', 'general')],
                 },
             },
         })
@@ -189,6 +205,81 @@ describe('slackIntegrationLogic — loadAllSlackChannels search & pagination', (
         // older membership over it.
         expect(logic.values.isMemberOfSlackChannel('C1')).toBe(true)
     })
+
+    it('keeps membership returned by a join when an earlier lookup completes afterward', async () => {
+        const id = 'C123456789'
+        const unjoinedChannel = { id, name: 'general', is_member: false }
+        nextChannelsResponse = [unjoinedChannel]
+        await expectLogic(logic, () => logic.actions.loadAllSlackChannels()).toFinishAllListeners()
+
+        let releaseLookup: () => void = () => {}
+        holdChannelByIdLookup = new Promise((resolve) => {
+            releaseLookup = resolve
+        })
+        nextChannelByIdResponse = { ...buildChannel(id, unjoinedChannel.name), ...unjoinedChannel }
+        logic.actions.loadSlackChannelById(id)
+
+        await expectLogic(logic, () => logic.actions.joinSlackChannels([id])).toDispatchActions(['joinedSlackChannel'])
+        await expectLogic(logic, () => releaseLookup()).toDispatchActions(['loadSlackChannelByIdSuccess'])
+
+        expect(logic.values.isMemberOfSlackChannel(id)).toBe(true)
+
+        await expectLogic(logic, () => logic.actions.recheckSlackChannelMembership([id])).toFinishAllListeners()
+        expect(logic.values.isMemberOfSlackChannel(id)).toBe(false)
+    })
+
+    it.each([
+        {
+            lookup: 'a channel search',
+            start: () => logic.actions.loadAllSlackChannels(false, 'general'),
+            success: 'loadAllSlackChannelsSuccess',
+        },
+        {
+            lookup: 'a lookup for another channel',
+            start: () => logic.actions.loadSlackChannelById('C987654321'),
+            success: 'loadSlackChannelByIdSuccess',
+        },
+        {
+            lookup: 'a member search',
+            start: () => logic.actions.loadAllSlackUsers(false, 'alex'),
+            success: 'loadAllSlackUsersSuccess',
+        },
+        {
+            lookup: 'a member lookup',
+            start: () => logic.actions.loadSlackUserById('U123456789'),
+            success: 'loadSlackUserByIdSuccess',
+        },
+    ])(
+        'ignores an inactive response from $lookup that completed after a successful join',
+        async ({ start, success }) => {
+            const id = 'C123456789'
+            nextChannelsResponse = [{ id, name: 'general', is_member: false }]
+            await expectLogic(logic, () => logic.actions.loadAllSlackChannels()).toFinishAllListeners()
+
+            let lookupStarted: () => void = () => {}
+            const started = new Promise<void>((resolve) => {
+                lookupStarted = resolve
+            })
+            let releaseLookup: () => void = () => {}
+            const held = new Promise<void>((resolve) => {
+                releaseLookup = resolve
+            })
+            holdInactiveRead = () => {
+                lookupStarted()
+                return held
+            }
+            start()
+            await started
+
+            await expectLogic(logic, () => logic.actions.joinSlackChannels([id])).toDispatchActions([
+                'joinedSlackChannel',
+            ])
+            await expectLogic(logic, () => releaseLookup()).toDispatchActions([success])
+
+            expect(logic.values.isMemberOfSlackChannel(id)).toBe(true)
+            expect(logic.values.slackIntegrationInactiveMessage).toBeNull()
+        }
+    )
 
     it('reloads the full list when a search-then-clear sequence runs', async () => {
         // First, narrow the cache with a search — server returns only the matching subset.

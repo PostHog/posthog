@@ -36,6 +36,7 @@ from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from slack_sdk.errors import SlackApiError
 from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler
+from slack_sdk.web import SlackResponse
 from structlog.testing import capture_logs
 
 from posthog.accessible_teams import AccessibleTeams
@@ -658,6 +659,251 @@ class TestSlackIntegration:
         self.integration.config["scope"] = "chat:write,users:read,extra:scope"
         slack = SlackIntegration(self.integration)
         assert slack.missing_scopes(required) == frozenset()
+
+
+class TestSlackChannelJoin:
+    @pytest.fixture(autouse=True)
+    def setup_integration(self, db, client: HttpClient):
+        self.organization = Organization.objects.create(name="Slack join test")
+        self.team = Team.objects.create(organization=self.organization)
+        self.installer = User.objects.create_and_join(
+            self.organization, "slack-installer@example.com", None, level=OrganizationMembership.Level.MEMBER
+        )
+        self.workspace_id = f"T{uuid4().hex}"
+        self.integration = Integration.objects.create(
+            team=self.team,
+            kind="slack",
+            integration_id=self.workspace_id,
+            created_by=self.installer,
+            config={"scope": "channels:read,channels:join"},
+            sensitive_config={"access_token": "test-slack-token"},
+        )
+        self.url = f"/api/projects/{self.team.id}/integrations/{self.integration.id}/channels/join/"
+        self.channel = {
+            "id": "C0123ABC456",
+            "name": "release-updates",
+            "is_channel": True,
+            "is_private": False,
+            "is_archived": False,
+            "is_member": False,
+            "is_ext_shared": False,
+        }
+        client.force_login(self.installer)
+        with patch("posthog.models.integration.slack.WebClient") as web_client:
+            self.slack = web_client.return_value
+            self.slack.conversations_info.return_value = {"channel": self.channel}
+            yield
+
+    def post_join(self, client: HttpClient, **headers: str):
+        return client.post(self.url, {"channel_id": self.channel["id"]}, content_type="application/json", **headers)
+
+    @pytest.mark.parametrize("role", ["installer", "effective_admin", "member", "anonymous"])
+    def test_join_requires_installer_or_effective_project_admin(self, client: HttpClient, role: str) -> None:
+        if role == "anonymous":
+            client.logout()
+        elif role != "installer":
+            member = User.objects.create_and_join(
+                self.organization, f"slack-{role}@example.com", None, level=OrganizationMembership.Level.MEMBER
+            )
+            if role == "effective_admin":
+                self.organization.available_product_features = [
+                    {"key": feature, "name": feature}
+                    for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+                ]
+                self.organization.save()
+                AccessControl.objects.create(
+                    team=self.team,
+                    resource="project",
+                    resource_id=str(self.team.id),
+                    access_level="admin",
+                    organization_member=OrganizationMembership.objects.get(organization=self.organization, user=member),
+                )
+            client.force_login(member)
+
+        self.channel["is_ext_shared"] = True
+        response = self.post_join(client)
+
+        if role in ("installer", "effective_admin"):
+            assert response.status_code == status.HTTP_200_OK, response.content
+            assert response.json() == {
+                "channels": [
+                    {
+                        "id": self.channel["id"],
+                        "name": self.channel["name"],
+                        "is_private": False,
+                        "is_member": True,
+                        "is_ext_shared": True,
+                        "is_private_without_access": False,
+                    }
+                ],
+                "next": None,
+                "previous": None,
+            }
+            self.slack.conversations_join.assert_called_once_with(channel=self.channel["id"])
+        else:
+            assert response.status_code == (
+                status.HTTP_401_UNAUTHORIZED if role == "anonymous" else status.HTTP_403_FORBIDDEN
+            ), response.content
+            self.slack.conversations_info.assert_not_called()
+            self.slack.conversations_join.assert_not_called()
+
+    @pytest.mark.parametrize("scope,expected_status", [("integration:read", 403), ("integration:write", 200)])
+    def test_join_requires_write_scope_for_api_tokens(
+        self, client: HttpClient, scope: str, expected_status: int
+    ) -> None:
+        PersonalAPIKey.objects.create(
+            label="Slack join test",
+            user=self.installer,
+            secure_value=hash_key_value("test_slack_join_key"),
+            scopes=[scope],
+        )
+        client.logout()
+
+        response = self.post_join(client, HTTP_AUTHORIZATION="Bearer test_slack_join_key")
+
+        assert response.status_code == expected_status, response.content
+        if expected_status == 403:
+            self.slack.conversations_info.assert_not_called()
+            self.slack.conversations_join.assert_not_called()
+
+    @pytest.mark.parametrize("kind,cross_project,expected_status", [("github", False, 400), ("slack", True, 404)])
+    def test_join_rejects_other_projects_and_providers(
+        self, client: HttpClient, kind: str, cross_project: bool, expected_status: int
+    ) -> None:
+        other = Integration.objects.create(
+            team=Team.objects.create(organization=self.organization) if cross_project else self.team,
+            kind=kind,
+            created_by=self.installer,
+        )
+        self.url = f"/api/projects/{self.team.id}/integrations/{other.id}/channels/join/"
+
+        response = self.post_join(client)
+
+        assert response.status_code == expected_status, response.content
+        self.slack.conversations_info.assert_not_called()
+        self.slack.conversations_join.assert_not_called()
+
+    def test_join_rejects_private_id_before_contacting_slack(self, client: HttpClient) -> None:
+        self.channel["id"] = "G0123ABC456"
+
+        response = self.post_join(client)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == "channel_id"
+        self.slack.conversations_info.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "flags",
+        [{"is_private": True}, {"is_archived": True}, {"is_im": True}, {"is_mpim": True}, {"is_channel": False}],
+    )
+    def test_join_rejects_nonpublic_or_archived_slack_conversations(self, client: HttpClient, flags: dict) -> None:
+        self.channel.update(flags)
+
+        response = self.post_join(client)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        self.slack.conversations_join.assert_not_called()
+
+    @pytest.mark.parametrize("method", ["conversations_info", "conversations_join"])
+    @pytest.mark.parametrize(
+        "header,body",
+        [("Retry-After", {"error": "ratelimited"}), ("RETRY-AFTER", {"error": "ratelimited"}), ("Retry-After", [])],
+    )
+    def test_join_preserves_slack_rate_limit_retry_after(
+        self, client: HttpClient, method: str, header: str, body: dict[str, str] | list[str]
+    ) -> None:
+        slack_response = SlackResponse(
+            client=self.slack,
+            http_verb="POST",
+            api_url=f"https://slack.com/api/{method.replace('_', '.')}",
+            req_args={},
+            data=body,
+            headers={header: "17"},
+            status_code=429,
+        )
+        getattr(self.slack, method).side_effect = SlackApiError("rate limited", slack_response)
+
+        response = self.post_join(client)
+
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.content
+        assert response.headers["Retry-After"] == "17"
+
+    @pytest.mark.parametrize(
+        "error",
+        ["missing_scope", "app_cannot_join_channel", "<html>Slack gateway response</html>", {"error": "unexpected"}],
+    )
+    def test_join_refusal_keeps_manual_invite_fallback(self, client: HttpClient, error: str | dict[str, str]) -> None:
+        self.slack.conversations_join.side_effect = SlackApiError("join refused", {"error": error})
+
+        response = self.post_join(client)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "/invite @PostHog" in response.json()["detail"]
+        assert response.json()["code"] == "slack_channel_join_failed"
+
+    @pytest.mark.parametrize("already_member", [False, True])
+    def test_repeated_join_returns_membership(self, client: HttpClient, already_member: bool) -> None:
+        self.channel["is_member"] = already_member
+        self.slack.conversations_join.side_effect = SlackApiError("already joined", {"error": "already_in_channel"})
+
+        response = self.post_join(client)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.json()["channels"][0]["is_member"] is True
+        assert self.slack.conversations_join.call_count == int(not already_member)
+
+    @pytest.mark.parametrize("cache_available", [False, True])
+    @override_settings(
+        CACHES={
+            **settings.CACHES,
+            "default": {
+                "BACKEND": "django_redis.cache.RedisCache",
+                "LOCATION": settings.REDIS_URL,
+                "KEY_PREFIX": "slack-channel-join-test",
+            },
+        }
+    )
+    def test_join_updates_both_picker_caches_without_extending_ttl(
+        self, client: HttpClient, cache_available: bool
+    ) -> None:
+        keys = [f"slack/{self.integration.id}/{include_private}/channels" for include_private in (False, True)]
+        cached_data = {"channels": [self.channel], "lastRefreshedAt": timezone.now().isoformat()}
+        for key in keys:
+            cache.set(key, cached_data, 60)
+        redis_client = cast(Any, cache).client.get_client(write=True)
+        cache_failure = patch.object(redis_client, "eval", side_effect=RedisError("cache unavailable"))
+
+        try:
+            with nullcontext() if cache_available else cache_failure:
+                response = self.post_join(client)
+
+            assert response.status_code == status.HTTP_200_OK, response.content
+            for key in keys:
+                cached = cache.get(key)
+                assert cached["channels"][0]["is_member"] is cache_available
+                assert cached["lastRefreshedAt"] == cached_data["lastRefreshedAt"]
+                assert 0 < cast(Any, cache).ttl(key) <= 60
+        finally:
+            cache.delete_many(keys)
+
+    @patch("posthog.api.integration.SLACK_CHANNEL_JOINS_PER_MINUTE", 1)
+    def test_join_budget_is_shared_by_integrations_in_the_same_workspace(self, client: HttpClient) -> None:
+        second = Integration.objects.create(
+            team=Team.objects.create(organization=self.organization),
+            kind="slack",
+            integration_id=self.workspace_id,
+            created_by=self.installer,
+            config=self.integration.config,
+            sensitive_config=self.integration.sensitive_config,
+        )
+        assert self.post_join(client).status_code == status.HTTP_200_OK
+        self.url = f"/api/projects/{second.team_id}/integrations/{second.id}/channels/join/"
+
+        response = self.post_join(client)
+
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.content
+        self.slack.conversations_info.assert_called_once()
+        self.slack.conversations_join.assert_called_once()
 
 
 class TestEmailIntegration:

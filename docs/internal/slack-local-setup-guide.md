@@ -349,6 +349,9 @@ Paste a Slack channel ID into the channel picker to select that channel.
 The picker shows the channel name when the lookup succeeds, without requiring you to click outside the input.
 Click the selected channel in the list to clear the search text.
 
+For an eligible public channel, the person who installed Slack or a PostHog project admin can click **Add PostHog to Slack** after selecting the channel. This adds the app immediately and may post a welcome message, even if you later cancel notification setup.
+If the join action is unavailable, invite the app in Slack and click **Check again**. An older Slack installation may need to be reinstalled to grant `channels:join`.
+
 The walls we actually hit and fixed:
 
 | Symptom                                                              | Cause / fix                                                                                                                                      |

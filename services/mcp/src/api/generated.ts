@@ -126484,6 +126484,29 @@ export namespace Schemas {
       is_private_without_access: boolean;
     }
 
+    export interface SlackChannelJoin {
+      /**
+         * Slack ID of the selected public channel (e.g. C0123ABC456).
+         * @maxLength 64
+         * @pattern ^C[A-Z0-9]{8,}$
+         */
+      channel_id: string;
+    }
+
+    export interface SlackChannelJoinError {
+      /** Error category. */
+      type: string;
+      /** Machine-readable error code. */
+      code: string;
+      /** What failed and how to recover. */
+      detail: string;
+      /**
+         * Input field that caused the error, or null.
+         * @nullable
+         */
+      attr: string | null;
+    }
+
     export interface SlackChannelScoutCreate {
       /**
          * Name shown wherever people identify this scout. The scout's skill name is generated from it.

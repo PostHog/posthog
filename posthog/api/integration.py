@@ -175,13 +175,18 @@ from posthog.permissions import (
     TimeSensitiveActionPermission,
     get_authenticator_scopes,
     is_service_auth,
+    request_subject,
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
+from posthog.slack.channels import join_channel, slack_api_error_code
 from posthog.tasks.email import send_integration_access_request
 from posthog.utils import absolute_uri, flag_identity, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.slack_app.backend.services.slack_auth import SLACK_AUTH_FAILURE_CODES
 from products.tasks.backend.facade.api import get_in_progress_runs_for_github_integration
 from products.tasks.backend.facade.contracts import InProgressGithubRunsDTO
@@ -818,6 +823,21 @@ class SlackChannelsResponseSerializer(PageLinksSerializer):
     )
 
 
+class SlackChannelJoinSerializer(serializers.Serializer):
+    channel_id = serializers.RegexField(
+        r"^C[A-Z0-9]{8,}$",
+        max_length=64,
+        help_text="Slack ID of the selected public channel (e.g. C0123ABC456).",
+    )
+
+
+class SlackChannelJoinErrorSerializer(serializers.Serializer):
+    type = serializers.CharField(help_text="Error category.")
+    code = serializers.CharField(help_text="Machine-readable error code.")
+    detail = serializers.CharField(help_text="What failed and how to recover.")
+    attr = serializers.CharField(allow_null=True, help_text="Input field that caused the error, or null.")
+
+
 class SlackUserSerializer(serializers.Serializer):
     id = serializers.CharField(help_text="Slack member ID (e.g. U0123ABC) — post to it to open a direct message.")
     name = serializers.CharField(help_text="Slack username (handle) without the leading '@'.")
@@ -833,6 +853,7 @@ SLACK_CHANNELS_CACHE_SECONDS = 60 * 60
 # conversations.info endpoint, so distinct fabricated ids must not be able to drain the workspace
 # quota. A re-check spends one per channel it warned about, well inside the cap.
 SLACK_CHANNELS_INFO_LOOKUPS_PER_MINUTE = 30
+SLACK_CHANNEL_JOINS_PER_MINUTE = 30
 
 
 def take_slack_channels_info_budget(integration_id: int) -> None:
@@ -1722,7 +1743,7 @@ def github_rate_limited_response(exc: GitHubRateLimitError) -> Response:
 class IntegrationManagementPermission(TeamMemberStrictManagementPermission):
     def has_permission(self, request: Request, view: APIView) -> bool:
         integration_view = cast("IntegrationViewSet", view)
-        if integration_view.action == "destroy":
+        if integration_view.action in ("destroy", "channels_join"):
             return TeamMemberAccessPermission().has_permission(request, view)
         return super().has_permission(request, view)
 
@@ -1866,6 +1887,7 @@ class IntegrationViewSet(
         "email_verify",
         # Side-effecting POST (emails admins) — a read-only token must not be able to trigger it.
         "request_access",
+        "channels_join",
         "push_tokens",
         "email_update",
         "domain_connect_apply_url",
@@ -2316,6 +2338,73 @@ class IntegrationViewSet(
                 ),
             }
         )
+
+    @validated_request(
+        request_serializer=SlackChannelJoinSerializer,
+        responses={
+            200: SlackChannelsResponseSerializer,
+            400: SlackChannelJoinErrorSerializer,
+            401: SlackChannelJoinErrorSerializer,
+            403: SlackChannelJoinErrorSerializer,
+            404: SlackChannelJoinErrorSerializer,
+            429: SlackChannelJoinErrorSerializer,
+        },
+    )
+    @action(methods=["POST"], detail=True, url_path="channels/join", pagination_class=None)
+    def channels_join(self, request: ValidatedRequest, **kwargs: object) -> Response:
+        instance = self.get_object()
+        if instance.kind not in SLACK_INTEGRATION_KINDS:
+            raise ValidationError("Channel joining is only supported for Slack integrations.")
+        subject = request_subject(request)
+        if subject is None or (
+            instance.created_by_id != subject.user_id
+            and not authorization.check(resource=Resource.project(self.team_id), action=Action.EDIT, subject=subject)
+        ):
+            raise PermissionDenied(
+                "Only the person who installed Slack or a project admin can add PostHog to channels."
+            )
+
+        _take_slack_lookup_budget(
+            f"slack/{instance.integration_id}/channels_join_budget",
+            SLACK_CHANNEL_JOINS_PER_MINUTE,
+            "Too many Slack channel joins. Try again in a minute.",
+        )
+        slack = SlackIntegration(instance)
+        channel_id = request.validated_data["channel_id"]
+        try:
+            channel = slack.client.conversations_info(channel=channel_id)["channel"]
+            if (
+                channel.get("is_channel") is not True
+                or channel.get("is_private") is not False
+                or channel.get("is_archived") is not False
+                or channel.get("is_im")
+                or channel.get("is_mpim")
+            ):
+                raise ValidationError(
+                    "PostHog can only join public, unarchived Slack channels. Choose another channel."
+                )
+            if not channel.get("is_member"):
+                join_channel(slack, channel_id, raise_on_error=True)
+        except SlackApiError as error:
+            error_code = slack_api_error_code(error)
+            if error_code == "ratelimited" or getattr(error.response, "status_code", None) == 429:
+                headers = getattr(error.response, "headers", None) or {}
+                retry_after = str(next((value for key, value in headers.items() if key.lower() == "retry-after"), ""))
+                raise Throttled(
+                    wait=int(retry_after) if retry_after.isdecimal() else None,
+                    detail="Slack is rate limiting channel joins. Try again later.",
+                ) from error
+            if error_code in SLACK_AUTH_FAILURE_CODES:
+                _reraise_slack_api_error(error)
+            raise ValidationError(
+                "Slack could not add PostHog to this channel. Invite it with /invite @PostHog in Slack, then check again.",
+                code="slack_channel_join_failed",
+            ) from error
+
+        serialized_channel = self._serialize_slack_channel({**channel, "is_member": True})
+        for include_private in (False, True):
+            self._cache_slack_channel(f"slack/{instance.id}/{include_private}/channels", serialized_channel)
+        return Response({"channels": [serialized_channel], "next": None, "previous": None})
 
     @staticmethod
     def _serialize_slack_user(member: dict) -> dict:
