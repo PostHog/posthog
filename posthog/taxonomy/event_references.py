@@ -15,10 +15,11 @@ from posthog.resource_references.contracts import (
     ResourceReferenceType,
 )
 from posthog.resource_references.creators import resource_creators
-from posthog.scopes.catalog import APIScopeObject
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.actions.backend.facade import api as actions_api
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.facade import api as cdp_api
 from products.cohorts.backend.facade import api as cohorts_api
 from products.experiments.backend.facade import api as experiments_api
@@ -35,32 +36,40 @@ T = TypeVar("T")
 @frozen
 class _ReferenceKind:
     type: ResourceReferenceType
-    access_scope: APIScopeObject
+    access_type: ResourceType
     url: Callable[[str], str]
 
 
 # In the order the response lists them.
 _KINDS: tuple[_ReferenceKind, ...] = (
-    _ReferenceKind(type=ResourceReferenceType.INSIGHT, access_scope="insight", url=lambda id: f"/insights/{id}"),
     _ReferenceKind(
-        type=ResourceReferenceType.EXPERIMENT, access_scope="experiment", url=lambda id: f"/experiments/{id}"
+        type=ResourceReferenceType.INSIGHT, access_type=ResourceType.INSIGHT, url=lambda id: f"/insights/{id}"
+    ),
+    _ReferenceKind(
+        type=ResourceReferenceType.EXPERIMENT, access_type=ResourceType.EXPERIMENT, url=lambda id: f"/experiments/{id}"
     ),
     _ReferenceKind(
         type=ResourceReferenceType.SHARED_METRIC,
-        access_scope="experiment_saved_metric",
+        access_type=ResourceType.EXPERIMENT_SAVED_METRIC,
         url=lambda id: f"/experiments/shared-metrics/{id}",
     ),
     _ReferenceKind(
-        type=ResourceReferenceType.ACTION, access_scope="action", url=lambda id: f"/data-management/actions/{id}"
+        type=ResourceReferenceType.ACTION,
+        access_type=ResourceType.ACTION,
+        url=lambda id: f"/data-management/actions/{id}",
     ),
-    _ReferenceKind(type=ResourceReferenceType.COHORT, access_scope="cohort", url=lambda id: f"/cohorts/{id}"),
+    _ReferenceKind(type=ResourceReferenceType.COHORT, access_type=ResourceType.COHORT, url=lambda id: f"/cohorts/{id}"),
     _ReferenceKind(
-        type=ResourceReferenceType.HOG_FUNCTION, access_scope="hog_function", url=lambda id: f"/functions/{id}"
+        type=ResourceReferenceType.HOG_FUNCTION,
+        access_type=ResourceType.HOG_FUNCTION,
+        url=lambda id: f"/functions/{id}",
     ),
     _ReferenceKind(
-        type=ResourceReferenceType.WORKFLOW, access_scope="hog_flow", url=lambda id: f"/workflows/{id}/workflow"
+        type=ResourceReferenceType.WORKFLOW,
+        access_type=ResourceType.HOG_FLOW,
+        url=lambda id: f"/workflows/{id}/workflow",
     ),
-    _ReferenceKind(type=ResourceReferenceType.SURVEY, access_scope="survey", url=lambda id: f"/surveys/{id}"),
+    _ReferenceKind(type=ResourceReferenceType.SURVEY, access_type=ResourceType.SURVEY, url=lambda id: f"/surveys/{id}"),
 )
 
 
@@ -148,30 +157,34 @@ def _lookup_all(team: Team, event: str) -> Mapping[ResourceReferenceType, list[R
     return found
 
 
-def _visible(
-    resources: list[ReferencingResource], access_scope: APIScopeObject, access_control: UserAccessControl
-) -> list[ReferencingResource]:
-    if not resources:
-        return []
-    denied = set(
-        access_control.denied_object_ids(
-            access_scope,
-            [(resource.id, resource.team_id, resource.created_by_id) for resource in resources],
-            "viewer",
+def _visible(found: Mapping[ResourceReferenceType, list[ReferencingResource]]) -> list[list[ReferencingResource]]:
+    """The resources of each kind, in `_KINDS` order, that the request's user may view. One batched check."""
+    requests = [
+        CheckRequest(
+            resource=Resource(
+                type=kind.access_type,
+                id=resource.id,
+                # Access rules are scoped to a team, so the project id carries the resource's own team.
+                project_id=resource.team_id,
+                created_by_id=resource.created_by_id,
+            ),
+            action=Action.VIEW,
         )
-    )
-    return [resource for resource in resources if resource.id not in denied]
+        for kind in _KINDS
+        for resource in found[kind.type]
+    ]
+    allowed = iter(authorization.check(requests) if requests else [])
+    return [[resource for resource in found[kind.type] if next(allowed)] for kind in _KINDS]
 
 
-def find_event_references(*, team: Team, event: str, access_control: UserAccessControl) -> list[ResourceReference]:
+def find_event_references(*, team: Team, event: str) -> list[ResourceReference]:
     """The resources that use the event, directly or through one of its actions, 50 at most.
 
     Deleted and archived resources are left out, and so are the ones the viewer cannot see. When more than
     50 match, each type keeps a share of the 50.
     """
     found = _lookup_all(team, event)
-    groups = [_visible(found[kind.type], kind.access_scope, access_control) for kind in _KINDS]
-    picked = take_round_robin(groups, REFERENCE_CAP)
+    picked = take_round_robin(_visible(found), REFERENCE_CAP)
     creators = resource_creators(
         {resource.created_by_id for group in picked for resource in group if resource.created_by_id is not None}
     )
