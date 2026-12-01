@@ -610,7 +610,8 @@ export class CyclotronV2Worker {
         // run at once; the rest wait for a slot until the deadline.
         const retryOnOwnConnection = async (
             attempt: ReleaseAttempt,
-            deadline: number
+            deadline: number,
+            connectTimeoutMs = Infinity
         ): Promise<{ rowCount: number | null }> => {
             const freeSlot = await releaseRetrySlots.acquire(deadline - Date.now())
             if (!freeSlot) {
@@ -619,10 +620,10 @@ export class CyclotronV2Worker {
                 )
             }
             const msLeft = (): number => Math.max(1, Math.ceil(deadline - Date.now()))
-            const connectionTimeoutMillis = retriesUntilLimit
-                ? Math.min(msLeft(), RELEASE_RETRY_CONNECT_TIMEOUT_MS)
-                : msLeft()
-            const client = new Client({ connectionString: dbUrl, connectionTimeoutMillis })
+            const client = new Client({
+                connectionString: dbUrl,
+                connectionTimeoutMillis: Math.min(msLeft(), connectTimeoutMs),
+            })
             client.on('error', () => undefined)
             const run = <R extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<R>> => {
                 const query = { text, values, query_timeout: msLeft() }
@@ -672,22 +673,28 @@ export class CyclotronV2Worker {
                     throw retryError
                 }
                 let backoffMs = RELEASE_RETRY_FIRST_BACKOFF_MS
+                let connectTimeoutMs = retriesUntilLimit ? RELEASE_RETRY_CONNECT_TIMEOUT_MS : Infinity
+                let lastTry = false
                 for (;;) {
                     try {
-                        const result = await retryOnOwnConnection(attempt, deadline)
+                        const result = await retryOnOwnConnection(attempt, deadline, connectTimeoutMs)
                         releaseWriteRetriesCounter
                             .labels({ ...retried, outcome: result.rowCount === 0 ? 'no_row' : 'written' })
                             .inc()
                         return result
                     } catch (retryError) {
-                        if (!retriesUntilLimit || !isRetriable(retryError) || Date.now() >= deadline) {
+                        if (!retriesUntilLimit || !isRetriable(retryError) || lastTry || Date.now() >= deadline) {
                             giveUp(retryError)
                         }
-                        await delay(Math.min(backoffMs * (0.5 + Math.random() / 2), (deadline - Date.now()) / 2))
+                        const jitter = 0.5 + Math.random() / 2
+                        const msLeft = deadline - Date.now()
+                        lastTry = backoffMs * jitter >= msLeft
+                        await delay(lastTry ? (msLeft / 2) * jitter : backoffMs * jitter)
                         if (Date.now() >= deadline) {
                             giveUp(retryError)
                         }
                         backoffMs = Math.min(backoffMs * 2, RELEASE_RETRY_MAX_BACKOFF_MS)
+                        connectTimeoutMs *= 2
                     }
                 }
             }

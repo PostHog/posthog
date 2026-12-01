@@ -243,11 +243,13 @@ export class EmailQueueOfOneTest extends CyclotronJobQueuePostgresV2 {
 
 export type HeldQuery = { release: () => void; drop: () => void }
 
-export type FailedOverConnection = 'refused' | 'hung' | 'read-only'
+export type FailedOverConnection = 'refused' | 'hung' | 'slow'
 
 const SSL_REQUEST = 80877103
 const GSS_ENCRYPTION_REQUEST = 80877104
 const ENDS_A_REQUEST = new Set(['S', 'Q', 'X', 'p', 'H', 'c', 'f'])
+
+const SLOW_STARTUP_MS = 2_500
 
 function readOnlyWriteRejection(): Buffer {
     const fields = Buffer.from(
@@ -269,6 +271,7 @@ export class PostgresProxy {
     private readonly server = createTcpServer((client) => this.forward(client))
     private refusalsLeft = 0
     private failedOverAs: FailedOverConnection = 'refused'
+    private readOnlyWritesLeft = 0
     refusedConnections = 0
 
     static async start(upstream: URL): Promise<PostgresProxy> {
@@ -294,6 +297,10 @@ export class PostgresProxy {
         }
     }
 
+    demote(writes: number): void {
+        this.readOnlyWritesLeft = writes
+    }
+
     recover(): void {
         this.refusalsLeft = 0
     }
@@ -313,7 +320,6 @@ export class PostgresProxy {
     }
 
     private forward(client: Socket): void {
-        let readOnly = false
         if (this.refusalsLeft > 0) {
             this.refusalsLeft--
             this.refusedConnections++
@@ -321,13 +327,17 @@ export class PostgresProxy {
                 client.destroy()
                 return
             }
-            if (this.failedOverAs === 'hung') {
-                this.sockets.add(client)
-                client.on('error', () => undefined)
-                return
+            this.sockets.add(client)
+            client.on('error', () => undefined)
+            if (this.failedOverAs === 'slow') {
+                setTimeout(() => !client.destroyed && this.pipe(client), SLOW_STARTUP_MS)
             }
-            readOnly = true
+            return
         }
+        this.pipe(client)
+    }
+
+    private pipe(client: Socket): void {
         const upstream = connect(Number(this.upstream.port || 5432), this.upstream.hostname)
         for (const socket of [client, upstream]) {
             this.sockets.add(socket)
@@ -367,7 +377,8 @@ export class PostgresProxy {
                 }
                 const whole = Buffer.concat(request)
                 request = []
-                if (readOnly && whole.toString('latin1').includes('UPDATE ')) {
+                if (this.readOnlyWritesLeft > 0 && whole.toString('latin1').includes('UPDATE cyclotron_jobs')) {
+                    this.readOnlyWritesLeft--
                     client.write(readOnlyWriteRejection())
                     continue
                 }

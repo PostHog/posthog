@@ -5565,22 +5565,26 @@ describe('Cyclotron V2', () => {
             }
 
             it.each([
-                ['refuses several retries', 3, 'refused' as const],
-                ["hangs a retry's connect", 1, 'hung' as const],
-                ['answers retries as a read-only writer', 2, 'read-only' as const],
+                ['refuses several retries', (proxy: PostgresProxy) => proxy.failOver(3)],
+                ["hangs a retry's connect", (proxy: PostgresProxy) => proxy.failOver(1, 'hung')],
+                [
+                    'starts every connection slower than the first connect timeout',
+                    (proxy: PostgresProxy) => proxy.failOver(Infinity, 'slow'),
+                ],
+                ['answers the write and its retries as a read-only writer', (proxy: PostgresProxy) => proxy.demote(3)],
             ])(
                 'lands an ack across a writer failover that %s but ends inside the heartbeat limit',
-                async (_case, failedRetries, as) => {
+                async (_case, failOver) => {
                     const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
                     const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 20_000 })
 
-                    proxy.failOver(failedRetries, as)
+                    failOver(proxy)
 
                     await expect(job.ack()).resolves.toBeUndefined()
                     expect((await queryJob(id)).status).toBe('completed')
                     expect(await janitorResets(id)).toBe(0)
                 },
-                10_000
+                15_000
             )
 
             it('tries a writer that recovers between the last full backoff and the heartbeat limit', async () => {
@@ -5599,13 +5603,15 @@ describe('Cyclotron V2', () => {
 
             it('leaves the job to the janitor when a writer failover outlasts the heartbeat limit, and the next worker runs it once', async () => {
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
+                stops.push(() => Promise.resolve(fullBackoff.mockRestore()))
                 const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
 
                 proxy.failOver(Infinity)
                 const startedAt = Date.now()
 
                 await expect(job.ack()).rejects.toThrow()
-                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_000)
+                expect(Date.now() - startedAt).toBeGreaterThanOrEqual(850)
                 expect(proxy.refusedConnections).toBeGreaterThan(1)
                 expect((await queryJob(id)).status).toBe('running')
                 expect(await janitorResets(id)).toBe(1)
