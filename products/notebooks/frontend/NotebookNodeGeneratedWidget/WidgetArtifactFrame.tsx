@@ -12,7 +12,7 @@ export type WidgetArtifactFrameProps = {
     artifactUrl: string
     title?: string
     inputs?: NotebookVariable[]
-    onSetInput?: (name: string, value: unknown) => void
+    onSetInput?: (name: string, value: unknown, signal: AbortSignal) => void | Promise<void>
     pendingFrames?: string[]
     frameUpdates?: Record<string, number>
     onStreamingChange?: (active: boolean) => void
@@ -100,15 +100,24 @@ export function WidgetArtifactFrame({
             window.clearTimeout(renderTimeoutRef.current)
         }
         artifactPortRef.current = port
-        const runIds = new Map<string, string>()
+        const runIds = new Map<string, { revision: number; runId: string }>()
         const initialFrames = new Map<string, Promise<WidgetFrameApi>>()
         const pageRequests = new Map<string, Promise<WidgetFrameApi>>()
         let lastUpdates = latest.current.frameUpdates
         let sentPending = '[]'
         let sentInputs: string | undefined
         let streaming: WidgetArtifactFrameProps['onStreamingChange']
+        const startStreaming = (): void => {
+            if (!streaming && latest.current.onStreamingChange) {
+                streaming = latest.current.onStreamingChange
+                streaming(true)
+            }
+        }
         updatePort.current = () => {
             const { inputs, frameUpdates } = latest.current
+            if (inputs?.length && latest.current.onSetInput) {
+                startStreaming()
+            }
             const frames = latest.current.allowedFrames.filter((name) => frameUpdates?.[name] !== lastUpdates?.[name])
             lastUpdates = frameUpdates
             const serialized = JSON.stringify(inputs ?? [])
@@ -131,19 +140,26 @@ export function WidgetArtifactFrame({
         const router = createWidgetHostMessageRouter(
             (message) => port.postMessage(message),
             () => ({
+                live: !!streaming || !!latest.current.inputs?.length,
                 onSetInput: latest.current.onSetInput,
                 onFrameWatch: (name) => {
-                    if (!streaming && latest.current.allowedFrames.includes(name) && latest.current.onStreamingChange) {
-                        streaming = latest.current.onStreamingChange
-                        streaming(true)
+                    if (latest.current.allowedFrames.includes(name)) {
+                        startStreaming()
                     }
                 },
                 onDataRequest: async (_method, payload, signal) =>
                     await readWidgetFrame(
                         latest.current.allowedFrames,
                         async (name, offset, limit, requestSignal) => {
-                            const cacheKey = JSON.stringify([name, latest.current.frameUpdates?.[name] ?? 0])
-                            let runId = runIds.get(cacheKey)
+                            const revision = latest.current.frameUpdates?.[name] ?? 0
+                            const cacheKey = JSON.stringify([name, revision])
+                            const pinned = runIds.get(name)
+                            let runId = pinned?.revision === revision ? pinned.runId : undefined
+                            const pinRun = (id: string): void => {
+                                if ((latest.current.frameUpdates?.[name] ?? 0) === revision) {
+                                    runIds.set(name, { revision, runId: id })
+                                }
+                            }
                             const pageKey = (): string => `${cacheKey}:${runId ?? 'initial'}:${offset}:${limit}`
                             const cachedPage = pageRequests.get(pageKey())
                             if (cachedPage) {
@@ -165,7 +181,7 @@ export function WidgetArtifactFrame({
                                         initialFrames.set(cacheKey, firstFrame)
                                         try {
                                             const frame = await firstFrame
-                                            runIds.set(cacheKey, frame.runId)
+                                            pinRun(frame.runId)
                                             return frame
                                         } finally {
                                             initialFrames.delete(cacheKey)
@@ -179,7 +195,7 @@ export function WidgetArtifactFrame({
                                     runId,
                                     requestSignal
                                 )
-                                runIds.set(cacheKey, frame.runId)
+                                pinRun(frame.runId)
                                 return frame
                             }
                             const request = loadPage()

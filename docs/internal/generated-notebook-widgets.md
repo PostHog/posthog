@@ -14,7 +14,7 @@ The estimate does not include separate failed or canceled generation jobs, or no
 
 ## Controls inside a notebook widget
 
-With the notebook app builder flag enabled, open a widget’s settings in an editable notebook and select **Variables this widget can change**. A widget can then read those variables and set their values. Changes save to the notebook and rerun the dependent SQL and Python cells in dependency order. The notebook’s cell runner requires the affected cells to be available in the editor.
+In an editable notebook, open a widget’s settings and select **Variables this widget can change**. After you approve the build, the widget can read those variables and propose changes. The preview shows the variable and proposed value. Choose **Apply to notebook** to save it for everyone with notebook access and rerun the dependent SQL and Python cells in dependency order. The notebook’s cell runner requires the affected cells to be available in the editor.
 
 Generate or improve the widget with a request such as “Add a lookback slider that changes the notebook variable weeks.” A live widget subscribes to its dataframes with `ph.watchFrame(name, onFrame, onError)`. It subscribes to a variable with `ph.watchInput(name, onValue)` and changes it with `await ph.setInput(name, value)`. The optional fourth argument to `ph.watchFrame` accepts `{ onLoadingChange }` so the widget can show progress alongside the affected result. Both subscriptions return cleanup functions for React effects. Data updates preserve the widget’s local state. Older generated builds can be rebuilt to use subscriptions.
 
@@ -108,7 +108,7 @@ The dashboard keeps the selected generated version; generating a new version in 
 - A preview without dataframe inputs runs immediately when its automated review found no potential issues. Previews with dataframe access, flagged reviews, and legacy unreviewed versions require exact-build consent at a gate that links to the source.
 - Every ready build exposes the SHA-256 of its frozen Canvas artifact manifest. Choosing “Run widget” at a gate records consent for that exact hash. A later gated build with different artifact contents requires a new decision. A build with identical contents reuses the earlier consent.
 - “View source” remains available before a widget runs and reads the source belonging to the selected historical version.
-- Generation uses dataframes with completed runs and skips cells that have not run. Each preview load pins permission-checked pages to one run and reads at most 5,000 rows per connected dataframe without sending values to the model. Across all its dataframes, one preview reads at most 200 pages and 32 MiB of response data.
+- Generation uses dataframes with completed runs and skips cells that have not run. Each preview load pins permission-checked pages to one run and reads at most 5,000 rows per connected dataframe without sending values to the model. Across all its dataframes, one preview reads at most 200 pages and 32 MiB of response data. For live widgets with a granted input or an active dataframe subscription, the read budget renews each minute. A live connection accepts at most 216 bridge messages per second, including input changes.
 - Improving a notebook widget requires completed results for its existing inputs, including renamed connections, and preserves their slots and schemas. Unrelated cells without completed results are still skipped.
 - Notebook-managed Canvas artifacts use a restricted source policy. Signed artifact URLs can render them, but the ordinary Canvas API cannot list or edit them.
 - `<Widget>` is the only notebook markdown tag for generated widgets.
@@ -259,9 +259,9 @@ The generated-code trust flow works as follows:
 2. A fast model reviews the validated source as untrusted input. It looks for concrete exfiltration, deception, dynamic execution, browser access, side effects, and resource-abuse risks that static checks cannot reliably identify.
 3. The immutable widget version stores the highest severity, summary, findings, review model, review-instruction version, and review time. Restoring a version carries forward the review of that exact source.
 4. Canvas publishes the source only after the review returns a valid result. A missing, malformed, or failed review fails the generation job closed.
-5. A build whose review found no potential issues runs immediately only when it has no dataframe access. In notebooks, the review result remains available in the title menu.
-6. Builds with dataframe access, reviews with findings, and legacy versions without a persisted review stop before execution and require exact-build consent.
-7. Canvas records a SHA-256 over the complete frozen artifact manifest. The hash covers artifact contents only, with no build or version id, so a build with different contents has a different hash and requires a new execution decision when gated. A build with identical contents keeps the same hash and reuses the earlier decision.
+5. A build whose review found no potential issues runs immediately only when it has no dataframe access or granted variables. In notebooks, the review result remains available in the title menu.
+6. Builds with dataframe access or granted variables, reviews with findings, and legacy versions without a persisted review stop before execution and require exact-build consent.
+7. Canvas records a SHA-256 over the complete frozen artifact manifest. The hash covers artifact contents only, with no build or version id, so a build with different contents has a different hash and requires a new execution decision when gated. A build with identical contents keeps the same hash. Widgets with variable access also bind consent to the project, notebook, widget node, granted variable names and dataframe bindings. Changing a variable's value keeps the approval.
 
 Exact-build execution choices are stored in the browser, partitioned by PostHog user ID. Generated widgets are not rendered in publicly shared notebooks. This client-side consent state is a user-experience boundary; server authorization remains the data boundary.
 

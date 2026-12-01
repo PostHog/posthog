@@ -1,10 +1,8 @@
 import { useValues } from 'kea'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import type { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
-import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
+import { type NotebookVariable, parseNotebookVariables } from 'scenes/notebooks/Notebook/notebookVariables'
 
 import { acceptsNotebookInputValue } from '../notebookInputValue'
 import type { notebookNodeGeneratedWidgetLogic } from './notebookNodeGeneratedWidgetLogic'
@@ -18,11 +16,8 @@ export function widgetControlNames(raw: unknown): string[] {
 }
 
 export function useWidgetControlVariables(notebook: Notebook, editable: boolean): NotebookVariable[] | null {
-    const { featureFlags } = useValues(featureFlagLogic)
     const { variables, mode, isLocalOnly } = useValues(notebook)
-    return editable && !isLocalOnly && mode === 'notebook' && featureFlags[FEATURE_FLAGS.NOTEBOOK_APP_BUILDER]
-        ? variables
-        : null
+    return editable && !isLocalOnly && mode === 'notebook' ? variables : null
 }
 
 export function useLiveWidgetControls(
@@ -41,13 +36,14 @@ export function useLiveWidgetControls(
         inputs: variables.filter((v) => grantedNames.includes(v.name)),
         pendingFrames: pendingFrameNames,
         onStreamingChange: widget.actions.streamFrame,
-        onSetInput(name, value) {
+        async onSetInput(name, value) {
             const current = notebook.values.variables
             const input = current.find((v) => v.name === name)
             if (!input || !grantedNames.includes(name) || !acceptsNotebookInputValue(input.type, value)) {
                 throw new Error('This widget cannot set that notebook variable to this value.')
             }
-            if (objectsEqual(input.value, value)) {
+            const persisted = parseNotebookVariables(notebook.values.notebook?.variables).find((v) => v.name === name)
+            if (persisted && objectsEqual(input.value, value) && objectsEqual(persisted.value, value)) {
                 return
             }
             if (
@@ -56,10 +52,14 @@ export function useLiveWidgetControls(
             ) {
                 throw new Error('Wait for the current notebook operation to finish.')
             }
-            notebook.actions.setVariables(
+            await notebook.asyncActions.setVariables(
                 current.map((v) => (v === input ? { ...v, value } : v)),
                 name
             )
+            const saved = parseNotebookVariables(notebook.values.notebook?.variables).find((v) => v.name === name)
+            if (!saved || !objectsEqual(saved.value, value)) {
+                throw new Error('The notebook variable could not be saved. Try again.')
+            }
         },
     }
 }

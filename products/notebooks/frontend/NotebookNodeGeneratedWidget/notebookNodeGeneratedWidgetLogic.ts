@@ -25,6 +25,7 @@ import { Link } from 'lib/lemon-ui/Link'
 import {
     buildNotebookDependencyGraph,
     collectDependencyNodeIds,
+    collectNotebookDataframeNodes,
     collectNotebookFrameNodes,
 } from 'scenes/notebooks/Nodes/notebookNodeContent'
 import {
@@ -1575,6 +1576,12 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                             throw new Error(
                                 'The widget expects notebook data that is no longer available. Restore the missing insight, SQL, or Python cell, or update the widget source.'
                             )
+                        }
+                        if (props.prepareInsightDataframes && values.liveFrameCount) {
+                            const insightIds = collectNotebookDataframeNodes(content)
+                                .filter(({ node }) => node.type === NotebookNodeType.Query)
+                                .map(({ nodeId }) => nodeId)
+                            notifyLiveFrames(insightIds, content)
                         }
                         if (!nodeIds.length) {
                             actions.widgetDataChainFinished([])

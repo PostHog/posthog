@@ -72,8 +72,9 @@ import {
 import {
     getNotebooksCollabStreamRetrieveUrl,
     notebooksCollabPresenceCreate,
+    notebooksPartialUpdate,
 } from 'products/notebooks/frontend/generated/api'
-import type { NotebookCollabCursorApi } from 'products/notebooks/frontend/generated/api.schemas'
+import type { NotebookApi, NotebookCollabCursorApi } from 'products/notebooks/frontend/generated/api.schemas'
 
 import type { Node } from '../../../queries/schema/schema-general'
 import type { CommentType, UserType } from '../../../types'
@@ -1648,12 +1649,23 @@ export const notebookLogic = kea<notebookLogicType>([
             if (values.isLocalOnly || !values.notebook) {
                 return
             }
+            const runSavedWidgetInputs = (): void => {
+                const changed: Set<string> | undefined = cache.savedWidgetInputsToRun
+                cache.pendingWidgetInputs?.clear()
+                if (changed?.size) {
+                    const names = [...changed]
+                    changed.clear()
+                    notebookNodeStalenessLogic
+                        .findMounted({ shortId: props.shortId })
+                        ?.actions.runForWidgetVariables(names, values.content)
+                }
+            }
             await breakpoint(500)
 
             // A slider can return to its original value while the first PATCH is in flight.
             // Compare against the value that reached the server before skipping the second save.
             if (cache.pendingWidgetInputs?.size && cache.variableWrite) {
-                const earlier: NotebookType | null = await cache.variableWrite.catch(() => null)
+                const earlier: NotebookApi | null = await cache.variableWrite.catch(() => null)
                 breakpoint()
                 if (earlier?.variables) {
                     actions.notebookVariablesSaved(earlier.variables)
@@ -1664,7 +1676,7 @@ export const notebookLogic = kea<notebookLogicType>([
             // store. Saving anyway returned a 400 and an error toast for a row the person had not
             // finished filling in.
             if (!values.hasUnsavedVariables) {
-                cache.pendingWidgetInputs?.clear()
+                runSavedWidgetInputs()
                 return
             }
 
@@ -1683,10 +1695,24 @@ export const notebookLogic = kea<notebookLogicType>([
                 return
             }
 
-            let response: NotebookType
+            let response: NotebookApi
             try {
-                cache.variableWrite = api.notebooks.update(props.shortId, { variables: savable })
+                cache.variableWrite = notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
+                    variables: savable,
+                })
                 response = await cache.variableWrite
+                const pending: Set<string> | undefined = cache.pendingWidgetInputs
+                if (pending?.size) {
+                    const changed: Set<string> = (cache.savedWidgetInputsToRun ??= new Set<string>())
+                    for (const name of changedNotebookVariableNames(
+                        saved,
+                        parseNotebookVariables(response.variables ?? savable)
+                    )) {
+                        if (pending.has(name)) {
+                            changed.add(name)
+                        }
+                    }
+                }
             } catch (error) {
                 // The bar keeps the edit, so the next change retries it. Losing a value silently
                 // would be worse than an error the user can act on.
@@ -1704,20 +1730,34 @@ export const notebookLogic = kea<notebookLogicType>([
             breakpoint()
 
             delete cache.variableWrite
-            actions.receiveNotebookUpdate(response)
+            const editor = response.last_modified_by
+            actions.receiveNotebookUpdate({
+                ...values.notebook,
+                title: response.title ?? undefined,
+                last_modified_at: response.last_modified_at,
+                last_modified_by: editor
+                    ? {
+                          id: editor.id,
+                          uuid: editor.uuid,
+                          distinct_id: editor.distinct_id ?? '',
+                          email: editor.email,
+                          first_name: editor.first_name ?? '',
+                          last_name: editor.last_name,
+                          is_email_verified: editor.is_email_verified,
+                          role_at_organization: editor.role_at_organization,
+                          hedgehog_config:
+                              values.notebook.last_modified_by?.id === editor.id
+                                  ? values.notebook.last_modified_by.hedgehog_config
+                                  : undefined,
+                      }
+                    : null,
+            })
             // notebooksModel only holds list rows, so the notebook this logic renders from needs
             // the saved list too. Without it the bar drops back to the copy the page loaded with
             // and the row the person just named disappears. An absent field falls back to what we
             // sent, which the server accepted, rather than to "no variables".
             actions.notebookVariablesSaved(response.variables ?? savable)
-            const pending: Set<string> | undefined = cache.pendingWidgetInputs
-            if (pending?.size) {
-                const changed = changedNotebookVariableNames(saved, savable).filter((name) => pending.has(name))
-                pending.clear()
-                notebookNodeStalenessLogic
-                    .findMounted({ shortId: props.shortId })
-                    ?.actions.runForWidgetVariables(changed, values.content)
-            }
+            runSavedWidgetInputs()
             // Only drop the local copy when it still matches what we just saved — a keystroke that
             // landed during the request is newer and must survive to its own save. A draft that
             // was held back lives only in the local copy, so that copy has to stay.

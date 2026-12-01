@@ -6,6 +6,7 @@ import { initKeaTests } from '~/test/init'
 
 import type { WidgetFrameApi } from 'products/notebooks/frontend/generated/api.schemas'
 
+import { NotebookWidgetInputFrame } from './NotebookWidgetInputFrame'
 import { NOTEBOOK_FRAME_KEY_PREFIX } from './widgetArtifactBridge'
 import { WidgetArtifactFrame } from './WidgetArtifactFrame'
 
@@ -150,7 +151,7 @@ describe('WidgetArtifactFrame', () => {
             payload: { key: '__posthog_notebook_input__:weeks', value: 3 },
         }
         await route(write)
-        expect(setInput).toHaveBeenCalledWith('weeks', 3)
+        expect(setInput).toHaveBeenCalledWith('weeks', 3, expect.any(AbortSignal))
         rerender(<WidgetArtifactFrame {...props} pendingFrames={['rows']} />)
         expect(port.postMessage).toHaveBeenCalledWith({
             channel: 'posthog-canvas',
@@ -172,6 +173,65 @@ describe('WidgetArtifactFrame', () => {
         expect(port.close).not.toHaveBeenCalled()
         unmount()
         expect(props.onStreamingChange).toHaveBeenLastCalledWith(false)
+    })
+
+    it('requires an editor to apply the displayed value and acknowledges only a completed save', async () => {
+        let finish!: () => void
+        const save = jest.fn(
+            () =>
+                new Promise<void>((resolve) => {
+                    finish = resolve
+                })
+        )
+        render(
+            <NotebookWidgetInputFrame
+                artifactUrl="https://example.com/chart.html"
+                allowedFrames={[]}
+                onReadFrame={jest.fn()}
+                inputs={[{ name: 'weeks', value: 1, type: 'number' }]}
+                onSetInput={save}
+            />
+        )
+        const port = new TestMessagePort()
+        const iframe = screen.getByTitle('Widget') as HTMLIFrameElement
+        sendNotebookPort(iframe, port)
+        const propose = (id: string, value: number): Promise<void> =>
+            port.addEventListener.mock.calls[0][1]({
+                data: {
+                    channel: 'posthog-canvas',
+                    type: 'data-request',
+                    method: 'stateSet',
+                    id,
+                    payload: { key: '__posthog_notebook_input__:weeks', value },
+                },
+            })
+        let request!: Promise<void>
+        await act(async () => {
+            request = propose('first', 2)
+        })
+        expect(screen.getByText('2')).toBeInTheDocument()
+        fireEvent.click(screen.getByText('Dismiss'))
+        await act(async () => {
+            await request
+        })
+        expect(save).not.toHaveBeenCalled()
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'first', ok: false }))
+        await act(async () => {
+            request = propose('next', 3)
+        })
+        expect(screen.getByText('3')).toBeInTheDocument()
+        await act(async () => {
+            fireEvent.click(screen.getByText('Apply to notebook'))
+        })
+        expect(screen.getByRole('status')).toHaveTextContent('Saving weeks')
+        expect(save).toHaveBeenCalledWith('weeks', 3, expect.any(AbortSignal))
+        expect(port.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'next' }))
+        await act(async () => {
+            finish()
+            await request
+        })
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'next', ok: true }))
+        expect(screen.getByTitle('Widget')).toBe(iframe)
     })
 
     it('a late read cannot repin the updated frame to its previous run', async () => {
