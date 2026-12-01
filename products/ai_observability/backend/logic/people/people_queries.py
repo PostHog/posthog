@@ -120,50 +120,28 @@ def _contains(text: ast.Expr, search: str) -> ast.Expr:
     )
 
 
-def _person_in(query: str, matches: ast.Expr) -> ast.Expr:
-    people = parse_select(query, placeholders={"matches": matches})
-    return ast.CompareOperation(op=ast.CompareOperationOp.In, left=ast.Field(chain=["person_id"]), right=people)
-
-
 def _search_filter(team: Team, selection: TraceSelection, search: str | None) -> ast.Expr:
     term = (search or "").strip()
     if not term:
         return ast.Constant(value=True)
-    # Distinct ids come from the window's events rather than the person mapping, which holds no row for a person whose
-    # events were captured without person processing.
-    return ast.Or(
+    # Both the distinct id and the display name come from the range's own events: the person mapping holds no row for a
+    # person captured without person processing, and a short range never reads every profile.
+    texts = [
+        ast.Field(chain=["distinct_id"]),
+        *(
+            ast.Call(name="toString", args=[ast.Field(chain=["person", "properties", key])])
+            for key in person_display_name_properties(team)
+        ),
+    ]
+    matches = ast.And(
         exprs=[
-            _person_in(
-                "SELECT person_id FROM events WHERE {matches}",
-                ast.And(
-                    exprs=[
-                        _person_events(team, unscoped_selection(selection, selection.window)),
-                        _in_range(selection.window),
-                        _contains(ast.Field(chain=["distinct_id"]), term),
-                    ]
-                ),
-            ),
-            # Names are matched on the range's own events, so a short range never reads every profile.
-            _person_in(
-                "SELECT person_id FROM events WHERE {matches}",
-                ast.And(
-                    exprs=[
-                        _person_events(team, unscoped_selection(selection, selection.window)),
-                        _in_range(selection.window),
-                        ast.Or(
-                            exprs=[
-                                _contains(
-                                    ast.Call(name="toString", args=[ast.Field(chain=["person", "properties", key])]),
-                                    term,
-                                )
-                                for key in person_display_name_properties(team)
-                            ]
-                        ),
-                    ]
-                ),
-            ),
+            _person_events(team, unscoped_selection(selection, selection.window)),
+            _in_range(selection.window),
+            ast.Or(exprs=[_contains(text, term) for text in texts]),
         ]
     )
+    people = parse_select("SELECT person_id FROM events WHERE {matches}", placeholders={"matches": matches})
+    return ast.CompareOperation(op=ast.CompareOperationOp.In, left=ast.Field(chain=["person_id"]), right=people)
 
 
 def _people(team: Team, selection: TraceSelection, person_search: str | None) -> ast.SelectQuery:
