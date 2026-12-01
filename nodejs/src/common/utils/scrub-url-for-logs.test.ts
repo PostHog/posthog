@@ -321,6 +321,21 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/a?password=[REDACTED] failed',
         ],
         [
+            'apostrophe_in_path',
+            "GET https://example.com/O'Brien?token=fake&page=2 failed",
+            "GET https://example.com/O'Brien?token=[REDACTED]&page=2 failed",
+        ],
+        [
+            'quoted_url_then_fields_kept',
+            "Event: 'https://example.com/p?event=signup',status=500 done",
+            "Event: 'https://example.com/p?event=signup',status=500 done",
+        ],
+        [
+            'quoted_urls_then_email_kept',
+            "'https://a.example.com/x'ws://b.example.com'someone@example.com' done",
+            "'https://a.example.com/x'ws://b.example.com'someone@example.com' done",
+        ],
+        [
             'quoted_url_with_safe_last_param',
             "Event: 'https://example.com/p?token=fake&event=signup' done",
             "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done",

@@ -188,7 +188,7 @@ const redactParams = (params: string): string => {
     return output
 }
 
-const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@&]*@/g
+const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@&']*@/g
 
 const scrubUrl = (value: unknown, inText: boolean): string => {
     const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
@@ -207,20 +207,22 @@ export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false
 const URL_IN_TEXT =
     /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+/g
 
+const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
+
 const scrubUrlsInText = (text: string): string => {
     let output = ''
     let last = 0
     URL_IN_TEXT.lastIndex = 0
     for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
-        const scrubbed = scrubUrl(match[0], true)
         let end = match.index + match[0].length
-        // An apostrophe ends a URL in text, but a credential value can hold one, so the redaction runs on
-        // to the next whitespace. This can drop a closing quote, which is safer than keeping a password tail.
-        if (text[end] === "'" && scrubbed.endsWith(`=${REDACTED}`)) {
+        // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one. Once
+        // the authority has ended, the URL runs on to the next whitespace. Scrubbing changes only credentials,
+        // so a quote and fields after it stay, unless they follow a credential value, which has no end marker.
+        if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
             const space = nextMatch(WHITESPACE, text, end)
             end = space < 0 ? text.length : space
         }
-        output += text.slice(last, match.index) + scrubbed
+        output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
         last = end
         URL_IN_TEXT.lastIndex = end
     }
