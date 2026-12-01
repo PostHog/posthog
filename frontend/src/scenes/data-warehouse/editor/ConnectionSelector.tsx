@@ -36,7 +36,7 @@ interface ConnectionSelectorProps {
 export function ConnectionSelector({ tabId, connectionSelectorConfig }: ConnectionSelectorProps): JSX.Element | null {
     const logic = sqlEditorLogic({ tabId })
     const { sourceQuery, selectedConnectionId } = useValues(logic)
-    const { connectionOptions, connectionOptionsLoading, connectionSelectOptions } =
+    const { connectionOptions, connectionOptionsLoading, connectionOptionsLoadFailed, connectionSelectOptions } =
         useValues(connectionSelectorLogic())
     const { maybeLoadConnectionOptions } = useActions(connectionSelectorLogic())
     const { setSourceQuery, syncUrlWithQuery, setExecutionTarget } = useActions(logic)
@@ -59,7 +59,8 @@ export function ConnectionSelector({ tabId, connectionSelectorConfig }: Connecti
         connectionOptions,
         connectionOptionsLoading,
         sourceQuery.source.executionTarget === 'managed_trino' ? 'managed_trino' : selectedConnectionId,
-        connectionSelectorConfig
+        connectionSelectorConfig,
+        connectionOptionsLoadFailed
     )
     // Strip the legacy top-level connectionId so source.connectionId stays canonical.
     const { connectionId: _legacyConnectionId, ...sourceQueryWithoutLegacyConnectionId } =
@@ -78,7 +79,10 @@ export function ConnectionSelector({ tabId, connectionSelectorConfig }: Connecti
             className="flex-1 min-w-0"
             truncateText={{ maxWidthClass: 'max-w-full' }}
             value={connectionSelectorValue}
-            menu={{ className: restricted ? 'ph-no-capture' : undefined }}
+            menu={{
+                className: restricted ? 'ph-no-capture' : undefined,
+                onVisibilityChange: (visible) => visible && maybeLoadConnectionOptions(),
+            }}
             status={
                 displayedConnectionSelectOptions.some((group) =>
                     group.options.some((option) => option.value === connectionSelectorValue && option.disabledReason)

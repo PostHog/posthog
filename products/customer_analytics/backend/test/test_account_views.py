@@ -13,6 +13,7 @@ from rest_framework import status
 
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.sources_cache import clear_sources_cache
+from posthog.hogql.direct_connection import INVALID_CONNECTION_ID_ERROR
 from posthog.hogql.printer import prepare_and_print_ast
 
 from posthog.constants import AvailableFeature
@@ -340,22 +341,37 @@ class TestAccountViews(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("wrong_team", status.HTTP_403_FORBIDDEN),
-            ("deleted", status.HTTP_403_FORBIDDEN),
-            ("missing", status.HTTP_403_FORBIDDEN),
-            ("raw_only", status.HTTP_403_FORBIDDEN),
-            ("direct_disabled", status.HTTP_403_FORBIDDEN),
-            ("warehouse_query", status.HTTP_403_FORBIDDEN),
-            ("malformed", status.HTTP_400_BAD_REQUEST),
+            ("wrong_team", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            ("deleted", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            ("missing", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            (
+                "raw_only",
+                status.HTTP_403_FORBIDDEN,
+                "SQL account widgets require a connection with HogQL support. Choose another connection.",
+            ),
+            ("direct_disabled", status.HTTP_403_FORBIDDEN, INVALID_CONNECTION_ID_ERROR),
+            (
+                "warehouse_query",
+                status.HTTP_403_FORBIDDEN,
+                "The SQL query must be valid and accessible to the person saving it.",
+            ),
+            (
+                "malformed",
+                status.HTTP_400_BAD_REQUEST,
+                "SQL connectionId must be a UUID string. Choose a connection again.",
+            ),
         ]
     )
     @patch("products.customer_analytics.backend.logic.account_views.ACCOUNT_VIEW_SQL_VALIDATION_SECONDS", 60)
-    def test_sql_widget_rejects_unavailable_connection(self, source_state: str, expected_status: int) -> None:
+    def test_sql_widget_rejects_unavailable_connection(
+        self, source_state: str, expected_status: int, expected_error: str
+    ) -> None:
         source_team = Team.objects.create(organization=self.organization) if source_state == "wrong_team" else self.team
         source_type = (
             ExternalDataSourceType.BIGQUERY if source_state == "raw_only" else ExternalDataSourceType.CLICKHOUSE
         )
         source = self._create_sql_source(team=source_team, source_type=source_type)
+        self._create_sql_table(source)
         if source_state == "deleted":
             source.deleted = True
             source.save()
@@ -366,15 +382,19 @@ class TestAccountViews(APIBaseTest):
         connection_id = (
             "not-a-uuid" if source_state == "malformed" else str(uuid4() if source_state == "missing" else source.id)
         )
-        config = {
-            "query": "SELECT name FROM system.accounts WHERE external_id = {account_external_id}",
-            "connectionId": connection_id,
-        }
-        content = account_view_content(f'<SqlQuery nodeId="sql-one" config={{{json.dumps(config)}}} />')
+        query = (
+            "SELECT name FROM system.accounts WHERE external_id = {account_external_id}"
+            if source_state == "warehouse_query"
+            else "SELECT account_id FROM engagements WHERE account_id = {account_external_id}"
+        )
+        content = account_view_content(
+            f'<SqlQuery nodeId="sql-one" config={{{json.dumps({"query": query, "connectionId": connection_id})}}} />'
+        )
 
         response = self.client.post(self.endpoint, {"name": "SQL view", "content": content}, format="json")
 
         assert response.status_code == expected_status, response.json()
+        assert expected_error in str(response.json())
         assert not AccountView.objects.for_team(self.team.id).filter(name="SQL view").exists()
 
     @parameterized.expand(

@@ -375,6 +375,34 @@ describe('connectionSelectorLogic', () => {
         )
     })
 
+    it('keeps a saved connection available after a failed load and retries on the next request', async () => {
+        mockConnectionsList.mockRejectedValueOnce({ status: 503 })
+        logic = connectionSelectorLogic()
+        logic.mount()
+        logic.actions.maybeLoadConnectionOptions()
+        await expectLogic(logic).toFinishAllListeners()
+
+        const options = getConnectionSelectOptions(
+            logic.values.connectionSelectOptions,
+            logic.values.connectionOptions,
+            logic.values.connectionOptionsLoading,
+            'conn-123',
+            { requireHogQL: true },
+            logic.values.connectionOptionsLoadFailed
+        )
+        expect(options[0].options).toContainEqual(
+            expect.objectContaining({ value: LOADING_CONNECTIONS, label: expect.stringContaining("Couldn't load") })
+        )
+        expect(options[0].options.some((option) => option.value === 'conn-123')).toBe(false)
+
+        logic.actions.maybeLoadConnectionOptions()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockConnectionsList).toHaveBeenCalledTimes(2)
+        expect(logic.values.connectionOptionsLoadFailed).toBe(false)
+        expect(logic.values.connectionOptions?.map(({ id }) => id)).toContain('conn-123')
+    })
+
     it('shows loading before deciding whether a saved connection is unavailable', () => {
         const options = getConnectionSelectOptions(
             [{ options: [{ value: POSTHOG_WAREHOUSE, label: 'PostHog (ClickHouse)' }] }],

@@ -1,4 +1,4 @@
-import { MakeLogicType, actions, connect, kea, listeners, path, selectors } from 'kea'
+import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 
 import { ApiConfig } from 'lib/api'
@@ -184,7 +184,8 @@ export function getConnectionSelectOptions(
     connectionOptions: ExternalDataSourceConnectionOptionApi[] | null,
     connectionOptionsLoading: boolean,
     selectedConnectionId: string | undefined,
-    config?: ConnectionSelectorConfig
+    config?: ConnectionSelectorConfig,
+    connectionOptionsLoadFailed = false
 ): ConnectionSelectOptionGroup[] {
     if (!isConnectionSelectorRestricted(config)) {
         return addHiddenSelectedConnectionOption(
@@ -209,7 +210,13 @@ export function getConnectionSelectOptions(
         return [connectionOption]
     })
     if (connectionOptions === null && !options.some((option) => option.value === LOADING_CONNECTIONS)) {
-        options.push({ value: LOADING_CONNECTIONS, label: 'Loading...', disabled: true })
+        options.push({
+            value: LOADING_CONNECTIONS,
+            label: connectionOptionsLoadFailed
+                ? "Couldn't load connections. Open this menu to try again."
+                : 'Loading...',
+            disabled: true,
+        })
     }
 
     if (
@@ -236,6 +243,7 @@ export function getConnectionSelectOptions(
 export interface connectionSelectorLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     connectionOptions: ExternalDataSourceConnectionOptionApi[] | null
+    connectionOptionsLoadFailed: boolean
     connectionOptionsLoading: boolean
     connectionSelectOptions: ConnectionSelectOptionGroup[]
     directConnectionOptions: DirectConnectionSourceOptionApi[] | null
@@ -280,10 +288,10 @@ export interface connectionSelectorLogicActions {
         errorObject?: any
     }
     loadConnectionOptionsSuccess: (
-        connectionOptions: ExternalDataSourceConnectionOptionApi[],
+        connectionOptions: ExternalDataSourceConnectionOptionApi[] | null,
         payload?: any
     ) => {
-        connectionOptions: ExternalDataSourceConnectionOptionApi[]
+        connectionOptions: ExternalDataSourceConnectionOptionApi[] | null
         payload?: any
     }
     loadDirectConnectionOptions: () => any
@@ -303,6 +311,9 @@ export interface connectionSelectorLogicActions {
     }
     maybeLoadConnectionOptions: () => {
         value: true
+    }
+    setConnectionOptionsLoadFailed: (failed: boolean) => {
+        failed: boolean
     }
 }
 
@@ -334,12 +345,13 @@ export const connectionSelectorLogic = kea<connectionSelectorLogicType>([
     })),
     actions({
         maybeLoadConnectionOptions: true,
+        setConnectionOptionsLoadFailed: (failed: boolean) => ({ failed }),
     }),
-    loaders(() => ({
+    loaders(({ actions, values }) => ({
         connectionOptions: [
             null as ExternalDataSourceConnectionOptionApi[] | null,
             {
-                loadConnectionOptions: async (): Promise<ExternalDataSourceConnectionOptionApi[]> => {
+                loadConnectionOptions: async (): Promise<ExternalDataSourceConnectionOptionApi[] | null> => {
                     try {
                         // The projects route treats the path param as a team id (environments transition),
                         // so pass the current team id to keep per-environment scoping.
@@ -348,8 +360,10 @@ export const connectionSelectorLogic = kea<connectionSelectorLogicType>([
                         if (error?.status === 403) {
                             return []
                         }
-
-                        return []
+                        // Keeping the previous list (null before the first load) leaves the load retryable and
+                        // stops a transient error from reading as "this saved connection no longer exists".
+                        actions.setConnectionOptionsLoadFailed(true)
+                        return values.connectionOptions
                     }
                 },
             },
@@ -369,6 +383,15 @@ export const connectionSelectorLogic = kea<connectionSelectorLogicType>([
             },
         ],
     })),
+    reducers({
+        connectionOptionsLoadFailed: [
+            false,
+            {
+                loadConnectionOptions: () => false,
+                setConnectionOptionsLoadFailed: (_, { failed }) => failed,
+            },
+        ],
+    }),
     selectors({
         connectionSelectOptions: [
             (s) => [
