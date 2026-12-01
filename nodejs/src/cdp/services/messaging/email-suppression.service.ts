@@ -169,8 +169,9 @@ export class EmailSuppressionService {
     private readonly globalHardBounceEnforce: boolean
     private readonly stampsSoftBounceWithEventTime: ValueMatcher<number>
     private readonly writeRetry: NonNullable<EmailSuppressionConfig['writeRetry']>
-    private writesUnavailable = false
-    private landedWrites = 0
+    // One retry window per outage, shared by every write. A transient failure after a quiet budget opens a new one.
+    private outageEndsAt = 0
+    private lastTransientFailureAt = -Infinity
     // A key's active suppression, or false when it has none.
     private readonly lazyLoader: LazyLoader<SuppressionEntry | false>
 
@@ -389,27 +390,25 @@ export class EmailSuppressionService {
     }
 
     // A dropped bounce or complaint never comes back, so a brief outage must not drop it. A caller that takes the
-    // error owns the retry. Retries start only inside the time budget, so they add at most that budget and one try. After one write runs out of budget, writes get one try each until one lands, so a long outage holds the
-    // shared SES feedback consumer once instead of once per notification.
+    // error owns the retry. Writes retry only inside the shared outage window, so an outage holds the shared SES
+    // feedback consumer for at most the budget and one try, also when some writes still land.
     private async retryBeforeDropping<T>(throwOnFailure: boolean, write: () => Promise<T>): Promise<T> {
-        const retries = !throwOnFailure && !this.writesUnavailable
-        const deadline = Date.now() + this.writeRetry.budgetMs
         let delayMs = this.writeRetry.initialDelayMs
         for (;;) {
-            const landedBefore = this.landedWrites
+            const triedAt = Date.now()
             try {
-                const result = await write()
-                this.landedWrites++
-                this.writesUnavailable = false
-                return result
+                return await write()
             } catch (error) {
-                const transient = error instanceof DependencyUnavailableError
-                const remainingMs = deadline - Date.now()
-                if (!retries || !transient || remainingMs <= 0) {
-                    // A write that landed while this try was in flight shows the database is back.
-                    if (!throwOnFailure && transient && this.landedWrites === landedBefore) {
-                        this.writesUnavailable = true
-                    }
+                if (throwOnFailure || !(error instanceof DependencyUnavailableError)) {
+                    throw error
+                }
+                const now = Date.now()
+                if (now - this.lastTransientFailureAt >= this.writeRetry.budgetMs) {
+                    this.outageEndsAt = triedAt + this.writeRetry.budgetMs
+                }
+                this.lastTransientFailureAt = now
+                const remainingMs = this.outageEndsAt - now
+                if (remainingMs <= 0) {
                     throw error
                 }
                 logger.warn('[EmailSuppression] Retrying a suppression write after a dropped connection', { delayMs })

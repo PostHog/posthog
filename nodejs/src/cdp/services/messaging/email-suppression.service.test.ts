@@ -965,7 +965,7 @@ describe('EmailSuppressionService', () => {
         it.each(writes)('%s rejects on a failed write only when asked to', async (_name, write) => {
             const svc = new EmailSuppressionService(hub.postgres, {
                 ...emailSuppressionConfigFromEnv(),
-                writeRetry: { budgetMs: 50, initialDelayMs: 0 },
+                writeRetry: { budgetMs: 0, initialDelayMs: 0 },
             })
             await hub.postgres.end()
 
@@ -1134,120 +1134,93 @@ describe('EmailSuppressionService', () => {
             ['global_hard_bounce_release', TEAM_LIST, copyThenLapse, (svc, email) => svc.isSuppressed(team.id, email)],
         ]
 
-        // Fails the next `failures` queries the way PostgresRouter reports a dropped connection.
-        type DroppingPostgres = { postgres: Pick<PostgresRouter, 'query'>; failures: number }
-        const dropping = (): DroppingPostgres => {
-            const fake: DroppingPostgres = {
-                failures: 0,
-                postgres: {
-                    query: (...args) =>
-                        fake.failures-- > 0
-                            ? Promise.reject(
-                                  new DependencyUnavailableError('ECONNRESET', 'Postgres', new Error('ECONNRESET'))
-                              )
-                            : hub.postgres.query(...args),
-                },
+        describe('a dropped connection', () => {
+            // Each dropped connection moves the clock one second, so the 15-second budget runs out without real time.
+            let now = 0
+            beforeEach(() => {
+                now = Date.now()
+                jest.spyOn(Date, 'now').mockImplementation(() => now)
+            })
+            afterEach(() => {
+                jest.restoreAllMocks()
+            })
+
+            const dropped = (): Promise<never> => {
+                now += 1_000
+                return Promise.reject(new DependencyUnavailableError('ECONNRESET', 'Postgres', new Error('ECONNRESET')))
             }
-            return fake
-        }
 
-        const stored = async (table: string, email: string): Promise<boolean> => {
-            const column = table === GLOBAL_LIST ? 'email' : 'identifier'
-            const result = await hub.postgres.query(
-                PostgresUse.COMMON_READ,
-                `SELECT 1 FROM ${table} WHERE ${column} = $1`,
-                [email],
-                'test-read-stored-write'
-            )
-            return result.rows.length > 0
-        }
+            // Fails the next `failures` queries the way PostgresRouter reports a dropped connection.
+            type DroppingPostgres = { postgres: Pick<PostgresRouter, 'query'>; failures: number }
+            const dropping = (): DroppingPostgres => {
+                const fake: DroppingPostgres = {
+                    failures: 0,
+                    postgres: { query: (...args) => (fake.failures-- > 0 ? dropped() : hub.postgres.query(...args)) },
+                }
+                return fake
+            }
 
-        const noWaitRetry = { writeRetry: { budgetMs: 50, initialDelayMs: 0 } }
-
-        it.each(REFUSED_WRITES.slice(0, 4))(
-            'retries a %s write through a dropped connection',
-            async (operation, table, _setup, write) => {
-                const fake = dropping()
-                const svc = new EmailSuppressionService(fake.postgres, {
+            const service = (fake: DroppingPostgres): EmailSuppressionService =>
+                new EmailSuppressionService(fake.postgres, {
                     ...emailSuppressionConfigFromEnv(),
-                    ...noWaitRetry,
+                    writeRetry: { budgetMs: 15_000, initialDelayMs: 0 },
                 })
-                const email = `retried-${operation}-${team.id}@example.com`
 
+            const stored = async (table: string, email: string): Promise<boolean> => {
+                const column = table === GLOBAL_LIST ? 'email' : 'identifier'
+                const result = await hub.postgres.query(
+                    PostgresUse.COMMON_READ,
+                    `SELECT 1 FROM ${table} WHERE ${column} = $1`,
+                    [email],
+                    'test-read-stored-write'
+                )
+                return result.rows.length > 0
+            }
+
+            const email = (name: string): string => `${name}-${team.id}@example.com`
+
+            it.each(REFUSED_WRITES.slice(0, 4))('retries a %s write', async (operation, table, _setup, write) => {
+                const fake = dropping()
                 fake.failures = 2
-                await write(svc, email)
 
-                expect(await stored(table, email)).toBe(true)
-            }
-        )
+                await write(service(fake), email(`retried-${operation}`))
 
-        it.each(REFUSED_WRITES.slice(0, 4))(
-            'leaves the retry of a dropped %s write to a caller that takes the error',
-            async (operation, table, _setup, write) => {
-                const fake = dropping()
-                const svc = new EmailSuppressionService(fake.postgres, {
-                    ...emailSuppressionConfigFromEnv(),
-                    ...noWaitRetry,
-                })
-                const email = `rethrown-dropped-${operation}-${team.id}@example.com`
-
-                fake.failures = 1
-                await expect(write(svc, email, { throwOnFailure: true })).rejects.toThrow('ECONNRESET')
-
-                expect(await stored(table, email)).toBe(false)
-            }
-        )
-
-        it('lets a write that lands during a slow failed try end the outage', async () => {
-            const fake = dropping()
-            const svc = new EmailSuppressionService(fake.postgres, {
-                ...emailSuppressionConfigFromEnv(),
-                ...noWaitRetry,
+                expect(await stored(table, email(`retried-${operation}`))).toBe(true)
             })
-            const email = (name: string): string => `${name}-${team.id}@example.com`
-            fake.failures = Infinity
-            await svc.recordHardBounces(team.id, [email('exhausted')])
 
-            let failSlowTry: () => void = () => {}
-            const slowTry = new Promise<void>((resolve) => (failSlowTry = resolve))
-            const passThrough = fake.postgres.query
-            fake.postgres.query = (...args) =>
-                args[2]?.includes(email('slow'))
-                    ? slowTry.then(() => {
-                          throw new DependencyUnavailableError('ECONNRESET', 'Postgres', new Error('ECONNRESET'))
-                      })
-                    : passThrough(...args)
-            fake.failures = 0
-            const slowWrite = svc.recordHardBounces(team.id, [email('slow')])
-            await svc.recordHardBounces(team.id, [email('lands')])
-            failSlowTry()
-            await slowWrite
-            fake.failures = 1
-            await svc.recordHardBounces(team.id, [email('retried')])
+            it.each(REFUSED_WRITES.slice(0, 4))(
+                'leaves the retry of a %s write to a caller that takes the error',
+                async (operation, table, _setup, write) => {
+                    const fake = dropping()
+                    fake.failures = 1
 
-            expect(await stored(TEAM_LIST, email('retried'))).toBe(true)
-        })
+                    await expect(
+                        write(service(fake), email(`rethrown-${operation}`), { throwOnFailure: true })
+                    ).rejects.toThrow('ECONNRESET')
 
-        it('gives each write one try after a write runs out of retries, until a write lands', async () => {
-            const fake = dropping()
-            const svc = new EmailSuppressionService(fake.postgres, {
-                ...emailSuppressionConfigFromEnv(),
-                ...noWaitRetry,
-            })
-            const email = (name: string): string => `${name}-${team.id}@example.com`
-
-            fake.failures = Infinity
-            await svc.recordHardBounces(team.id, [email('exhausted')])
-            fake.failures = 1
-            await svc.recordHardBounces(team.id, [email('one-try')])
-            await svc.recordHardBounces(team.id, [email('lands')])
-            fake.failures = 1
-            await svc.recordHardBounces(team.id, [email('retried-again')])
-
-            const outcomes = await Promise.all(
-                ['exhausted', 'one-try', 'lands', 'retried-again'].map((name) => stored(TEAM_LIST, email(name)))
+                    expect(await stored(table, email(`rethrown-${operation}`))).toBe(false)
+                }
             )
-            expect(outcomes).toEqual([false, false, true, true])
+
+            it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
+                const fake = dropping()
+                const svc = service(fake)
+
+                fake.failures = Infinity
+                await svc.recordHardBounces(team.id, [email('exhausted')])
+                fake.failures = 0
+                await svc.recordHardBounces(team.id, [email('lands')])
+                fake.failures = 1
+                await svc.recordHardBounces(team.id, [email('one-try')])
+                now += 15_000
+                fake.failures = 1
+                await svc.recordHardBounces(team.id, [email('next-outage')])
+
+                const outcomes = await Promise.all(
+                    ['exhausted', 'lands', 'one-try', 'next-outage'].map((name) => stored(TEAM_LIST, email(name)))
+                )
+                expect(outcomes).toEqual([false, true, false, true])
+            })
         })
 
         it('exports every operation at zero when the service loads', async () => {
