@@ -62,6 +62,13 @@ describe('marketing settings project changes', () => {
             entry_point: 'direct',
         })
         expect(teamLogic.values.currentTeam?.marketing_analytics_config?.brand_names).toEqual(['Acme'])
+        const targets = { '1234567890': { value: 45, currency: 'USD', conversionUnit: 'google:primary' } }
+        await expectLogic(logic, () => logic.actions.updateTargetCpaByAccount(targets)).toFinishAllListeners()
+        expect(posthog.capture).toHaveBeenCalledWith('marketing analytics settings updated', {
+            field: 'target_cpa_by_account',
+            entry_point: 'direct',
+        })
+        expect(teamLogic.values.currentTeam?.marketing_analytics_config?.target_cpa_by_account).toEqual(targets)
         logic.actions.addBrandNameSuggestion('search_console')
         expect(posthog.capture).toHaveBeenCalledWith('marketing analytics brand name suggestion added', {
             origin: 'search_console',

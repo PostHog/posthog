@@ -161,6 +161,7 @@ export type RecommendationsAction =
     | 'show_resolved'
     | 'undo'
     | 'edit_conversion_goals'
+    | 'edit_target_cpa'
     | 'open_utm_audit'
 
 export type RecommendationsActionLocation =

@@ -692,6 +692,26 @@ class BrandNameSuggestionsResponseSerializer(serializers.Serializer):
     )
 
 
+class TargetCpaAccountSerializer(serializers.Serializer):
+    customer_id = serializers.CharField(
+        help_text="Google Ads customer id, the key of the account in target_cpa_by_account."
+    )
+    name = serializers.CharField(help_text="Name of the ad account.")
+    currency = serializers.CharField(
+        allow_blank=True, help_text="Currency code of the ad account, empty when the synced data does not say."
+    )
+    conversion_unit = serializers.CharField(
+        help_text="The conversionUnit recommendations use for this account when no conversion actions are selected: the conversions they count."
+    )
+    conversion_label = serializers.CharField(
+        help_text="The conversions a target saved now counts, as people read them."
+    )
+
+
+class TargetCpaAccountsResponseSerializer(serializers.Serializer):
+    accounts = TargetCpaAccountSerializer(many=True, help_text="Google Ads accounts a target CPA can be saved for.")
+
+
 # --- suggest_utm_mappings ---
 
 
@@ -1761,6 +1781,32 @@ class MarketingAnalyticsViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
         )
         suggestions = [asdict(suggestion) for suggestion in runner.brand_name_suggestions()]
         return Response(BrandNameSuggestionsResponseSerializer({"suggestions": suggestions}).data)
+
+    @validated_request(
+        responses={
+            200: OpenApiResponse(
+                response=TargetCpaAccountsResponseSerializer,
+                description="Google Ads accounts with what a target CPA saved now would be measured in",
+            ),
+        },
+        summary="List accounts for target CPAs",
+        description="List the Google Ads accounts a target CPA can be saved for in target_cpa_by_account, each with its currency and the conversionUnit recommendations use for it when no conversion actions are selected. Read-only.",
+    )
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="target_cpa_accounts",
+        required_scopes=["marketing_analytics:read"],
+        throttle_classes=[ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle],
+    )
+    def target_cpa_accounts(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        runner = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(dateRange=DateRange(date_from="-30d")),
+            team=self.team,
+            user=cast(User, request.user),
+        )
+        accounts = [asdict(account) for account in runner.target_cpa_accounts()]
+        return Response(TargetCpaAccountsResponseSerializer({"accounts": accounts}).data)
 
     @validated_request(
         query_serializer=SuggestUtmMappingsQuerySerializer,

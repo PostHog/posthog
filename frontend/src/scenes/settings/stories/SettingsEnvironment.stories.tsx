@@ -142,6 +142,24 @@ export const SettingsEnvironmentMarketingAnalytics: Story = {
         msw: {
             mocks: {
                 get: {
+                    '/api/projects/:id/marketing_analytics/target_cpa_accounts/': {
+                        accounts: [
+                            {
+                                customer_id: '1234567890',
+                                name: 'Acme Ads',
+                                currency: 'USD',
+                                conversion_unit: 'google:primary',
+                                conversion_label: 'Google Ads primary conversions',
+                            },
+                            {
+                                customer_id: '9876543210',
+                                name: 'Acme Ads EU',
+                                currency: 'EUR',
+                                conversion_unit: 'google:primary',
+                                conversion_label: 'Google Ads primary conversions',
+                            },
+                        ],
+                    },
                     '/api/projects/:id/marketing_analytics/brand_name_suggestions/': {
                         suggestions: [
                             { name: 'Acme Cloud', origin: 'brand_campaign', search_spend_share: 0.42 },
@@ -166,6 +184,10 @@ export const SettingsEnvironmentMarketingAnalyticsQuill: Story = {
                 marketing_analytics_config: {
                     ...MOCK_DEFAULT_TEAM.marketing_analytics_config,
                     brand_names: ['Acme', 'Acme Labs'],
+                    target_cpa_by_account: {
+                        '1234567890': { value: 45, currency: 'USD', conversionUnit: 'google:primary' },
+                        '9876543210': { value: 40, currency: 'EUR', conversionUnit: 'posthog:signups' },
+                    },
                 },
             })
             setTeamOverridden(true)
