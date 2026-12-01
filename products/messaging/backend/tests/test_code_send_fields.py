@@ -82,6 +82,39 @@ def _refusal_code(fields: dict[str, Any], *path: str | int) -> str:
 
 
 class TestCodeSendFieldRefusals(SimpleTestCase):
+    def test_refuses_a_header_name_no_response_can_encode_without_echoing_it(self) -> None:
+        serializer = _code_send({"headers": {"X-\ud800": "a"}})
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+        str(serializer.errors["headers"][0]).encode()
+
+    def test_refuses_headers_sent_as_a_form_field(self) -> None:
+        form = QueryDict(mutable=True)
+        form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi"})
+        form["headers"] = '{"X-Note": "a"}'
+        serializer = SendEmailSerializer(data=form)
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+
+    def test_refuses_an_empty_headers_form_field(self) -> None:
+        form = QueryDict(mutable=True)
+        form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi", "headers": ""})
+        serializer = SendEmailSerializer(data=form)
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+
+    def test_refuses_headers_sent_as_dotted_form_keys(self) -> None:
+        form = QueryDict(mutable=True)
+        form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi"})
+        form["headers.X-Note"] = "a"
+        serializer = SendEmailSerializer(data=form)
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+
     @parameterized.expand(
         [
             ("cc_with_a_display_name", {"cc": "Jane <jane@example.com>"}, ("cc", 0), "invalid"),
@@ -159,6 +192,31 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
                 "unknown_attachment_field",
             ),
             ("too_many_bcc", {"bcc": [f"user{i}@example.com" for i in range(11)]}, ("bcc",), "max_length"),
+            ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, ("headers",), "invalid_header"),
+            ("header_outside_the_list", {"headers": {"Sender": "someone@example.com"}}, ("headers",), "invalid_header"),
+            (
+                "header_with_a_line_break",
+                {"headers": {"X-Note": "a\r\nBcc: b@example.com"}},
+                ("headers",),
+                "invalid_header",
+            ),
+            ("header_set_twice", {"headers": {"X-Note": "a", "x-note": "b"}}, ("headers",), "invalid_header"),
+            (
+                "more_headers_than_ses_sends",
+                {"headers": {f"X-Note-{i}": "a" for i in range(9)}},
+                ("headers",),
+                "invalid_header",
+            ),
+            ("header_too_long_for_ses", {"headers": {"X-Note": "a" * 871}}, ("headers",), "invalid_header"),
+            ("header_too_long_once_encoded", {"headers": {"X-Note": "é" * 101}}, ("headers",), "invalid_header"),
+            (
+                "list_id_with_non_ascii_text",
+                {"headers": {"List-Id": "Café <news.example.com>"}},
+                ("headers",),
+                "invalid_header",
+            ),
+            ("header_that_is_not_a_string", {"headers": {"X-Count": 5}}, ("headers",), "invalid_header"),
+            ("header_with_an_unpaired_surrogate", {"headers": {"X-Note": "\ud800"}}, ("headers",), "invalid_header"),
             ("too_many_attachments", {"attachments": [_attachment()] * 11}, ("attachments",), "max_length"),
             ("too_many_attachments_that_are_also_invalid", {"attachments": [{}] * 11}, ("attachments",), "max_length"),
             (

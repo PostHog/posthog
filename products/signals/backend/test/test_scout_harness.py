@@ -1480,6 +1480,8 @@ class TestWriteAccessPromptSection(SimpleTestCase):
         assert "notes on Customer analytics accounts" in note_granted
         assert "Account notes carry your name" in note_granted
         assert "context-core" in note_granted
+        assert "Feature requests are a shared backlog" not in granted
+        assert "Feature requests are a shared backlog" in _prompt(write_scopes=["feature_request:write"])
         assert "Ticket messages: private notes only" not in granted
         assert "Ticket messages: private notes only" in _prompt(write_scopes=["ticket:write"])
         # A scout run cannot create a canvas, so the canvas grant has to steer it at an existing one.

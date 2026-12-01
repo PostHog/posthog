@@ -3,6 +3,7 @@ import { useActions, useValues } from 'kea'
 import { IconSearch } from '@posthog/icons'
 import {
     Badge,
+    Button,
     DataTable,
     Empty,
     EmptyDescription,
@@ -24,6 +25,8 @@ import {
 } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import { PAGE_SIZE_OPTIONS, devModeTeamUsageLogic } from '../logics/devModeTeamUsageLogic'
 import { ACTIVITY_TAG, usd } from './DevModeTeamUsage'
@@ -69,11 +72,22 @@ export function QuillDevModeTeamUsage(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
-            <Text size="xs" render={<p className="m-0" />}>
-                Spend is settled gateway cost for calls made with developer mode tokens. Reserved is what counts against
-                each user's limit: what revoked tokens spent, and the full cap of every other token minted in the last
-                24 hours or not yet expired.
-            </Text>
+            <div className="flex items-start justify-between gap-4">
+                <Text size="xs" render={<p className="m-0" />}>
+                    Spend is settled gateway cost for calls made with developer mode tokens. Reserved is what counts
+                    against each user's limit: what revoked tokens spent, and the full cap of every other token minted
+                    in the last 24 hours or not yet expired.
+                </Text>
+                <Button
+                    variant="primary"
+                    size="sm"
+                    className="shrink-0"
+                    render={<LinkPrimitive to={urls.settings('user-ai-gateway-dev-mode')} />}
+                    data-attr="ai-gateway-dev-mode-team-usage-create-token"
+                >
+                    Create your own token
+                </Button>
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <InputGroup size="sm" className="max-w-80 flex-1">
                     <InputGroupAddon align="inline-start">
