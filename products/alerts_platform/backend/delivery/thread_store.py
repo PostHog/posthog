@@ -31,7 +31,6 @@ DELIVERED_KEYS_CAP = 20
 # Retain deduplication past root expiry, comfortably beyond the delivery workflow's retry window.
 EXPIRED_THREAD_RETRY_GRACE = timedelta(days=1)
 
-# How long a group conversation reuses its root after the last confirmed notification.
 GROUP_THREAD_INACTIVITY_TTL = timedelta(days=30)
 
 # A group conversation has no episode, but the unique constraint needs a value in that column.
