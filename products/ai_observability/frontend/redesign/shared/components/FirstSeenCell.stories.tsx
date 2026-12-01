@@ -4,7 +4,7 @@ import { withWidth } from '../../trace/storyFixtures'
 import { FirstSeenCell } from './FirstSeenCell'
 
 const meta: Meta<typeof FirstSeenCell> = {
-    title: 'Scenes-App/AI observability/Errors/First seen cell',
+    title: 'Scenes-App/AI observability/Shared/First seen cell',
     component: FirstSeenCell,
     parameters: { testOptions: { snapshotBrowsers: [] } },
     args: {

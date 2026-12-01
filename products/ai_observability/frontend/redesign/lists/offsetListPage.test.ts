@@ -1,12 +1,6 @@
 import { AiObservabilityToolsListOrder, AiObservabilityToolsListView } from '../../generated/api.schemas'
-import type { SelectionNarrowingParams } from '../lists/listParams'
-import {
-    DiagnosticsPageSummary,
-    ShownDiagnosticsPage,
-    diagnosticsListParams,
-    diagnosticsListState,
-    enumValue,
-} from './diagnosticsListPage'
+import type { SelectionNarrowingParams } from './listParams'
+import { ListPageSummary, ShownListPage, enumValue, listPageState, listSelectionParams } from './offsetListPage'
 
 const SCOPE = { dateFrom: '-7d', dateTo: null, filterTestAccounts: false }
 const NO_FILTERS = { propertyFilters: [], search: '', quickFilter: null, scope: null }
@@ -16,11 +10,11 @@ function shown(
     count: number,
     nothingCaptured: boolean,
     params: SelectionNarrowingParams = BASE_PARAMS
-): ShownDiagnosticsPage<DiagnosticsPageSummary, SelectionNarrowingParams> {
+): ShownListPage<ListPageSummary, SelectionNarrowingParams> {
     return { page: { count, nothingCaptured }, request: { pageIndex: 0, params } }
 }
 
-describe('diagnosticsListPage', () => {
+describe('offsetListPage', () => {
     it.each([
         ['a value the api knows', 'failure_rate', 'failure_rate'],
         ["another tab's value", 'occurrences', null],
@@ -33,7 +27,7 @@ describe('diagnosticsListPage', () => {
         ['a view the api knows', 'failing', 'failing'],
         ["another tab's view", 'increasing', undefined],
     ])('sends %s', (_name, quickFilter, view) => {
-        const params = diagnosticsListParams(
+        const params = listSelectionParams(
             { ...NO_FILTERS, quickFilter, search: 'lookup' },
             SCOPE,
             AiObservabilityToolsListView,
@@ -60,6 +54,6 @@ describe('diagnosticsListPage', () => {
         ['nothing was ever captured, even with a search on', shown(0, true, { search: 'lookup' }), null, 'empty'],
         ['a later page failed over rows', shown(3, false), new Error('boom'), 'ready'],
     ])('shows %s', (_name, page, pageError, state) => {
-        expect(diagnosticsListState(page, pageError)).toEqual(state)
+        expect(listPageState(page, pageError)).toEqual(state)
     })
 })
