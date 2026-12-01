@@ -28,7 +28,6 @@ from products.aeo.backend.engines import (
     PerplexityWebSearchEngine,
     _SharedBackoff,
     anthropic_truncated_error,
-    available_engines,
     build_check_fields,
     gateway_post_json,
     is_target_url,
@@ -390,16 +389,6 @@ OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
             None,
         ),
         (
-            "claude_no_search",
-            ClaudeWebSearchEngine,
-            False,
-            ANTHROPIC_BODY,
-            "/messages",
-            None,
-            "claude-no-search",
-            None,
-        ),
-        (
             "openai_web_search",
             OpenAIWebSearchEngine,
             True,
@@ -444,7 +433,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
         ),
         patch("products.aeo.backend.engines.gateway_post_json", side_effect=fake_post),
     ):
-        engine = engine_class(search=search)
+        engine = engine_class() if search else engine_class(search=False)
         check = engine.run("best session replay tool", trace_id="t1", custom_properties={})
         web_search_model = engine_class().model
 
@@ -471,7 +460,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
 
 @parameterized.expand(
     [
-        ("gateway", True, ["claude-web-search", "openai-web-search", "claude-no-search", "openai-no-search"]),
+        ("gateway", True, ["claude-web-search", "openai-web-search", "openai-no-search"]),
         ("no_gateway", False, []),
     ]
 )
@@ -974,9 +963,9 @@ def test_perplexity_engine_registers_only_with_the_gateway_and_the_flag(
         override_settings(AEO_PERPLEXITY_ENABLED=enabled, EXA_API_KEY=""),
         patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=gateway),
     ):
-        names = [engine.name for engine in available_engines()]
+        configured = ENGINE_SPECS_BY_ID["perplexity-web-search"].is_configured()
 
-    assert ("perplexity-web-search" in names) is registered
+    assert configured is registered
 
 
 @parameterized.expand(

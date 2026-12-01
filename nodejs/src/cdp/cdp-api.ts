@@ -166,7 +166,7 @@ import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
 // Code send fields that each team gets only once its email workers can send them.
-const CALLER_EMAIL_FIELDS = ['headers'] as const
+const CALLER_EMAIL_FIELDS = ['headers', 'tags'] as const
 
 // Allowlist of safe content types for webhook responses to prevent XSS
 const SAFE_CONTENT_TYPES = new Set([

@@ -304,7 +304,13 @@ export type InboxQueryChange =
     | 'created_window'
 
 /** Surface a scout-management event fired from. Matches the desktop values. */
-export type ScoutSurface = 'fleet_list' | 'scout_detail' | 'empty_state' | 'replay_vision_scanner' | 'report_detail'
+export type ScoutSurface =
+    | 'fleet_list'
+    | 'scout_detail'
+    | 'empty_state'
+    | 'replay_vision_scanner'
+    | 'report_detail'
+    | 'slack_channel_scouts'
 
 /** Which control a scout delete came from, where one surface offers more than one. */
 export type ScoutDeleteEntryPoint = 'header' | 'settings'
