@@ -209,6 +209,31 @@ const URL_IN_TEXT =
 
 const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
 
+const CLOSES_QUOTE = /[\s,;)\]}]/
+
+// A credential value has no end marker, so a quote that closes the URL and the fields after it would be
+// redacted with it. A quote inside a credential value that is followed by a field separator, a closing
+// bracket or the end of the text ends the URL there instead.
+const endOfQuotedCredential = (text: string, start: number, limit: number): number => {
+    let nameStart = start
+    let sawEquals = false
+    let inCredential = false
+    for (let i = start; i < limit; i++) {
+        const char = text[i]
+        if (char === '&' || char === '#' || (char === '?' && !inCredential)) {
+            nameStart = i + 1
+            sawEquals = false
+            inCredential = false
+        } else if (char === '=' && !sawEquals) {
+            sawEquals = true
+            inCredential = isCredentialName(text.slice(nameStart, i))
+        } else if (char === "'" && inCredential && (i + 1 === limit || CLOSES_QUOTE.test(text[i + 1]))) {
+            return i
+        }
+    }
+    return limit
+}
+
 const scrubUrlsInText = (text: string): string => {
     let output = ''
     let last = 0
@@ -221,7 +246,7 @@ const scrubUrlsInText = (text: string): string => {
         // follow a credential value, which has no end marker.
         if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
             const stop = nextMatch(QUOTED_URL_END, text, end)
-            end = stop < 0 ? text.length : stop
+            end = endOfQuotedCredential(text, match.index, stop < 0 ? text.length : stop)
         }
         output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
         last = end

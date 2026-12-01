@@ -89,7 +89,11 @@ describe('Logger', () => {
             'a nested object',
             (logger: Logger) => logger.error('lookup failed', { detail: { payload: withThrowingGetter({}) } }),
         ],
-    ])('does not read throwing getters for %s', (_name, log) => {
+        [
+            'an array with its own map property',
+            (logger: Logger) => logger.error('lookup failed', { list: Object.assign(['item'], { map: 1 }) }),
+        ],
+    ])('logs without throwing for %s', (_name, log) => {
         expect(() => log(captureLogger().logger)).not.toThrow()
     })
 

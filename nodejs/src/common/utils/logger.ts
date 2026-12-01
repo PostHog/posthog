@@ -37,16 +37,19 @@ const scrubLogValue = (value: unknown, depth: number): unknown => {
     if (value instanceof URL) {
         return scrubLogText(value.href)
     }
-    if (depth > 0 && Array.isArray(value)) {
-        return value.map((item) => scrubLogValue(item, depth - 1))
+    if (depth <= 0 || value === null || typeof value !== 'object') {
+        return value
     }
-    if (depth > 0 && value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-        // A nested getter that throws is left to Pino, which catches serializer errors and logs a placeholder.
-        try {
-            return scrubLogValues(value as Record<string, unknown>, depth - 1)
-        } catch {
-            return value
+    // A nested getter that throws is left to Pino, which catches serializer errors and logs a placeholder.
+    try {
+        if (Array.isArray(value)) {
+            return Array.prototype.map.call(value, (item) => scrubLogValue(item, depth - 1))
         }
+        if (Object.getPrototypeOf(value) === Object.prototype) {
+            return scrubLogValues(value as Record<string, unknown>, depth - 1)
+        }
+    } catch {
+        return value
     }
     return value
 }

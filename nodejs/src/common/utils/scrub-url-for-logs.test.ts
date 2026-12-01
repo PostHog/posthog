@@ -346,6 +346,21 @@ describe('scrubUrlForLogs', () => {
             "'https://a.example.com/x'ws://b.example.com'someone@example.com' done",
         ],
         [
+            'quoted_credential_url_then_fields',
+            "url='https://example.com/?token=fake',status=failed",
+            "url='https://example.com/?token=[REDACTED]',status=failed",
+        ],
+        [
+            'quoted_credential_urls_joined_by_comma',
+            "'https://a.example.com/?token=fake','https://b.example.com/?password=fake' failed",
+            "'https://a.example.com/?token=[REDACTED]','https://b.example.com/?password=[REDACTED]' failed",
+        ],
+        [
+            'apostrophe_and_comma_in_path',
+            "GET https://example.com/a',b?token=fake failed",
+            "GET https://example.com/a',b?token=[REDACTED] failed",
+        ],
+        [
             'quoted_url_with_safe_last_param',
             "Event: 'https://example.com/p?token=fake&event=signup' done",
             "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done",
