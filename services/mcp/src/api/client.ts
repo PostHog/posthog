@@ -60,6 +60,18 @@ const TRANSPORT_BASE_BACKOFF_MS = 250
  *  connection cannot apply the same work twice. */
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD'])
 
+/** A query on an external connection can call that database's own functions, and a read-only
+ *  transaction still runs side effects such as Postgres `pg_notify`, so it is never repeated. */
+export function targetsConnection(value: unknown): boolean {
+    if (Array.isArray(value)) {
+        return value.some(targetsConnection)
+    }
+    if (value === null || typeof value !== 'object') {
+        return false
+    }
+    return Object.entries(value).some(([key, v]) => (key === 'connectionId' && Boolean(v)) || targetsConnection(v))
+}
+
 /** An aborted request is the caller's own timeout or cancellation, so a retry
  *  would only wait for a deadline that has already passed. Everything else
  *  thrown out of `fetch` or a body read is a transport fault. */
@@ -86,11 +98,13 @@ function waitUnlessAborted(ms: number, signal: AbortSignal | null | undefined): 
 // safe, so the agent does not have to guess if a write applied.
 const API_REQUEST_TIMEOUT_MS = 2 * 60 * 1000
 
-// Endpoints that run analytics queries or chains of model calls (manifest drafting) can
-// legitimately take minutes, so they keep a wide bound. It still ends a request that never answers.
+// Endpoints that run analytics queries, chains of model calls (manifest drafting) or a CDC
+// repair inside the request can legitimately take minutes, so they keep a wide bound. A CDC
+// repair that the client abandons keeps running on the server, and the agent cannot tell if the
+// replication slot was recreated. The wide bound still ends a request that never answers.
 const LONG_RUNNING_API_REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 const LONG_RUNNING_API_PATH =
-    /\/(query|run_insights|mcp_tools\/execute_sql|external_data_sources\/draft_custom_manifest)\/$|\/(max_tools|autoresearch)\//
+    /\/(query|run_insights|mcp_tools\/execute_sql|external_data_sources\/draft_custom_manifest|external_data_sources\/[^/]+\/repair_cdc)\/$|\/(max_tools|autoresearch)\//
 
 function apiRequestTimeoutMs(url: string): number {
     return LONG_RUNNING_API_PATH.test(url.split('?')[0]!) ? LONG_RUNNING_API_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS
@@ -392,6 +406,8 @@ export class ApiClient {
         timeoutMs?: number
         /** Cancels the request, including any wait before a retry. */
         signal?: AbortSignal
+        /** Set for a non-GET request that has no upstream effect, so a transport fault retries it like a GET. */
+        idempotent?: boolean
     }): Promise<T> {
         const pathname = opts.path.split(/[?#]/, 1)[0]!
         if (
@@ -447,7 +463,10 @@ export class ApiClient {
             return (await response.text()) as T
         }
 
-        const result = await this.fetchJson<T>(url, fetchOptions, { timeoutMs: opts.timeoutMs })
+        const result = await this.fetchJson<T>(url, fetchOptions, {
+            idempotent: opts.idempotent,
+            timeoutMs: opts.timeoutMs,
+        })
 
         if (!result.success) {
             // Re-throw the original error instance so callers can instanceof-check
@@ -1146,13 +1165,15 @@ export class ApiClient {
 
             getHealth: async ({
                 experimentId,
+                atLaunch = false,
                 signal,
             }: {
                 experimentId: number
+                atLaunch?: boolean
                 signal?: AbortSignal
             }): Promise<Result<Schemas.ExperimentHealth>> => {
                 return this.fetchJson<Schemas.ExperimentHealth>(
-                    `${this.baseUrl}/api/projects/${projectId}/experiments/${experimentId}/health/`,
+                    `${this.baseUrl}/api/projects/${projectId}/experiments/${experimentId}/health/${atLaunch ? '?at_launch=true' : ''}`,
                     { signal }
                 )
             },
@@ -1221,7 +1242,8 @@ export class ApiClient {
                     {
                         method: 'POST',
                         body: JSON.stringify(queryRequest),
-                    }
+                    },
+                    { idempotent: true }
                 )
 
                 if (!result.success) {
@@ -1318,7 +1340,8 @@ export class ApiClient {
                                 {
                                     method: 'POST',
                                     body: JSON.stringify(queryRequest),
-                                }
+                                },
+                                { idempotent: true }
                             )
 
                             return result.success ? result.data : null
@@ -1348,7 +1371,8 @@ export class ApiClient {
                                 {
                                     method: 'POST',
                                     body: JSON.stringify(queryRequest),
-                                }
+                                },
+                                { idempotent: true }
                             )
 
                             return result.success ? result.data : null
@@ -1545,10 +1569,14 @@ export class ApiClient {
             query: async ({ query }: { query: Record<string, any> }): Promise<Result<QueryEndpointResponse>> => {
                 const url = `${this.baseUrl}/api/environments/${projectId}/query/`
 
-                return this.fetchJson<QueryEndpointResponse>(url, {
-                    method: 'POST',
-                    body: JSON.stringify({ query }),
-                })
+                return this.fetchJson<QueryEndpointResponse>(
+                    url,
+                    {
+                        method: 'POST',
+                        body: JSON.stringify({ query }),
+                    },
+                    { idempotent: !targetsConnection(query) }
+                )
             },
 
             validate: async ({
@@ -1580,10 +1608,14 @@ export class ApiClient {
                 if (connectionId) {
                     queryBody.connectionId = connectionId
                 }
-                return this.fetchJson(url, {
-                    method: 'POST',
-                    body: JSON.stringify({ query: queryBody }),
-                })
+                return this.fetchJson(
+                    url,
+                    {
+                        method: 'POST',
+                        body: JSON.stringify({ query: queryBody }),
+                    },
+                    { idempotent: true }
+                )
             },
 
             sqlInsight: async ({ query }: { query: string }): Promise<Result<any[]>> => {
@@ -1680,6 +1712,7 @@ export class ApiClient {
                 method: 'POST',
                 path: `/api/environments/${projectId}/query/`,
                 body: { query: wrappedQuery },
+                idempotent: !targetsConnection(wrappedQuery),
             })
 
             const baseUrl = this.getProjectBaseUrl(projectId)
@@ -1729,10 +1762,14 @@ export class ApiClient {
 
         return {
             execute: async ({ queryBody }: { queryBody: any }): Promise<Result<{ results: any[] }>> => {
-                return this.fetchJson<{ results: unknown[] }>(queryUrl, {
-                    method: 'POST',
-                    body: JSON.stringify({ query: queryBody }),
-                })
+                return this.fetchJson<{ results: unknown[] }>(
+                    queryUrl,
+                    {
+                        method: 'POST',
+                        body: JSON.stringify({ query: queryBody }),
+                    },
+                    { idempotent: !targetsConnection(queryBody) }
+                )
             },
 
             runQuery: async ({
@@ -1749,7 +1786,9 @@ export class ApiClient {
                 warehouse_suggestions?: Schemas.WarehouseSuggestionNote[] | null
                 has_next?: boolean
                 next_cursor?: string | null
+                hasMore?: boolean | null
             }> => {
+                const normalized = normalizeQuery(query)
                 return this.request<{
                     results: unknown
                     columns?: unknown[] | null
@@ -1758,10 +1797,12 @@ export class ApiClient {
                     warehouse_suggestions?: Schemas.WarehouseSuggestionNote[] | null
                     has_next?: boolean
                     next_cursor?: string | null
+                    hasMore?: boolean | null
                 }>({
                     method: 'POST',
                     path: `/api/environments/${projectId}/query/`,
-                    body: { query: normalizeQuery(query) },
+                    body: { query: normalized },
+                    idempotent: !targetsConnection(normalized),
                     signal,
                 })
             },

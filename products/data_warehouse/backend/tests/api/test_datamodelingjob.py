@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -9,6 +10,7 @@ from django.utils import timezone
 from posthog.models.team.team import Team
 
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataWarehouseSavedQuery
+from products.data_warehouse.backend.presentation.views.data_modeling_job import DataModelingJobPagination
 
 
 class TestDataModelingJob(APIBaseTest):
@@ -116,6 +118,29 @@ class TestDataModelingJob(APIBaseTest):
         results = data["results"]
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], str(other_job.id))
+
+    def test_list_reports_whether_a_run_was_scheduled_or_manual(self):
+        saved_query = DataWarehouseSavedQuery.objects.create(team=self.team, name="Triggered saved query")
+        scheduled_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            status=DataModelingJob.Status.COMPLETED,
+            parent_workflow_id="execute-dag-0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b:3600-2026-01-05T10:00:00Z",
+        )
+        manual_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            status=DataModelingJob.Status.COMPLETED,
+            manually_triggered_by=self.user,
+        )
+
+        response = self.client.get(
+            f"/api/environments/{self.team.pk}/data_modeling_jobs/?saved_query_id={saved_query.id}"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        triggers = {job["id"]: job["trigger"] for job in response.json()["results"]}
+        self.assertEqual(triggers, {str(scheduled_job.id): "scheduled", str(manual_job.id): "manual"})
 
     def test_filters_by_status(self):
         response = self.client.get(
@@ -253,6 +278,7 @@ class TestDataModelingJob(APIBaseTest):
 
         first_page = self.client.get(f"{base_url}&limit=10&offset=0").json()
         self.assertEqual(first_page["count"], 12)
+        self.assertFalse(first_page["count_is_capped"])
         self.assertEqual(len(first_page["results"]), 10)
 
         second_page = self.client.get(f"{base_url}&limit=10&offset=10").json()
@@ -262,6 +288,27 @@ class TestDataModelingJob(APIBaseTest):
         first_ids = {job["id"] for job in first_page["results"]}
         second_ids = {job["id"] for job in second_page["results"]}
         self.assertEqual(first_ids & second_ids, set())
+
+    def test_count_stops_at_the_cap_and_pages_continue_past_it(self):
+        paged_query = DataWarehouseSavedQuery.objects.create(team=self.team, name="Paged saved query")
+        for _ in range(12):
+            DataModelingJob.objects.create(
+                team=self.team,
+                saved_query=paged_query,
+                status=DataModelingJob.Status.COMPLETED,
+                last_run_at=timezone.now(),
+            )
+        base_url = f"/api/environments/{self.team.pk}/data_modeling_jobs/?saved_query_id={paged_query.id}"
+
+        with patch.object(DataModelingJobPagination, "count_cap", 5):
+            first_page = self.client.get(f"{base_url}&limit=10&offset=0").json()
+            page_past_the_cap = self.client.get(f"{base_url}&limit=10&offset=10").json()
+
+        self.assertEqual((first_page["count"], first_page["count_is_capped"]), (5, True))
+        self.assertEqual(len(first_page["results"]), 10)
+        self.assertIsNotNone(first_page["next"])
+        self.assertEqual(len(page_past_the_cap["results"]), 2)
+        self.assertIsNone(page_past_the_cap["next"])
 
     def test_recent_reports_a_skip_over_the_older_success(self):
         query = DataWarehouseSavedQuery.objects.create(team=self.team, name="Blocked saved query")

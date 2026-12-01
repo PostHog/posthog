@@ -10,9 +10,9 @@ import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-genera
 
 import type { VisionQuotaApi } from '../generated/api.schemas'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
-import { type GoalDraftSpend, type GoalSpendChoice, defaultGoalBudget, goalSpendChoice } from './replayScannerLogic'
 import type { ScannerHandoffFromFilters } from './scannerHandoffFromFilters'
 import { markScannerGoalDraftIntent } from './scannerHandoffIntent'
+import { type GoalDraftSpend, type GoalSpendChoice, defaultGoalBudget, goalSpendChoice } from './scannerWizardLogic'
 
 export type ReplayFiltersCreditCap = 'free' | 'cap'
 
@@ -75,9 +75,6 @@ export interface replayFiltersScannerLogicActions {
     ) => {
         handoff: ScannerHandoffFromFilters
         spend: GoalDraftSpend
-    }
-    createScanner: (handoff: ScannerHandoffFromFilters) => {
-        handoff: ScannerHandoffFromFilters
     }
     draftWithAi: (
         handoff: ScannerHandoffFromFilters,
@@ -142,7 +139,6 @@ export const replayFiltersScannerLogic = kea<replayFiltersScannerLogicType>([
         setBudget: (budget: number | null) => ({ budget }),
         draftWithAi: (handoff: ScannerHandoffFromFilters, spend?: GoalDraftSpend) => ({ handoff, spend }),
         setUpManually: (handoff: ScannerHandoffFromFilters) => ({ handoff }),
-        createScanner: (handoff: ScannerHandoffFromFilters) => ({ handoff }),
         requestConsent: (spend: GoalDraftSpend) => ({ spend }),
         confirmConsent: (handoff: ScannerHandoffFromFilters, spend: GoalDraftSpend) => ({ handoff, spend }),
         cancelConsent: true,
@@ -257,12 +253,6 @@ export const replayFiltersScannerLogic = kea<replayFiltersScannerLogicType>([
         },
         setUpManually: ({ handoff }) => {
             reportClicked('set_up_manually', handoff.narrowsSessions)
-            recordCrossSellIntent()
-            router.actions.push(manualWizardUrl(handoff))
-        },
-        // The entry point experiment's control: the button opens the wizard with no popover in between.
-        createScanner: ({ handoff }) => {
-            reportClicked('create_scanner', handoff.narrowsSessions)
             recordCrossSellIntent()
             router.actions.push(manualWizardUrl(handoff))
         },

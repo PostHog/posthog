@@ -1,7 +1,14 @@
+import { dayjs } from 'lib/dayjs'
+
 import type { ExperimentExposureHealthCheck, ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 
 import type { ExperimentHealthApi, ExperimentHealthCheckResultApi } from '../generated/api.schemas'
-import { type HealthPanelFinding, healthIssues } from './healthPanelFindings'
+import {
+    type HealthPanelFinding,
+    RESULT_READY_QUESTIONED_REASON,
+    exposuresQuestionResults,
+    healthIssues,
+} from './healthPanelFindings'
 
 /** An exposure check from an answer cached before the server added a field has no description, values or rule. */
 export type HealthPanelCheck = ExperimentHealthCheckResultApi | ExperimentExposureHealthCheck
@@ -40,9 +47,15 @@ export function healthPanelChecks(
     }
     // A reset to draft keeps the previous exposure answer in the page, as for the findings.
     const exposureChecks = isExperimentDraft ? [] : (exposures?.health_checks ?? [])
+    const questioned = exposuresQuestionResults(exposures)
     // A server from before the checks were reported sends none, for example while a deploy rolls out.
     return [...(health.checks ?? []), ...exposureChecks]
         .filter((check) => !UNLISTED_CHECKS.has(check.key))
+        .map((check) =>
+            questioned && check.key === 'result_ready' && check.status === 'finding'
+                ? { ...check, status: 'not_applicable' as const, reason: RESULT_READY_QUESTIONED_REASON }
+                : check
+        )
         .sort((a, b) => CHECK_STATUS_ORDER[a.status] - CHECK_STATUS_ORDER[b.status])
 }
 
@@ -59,6 +72,10 @@ export function exposureChecksState(
     }
     // A failed load, or an answer cached before the server reported the checks.
     return exposuresLoading ? 'pending' : 'missing'
+}
+
+export function isHealthCheckOutOfDate(check: HealthPanelCheck, staleBefore: string | null): boolean {
+    return !!check.as_of && staleBefore !== null && dayjs(check.as_of).isBefore(staleBefore)
 }
 
 export function listedHealthChecks(checks: HealthPanelCheck[]): ListedHealthCheck[] {

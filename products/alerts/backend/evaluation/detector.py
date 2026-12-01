@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from posthog.schema import DetectorType, TrendsAlertConfig, TrendsQuery
+from posthog.schema import DetectorType, TrendsQuery
 
 from posthog.api.services.query import ExecutionMode
 from posthog.caching.calculate_results import calculate_for_query_based_insight
@@ -130,8 +130,7 @@ def extract_detector_series(
     if has_breakdown:
         results = cast(list[TrendResult], calculation_result.result)[:MAX_DETECTOR_BREAKDOWN_VALUES]
     else:
-        config = TrendsAlertConfig(type="TrendsAlertConfig", series_index=series_index)
-        results = [_pick_series_result(config, calculation_result)]
+        results = [_pick_series_result(series_index, calculation_result, query)]
 
     series: list[ComparableSeries] = []
     for result in results:
@@ -277,9 +276,9 @@ def _saved_alert_flags(team: Team, alert_id: Any) -> tuple[EarlierFlag, ...]:
     alert = AlertConfiguration.objects.filter(team_id=team.id, id=alert_id).first()
     if alert is None:
         # Imported here for the same reason as `_platform_fired_checks`'s import.
-        from products.alerts.backend.platform_insight_alert import native_insight_alert_view  # noqa: PLC0415
+        from products.alerts.backend.platform_insight_alert import rowless_insight_alert_view  # noqa: PLC0415
 
-        view = native_insight_alert_view(team.id, alert_id)
+        view = rowless_insight_alert_view(team.id, alert_id)
         alert = AlertConfiguration.from_platform_view(view, team_id=team.id) if view is not None else None
     return _earlier_flags(alert) if alert is not None else ()
 

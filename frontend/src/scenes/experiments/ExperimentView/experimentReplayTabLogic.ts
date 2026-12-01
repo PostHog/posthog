@@ -36,9 +36,13 @@ import {
     ExperimentWatchShelfContext,
     eventUsageLogic,
 } from 'lib/utils/eventUsageLogic'
+import type {
+    ExperimentRecordingsEmptyActionContext,
+    ExperimentWatchEmptyActionContext,
+    ExperimentWatchLoadFailedContext,
+} from 'lib/utils/eventUsageLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { addProductIntentForCrossSell } from 'lib/utils/product-intents'
-import { resolveFilterTestAccounts } from 'scenes/experiments/exposureContract'
 import { HideViewedRecordingsOptions, playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { playerSidebarLogic } from 'scenes/session-recordings/player/sidebar/playerSidebarLogic'
 import {
@@ -62,7 +66,17 @@ import {
     UniversalFiltersGroupValue,
 } from '~/types'
 
+import {
+    type ExperimentMetricUnselectableCode,
+    type ExperimentRecordingsDeepLink,
+    type ExperimentRecordingsEntryPoint,
+    type ExperimentReplayMetricFilterMode,
+    EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS,
+    isFunnelMode,
+    parseExperimentRecordingsDeepLink,
+} from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
 import { getExperimentStatus, hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
 import {
     experimentsInSessionExposureRetrieve,
     experimentsSessionBucketsCreate,
@@ -93,15 +107,6 @@ import {
     isUnlinkableEventFilter,
 } from '../utils'
 import { viewRecordingsLinkabilityLogic } from '../viewRecordingsLinkabilityLogic'
-import {
-    type ExperimentMetricUnselectableCode,
-    type ExperimentRecordingsDeepLink,
-    type ExperimentRecordingsEntryPoint,
-    type ExperimentReplayMetricFilterMode,
-    EXPERIMENT_RECORDINGS_DEEP_LINK_PARAMS,
-    isFunnelMode,
-    parseExperimentRecordingsDeepLink,
-} from './experimentRecordingsDeepLink'
 
 function reportExperimentRecordingsTabViewed(
     experimentId: ExperimentIdType,
@@ -462,9 +467,9 @@ export interface experimentReplayTabLogicValues {
 export interface experimentReplayTabLogicActions {
     reportExperimentBehaviorComparisonFailed: (
         experimentId: ExperimentIdType,
-        context: import('lib/utils/eventUsageLogic').ExperimentWatchLoadFailedContext
+        context: ExperimentWatchLoadFailedContext
     ) => {
-        context: import('lib/utils/eventUsageLogic').ExperimentWatchLoadFailedContext
+        context: ExperimentWatchLoadFailedContext
         experimentId: ExperimentIdType
     } // eventUsageLogic
     reportExperimentBehaviorComparisonLoaded: (
@@ -504,9 +509,9 @@ export interface experimentReplayTabLogicActions {
     } // eventUsageLogic
     reportExperimentRecordingsEmptyActionClicked: (
         experimentId: ExperimentIdType,
-        context: import('lib/utils/eventUsageLogic').ExperimentRecordingsEmptyActionContext
+        context: ExperimentRecordingsEmptyActionContext
     ) => {
-        context: import('lib/utils/eventUsageLogic').ExperimentRecordingsEmptyActionContext
+        context: ExperimentRecordingsEmptyActionContext
         experimentId: ExperimentIdType
     } // eventUsageLogic
     reportExperimentRecordingsListAbandoned: (
@@ -539,9 +544,9 @@ export interface experimentReplayTabLogicActions {
     } // eventUsageLogic
     reportExperimentWatchEmptyActionClicked: (
         experimentId: ExperimentIdType,
-        context: import('lib/utils/eventUsageLogic').ExperimentWatchEmptyActionContext
+        context: ExperimentWatchEmptyActionContext
     ) => {
-        context: import('lib/utils/eventUsageLogic').ExperimentWatchEmptyActionContext
+        context: ExperimentWatchEmptyActionContext
         experimentId: ExperimentIdType
     } // eventUsageLogic
     reportExperimentWatchHighlightOpened: (

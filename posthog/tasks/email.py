@@ -28,6 +28,7 @@ from posthog.email import (
     get_email_team_and_org_context,
     is_email_available,
     is_http_email_service_available,
+    raise_if_delivery_rejected,
     single_line,
 )
 from posthog.event_usage import groups
@@ -100,13 +101,6 @@ NotificationSettingType = Literal[
     "web_analytics_weekly_digest",
     "data_catalog_weekly_digest",
 ]
-
-
-def send_message_to_all_staff_users(message: EmailMessage) -> None:
-    for user in User.objects.filter(is_active=True, is_staff=True):
-        message.add_user_recipient(user)
-
-    message.send()
 
 
 def get_members_to_notify(
@@ -592,7 +586,8 @@ def send_email_verification_code(user_id: int, code: str, target_email: str | No
         },
     )
     message.add_user_recipient(user, email_override=target_email)
-    message.send(send_async=False)
+    if message.send(send_async=False):
+        raise EmailRecipientUndeliverableError("the verification code email was refused as undeliverable")
     with ph_scoped_capture() as capture:
         capture(
             distinct_id=str(user.distinct_id),
@@ -604,8 +599,11 @@ def send_email_verification_code(user_id: int, code: str, target_email: str | No
 
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
-def send_code_based_verification(user_id: int, code: str) -> None:
-    """Send the 6-digit login verification code."""
+def send_code_based_verification(user_id: int, code: str, to_email: str | None = None) -> None:
+    """Send the 6-digit login verification code.
+
+    `to_email` pins IdP approval to the account mailbox so an asserted address cannot
+    redirect its proof. Password logins leave it None."""
     user: User = User.objects.get(pk=user_id)
 
     message = EmailMessage(
@@ -620,9 +618,11 @@ def send_code_based_verification(user_id: int, code: str) -> None:
             "site_url": settings.SITE_URL,
         },
     )
-    message.add_user_recipient(user)
-    if message.send(send_async=False):
+    message.add_user_recipient(user, email_override=to_email)
+    if message.send(send_async=False, retry=to_email is None):
         raise EmailRecipientUndeliverableError("the login code email was refused as undeliverable")
+    if to_email is not None:
+        raise_if_delivery_rejected(message.campaign_key, to_email)
     posthoganalytics.capture(
         distinct_id=str(user.distinct_id),
         event="login verification code sent",
@@ -885,12 +885,18 @@ def send_workflow_email_sending_paused(
 @shared_task(**EMAIL_TASK_KWARGS)
 @with_team_scope()
 def send_workflow_email_sending_warning(
-    team_id: int, hog_flow_id: str, hog_flow_name: str, reason: str, pause_rate: str, warned_at: str
+    team_id: int,
+    hog_flow_id: str,
+    hog_flow_name: str,
+    reason: str,
+    pause_rate: str,
+    warned_at: str,
+    transactional: bool = False,
 ) -> None:
     """
     Warn a project's admins that one workflow's spam complaint or hard bounce rate is approaching
     the pause threshold, while there is still time to act. Not gated by notification settings:
-    ignoring it leads to the pause email above.
+    ignoring it leads to the pause email above, unless the workflow sends only transactional email.
     """
     if not is_email_available(with_absolute_urls=True):
         return
@@ -909,6 +915,7 @@ def send_workflow_email_sending_warning(
             "hog_flow_name": workflow_label,
             "reason": reason,
             "pause_rate": pause_rate,
+            "transactional": transactional,
             "workflow_path": f"/project/{team.id}/workflows/{hog_flow_id}/workflow",
         },
     )
@@ -1406,32 +1413,6 @@ def send_email_change_emails(now_iso: str, user_name: str, old_address: str, new
     message_new_address.add_recipient(email=new_address)
     message_old_address.send()
     message_new_address.send()
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_complete_email(migration_key: str, time: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_complete_{migration_key}",
-        subject=f"Async migration {migration_key} completed",
-        template_name="async_migration_status",
-        template_context={
-            "migration_status_update": f"Async migration {migration_key} completed successfully at {time}."
-        },
-    )
-
-    send_message_to_all_staff_users(message)
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_errored_email(migration_key: str, time: str, error: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_error_{migration_key}",
-        subject=f"Async migration {migration_key} errored",
-        template_name="async_migration_error",
-        template_context={"migration_key": migration_key, "time": time, "error": error},
-    )
-
-    send_message_to_all_staff_users(message)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
@@ -2174,7 +2155,13 @@ def send_personal_api_keys_changed_by_org_admin(
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
-def send_feature_flags_secure_api_key_exposed(team_id: int, mask_value: str, more_info: str) -> None:
+def send_feature_flags_secure_api_key_exposed(
+    team_id: int,
+    mask_value: str,
+    more_info: str,
+    signing_secret_replaced: bool = False,
+    grace_window_ended: bool = False,
+) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
 
@@ -2186,15 +2173,17 @@ def send_feature_flags_secure_api_key_exposed(team_id: int, mask_value: str, mor
     message = EmailMessage(
         use_http=True,
         campaign_key=f"feature-flags-secure-api-key-exposed-{team.uuid}-{timezone.now().timestamp()}",
-        subject=f"Feature Flags Secure API key has been exposed for {team.name}",
+        subject=f"Legacy feature flags secret key has been revoked for {team.name}",
         template_name="feature_flags_secure_api_key_exposed",
         template_context={
-            # "preheader": "Project secret API key has been exposed",
-            "preheader": "Feature Flags Secure API key has been exposed",
+            "preheader": "Legacy feature flags secret key has been revoked",
             "project_name": team.name,
             "more_info": more_info,
             "mask_value": mask_value,
-            "url": f"{settings.SITE_URL}/project/{team.pk}/settings/project-feature-flags",
+            "url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-secret-api-keys",
+            "conversations_settings_url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-conversations",
+            "signing_secret_replaced": signing_secret_replaced,
+            "grace_window_ended": grace_window_ended,
             **get_email_team_and_org_context(team=team),
         },
     )
