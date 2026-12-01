@@ -121,22 +121,28 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                 skipped += 1
             else:
                 suggested += 1
-        await workflow.execute_activity(
-            report_proposed_metrics_run,
-            ProposedMetricsRunTotals(
-                started_by=_started_by(),
-                teams_requested=len(requested),
-                teams_eligible=len(team_ids),
-                teams_suggested=suggested,
-                teams_skipped=skipped,
-                teams_failed=failed,
-                draft_failures=draft_failures,
-                failed_error_types=dict(failed_error_types),
-                duration_seconds=(workflow.now() - started_at).total_seconds(),
-            ),
-            start_to_close_timeout=_REPORT_TIMEOUT,
-            retry_policy=_REPORT_RETRY_POLICY,
-        )
+        try:
+            await workflow.execute_activity(
+                report_proposed_metrics_run,
+                ProposedMetricsRunTotals(
+                    started_by=_started_by(),
+                    teams_requested=len(requested),
+                    teams_eligible=len(team_ids),
+                    teams_suggested=suggested,
+                    teams_skipped=skipped,
+                    teams_failed=failed,
+                    draft_failures=draft_failures,
+                    failed_error_types=dict(failed_error_types),
+                    duration_seconds=(workflow.now() - started_at).total_seconds(),
+                ),
+                start_to_close_timeout=_REPORT_TIMEOUT,
+                retry_policy=_REPORT_RETRY_POLICY,
+            )
+        except ActivityError as error:
+            # The event is best effort. Every team already ran, so a lost event does not fail the run.
+            workflow.logger.warning(
+                "data_catalog_proposed_metrics_report_failed", extra={"error": str(error.cause or error)}
+            )
         return {
             "teams": len(requested),
             "not_eligible": len(requested) - len(team_ids),
