@@ -189,6 +189,76 @@ class TestFanOut:
         assert result.requests[1].param("page") == "3"
 
 
+NULL_BODY = ScriptedResponse(body=b"null", headers={"Content-Type": "application/json"})
+
+
+class TestFormAnalytics:
+    @parameterized.expand(
+        [
+            (
+                "visits_one_row_per_bucket",
+                "form_analytics_visits",
+                "visits",
+                _resp({"data": {"2026-01": {"totalVisits": 4}, "2026-02": {"totalVisits": 0}}, "interval": 30}),
+                [
+                    {"formId": "F1", "bucket": "2026-01", "interval": 30, "totalVisits": 4},
+                    {"formId": "F1", "bucket": "2026-02", "interval": 30, "totalVisits": 0},
+                ],
+            ),
+            (
+                "submissions_keep_both_counts",
+                "form_analytics_submissions",
+                "submissions",
+                _resp({"data": {"2026-01": {"completed": 3, "partial": 1}}, "interval": 30}),
+                [{"formId": "F1", "bucket": "2026-01", "interval": 30, "completed": 3, "partial": 1}],
+            ),
+            (
+                "time_series_without_buckets_yields_nothing",
+                "form_analytics_visits",
+                "visits",
+                _resp({"data": {}, "interval": 30}),
+                [],
+            ),
+            (
+                "dimensions_one_row_per_value_and_missing_breakdown_skipped",
+                "form_analytics_dimensions",
+                "dimensions",
+                _resp({"browser": {"Chrome": 5, "Firefox": 2}, "country": {"BE": 7}, "language": None}),
+                [
+                    {"formId": "F1", "dimension": "browser", "value": "Chrome", "visits": 5},
+                    {"formId": "F1", "dimension": "browser", "value": "Firefox", "visits": 2},
+                    {"formId": "F1", "dimension": "country", "value": "BE", "visits": 7},
+                ],
+            ),
+            (
+                "drop_off_keeps_question_rows_only",
+                "form_analytics_drop_off",
+                "drop-off",
+                _resp(
+                    {
+                        "stats": {"totalVisitors": 9},
+                        "data": [{"blockGroupUuid": "b-1", "views": 9, "drops": 2}],
+                        "hasConditionalLogic": False,
+                    }
+                ),
+                [{"blockGroupUuid": "b-1", "views": 9, "drops": 2, "formId": "F1"}],
+            ),
+            ("drop_off_null_body_yields_nothing", "form_analytics_drop_off", "drop-off", NULL_BODY, []),
+        ]
+    )
+    def test_rows_per_form(
+        self, _name: str, endpoint: str, path: str, body: ScriptedResponse, expected: list[dict[str, Any]]
+    ) -> None:
+        # Every analytics endpoint requires `period`; without it Tally rejects the request.
+        responses = {
+            FORMS_PAGE_1: [_page([{"id": "F1"}])],
+            f"{BASE}/forms/F1/analytics/{path}?period=all": [body],
+        }
+        result = _driver().run(endpoint, _by_url(responses))
+        assert result.raised is None
+        assert result.rows == expected
+
+
 class TestWebhookSecrets:
     def test_signing_secret_and_headers_are_nulled_and_kept_out_of_capture(self) -> None:
         # Webhook signing secrets and custom auth headers are credentials — persisting them would let

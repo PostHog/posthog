@@ -1,7 +1,7 @@
 import dataclasses
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from requests import Response
 
@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.sdk import (
     EndpointResource,
     IncrementalConfig,
     PageNumberPaginator,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SinglePagePaginator,
@@ -28,6 +29,7 @@ from products.warehouse_sources.sources.tally.settings import (
     TALLY_BASE_URL,
     TALLY_ENDPOINTS,
     TALLY_VERSION_HEADER,
+    RowShape,
     TallyEndpointConfig,
 )
 
@@ -96,6 +98,34 @@ def _redact_row_fields(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], di
         return row
 
     return _redact
+
+
+def _time_series_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn `{"data": {bucket: {counts}}, "interval": n}` into one row per bucket."""
+    buckets = row.get("data")
+    if not isinstance(buckets, dict):
+        return []
+    return [
+        {**counts, "formId": row["formId"], "bucket": bucket, "interval": row.get("interval")}
+        for bucket, counts in buckets.items()
+        if isinstance(counts, dict)
+    ]
+
+
+def _dimension_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn `{"browser": {"Chrome": 12}, ...}` into one row per (dimension, value) pair."""
+    return [
+        {"formId": row["formId"], "dimension": dimension, "value": value, "visits": visits}
+        for dimension, breakdown in row.items()
+        if dimension != "formId" and isinstance(breakdown, dict)
+        for value, visits in breakdown.items()
+    ]
+
+
+ROW_SHAPERS: dict[RowShape, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+    "time_series": _time_series_rows,
+    "dimensions": _dimension_rows,
+}
 
 
 def _to_iso8601(value: Any) -> str:
@@ -256,6 +286,9 @@ def _fanout_source(
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_paginator_state,
     )
+    if config.row_shape is not None:
+        # Runs after the parent form id is renamed onto the row, so the shaper can read `formId`.
+        resource = cast(Resource, resource).add_map(ROW_SHAPERS[config.row_shape])
     return _source_response(config, resource)
 
 

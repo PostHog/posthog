@@ -28,10 +28,15 @@ WEBHOOKS_PAGE_SIZE = 100
 SUBMISSION_FILTER_COMPLETED: Literal["completed"] = "completed"
 SUBMISSION_FILTER_ALL: Literal["all"] = "all"
 
-# /forms/{formId}/analytics/metrics requires a `period`. It returns one aggregate row per form, so
-# the whole-lifetime window is the only one that makes the row self-contained rather than a moving
-# slice — every sync recomputes it in full.
-FORM_METRICS_PERIOD = "all"
+# Every /forms/{formId}/analytics/* endpoint requires a `period`. The whole-lifetime window is the
+# only one that makes a full-refresh table self-contained rather than a moving slice, so every sync
+# recomputes it in full.
+FORM_ANALYTICS_PERIOD = "all"
+
+# How a response body becomes rows, for endpoints whose body is not already a row or a row array.
+# "time_series": `data` maps each time bucket to its counts, one row per bucket.
+# "dimensions": each breakdown (source, browser, ...) maps a value to its visit count, one row per pair.
+RowShape = Literal["time_series", "dimensions"]
 
 
 @dataclass(frozen=False)
@@ -58,6 +63,7 @@ class TallyEndpointConfig:
     # Whether responses may be retained as HTTP samples. False for endpoints whose bodies carry
     # secrets the name-based sample scrubbers can't recognise.
     capture_samples: bool = True
+    row_shape: Optional[RowShape] = None
 
 
 def _forms_fanout(
@@ -177,7 +183,64 @@ TALLY_ENDPOINTS: dict[str, TallyEndpointConfig] = {
         # The aggregate carries no timestamp, so there is no stable field to partition it by.
         fanout=_forms_fanout(
             parent_params={"limit": FORMS_PAGE_SIZE},
-            child_params={"period": FORM_METRICS_PERIOD},
+            child_params={"period": FORM_ANALYTICS_PERIOD},
+        ),
+    ),
+    # One request per form. Tally picks the bucket width for the period and returns it as
+    # `interval`. The bucket key format is not documented, so it is kept as returned and not used
+    # as a partition key.
+    "form_analytics_visits": TallyEndpointConfig(
+        name="form_analytics_visits",
+        path="/forms/{formId}/analytics/visits",
+        data_selector="$",
+        page_size_param=None,
+        paginated=False,
+        primary_keys=["formId", "bucket"],
+        fanout=_forms_fanout(
+            parent_params={"limit": FORMS_PAGE_SIZE},
+            child_params={"period": FORM_ANALYTICS_PERIOD},
+        ),
+        row_shape="time_series",
+    ),
+    "form_analytics_submissions": TallyEndpointConfig(
+        name="form_analytics_submissions",
+        path="/forms/{formId}/analytics/submissions",
+        data_selector="$",
+        page_size_param=None,
+        paginated=False,
+        primary_keys=["formId", "bucket"],
+        fanout=_forms_fanout(
+            parent_params={"limit": FORMS_PAGE_SIZE},
+            child_params={"period": FORM_ANALYTICS_PERIOD},
+        ),
+        row_shape="time_series",
+    ),
+    "form_analytics_dimensions": TallyEndpointConfig(
+        name="form_analytics_dimensions",
+        path="/forms/{formId}/analytics/dimensions",
+        data_selector="$",
+        page_size_param=None,
+        paginated=False,
+        primary_keys=["formId", "dimension", "value"],
+        fanout=_forms_fanout(
+            parent_params={"limit": FORMS_PAGE_SIZE},
+            child_params={"period": FORM_ANALYTICS_PERIOD},
+        ),
+        row_shape="dimensions",
+    ),
+    # One row per question block. The response also carries form-level `stats`, which repeat what
+    # form_analytics_metrics already holds, so only the per-question `data` array is kept. A form
+    # with no drop-off data returns a null body, which yields no rows.
+    "form_analytics_drop_off": TallyEndpointConfig(
+        name="form_analytics_drop_off",
+        path="/forms/{formId}/analytics/drop-off",
+        data_selector="data",
+        page_size_param=None,
+        paginated=False,
+        primary_keys=["formId", "blockGroupUuid"],
+        fanout=_forms_fanout(
+            parent_params={"limit": FORMS_PAGE_SIZE},
+            child_params={"period": FORM_ANALYTICS_PERIOD},
         ),
     ),
 }
