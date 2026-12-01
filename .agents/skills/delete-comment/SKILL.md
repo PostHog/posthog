@@ -42,11 +42,11 @@ When pruning comments from a file or directory:
    - Python: parse with stdlib `tokenize` and delete `#` `COMMENT` tokens.
    - TypeScript/JavaScript/TSX: parse with the TypeScript compiler API (`ts.createSourceFile` / `ts.createScanner`), removing enclosing empty JSX comment expressions `{/* ... */}` cleanly and inserting a single space whenever removing an inline block comment would otherwise fuse two adjacent tokens.
    - SCSS: use a string-aware tokenizer that skips quoted strings and `url(...)`.
-2. **Verify AST equivalence before formatting.**
+2. **Format touched files** by passing only the modified paths to the repo formatters (`ruff format <files>` for Python, `./bin/hogli format:js <files>` / `./bin/hogli format:css <files>` / `./bin/hogli format:nodejs <files>` for TS/JS/SCSS) and run lint checks.
+3. **Verify AST equivalence on the final formatted result.**
    - Python: assert `ast.dump(ast.parse(before)) == ast.dump(ast.parse(after))` for every edited file.
-   - TypeScript/JS/TSX: re-parse `before` and `after` with `ts.createSourceFile`, assert zero new parse diagnostics, and compare recursive AST node kinds and literal/identifier values while normalizing removed empty `JsxExpression` nodes (`!node.expression`, which only wrap `{/* ... */}` comments) and pure-whitespace `JsxText` trivia (preserving meaningful JSX text content).
-   - SCSS: compare non-comment token streams before and after pruning.
-3. **Format touched files** with the repo formatters (`ruff format` for Python, `pnpm --filter=@posthog/frontend format` or repo formatter for TS/JS/SCSS) and run lint checks.
+   - TypeScript/JS/TSX: re-parse `before` and `after` with `ts.createSourceFile`, assert zero new parse diagnostics, and compare recursive AST node kinds and literal/identifier values while ignoring removed empty `JsxExpression` nodes (`!node.expression`, which only wrap `{/* ... */}` comments) and newline-containing whitespace-only `JsxText` layout trivia. Preserve same-line whitespace `JsxText` nodes that emit visible spaces (for example `<b>One</b> {/* note */}<b>two</b>` must keep its separating space after pruning and formatting).
+   - SCSS: compare non-comment token streams before and after pruning and formatting.
 
 ## 4. Verify the CI ratchet (when present)
 
