@@ -157,7 +157,11 @@ export interface emailImpactLogicMeta {
             sensitive: SensitiveSends,
             untaggedBefore: string | null
         ) => ImpactStep[] | null
-        untaggedBefore: (days: number, sensitive: SensitiveSends) => string | null
+        untaggedBefore: (
+            days: number,
+            sensitive: SensitiveSends,
+            impact: TransactionalEmailImpactApi | null
+        ) => string | null
         showsLinkTrackingPrompt: (funnelState: ImpactFunnelState, steps: ImpactStep[] | null) => boolean
         lift: (impact: TransactionalEmailImpactApi | null) => ImpactLift | null
         followedNote: (impact: TransactionalEmailImpactApi | null) => string | null
