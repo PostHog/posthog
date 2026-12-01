@@ -504,7 +504,7 @@ export const noLoss: InvariantDefinition = {
             for (const actionId of new Set([...entry.expect.deliveries, ...seen])) {
                 const records = byDelivery.get(deliveryKey(unitId, actionId)) ?? []
                 const bounds = boundsOf(entry, actionId, horizon.at)
-                const min = endedUnanswered(records) ? 0 : bounds.min
+                const min = endedUnanswered(records.filter(({ seq }) => seq <= horizon.seq)) ? 0 : bounds.min
                 const { max } = bounds
                 const accepted = records.filter(({ status }) => isAccepted(status))
                 const byRecipient = Map.groupBy(accepted.flatMap(effectsOf), ({ recipient }) => recipient)

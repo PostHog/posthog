@@ -192,12 +192,7 @@ function watchTheAttempts(command: SendEmailCommand): () => Attempts {
     return () => ({ last: attempt, anEarlierMayHaveReachedSes })
 }
 
-function failedSend(
-    { last, anEarlierMayHaveReachedSes }: Attempts,
-    error: unknown,
-    deadline?: AbortSignal
-): FailedSend {
-    const failure = failedAttempt(last, error, deadline)
+function failedSend(failure: FailedSend, anEarlierMayHaveReachedSes: boolean): FailedSend {
     return failure.kind === 'not_sent' && anEarlierMayHaveReachedSes
         ? { kind: 'unknown', message: AFTER_AN_ATTEMPT_THAT_MAY_HAVE_SENT[failure.reason] }
         : failure
@@ -304,10 +299,12 @@ export class SesTransport {
             return { kind: 'accepted', messageId: response.MessageId }
         } catch (error: unknown) {
             observeDuration('error')
-            const failure = failedSend(attempts(), error, deadline)
-            if (failure.kind === 'not_sent' && failure.reason === 'throttled') {
-                sesThrottleResponsesTotal.inc({ error_code: failure.errorName })
+            const { last, anEarlierMayHaveReachedSes } = attempts()
+            const lastAttempt = failedAttempt(last, error, deadline)
+            if (lastAttempt.kind === 'not_sent' && lastAttempt.reason === 'throttled') {
+                sesThrottleResponsesTotal.inc({ error_code: lastAttempt.errorName })
             }
+            const failure = failedSend(lastAttempt, anEarlierMayHaveReachedSes)
             sesSendResultsTotal.inc({ result: resultLabelOf(failure) })
             return failure
         }

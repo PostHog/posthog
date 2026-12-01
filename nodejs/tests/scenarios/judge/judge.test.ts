@@ -756,6 +756,19 @@ describe('judge', () => {
         expect(result).toMatchObject({ name: 'no_loss', ...expected })
     })
 
+    it('no_loss misses an email throttled before the horizon whose retry SES drops unanswered after it', async () => {
+        judge.record(offered())
+        answerNextSendWith(429, 'TooManyRequestsException')
+        await deliver(UNIT)
+        await judge.converge(20, NEVER_ABORTED)
+        dropNextSendUnanswered()
+        await deliver(UNIT)
+
+        const [result] = await judge.check([{ name: 'no_loss', params: {} }], {}, NO_RESETS)
+
+        expect(result).toMatchObject({ name: 'no_loss', passed: false, observed: 1, missing: [UNIT] })
+    })
+
     const sendsFrom =
         (...sends: Array<[flowId: string, invocationId: string]>) =>
         async (): Promise<void> => {

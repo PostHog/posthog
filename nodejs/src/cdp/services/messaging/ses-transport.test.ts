@@ -413,6 +413,11 @@ describe('SesTransport', () => {
             message:
                 'SES throttled a retry after an earlier attempt that may have sent the email, so it is not sent again.',
         }
+        const unsentRetryOfAPossiblySentEmail = {
+            kind: 'unknown',
+            message:
+                'A retry never reached SES, after an earlier attempt that may have sent the email, so it is not sent again.',
+        }
 
         it.each([
             [
@@ -421,12 +426,14 @@ describe('SesTransport', () => {
                 [internalFailure, accepted],
                 { kind: 'accepted', messageId: 'm-2' },
                 0,
+                0,
             ],
             [
                 'answers 500, then throttles both retries',
                 [SES],
                 [internalFailure, throttle, throttle],
                 throttledRetryOfAPossiblySentEmail,
+                1,
                 1,
             ],
             [
@@ -435,6 +442,15 @@ describe('SesTransport', () => {
                 [internalFailure, throttle],
                 throttledRetryOfAPossiblySentEmail,
                 1,
+                1,
+            ],
+            [
+                'answers 500, then every address refuses both retries',
+                [SES, NOTHING_LISTENS],
+                [internalFailure],
+                unsentRetryOfAPossiblySentEmail,
+                1,
+                0,
             ],
             [
                 'every address refuses the first connection, then SES throttles both retries',
@@ -447,10 +463,18 @@ describe('SesTransport', () => {
                     message: 'TooManyRequestsException',
                 },
                 0,
+                1,
             ],
         ] as const)(
             'when SES %s, retries as the SDK does and ends as the attempts that may have reached SES say',
-            async (_name, addressesForEachLookup, answers, expectedOutcome, countedAsMayHaveSent) => {
+            async (
+                _name,
+                addressesForEachLookup,
+                answers,
+                expectedOutcome,
+                countedAsMayHaveSent,
+                countedAsThrottled
+            ) => {
                 const requests: number[] = []
                 const port = await listen(
                     createServer((request, response) => {
@@ -477,7 +501,9 @@ describe('SesTransport', () => {
                     { retryStrategy: retriesTwice }
                 )
                 const labels = { result: 'may_have_sent' }
+                const throttleLabels = { error_code: 'TooManyRequestsException' }
                 const before = await metricValue('cdp_ses_send_results_total', labels)
+                const throttlesBefore = await metricValue('cdp_ses_throttle_responses_total', throttleLabels)
 
                 const outcome = await transport.send(pooledSend)
 
@@ -485,10 +511,13 @@ describe('SesTransport', () => {
                     outcome,
                     answered: requests,
                     counted: (await metricValue('cdp_ses_send_results_total', labels)) - before,
+                    throttles:
+                        (await metricValue('cdp_ses_throttle_responses_total', throttleLabels)) - throttlesBefore,
                 }).toEqual({
                     outcome: expectedOutcome,
                     answered: answers.map(([status]) => status),
                     counted: countedAsMayHaveSent,
+                    throttles: countedAsThrottled,
                 })
             }
         )
