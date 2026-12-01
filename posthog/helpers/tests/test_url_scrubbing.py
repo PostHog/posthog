@@ -367,6 +367,26 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "allowed https://example.com/a,https://example.org/b now",
             ),
             (
+                "at_sign_in_nested_password",
+                "GET https://example.com/cb?next=https://user:first@second@example.org/a&page=2 failed",
+                "GET https://example.com/cb?next=https://example.org/a&page=2 failed",
+            ),
+            (
+                "apostrophe_in_path",
+                "GET https://example.com/O'Brien?token=fake&page=2 failed",
+                "GET https://example.com/O'Brien?token=[REDACTED]&page=2 failed",
+            ),
+            (
+                "apostrophe_and_comma_in_path",
+                "GET https://example.com/a',b?token=fake failed",
+                "GET https://example.com/a',b?token=[REDACTED] failed",
+            ),
+            (
+                "quoted_credential_url_then_fields",
+                "url='https://example.com/?token=fake',status=failed",
+                "url='https://example.com/?token=[REDACTED]',status=failed",
+            ),
+            (
                 "apostrophe_in_query_password",
                 "login https://example.com/?password=pa'ss now",
                 "login https://example.com/?password=[REDACTED] now",
@@ -421,6 +441,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("port_then_apostrophe_and_email", "https://host.example.com:8080'someone@example.com"),
             ("quoted_url_ending_in_a_safe_param", "Fetching 'https://example.com/?page=2' failed"),
             ("quoted_host_then_email", "https://host.example.com'by'someone@example.com"),
+            ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
             ("file_url_in_fragment", "See https://example.com/ci#file:///build@cache/report.log for details"),

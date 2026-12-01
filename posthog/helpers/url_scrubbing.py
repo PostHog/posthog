@@ -71,9 +71,11 @@ _SECRET_SHAPES = re.compile(
 )
 _BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-')}+)")
 _DIGIT = re.compile(r"[0-9]")
-_NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@&\s]*@")
+_NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&\s']*@")
 _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
+_CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s,;)\]}>\"]|\Z")
+_AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
 _ANSI_RESET = "\x1b[0m"
 _MAX_NESTED_URLS = 4
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
@@ -200,7 +202,7 @@ def _scrub_urls_in_text(text: str) -> str:
                 next_at = at if at >= 0 else len(text) + 1
             if next_at < next_space:
                 end = next_space
-        elif text.startswith("'", end) and _ends_in_credential(match[0]):
+        elif _runs_past_quote(text, match[0], end):
             if next_space < end:
                 space = _WHITESPACE.search(text, end)
                 next_space = space.start() if space is not None else len(text)
@@ -219,6 +221,12 @@ def _authority_cut_short(url: str) -> bool:
     if _delimiter_after(url, start, special) < len(url) or "@" in url[start:]:
         return False
     return _has_invalid_port(url[start:]) or url.endswith(":")
+
+
+def _runs_past_quote(text: str, url: str, end: int) -> bool:
+    if not text.startswith("'", end) or _AUTHORITY_ENDED.match(url) is None:
+        return False
+    return _CLOSING_QUOTE_FOLLOWER.match(text, end + 1) is None or not _ends_in_credential(url)
 
 
 def _ends_in_credential(url: str) -> bool:
