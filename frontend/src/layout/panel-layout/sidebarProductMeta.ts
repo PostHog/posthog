@@ -46,6 +46,7 @@ const descriptions: Record<string, string> = {
         'Explore the events captured in your project and document what they mean. Help your team choose the right events for an analysis.',
     'Property definitions':
         'Explore the properties attached to your events and people. Document their meaning so everyone interprets the same data consistently.',
+    Tags: "Review and manage tags and how they're used across your project.",
     'Managed viewsets':
         'Set up collections of warehouse views built for a particular kind of analysis. Reuse prepared data models instead of starting each query from scratch.',
     Annotations:
@@ -78,7 +79,6 @@ export const SIDEBAR_PRODUCTS_WITHOUT_DOCS = new Set<string>([
     'Engineering analytics',
     'Identity matching',
     'Platform alerts',
-    'Product tours',
     'Pulse',
     'Transactional',
     'Uptime monitoring',
@@ -125,7 +125,6 @@ const examples: Record<string, string> = {
     'Marketing analytics': 'Compare campaign performance alongside your product data.',
     Metrics: 'Investigate a change in application performance over time.',
     Playground: 'Try a revised prompt before using it in your application.',
-    'Product tours': 'Guide new users through their first useful action.',
     Prompts: 'Keep track of changes to the prompts your application uses.',
     Pulse: 'Follow what is happening across your project.',
     'Replay vision': 'Explore patterns found in session recordings.',
@@ -151,6 +150,7 @@ const examples: Record<string, string> = {
     Models: 'Save a reusable query as a view for other analyses.',
     'Property definitions': 'Check the meaning and format of an event property.',
     'Property groups': 'Organize related properties so they are easier to find.',
+    Tags: 'Merge churn_risk and churn-risk into a single tag.',
     'Revenue definitions': 'Choose the events and properties that represent revenue.',
     'SQL variables': 'Reuse the same date boundary across several queries.',
     Sources: 'Connect billing or support data to your product analytics.',

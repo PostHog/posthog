@@ -6,6 +6,7 @@ import { PluginServerMode } from '~/common/config'
 import { getDefaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 
 import { CdpRole, PROCESS_ENV_SETTINGS, Profile } from '../cards'
+import type { ConfigurationSets } from '../provider-edge/ses'
 import { ReplicaOf } from './identity'
 import { MARKER_KEY } from './processes'
 
@@ -45,6 +46,9 @@ export const INTAKE_TRANSACTIONAL_EMAIL_GROUP = 'cdp-intake-transactional-email-
 
 export const INTAKE_WORKFLOW_WEBHOOK_GROUP = 'cdp-intake-workflow-webhook-consumer'
 export const INTAKE_GROUPS: readonly string[] = [INTAKE_TRANSACTIONAL_EMAIL_GROUP, INTAKE_WORKFLOW_WEBHOOK_GROUP]
+
+export const drainedGroupsOf = (groups: readonly ConsumerGroup[], postsSesFeedback: boolean): ConsumerGroup[] =>
+    groups.filter(({ group }) => INTAKE_GROUPS.includes(group) || (postsSesFeedback && group === SES_WEBHOOKS_GROUP))
 
 const INTAKE_ROLES: readonly Role[] = ['cdp-intake-transactional-email', 'cdp-intake-workflow-webhook']
 
@@ -126,6 +130,7 @@ export function roleSpecs(
     const {
         AWS_PROFILE: _profile,
         SCENARIO_POOLER_URLS: poolerUrls,
+        SCENARIO_WRITER_URL: _writer,
         CDP_RATE_LIMITER_REFILL_RATE: _refillRate,
         CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: _sesRefill,
         CDP_SES_RATE_LIMIT_CAPACITY: _sesCapacity,
@@ -199,6 +204,14 @@ export function fetchRetriesOf({ env }: RoleSpec): number {
         throw new Error(`CDP_FETCH_RETRIES ${env.CDP_FETCH_RETRIES} is not a number of retries`)
     }
     return retries
+}
+
+export function configurationSetsOf(env: NodeJS.ProcessEnv): ConfigurationSets {
+    const config = overrideConfigWithEnv(getDefaultCdpConfig(), env)
+    return {
+        [config.SES_TRACKED_CONFIGURATION_SET]: { tracking: true },
+        [config.SES_UNTRACKED_CONFIGURATION_SET]: { tracking: false },
+    }
 }
 
 export function consumerGroupsOf(specs: RoleSpec[]): ConsumerGroup[] {

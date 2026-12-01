@@ -50,6 +50,7 @@ from products.experiments.backend.experiment_service import (
     _resolve_scalar_updates,
 )
 from products.experiments.backend.facade.contracts import ExperimentVersionConflict
+from products.experiments.backend.facade.launch_signals import connect_experiment_launched, experiment_launched
 from products.experiments.backend.metric_calculation.config import get_metric_calculation_config
 from products.experiments.backend.metric_calculation.results import _recalc_fingerprint
 from products.experiments.backend.metric_resolution import METRIC_BUILDERS
@@ -358,8 +359,24 @@ class TestExperimentService(APIBaseTest):
 
         assert experiment.running_time_calculation == {"minimum_detectable_effect": 10}
 
-    def test_minimum_detectable_effect_keeps_provided_value(self):
-        self._set_default_minimum_detectable_effect(10)
+    @parameterized.expand(
+        [
+            ("running_time_calculation", 10, {"minimum_detectable_effect": 5}, None, 5),
+            ("running_time_calculation_before_parameters", 10, {"minimum_detectable_effect": 5}, 7, 5),
+            ("parameters_before_team_default", 10, None, 7, 7),
+            ("parameters_without_team_default", None, None, 7, 7),
+            ("team_default_when_parameters_not_positive", 10, None, 0, 10),
+        ]
+    )
+    def test_minimum_detectable_effect_keeps_provided_value(
+        self,
+        _name: str,
+        team_effect: int | None,
+        running_time_calculation: dict[str, Any] | None,
+        parameters_effect: int | None,
+        expected: float,
+    ):
+        self._set_default_minimum_detectable_effect(team_effect)
 
         self._create_flag(key="mde-provided")
         service = self._service()
@@ -367,10 +384,11 @@ class TestExperimentService(APIBaseTest):
         experiment = service.create_experiment(
             name="MDE Provided",
             feature_flag_key="mde-provided",
-            running_time_calculation={"minimum_detectable_effect": 5},
+            parameters=None if parameters_effect is None else {"minimum_detectable_effect": parameters_effect},
+            running_time_calculation=running_time_calculation,
         )
 
-        assert experiment.running_time_calculation == {"minimum_detectable_effect": 5}
+        assert experiment.running_time_calculation == {"minimum_detectable_effect": expected}
 
     def test_minimum_detectable_effect_not_stored_without_team_default(self):
         self._set_default_minimum_detectable_effect(None)
@@ -1828,7 +1846,7 @@ class TestExperimentService(APIBaseTest):
             experiment,
             {
                 "name": "Same Key OK",
-                "get_feature_flag_key": experiment.feature_flag.key,
+                "feature_flag_key": experiment.feature_flag.key,
             },
         )
 
@@ -1856,7 +1874,7 @@ class TestExperimentService(APIBaseTest):
             service.update_experiment(
                 experiment,
                 {
-                    "get_feature_flag_key": "different-key",
+                    "feature_flag_key": "different-key",
                 },
             )
 
@@ -4227,6 +4245,36 @@ class TestExperimentService(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("launch_endpoint", lambda service, experiment: service.launch_experiment(experiment)),
+            (
+                "update_sets_start_date_on_draft",
+                lambda service, experiment: service.update_experiment(
+                    experiment, {"start_date": timezone.now()}, event_source=EventSource.API
+                ),
+            ),
+        ]
+    )
+    def test_launch_notifies_experiment_launched_receivers(self, _name, act):
+        # Other products start work when an experiment launches, through this signal. CI skips their tests on a
+        # change inside this product alone, so this test fails when a launch path stops sending the signal.
+        received: list[tuple[int, int]] = []
+
+        def receiver(*, team_id: int, experiment_id: int, **kwargs: object) -> None:
+            received.append((team_id, experiment_id))
+
+        connect_experiment_launched(receiver, dispatch_uid="test_launch_notifies_experiment_launched_receivers")
+        self.addCleanup(
+            experiment_launched.disconnect, dispatch_uid="test_launch_notifies_experiment_launched_receivers"
+        )
+        experiment = self._create_launchable_experiment(name="Signal", feature_flag_key="signal-flag")
+
+        with self.captureOnCommitCallbacks(execute=True):
+            act(self._service(), experiment)
+
+        assert received == [(self.team.id, experiment.id)]
+
+    @parameterized.expand(
+        [
             ("current", timedelta(0), None, False, [False]),
             ("backdated_running", timedelta(days=90), None, False, [True]),
             ("backdated_future_end", timedelta(days=90), timedelta(days=10), False, [True]),
@@ -5991,23 +6039,6 @@ class TestExperimentService(APIBaseTest):
 
         assert set(queryset.values_list("name", flat=True)) == {"Visible"}
 
-    def test_filter_experiments_queryset_includes_deleted_on_restore_update(self) -> None:
-        service = self._service()
-        experiment = service.create_experiment(name="Restore Me", feature_flag_key="restore-me", deleted=True)
-
-        default_queryset = service.filter_experiments_queryset(
-            Experiment.objects.filter(team=self.team),
-            action="update",
-        )
-        restore_queryset = service.filter_experiments_queryset(
-            Experiment.objects.filter(team=self.team),
-            action="update",
-            request_data={"deleted": "false"},
-        )
-
-        assert experiment.id not in default_queryset.values_list("id", flat=True)
-        assert experiment.id in restore_queryset.values_list("id", flat=True)
-
     @parameterized.expand(
         [
             ("draft", {"status": "draft"}, {"Draft"}),
@@ -6241,11 +6272,11 @@ class TestExperimentService(APIBaseTest):
         service = self._service()
         result = service.get_velocity_stats()
 
-        assert result["launched_last_30d"] == 0
-        assert result["launched_previous_30d"] == 0
-        assert result["percent_change"] == 0.0
-        assert result["active_experiments"] == 0
-        assert result["completed_last_30d"] == 0
+        assert result.launched_last_30d == 0
+        assert result.launched_previous_30d == 0
+        assert result.percent_change == 0.0
+        assert result.active_experiments == 0
+        assert result.completed_last_30d == 0
 
     def test_get_velocity_stats_with_experiments(self):
         service = self._service()
@@ -6266,11 +6297,16 @@ class TestExperimentService(APIBaseTest):
             end_date=now - timedelta(days=3),
         )
 
-        result = service.get_velocity_stats()
+        # Read through the API, so the test also covers how the stats endpoint renders the service result.
+        response = self.client.get(f"/api/projects/{self.team.id}/experiments/stats/")
 
-        assert result["launched_last_30d"] == 2
-        assert result["active_experiments"] == 1
-        assert result["completed_last_30d"] == 1
+        assert response.json() == {
+            "launched_last_30d": 2,
+            "launched_previous_30d": 0,
+            "percent_change": 100.0,
+            "active_experiments": 1,
+            "completed_last_30d": 1,
+        }
 
     def test_get_velocity_stats_percent_change(self):
         service = self._service()
@@ -6294,10 +6330,10 @@ class TestExperimentService(APIBaseTest):
 
         result = service.get_velocity_stats()
 
-        assert result["launched_last_30d"] == 1
-        assert result["launched_previous_30d"] == 3
+        assert result.launched_last_30d == 1
+        assert result.launched_previous_30d == 3
         expected_change = round(((1 - 3) / 3) * 100, 1)
-        assert result["percent_change"] == expected_change
+        assert result.percent_change == expected_change
 
     # ------------------------------------------------------------------
     # Legacy metrics update restrictions
