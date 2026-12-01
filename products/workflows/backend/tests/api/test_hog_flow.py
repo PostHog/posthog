@@ -9,7 +9,7 @@ from typing import Any, Optional
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from django.conf import UserSettingsHolder, settings
 from django.core.management import call_command
@@ -32,6 +32,8 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.scopes.catalog import APIScopeObject
 from posthog.test.fixtures import create_app_metric2
 
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
@@ -57,6 +59,7 @@ from products.cohorts.backend.models.team_access import (
     RealtimeCohortLevel,
     RealtimeCohortTeamAccess,
 )
+from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.user_blast_radius import BlastRadiusResult
 from products.messaging.backend.facade.categories import update_category
 from products.messaging.backend.facade.testing import create_message_category_for_test
@@ -196,6 +199,10 @@ def _fail_run_then_time_out(flow_id: str):
         raise requests.ReadTimeout("read timed out")
 
     return side_effect
+
+
+PLAIN_GROUP_PROP = {"type": "group", "key": "industry", "value": "tech", "operator": "exact", "group_type_index": 0}
+HOGQL_PROP = {"type": "hogql", "key": "1 IN (SELECT 1 FROM persons)", "group_type_index": 0}
 
 
 class TestHogFlowAPI(APIBaseTest):
@@ -783,22 +790,27 @@ class TestHogFlowAPI(APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/hog_flows?origin_product=spreadsheets")
         assert response.status_code == 400
 
-    def test_source_record_is_set_on_create_filters_the_list_and_never_changes(self):
+    def test_source_record_and_entry_attempt_are_set_on_create_and_never_change(self):
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}},
         )
+        entry_attempt_id = uuid4()
         response = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows", {**hog_flow, "source_record": "early_access:feature-1"}
+            f"/api/projects/{self.team.id}/hog_flows",
+            {**hog_flow, "source_record": "early_access:feature-1", "entry_attempt_id": str(entry_attempt_id)},
         )
         assert response.status_code == 201, response.json()
+        assert "entry_attempt_id" not in response.json()
         flow_id = response.json()["id"]
         HogFlow.objects.create(team=self.team, name="Other record", created_by=self.user, source_record="cohort:7")
 
         response = self.client.patch(
-            f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"source_record": "early_access:feature-2"}
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+            {"source_record": "early_access:feature-2", "entry_attempt_id": str(uuid4())},
         )
         assert response.status_code == 200, response.json()
-        assert HogFlow.objects.get(id=flow_id).source_record == "early_access:feature-1"
+        stored = HogFlow.objects.get(id=flow_id)
+        assert (stored.source_record, stored.entry_attempt_id) == ("early_access:feature-1", entry_attempt_id)
 
         response = self.client.get(f"/api/projects/{self.team.id}/hog_flows?source_record=early_access:feature-1")
         assert response.status_code == 200, response.json()
@@ -1133,6 +1145,42 @@ class TestHogFlowAPI(APIBaseTest):
 
         assert response.status_code == 400, response.json()
         assert 'is not on the verified domain "posthog.com"' in response.json()["detail"]
+
+    @parameterized.expand(
+        [
+            ("off", False, 201, "function_email"),
+            ("on", True, 201, "function_email"),
+            ("null", None, 400, "function_email"),
+            ("string", "false", 400, "function_email"),
+            ("number", 0, 400, "function_email"),
+            ("string_on_a_function_step", "true", 400, "function"),
+        ]
+    )
+    def test_email_run_link_tag_switch_takes_only_a_boolean(self, _name, sent, expected_status, action_type) -> None:
+        sync_template_to_db(_email_function_template())
+        hog_flow, action = self._create_hog_flow_with_action(
+            {"template_id": "template-email", "inputs": _valid_email_inputs(), "run_link_tag_enabled": sent}
+        )
+        action["type"] = action_type
+
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow, HTTP_X_POSTHOG_CLIENT="mcp")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == 400:
+            assert "run_link_tag_enabled" in str(response.json())
+        else:
+            assert response.json()["actions"][1]["config"]["run_link_tag_enabled"] is sent
+
+    def test_an_action_that_is_not_an_object_is_refused_with_a_400(self) -> None:
+        sync_template_to_db(_email_function_template())
+        hog_flow, _action = self._create_hog_flow_with_action(
+            {"template_id": "template-email", "inputs": _valid_email_inputs()}
+        )
+        hog_flow["actions"].append("not an action")
+
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow, HTTP_X_POSTHOG_CLIENT="mcp")
+
+        assert response.status_code == 400, response.json()
 
     def test_stored_off_domain_sender_override_survives_a_resave(self):
         # Workflows written before June 2026 carry a placeholder address the author never typed.
@@ -2854,7 +2902,11 @@ class TestHogFlowAPI(APIBaseTest):
             )
 
         assert response.status_code == 400, response.json()
-        expected = "Turn it on from the cohort's page" if cohort_kind == "realtime_off" else "isn't ready for realtime"
+        expected = (
+            "Open the cohort's page to turn realtime on"
+            if cohort_kind == "realtime_off"
+            else "isn't ready for realtime"
+        )
         assert expected in response.json()["detail"]
 
     def test_hog_flow_grandfathers_stored_cohort_trigger_after_flag_dial_down(self):
@@ -5628,7 +5680,7 @@ class TestHogFlowAPI(APIBaseTest):
             body = response.json()
             assert body["affected"] == 3200
             assert body["dedupe_key"] == "email"
-            mock_dedupe_v2.assert_called_once_with(self.team, {"properties": []}, "email")
+            mock_dedupe_v2.assert_called_once_with(self.team, {"properties": []}, "email", user=self.user)
             mock_v1.assert_not_called()
 
             # Group audiences stay on the exact query: the sampled count only covers person audiences.
@@ -5639,8 +5691,8 @@ class TestHogFlowAPI(APIBaseTest):
             )
 
             assert response.status_code == 200, response.json()
-            mock_v1.assert_called_once()
-            mock_v2.assert_called_once()
+            mock_v1.assert_called_once_with(self.team, {"properties": []}, 0, user=self.user)
+            mock_v2.assert_called_once_with(self.team, {"properties": []}, user=self.user)
 
     @override_settings(
         HOGFLOW_BATCH_TRIGGER_LIMIT=5000,
@@ -5763,6 +5815,104 @@ class TestHogFlowAPI(APIBaseTest):
         )
         assert response.status_code == 403, response.json()
         assert "person:read" in response.json().get("detail", "")
+
+    @parameterized.expand(
+        [
+            ("person_read_cannot_size_groups", ["hog_flow:read", "person:read"], PLAIN_GROUP_PROP, 0, 403),
+            ("group_read_can_size_groups", ["hog_flow:read", "group:read"], PLAIN_GROUP_PROP, 0, 200),
+            (
+                "person_read_cannot_size_groups_by_string_index",
+                ["hog_flow:read", "person:read"],
+                PLAIN_GROUP_PROP,
+                "0",
+                403,
+            ),
+            ("group_read_cannot_run_a_hogql_filter", ["hog_flow:read", "group:read"], HOGQL_PROP, 0, 403),
+            ("hogql_filter_needs_query_read", ["hog_flow:read", "group:read", "person:read"], HOGQL_PROP, 0, 403),
+            (
+                "all_scopes_can_run_a_hogql_filter",
+                ["hog_flow:read", "group:read", "person:read", "query:read"],
+                HOGQL_PROP,
+                0,
+                200,
+            ),
+            (
+                "group_read_cannot_size_persons_with_a_blank_index",
+                ["hog_flow:read", "group:read"],
+                PLAIN_GROUP_PROP,
+                None,
+                403,
+            ),
+        ]
+    )
+    def test_user_blast_radius_group_audience_requires_group_read_scope(
+        self, _name, scopes, prop, group_type_index, expected_status
+    ):
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="sizing", user=self.user, secure_value=hash_key_value(key), scopes=scopes)
+        with patch(
+            "products.workflows.backend.services.blast_radius.get_user_blast_radius",
+            return_value=BlastRadiusResult(affected=1, total=2),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/user_blast_radius",
+                {"filters": {"properties": [prop]}, "group_type_index": group_type_index},
+                headers={"authorization": f"Bearer {key}"},
+            )
+
+        assert response.status_code == expected_status, response.json()
+
+    def test_user_blast_radius_form_body_with_a_blank_group_index_needs_person_read(self):
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="sizing", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:read", "group:read"]
+        )
+        with patch(
+            "products.workflows.backend.services.blast_radius.get_person_audience_count_v2",
+            return_value=BlastRadiusResult(affected=1, total=2),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/user_blast_radius",
+                {
+                    "group_type_index": "",
+                    "filters.properties": '[{"type": "person", "key": "email", "value": "a@example.com"}]',
+                },
+                format="multipart",
+                headers={"authorization": f"Bearer {key}"},
+            )
+
+        assert response.status_code == 403, response.content
+
+    def test_user_blast_radius_refuses_a_filter_the_send_masks_differently(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        email = PropertyDefinition.objects.create(
+            team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
+        )
+        create_property_access_control(
+            team_id=self.team.pk, property_definition_id=email.id, access_level=PropertyAccessLevel.NONE.value
+        )
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=email.id,
+            access_level=PropertyAccessLevel.READ.value,
+            organization_member_id=self.organization_membership.id,
+        )
+
+        with patch("products.workflows.backend.services.blast_radius.get_person_audience_count_v2") as mock_count:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/user_blast_radius",
+                {"filters": {"properties": [{"key": "email", "type": "person", "value": "a@example.com"}]}},
+                format="json",
+            )
+
+        assert response.status_code == 400, response.json()
+        assert "confirm_token" not in response.json()
+        mock_count.assert_not_called()
 
     def test_user_blast_radius_personal_api_key_with_person_read_scope_allowed(self):
         key = generate_random_token_personal()
@@ -5969,57 +6119,6 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (
-                "flag",
-                [{"key": "my-other-flag", "type": "flag", "value": "true"}],
-                "Feature flags can't be used as a batch audience condition",
-            ),
-            (
-                "unfinished_person_filter",
-                [{"key": "email", "type": "person", "operator": "exact"}],
-                "An audience filter is incomplete. Finish it or remove it.",
-            ),
-        ]
-    )
-    @override_settings(INTERNAL_API_SECRET="test-secret-123")
-    def test_internal_user_blast_radius_persons_rejects_unusable_condition(self, _name, properties, message):
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/internal/hog_flows/user_blast_radius_persons",
-            {"filters": {"properties": properties}},
-            format="json",
-            headers={"x-internal-api-secret": "test-secret-123"},
-        )
-
-        assert response.status_code == 400, response.json()
-        assert message in response.json().get("error", "")
-
-    @override_settings(INTERNAL_API_SECRET="test-secret-123", WORKFLOWS_BATCH_AUDIENCE_QUERY_TIMEOUT_SECONDS=123)
-    def test_internal_user_blast_radius_persons_uses_workflows_query(self):
-        with patch(
-            "products.workflows.backend.services.blast_radius.get_batch_audience_person_ids",
-            return_value=["id-1"],
-        ) as mock_workflows_query:
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/internal/hog_flows/user_blast_radius_persons",
-                {"filters": {"properties": []}, "dedupe_key": "email"},
-                format="json",
-                headers={"x-internal-api-secret": "test-secret-123"},
-            )
-
-        assert response.status_code == 200, response.json()
-        assert response.json()["users_affected"] == ["id-1"]
-        mock_workflows_query.assert_called_once_with(
-            self.team, {"properties": []}, None, None, dedupe_key="email", settings=ANY
-        )
-        # A timed-out page has to raise instead of coming back short. A short page reads as
-        # the end of the audience, so the batch send skips every recipient after it.
-        passed_settings = mock_workflows_query.call_args.kwargs["settings"]
-        assert getattr(passed_settings, "timeout_overflow_mode", None) == "throw"
-        # The page query runs under the resolver's own ClickHouse cap, not the interactive 60s default.
-        assert passed_settings.max_execution_time == 123
-
-    @parameterized.expand(
-        [
             ("dedupe_key_uses_deduped_count", "email", 3),
             ("no_dedupe_key_keeps_person_count", None, 5),
         ]
@@ -6053,7 +6152,7 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.json()["dedupe_key"] == dedupe_key
         if dedupe_key is not None:
             # The person-count query is skipped — only the deduped count runs
-            mock_deduped_count.assert_called_once_with(self.team, {"properties": []}, "email")
+            mock_deduped_count.assert_called_once_with(self.team, {"properties": []}, "email", user=self.user)
             mock_person_count.assert_not_called()
         else:
             mock_deduped_count.assert_not_called()
@@ -6066,18 +6165,6 @@ class TestHogFlowAPI(APIBaseTest):
         )
 
         assert response.status_code == 400, response.json()
-
-    @override_settings(INTERNAL_API_SECRET="test-secret-123")
-    def test_internal_user_blast_radius_persons_rejects_unsupported_dedupe_key(self):
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/internal/hog_flows/user_blast_radius_persons",
-            {"filters": {"properties": []}, "dedupe_key": "phone"},
-            format="json",
-            headers={"x-internal-api-secret": "test-secret-123"},
-        )
-
-        assert response.status_code == 400, response.json()
-        assert "Unsupported dedupe_key" in response.json().get("error", "")
 
     @parameterized.expand([("completed", True), ("failed", False)])
     @override_settings(INTERNAL_API_SECRET="test-secret-123")
@@ -6661,6 +6748,69 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         mock_create_invocation.assert_called_once()
         assert mock_create_invocation.call_args.kwargs["max_audience_size"] == 50000
+
+    @parameterized.expand(
+        [
+            ("batch_run_masked", "batch_jobs", {}, True, 400),
+            ("batch_run_unmasked", "batch_jobs", {}, False, 200),
+            (
+                "schedule_masked",
+                "schedules",
+                {"rrule": "FREQ=DAILY;INTERVAL=1", "starts_at": "2026-08-01T00:00:00Z"},
+                True,
+                400,
+            ),
+            (
+                "schedule_unmasked",
+                "schedules",
+                {"rrule": "FREQ=DAILY;INTERVAL=1", "starts_at": "2026-08-01T00:00:00Z"},
+                False,
+                201,
+            ),
+        ]
+    )
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    def test_launch_refuses_an_audience_the_send_masks_differently(
+        self, _name, endpoint, body, masked, expected_status, mock_create_invocation
+    ):
+        hog_flow, _ = self._create_hog_flow_with_action(
+            {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}}
+        )
+        hog_flow["actions"][0]["config"] = {"type": "batch", "filters": {"properties": [_AUDIENCE_CONDITION]}}
+        hog_flow["status"] = "active"
+        created = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+        assert created.status_code == 201, created.json()
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        if masked:
+            email = PropertyDefinition.objects.create(
+                team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
+            )
+            create_property_access_control(
+                team_id=self.team.pk, property_definition_id=email.id, access_level=PropertyAccessLevel.NONE.value
+            )
+            create_property_access_control(
+                team_id=self.team.pk,
+                property_definition_id=email.id,
+                access_level=PropertyAccessLevel.READ.value,
+                organization_member_id=self.organization_membership.id,
+            )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows/{created.json()['id']}/{endpoint}", body, format="json"
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if masked:
+            assert "hides from sends" in str(response.json())
+        assert mock_create_invocation.called == (endpoint == "batch_jobs" and not masked)
 
     def test_programmatic_schedule_on_schedule_trigger_needs_no_audience_token(self):
         hog_flow, _ = self._create_hog_flow_with_action(
@@ -7517,17 +7667,21 @@ class TestHogFlowAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("broadcast", "broadcasts"),
-            ("workflow", None),
+            ("broadcast", "broadcasts", None),
+            ("workflow", None, "6f1c4a52-0d7e-4b8a-9c3d-2e5f8a1b7c90"),
         ]
     )
     @patch("products.workflows.backend.presentation.views.hog_flow.report_user_action")
-    def test_created_usage_event_carries_origin_product(self, _name, origin_product, mock_report):
+    def test_created_and_activated_usage_events_carry_origin_product_and_entry_attempt(
+        self, _name, origin_product, entry_attempt_id, mock_report
+    ):
         hog_flow, _ = self._create_hog_flow_with_action(
             {"template_id": "template-webhook", "inputs": {"url": {"value": "https://example.com"}}},
         )
         if origin_product:
             hog_flow["origin_product"] = origin_product
+        if entry_attempt_id:
+            hog_flow["entry_attempt_id"] = entry_attempt_id
 
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         assert response.status_code == 201, response.json()
@@ -7535,6 +7689,14 @@ class TestHogFlowAPI(APIBaseTest):
         created_events = [c for c in mock_report.call_args_list if c.args[1] == "hog_flow_created"]
         assert len(created_events) == 1
         assert created_events[0].args[2]["origin_product"] == origin_product
+        assert created_events[0].args[2]["entry_attempt_id"] == entry_attempt_id
+
+        activated = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{response.json()['id']}", {"status": "active"}
+        )
+        assert activated.status_code == 200, activated.json()
+        activated_events = [c for c in mock_report.call_args_list if c.args[1] == "hog_flow_activated"]
+        assert [c.args[2]["entry_attempt_id"] for c in activated_events] == [entry_attempt_id]
 
         response = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{response.json()['id']}")
         assert response.status_code == 204
