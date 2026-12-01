@@ -48,7 +48,12 @@ class RepoPaths:
 
     def exists(self, path: str) -> bool:
         # A path may drop its extension (`frontend/src/types`) or stop at a migration number.
-        return path in self._files or path in self.dirs or self._has_prefix(f"{path}.") or self._has_prefix(f"{path}_")
+        return (
+            path in self._files
+            or path in self.dirs
+            or self._has_prefix(f"{path}.")
+            or (path.rpartition("/")[2].isdigit() and self._has_prefix(f"{path}_"))
+        )
 
 
 def dead_reference(doc: str, token: str, is_link: bool, paths: RepoPaths) -> str | None:
@@ -76,8 +81,8 @@ def _is_instruction_file(path: str) -> bool:
 
 def scan() -> set[str]:
     tracked = subprocess.run(
-        ["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
-    ).stdout.splitlines()
+        ["git", "ls-files", "-z"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    ).stdout.split("\0")[:-1]
     paths = RepoPaths(tracked)
     found: set[str] = set()
     for doc in filter(_is_instruction_file, tracked):
@@ -108,5 +113,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--write-baseline"]:
         write_baseline()
     else:
-        for entry in sorted(scan() - read_baseline()):
+        found, baseline = scan(), read_baseline()
+        for entry in sorted(found - baseline):
             print(entry)  # noqa: T201
+        for entry in sorted(baseline - found):
+            print(f"{entry} no longer needs its baseline line. Run: {REGENERATE}")  # noqa: T201

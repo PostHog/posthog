@@ -2,8 +2,15 @@ from datetime import date
 
 import pytest
 
-from agent_instruction_paths import BASELINE, REGENERATE, RepoPaths, dead_reference, read_baseline, scan
-from ratchet import enforce_baseline
+from posthog.test.repo_invariants.agent_instruction_paths import (
+    BASELINE,
+    REGENERATE,
+    RepoPaths,
+    dead_reference,
+    read_baseline,
+    scan,
+)
+from posthog.test.repo_invariants.ratchet import enforce_baseline
 
 BLOCKING_FROM = date(2026, 12, 8)
 
@@ -42,6 +49,7 @@ DOC = ".agents/skills/x/SKILL.md"
         ("products/a/backend/api.py:", False, None),
         ("products/a/backend/api", False, None),
         ("products/a/backend/ap", False, "products/a/backend/ap"),
+        ("products/a/backend/api_v2", False, "products/a/backend/api_v2"),
         ("products/a/migrations/0001", False, None),
         ("products/<name>/backend/gone.py", False, None),
         ("packages/browser/src/gone.ts", False, None),
@@ -54,6 +62,7 @@ def test_dead_reference(token: str, is_link: bool, expected: str | None) -> None
         [
             "products/a/backend/api-old.py",
             "products/a/backend/api.py",
+            "products/a/backend/api_v2_client.py",
             "products/a/migrations/0001_initial.py",
             ".agents/skills/x/references/guide.md",
         ]
