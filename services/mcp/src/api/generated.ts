@@ -46218,11 +46218,6 @@ export namespace Schemas {
       previous_total: number | null;
       /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
       daily: QueryUsageDay[];
-      /**
-         * First day with usage tracking, when tracking for this project started inside the 30-day window. The counts then cover only the days since. Null when they cover all 30 days.
-         * @nullable
-         */
-      tracked_since: string | null;
     }
 
     /**

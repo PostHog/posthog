@@ -86,7 +86,6 @@ class QueryUsage:
     total: int
     previous_total: int | None
     daily: tuple[QueryUsageDay, ...]
-    tracked_since: date | None = None
 
 
 class QueryUsageOrdering(TextChoices):
@@ -169,19 +168,13 @@ def summarize_query_usage(
     daily_counts: Iterable[tuple[date, int]],
     windows: QueryUsageWindows,
     previous_total: int | None,
-    tracked_since: date | None = None,
 ) -> QueryUsage:
     """Fills the 30 days of the current window. Days without a count get zero."""
     current: dict[date, int] = {}
     for day, count in daily_counts:
         current[day] = current.get(day, 0) + count
     daily = tuple(QueryUsageDay(date=day, count=current.get(day, 0)) for day in windows.days)
-    return QueryUsage(
-        total=sum(day.count for day in daily),
-        previous_total=previous_total,
-        daily=daily,
-        tracked_since=tracked_since,
-    )
+    return QueryUsage(total=sum(day.count for day in daily), previous_total=previous_total, daily=daily)
 
 
 def fetch_query_usage(
@@ -228,9 +221,6 @@ def fetch_query_usage(
         with suppress(*QUERY_USAGE_UNAVAILABLE_ERRORS):
             if _previous_window_covered(team, app_source, windows):
                 previous_totals = _fetch_previous_totals(team, app_source, unique_ids, windows)
-    tracked_since = None
-    with suppress(*QUERY_USAGE_UNAVAILABLE_ERRORS):
-        tracked_since = _tracked_since(team, app_source, windows)
 
     daily_counts: dict[str, list[tuple[date, int]]] = {instance_id: [] for instance_id in unique_ids}
     for instance_id, day, count in current_rows or []:
@@ -241,7 +231,6 @@ def fetch_query_usage(
             counts,
             windows,
             previous_totals.get(instance_id, 0) if previous_totals is not None else None,
-            tracked_since,
         )
         for instance_id, counts in daily_counts.items()
     }
@@ -374,63 +363,6 @@ def _previous_window_covered(team: "Team", app_source: str, windows: QueryUsageW
     return covered
 
 
-def _tracked_since(team: "Team", app_source: str, windows: QueryUsageWindows) -> date | None:
-    """The first local day with usage when tracking started inside the current window, otherwise None.
-
-    A project whose tracking started 10 days ago has at most 10 days of counts, so the totals are not 30-day totals yet.
-    """
-    cache_key = f"query_usage_tracked_since:v1:{team.pk}:{app_source}:{windows.current_start.date().isoformat()}"
-    cached = cache.get(cache_key)
-    if isinstance(cached, dict):
-        return date.fromisoformat(cached["day"]) if cached["day"] else None
-    params = {
-        "team_id": team.pk,
-        "app_source": app_source,
-        "timezone": str(windows.current_start.tzinfo),
-        "current_start": _clickhouse_datetime(windows.current_start),
-    }
-    # Any usage before the window means tracking was on, however long the project then went without queries.
-    started_before_window = sync_execute(
-        """
-        SELECT 1
-        FROM app_metrics2
-        WHERE team_id = %(team_id)s
-          AND app_source = %(app_source)s
-          AND metric_name = 'viewed'
-          AND timestamp < toDateTime64(%(current_start)s, 6, 'UTC')
-        LIMIT 1
-        """,
-        params,
-        settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
-        team_id=team.pk,
-        workload=Workload.ONLINE,
-        send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
-    )
-    tracked_since = None
-    if not started_before_window:
-        rows = sync_execute(
-            """
-            SELECT toDate(min(timestamp), %(timezone)s), count()
-            FROM app_metrics2
-            WHERE team_id = %(team_id)s
-              AND app_source = %(app_source)s
-              AND metric_name = 'viewed'
-              AND timestamp >= toDateTime64(%(current_start)s, 6, 'UTC')
-            """,
-            params,
-            settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
-            team_id=team.pk,
-            workload=Workload.ONLINE,
-            send_receive_timeout=QUERY_USAGE_SOCKET_TIMEOUT_SECONDS,
-        )
-        first_day, row_count = rows[0] if rows else (None, 0)
-        tracked_since = first_day if row_count else None
-    cache.set(
-        cache_key, {"day": tracked_since.isoformat() if tracked_since else None}, timeout=COVERAGE_CACHE_TTL_SECONDS
-    )
-    return tracked_since
-
-
 class QueryUsageDaySerializer(serializers.Serializer):
     date = serializers.DateField(help_text="Day in the project's timezone.")
     count = serializers.IntegerField(help_text="Query executions on this day.")
@@ -453,13 +385,6 @@ class QueryUsageSerializer(serializers.Serializer):
     daily = QueryUsageDaySerializer(
         many=True,
         help_text="Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress.",
-    )
-    tracked_since = serializers.DateField(
-        allow_null=True,
-        help_text=(
-            "First day with usage tracking, when tracking for this project started inside the 30-day window. "
-            "The counts then cover only the days since. Null when they cover all 30 days."
-        ),
     )
 
 

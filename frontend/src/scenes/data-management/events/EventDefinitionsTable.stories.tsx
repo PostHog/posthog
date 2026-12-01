@@ -77,7 +77,7 @@ const MOCK_DAYS = Array.from({ length: 30 }, (_, index) => {
 
 function mockQueryUsage(dailyCounts: (index: number) => number): QueryUsageApi {
     const daily = MOCK_DAYS.map((date, index) => ({ date, count: dailyCounts(index) }))
-    return { total: daily.reduce((sum, day) => sum + day.count, 0), previous_total: null, daily, tracked_since: null }
+    return { total: daily.reduce((sum, day) => sum + day.count, 0), previous_total: null, daily }
 }
 
 const MOCK_QUERY_USAGE: Record<string, QueryUsageApi | null> = {

@@ -61,20 +61,14 @@ const MOCK_PROPERTY_DEFINITIONS = {
     ],
 }
 
-// 30 days ending on the story's mock date. Tracking starts 12 days before it, so the counts cover 12 days.
+// 30 days ending on the story's mock date.
 const MOCK_DAYS = Array.from({ length: 30 }, (_, index) =>
     new Date(Date.UTC(2026, 2, 2 + index)).toISOString().slice(0, 10)
 )
-const TRACKED_SINCE = MOCK_DAYS[18]
 
 function mockQueryUsage(dailyCount: (index: number) => number): QueryUsageApi {
-    const daily = MOCK_DAYS.map((date, index) => ({ date, count: date >= TRACKED_SINCE ? dailyCount(index) : 0 }))
-    return {
-        total: daily.reduce((sum, day) => sum + day.count, 0),
-        previous_total: null,
-        daily,
-        tracked_since: TRACKED_SINCE,
-    }
+    const daily = MOCK_DAYS.map((date, index) => ({ date, count: dailyCount(index) }))
+    return { total: daily.reduce((sum, day) => sum + day.count, 0), previous_total: null, daily }
 }
 
 const MOCK_QUERY_USAGE: Record<string, QueryUsageApi> = {

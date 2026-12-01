@@ -23,17 +23,6 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { PropertyDefinition } from '~/types'
 
-function queryUsageTooltip(definitions: PropertyDefinition[]): string {
-    const usage = definitions.find((definition) => definition.query_usage?.tracked_since)?.query_usage
-    const trackedSince = usage?.tracked_since
-    if (usage && trackedSince) {
-        const days = usage.daily.filter((day) => day.date >= trackedSince).length
-        const dayNoun = days === 1 ? 'day' : 'days'
-        return `How often queries used this property. The counts cover only the last ${days} ${dayNoun}, because tracking started recently for this project.`
-    }
-    return 'How often queries used this property in the last 30 days, including today.'
-}
-
 export function PropertyDefinitionsTable(): JSX.Element {
     const {
         propertyDefinitions,
@@ -104,7 +93,7 @@ export function PropertyDefinitionsTable(): JSX.Element {
                       title: 'Queries · 30d',
                       key: 'query_usage',
                       align: 'right',
-                      tooltip: queryUsageTooltip(propertyDefinitions.results),
+                      tooltip: 'How often queries used this property in the last 30 days, including today.',
                       sorter: true,
                       render: function Render(_, definition: PropertyDefinition) {
                           return definition.virtual ? null : (

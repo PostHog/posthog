@@ -111,42 +111,15 @@ class TestQueryUsageUnavailable(SimpleTestCase):
         team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
         today = datetime.now(UTC).date()
 
-        current_rows = [("event:signed_up", today, 4)]
-
-        def answer_only_the_counts(*_args: object, **_kwargs: object) -> list:
-            if current_rows:
-                return [current_rows.pop()]
-            raise ClickHouseQueryTimeOut()
-
-        with patch("posthog.taxonomy.query_usage.sync_execute", side_effect=answer_only_the_counts):
+        with patch(
+            "posthog.taxonomy.query_usage.sync_execute",
+            side_effect=[[("event:signed_up", today, 4)], ClickHouseQueryTimeOut()],
+        ):
             usage = fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=True)
 
         assert usage is not None
         assert usage["event:signed_up"].total == 4
         assert usage["event:signed_up"].previous_total is None
-        assert usage["event:signed_up"].tracked_since is None
-
-    @parameterized.expand(
-        [
-            ("usage_before_the_window", [(1,)], None),
-            ("first_usage_inside_the_window", [], "first_day"),
-        ]
-    )
-    def test_tracked_since_looks_before_the_lookback(
-        self, _name: str, before_window: list, expected: str | None
-    ) -> None:
-        cache.clear()
-        team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
-        first_day = datetime.now(UTC).date() - timedelta(days=3)
-
-        with patch(
-            "posthog.taxonomy.query_usage.sync_execute",
-            side_effect=[[("event:signed_up", first_day, 4)], before_window, [(first_day, 1)]],
-        ):
-            usage = fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=False)
-
-        assert usage is not None
-        assert usage["event:signed_up"].tracked_since == (first_day if expected else None)
 
     def test_totals_skip_names_postgres_cannot_take(self) -> None:
         team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
@@ -205,14 +178,13 @@ class TestFetchQueryUsage(ClickhouseTestMixin, BaseTest):
         assert (signed_up.total, signed_up.previous_total) == (5, 5)
         assert (signed_up.daily[0].count, signed_up.daily[-1].count) == (2, 3)
         assert signed_up.daily[-1].date == now.date()
-        # Usage the day before the window shows that tracking covered all of it.
-        assert signed_up.tracked_since is None
         assert (usage["event:never"].total, usage["event:never"].previous_total) == (0, 0)
 
         property_usage = fetch_query_usage(
             self.team, PROPERTY_USAGE_APP_SOURCE, ["property:event:plan"], with_previous=True, now=now
         )
         assert property_usage is not None
-        # Property usage starts today, so its counts cover only today.
-        plan = property_usage["property:event:plan"]
-        assert (plan.total, plan.previous_total, plan.tracked_since) == (4, None, now.date())
+        assert (property_usage["property:event:plan"].total, property_usage["property:event:plan"].previous_total) == (
+            4,
+            None,
+        )
