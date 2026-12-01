@@ -598,6 +598,20 @@ class TestScoutReportAPI(APIBaseTest):
             ("edit_report", "literal_newline_escapes", run.skill_name),
         ]
 
+    @parameterized.expand([("emit", False), ("both", True), (None, False)])
+    def test_emit_pr_style_title_hint_names_edit_report_only_when_the_run_holds_it(
+        self, report_channel: str | None, names_edit_report: bool
+    ) -> None:
+        run = _make_run(self.team, metadata={"report_channel": report_channel} if report_channel else {})
+        with _safe_judge(), patch(EMBED_PATH):
+            response = self.client.post(
+                self._emit_url(str(run.id)), data=self._payload(title="fix(checkout): p99 regressed"), format="json"
+            )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        (hint,) = response.json()["quality_hints"]
+        assert hint["check_id"] == "pr_style_title"
+        assert ("edit_report" in hint["message"]) is names_edit_report
+
     def test_edit_report_writes_typed_links_and_rejects_a_cycle(self) -> None:
         # A scout that splits one finding into a stack has to be able to record the order, and the
         # cycle guard has to hold on this path too, not only on the REST action.
