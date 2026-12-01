@@ -236,6 +236,64 @@ describe('workflowLogic load errors', () => {
         )
     })
 
+    it('marks a step whose template does not exist while another lookup runs, and asks for each template once', async () => {
+        let answerSlackDm: () => void = () => {}
+        const slackDmAnswered = new Promise<void>((resolve) => (answerSlackDm = resolve))
+        let slackDmFetches = 0
+        useMocks({
+            get: {
+                '/api/environments/:team_id/hog_flows/:id/': {
+                    id: 'three-step-workflow',
+                    name: 'Three steps',
+                    actions: [
+                        functionStep('first', 'template-slack'),
+                        functionStep('second', 'template-slack'),
+                        functionStep('third', 'template-slack'),
+                    ],
+                },
+                '/api/projects/:team_id/hog_function_templates/': {
+                    results: [{ id: 'template-slack', name: 'Slack' }],
+                    count: 3,
+                },
+                '/api/projects/:team_id/hog_function_templates/template-gone/': () => [404, { detail: 'Not found.' }],
+                '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
+                    slackDmFetches += 1
+                    await slackDmAnswered
+                    return [200, { id: 'template-posthog-slack-dm-team-member', name: 'Message team member on Slack' }]
+                },
+            },
+            patch: {
+                '/api/environments/:team_id/hog_flows/:id/': () => new Promise(() => {}),
+            },
+        })
+        initKeaTests()
+        const logic = workflowLogic({ id: 'three-step-workflow' })
+        logic.mount()
+        await waitFor(() => expect(templateIds(logic)).toEqual(['template-slack']))
+        await waitFor(() => expect(logic.values.workflow.actions).toHaveLength(3))
+
+        const switchStep = (id: string, templateId: string): void => {
+            const step = logic.values.workflow.actions.find((action) => action.id === id)!
+            logic.actions.setWorkflowAction(id, {
+                ...step,
+                config: { template_id: templateId, inputs: {} },
+            } as typeof step)
+        }
+        switchStep('first', 'template-posthog-slack-dm-team-member')
+        switchStep('second', 'template-gone')
+        switchStep('third', 'template-posthog-slack-dm-team-member')
+
+        await waitFor(() =>
+            expect(logic.values.actionValidationErrorsById.second?.errors?._template_id).toEqual('Template not found')
+        )
+        expect(logic.values.actionValidationErrorsById.first?.errors?._template_id).toBeUndefined()
+        answerSlackDm()
+        await waitFor(() =>
+            expect(templateIds(logic)).toEqual(['template-posthog-slack-dm-team-member', 'template-slack'])
+        )
+        expect(slackDmFetches).toEqual(1)
+    })
+
     it('loads the template of a staged draft step when the template list answers first', async () => {
         let answerWorkflow: () => void = () => {}
         const workflowAnswered = new Promise<void>((resolve) => (answerWorkflow = resolve))

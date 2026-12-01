@@ -548,11 +548,12 @@ export interface workflowLogicValues {
     externallyEdited: boolean
     hasStagedDraft: boolean
     hasUnsavedChanges: boolean
-    hogFunctionTemplateLoadsInFlight: number
+    hogFunctionTemplateIdsLoading: string[]
+    hogFunctionTemplateListLoadsInFlight: number
+    hogFunctionTemplateLoading: (templateId: string) => boolean
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
     hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
-    hogFunctionTemplatesLoading: boolean
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -656,6 +657,9 @@ export interface workflowLogicActions {
     enableBlocked: () => {
         value: true
     }
+    hogFunctionTemplateLookupFailed: (templateIds: string[]) => {
+        templateIds: string[]
+    }
     keepMyWorkflowVersion: () => {
         value: true
     }
@@ -676,6 +680,9 @@ export interface workflowLogicActions {
     ) => {
         aiEmailDraft: AiEmailDraftResult
         payload?: EmailDraftRequestApi
+    }
+    loadHogFunctionTemplateOnce: (templateId: string) => {
+        templateId: string
     }
     loadHogFunctionTemplatesById: () => any
     loadHogFunctionTemplatesByIdFailure: (
@@ -3527,7 +3534,10 @@ export interface workflowLogicActions {
 export interface workflowLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        hogFunctionTemplatesLoading: (hogFunctionTemplateLoadsInFlight: number) => boolean
+        hogFunctionTemplateLoading: (
+            hogFunctionTemplateListLoadsInFlight: number,
+            hogFunctionTemplateIdsLoading: string[]
+        ) => (templateId: string) => boolean
         aiEmailDraftStatus: (
             aiEmailDraftLoading: boolean,
             aiEmailDraftApplied: boolean,
@@ -3567,7 +3577,7 @@ export interface workflowLogicMeta {
         actionValidationErrorsById: (
             workflow: HogFlow,
             hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-            hogFunctionTemplatesLoading: boolean,
+            hogFunctionTemplateLoading: (templateId: string) => boolean,
             scheduleStartsAt: string | null,
             saveAttemptedActionIds: string[] | null,
             integrations: IntegrationType[] | null
@@ -3857,6 +3867,8 @@ export const workflowLogic = kea<workflowLogicType>([
         actions: [workflowsLogic, ['archiveWorkflow'], resourceEditedLogic, ['resourceEdited']],
     })),
     actions({
+        loadHogFunctionTemplateOnce: (templateId: string) => ({ templateId }),
+        hogFunctionTemplateLookupFailed: (templateIds: string[]) => ({ templateIds }),
         partialSetWorkflowActionConfig: (actionId: string, config: Partial<HogFlowAction['config']>) => ({
             actionId,
             config,
@@ -4207,7 +4219,7 @@ export const workflowLogic = kea<workflowLogicType>([
             },
         ],
     })),
-    lazyLoaders(() => ({
+    lazyLoaders(({ actions }) => ({
         hogFunctionTemplatesById: [
             {} as Record<string, HogFunctionTemplateType>,
             {
@@ -4238,7 +4250,10 @@ export const workflowLogic = kea<workflowLogicType>([
                                 throw error
                             })
                         )
-                    )
+                    ).catch((error) => {
+                        actions.hogFunctionTemplateLookupFailed(templateIds)
+                        throw error
+                    })
                     const added: Record<string, HogFunctionTemplateType> = {}
                     for (const template of fetched) {
                         if (template) {
@@ -4303,15 +4318,22 @@ export const workflowLogic = kea<workflowLogicType>([
         },
     })),
     reducers({
-        hogFunctionTemplateLoadsInFlight: [
+        hogFunctionTemplateListLoadsInFlight: [
             0,
             {
                 loadHogFunctionTemplatesById: (count) => count + 1,
                 loadHogFunctionTemplatesByIdSuccess: (count) => Math.max(0, count - 1),
                 loadHogFunctionTemplatesByIdFailure: (count) => Math.max(0, count - 1),
-                loadMissingHogFunctionTemplates: (count) => count + 1,
-                loadMissingHogFunctionTemplatesSuccess: (count) => Math.max(0, count - 1),
-                loadMissingHogFunctionTemplatesFailure: (count) => Math.max(0, count - 1),
+            },
+        ],
+        hogFunctionTemplateIdsLoading: [
+            [] as string[],
+            {
+                loadMissingHogFunctionTemplates: (ids, templateIds) => [...new Set([...ids, ...templateIds])],
+                loadMissingHogFunctionTemplatesSuccess: (ids, { payload }) =>
+                    ids.filter((id) => !payload?.includes(id)),
+                hogFunctionTemplateLookupFailed: (ids, { templateIds }) =>
+                    ids.filter((id) => !templateIds.includes(id)),
             },
         ],
         hogFunctionTemplatesByIdSource: [
@@ -4522,7 +4544,12 @@ export const workflowLogic = kea<workflowLogicType>([
         ],
     }),
     selectors({
-        hogFunctionTemplatesLoading: [(s) => [s.hogFunctionTemplateLoadsInFlight], (inFlight: number) => inFlight > 0],
+        hogFunctionTemplateLoading: [
+            (s) => [s.hogFunctionTemplateListLoadsInFlight, s.hogFunctionTemplateIdsLoading],
+            (listLoadsInFlight: number, idsLoading: string[]) =>
+                (templateId: string): boolean =>
+                    listLoadsInFlight > 0 || idsLoading.includes(templateId),
+        ],
         aiEmailDraftStatus: [
             (s) => [s.aiEmailDraftLoading, s.aiEmailDraftApplied, s.aiEmailDraft],
             (loading: boolean, applied: boolean, result: AiEmailDraftResult | null): AiEmailDraftStatusProps | null => {
@@ -4637,7 +4664,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (s) => [
                 s.workflow,
                 s.hogFunctionTemplatesById,
-                s.hogFunctionTemplatesLoading,
+                s.hogFunctionTemplateLoading,
                 s.scheduleStartsAt,
                 s.saveAttemptedActionIds,
                 s.integrations,
@@ -4645,7 +4672,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (
                 workflow: HogFlow,
                 hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-                hogFunctionTemplatesLoading: boolean,
+                hogFunctionTemplateLoading: (templateId: string) => boolean,
                 scheduleStartsAt: string | null,
                 saveAttemptedActionIds: string[] | null,
                 integrations: IntegrationType[] | null
@@ -4753,7 +4780,7 @@ export const workflowLogic = kea<workflowLogicType>([
                                 : undefined
                         if (
                             (isFunctionAction(action) || isTriggerFunction(action)) &&
-                            (template || !hogFunctionTemplatesLoading)
+                            (template || !hogFunctionTemplateLoading(action.config.template_id))
                         ) {
                             if (!template) {
                                 result.valid = false
@@ -5330,7 +5357,7 @@ export const workflowLogic = kea<workflowLogicType>([
                 ),
             ]
             for (const templateId of missing) {
-                actions.loadMissingHogFunctionTemplates([templateId])
+                actions.loadHogFunctionTemplateOnce(templateId)
             }
         },
         loadWorkflowSuccess: async ({ originalWorkflow }, _, __, previousState) => {
@@ -5343,7 +5370,7 @@ export const workflowLogic = kea<workflowLogicType>([
                 ),
             ]
             for (const templateId of missingTemplates) {
-                actions.loadMissingHogFunctionTemplates([templateId])
+                actions.loadHogFunctionTemplateOnce(templateId)
             }
             const previousSaveBaseline =
                 (cache.lastSavedWorkflow as HogFlow | undefined) ?? selectors.originalWorkflow(previousState)
@@ -5745,6 +5772,14 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             captureAiEmailDraft('workflow', request, aiEmailDraft, skipped)
         },
+        loadHogFunctionTemplateOnce: ({ templateId }) => {
+            if (
+                !values.hogFunctionTemplatesById[templateId] &&
+                !values.hogFunctionTemplateIdsLoading.includes(templateId)
+            ) {
+                actions.loadMissingHogFunctionTemplates([templateId])
+            }
+        },
         setWorkflowAction: async ({ actionId, action }) => {
             if (values.isViewOnly) {
                 return
@@ -5753,8 +5788,8 @@ export const workflowLogic = kea<workflowLogicType>([
             actions.setWorkflowValues({ actions: newActions })
             actions.autoSaveWorkflow()
             const templateId = 'template_id' in action.config ? action.config.template_id : undefined
-            if (templateId && !values.hogFunctionTemplatesById[templateId]) {
-                actions.loadMissingHogFunctionTemplates([templateId])
+            if (templateId) {
+                actions.loadHogFunctionTemplateOnce(templateId)
             }
         },
         setWorkflowActionEdges: async ({ actionId, edges }) => {
