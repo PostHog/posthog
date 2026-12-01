@@ -234,7 +234,6 @@ export interface PatchedEnterpriseEventDefinitionApi {
  * * `hog_function` - Destination
  * * `workflow` - Workflow
  * * `survey` - Survey
- * * `product_tour` - Product tour
  */
 export type ResourceReferenceTypeEnumApi =
     (typeof ResourceReferenceTypeEnumApi)[keyof typeof ResourceReferenceTypeEnumApi]
@@ -248,14 +247,13 @@ export const ResourceReferenceTypeEnumApi = {
     HogFunction: 'hog_function',
     Workflow: 'workflow',
     Survey: 'survey',
-    ProductTour: 'product_tour',
 } as const
 
 /**
  * A resource of a product that uses an action or an event. Serializes a `ResourceReference`.
  */
 export interface ResourceReferenceApi {
-    /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow, survey or product_tour.
+    /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow or survey.
      *
      * * `insight` - Insight
      * * `experiment` - Experiment
@@ -264,8 +262,7 @@ export interface ResourceReferenceApi {
      * * `cohort` - Cohort
      * * `hog_function` - Destination
      * * `workflow` - Workflow
-     * * `survey` - Survey
-     * * `product_tour` - Product tour */
+     * * `survey` - Survey */
     type: ResourceReferenceTypeEnumApi
     /** The resource's ID: an integer, a UUID, or an insight's short ID, depending on the type. */
     id: string
@@ -310,6 +307,37 @@ export interface EventDefinitionRecordApi {
     post_to_slack?: boolean
 }
 
+export interface EventDefinitionBulkUpdateHiddenRequestApi {
+    /**
+     * List of event definition UUIDs to update.
+     * @maxItems 500
+     */
+    ids: string[]
+    /** Target hidden state to apply to every matched event. `true` hides the events (and unverifies them, since an event cannot be both hidden and verified); `false` unhides them. */
+    hidden: boolean
+}
+
+export interface EventDefinitionBulkUpdateHiddenItemApi {
+    /** UUID of the event definition whose hidden state changed. */
+    id: string
+    /** The event's hidden state after the update. */
+    hidden: boolean
+}
+
+export interface BulkUpdateTagsUUIDErrorApi {
+    /** UUID of the object that was skipped. */
+    id: string
+    /** Why the object was skipped, e.g. 'Not found or no edit access'. */
+    reason: string
+}
+
+export interface EventDefinitionBulkUpdateHiddenResponseApi {
+    /** Events whose hidden state was changed. Events already in the target state are omitted. */
+    updated: EventDefinitionBulkUpdateHiddenItemApi[]
+    /** Events that were skipped (e.g. not found in this project), with a reason each. */
+    skipped: BulkUpdateTagsUUIDErrorApi[]
+}
+
 /**
  * * `add` - add
  * * `remove` - remove
@@ -351,13 +379,6 @@ export interface BulkUpdateTagsUUIDItemApi {
     id: string
     /** The object's full tag list after the update. */
     tags: string[]
-}
-
-export interface BulkUpdateTagsUUIDErrorApi {
-    /** UUID of the object that was skipped. */
-    id: string
-    /** Why the object was skipped, e.g. 'Not found or no edit access'. */
-    reason: string
 }
 
 export interface BulkUpdateTagsUUIDResponseApi {

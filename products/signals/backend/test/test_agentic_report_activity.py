@@ -985,6 +985,7 @@ async def test_select_repository_activity_does_not_raise_with_only_user_integrat
             False,
         ),
         ("RepositoryAccessError", None, False),
+        ("CredentialUnavailableError", None, False),
         ("UnknownSandboxError", None, False),
         ("UnknownSandboxError", "GitHub rejected the repository credentials", False),
         ("startup_requires_action", None, False),
@@ -1063,7 +1064,7 @@ async def test_run_agentic_report_activity_flags_transient_sandbox_failures(
         assert isinstance(error.value, ApplicationError)
         assert error.value.type == RESEARCH_SANDBOX_UNAVAILABLE_ERROR_TYPE
         assert not error.value.non_retryable
-    elif sandbox_error_type in {"RepositoryAccessError", "RepositoryCloneError"}:
+    elif sandbox_error_type in {"RepositoryAccessError", "RepositoryCloneError", "CredentialUnavailableError"}:
         assert isinstance(error.value, ApplicationError)
         assert error.value.type == sandbox_error_type
         assert error.value.non_retryable

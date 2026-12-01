@@ -24,7 +24,6 @@ from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.models.insight import Insight
-from products.product_tours.backend.models import ProductTour
 from products.surveys.backend.models import Survey
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
@@ -174,15 +173,6 @@ class _Fixtures:
             ids.append(str(survey.id))
         return [] if gone else ids
 
-    def product_tour(self, team: Team, *, node: dict[str, Any], gone: bool = False) -> list[str]:
-        ids = []
-        for conditions in self._display_conditions(node):
-            tour = ProductTour.objects.create(
-                team=team, name=self._name(), archived=gone, content={"conditions": conditions}
-            )
-            ids.append(str(tour.id))
-        return [] if gone else ids
-
 
 Builder = Callable[..., list[str]]
 
@@ -196,7 +186,6 @@ def _builders(fixtures: _Fixtures) -> dict[ResourceReferenceType, Builder]:
         ResourceReferenceType.HOG_FUNCTION: fixtures.hog_function,
         ResourceReferenceType.WORKFLOW: fixtures.workflow,
         ResourceReferenceType.SURVEY: fixtures.survey,
-        ResourceReferenceType.PRODUCT_TOUR: fixtures.product_tour,
     }
 
 
@@ -224,7 +213,6 @@ class TestEventReferences(APIBaseTest):
             ("hog_function", "/functions/{}"),
             ("workflow", "/workflows/{}/workflow"),
             ("survey", "/surveys/{}"),
-            ("product_tour", "/product_tours/{}"),
         ]
     )
     def test_lists_resources_that_use_the_event_directly_or_through_an_action(

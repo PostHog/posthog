@@ -23,7 +23,6 @@ from products.cdp.backend.facade import api as cdp_api
 from products.cohorts.backend.facade import api as cohorts_api
 from products.experiments.backend.facade import api as experiments_api
 from products.product_analytics.backend.facade import api as product_analytics_api
-from products.product_tours.backend.facade import api as product_tours_api
 from products.surveys.backend.facade import api as surveys_api
 from products.workflows.backend.facade import api as workflows_api
 
@@ -62,9 +61,6 @@ _KINDS: tuple[_ReferenceKind, ...] = (
         type=ResourceReferenceType.WORKFLOW, access_scope="hog_flow", url=lambda id: f"/workflows/{id}/workflow"
     ),
     _ReferenceKind(type=ResourceReferenceType.SURVEY, access_scope="survey", url=lambda id: f"/surveys/{id}"),
-    _ReferenceKind(
-        type=ResourceReferenceType.PRODUCT_TOUR, access_scope="product_tour", url=lambda id: f"/product_tours/{id}"
-    ),
 )
 
 
@@ -145,9 +141,6 @@ def _lookup_all(team: Team, event: str) -> Mapping[ResourceReferenceType, list[R
         ),
         ResourceReferenceType.SURVEY: lambda: surveys_api.surveys_referencing_event(
             project_id=project_id, match=match, limit=REFERENCE_CAP
-        ),
-        ResourceReferenceType.PRODUCT_TOUR: lambda: product_tours_api.product_tours_referencing_event(
-            team_id=team.id, match=match, limit=REFERENCE_CAP
         ),
     }
     found = {reference_type: _timed(reference_type, lookup) for reference_type, lookup in lookups.items()}

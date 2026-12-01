@@ -12,7 +12,6 @@ export const RESOURCE_REFERENCE_TYPE_LABELS: Record<ResourceReferenceTypeEnumApi
     hog_function: 'Destination',
     workflow: 'Workflow',
     survey: 'Survey',
-    product_tour: 'Product tour',
 }
 
 /** The references a table lists: every type but destinations, which the page's own destinations section lists, and only those whose name or type matches the search. */

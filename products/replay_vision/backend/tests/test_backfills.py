@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.utils import timezone
 
+from parameterized import parameterized
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.status import HTTP_429_TOO_MANY_REQUESTS
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
@@ -25,6 +26,16 @@ from products.replay_vision.backend.api.backfills import (
     ReplayScannerBackfillViewSet,
 )
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.capacity import InFlight, backfill_dispatch_budget
+from products.replay_vision.backend.core.constants import (
+    APPLY_SCANNER_WORKFLOW_NAME,
+    MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    ON_DEMAND_RESERVED_SCANNER_SLOTS,
+    ON_DEMAND_RESERVED_TEAM_SLOTS,
+    build_apply_scanner_workflow_id,
+)
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -39,8 +50,10 @@ from products.replay_vision.backend.models.replay_scanner import (
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
 from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.scanner_candidate_query import CandidateSession
+from products.replay_vision.backend.queries.variant_sampling import plan_variant_sampling
 from products.replay_vision.backend.quota import QuotaState, compute_quota_snapshot, spend_projection
 from products.replay_vision.backend.temporal.activities.backfill import (
+    _active_backfills_by_id,
     advance_backfill_cursor_activity,
     delete_backfill_schedule_activity,
     find_backfill_candidates_activity,
@@ -58,16 +71,6 @@ from products.replay_vision.backend.temporal.backfill_types import (
     PrepareBackfillTickOutput,
 )
 from products.replay_vision.backend.temporal.backfill_workflow import BackfillScannerWorkflow
-from products.replay_vision.backend.temporal.constants import (
-    APPLY_SCANNER_WORKFLOW_NAME,
-    MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    ON_DEMAND_RESERVED_SCANNER_SLOTS,
-    ON_DEMAND_RESERVED_TEAM_SLOTS,
-    backfill_dispatch_budget,
-    build_apply_scanner_workflow_id,
-)
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_types import CandidateSessionPayload
 from products.replay_vision.backend.temporal.types import CreateObservationInputs
@@ -129,7 +132,8 @@ def _make_backfill(scanner: ReplayScanner, **overrides) -> ReplayScannerBackfill
 def test_backfill_dispatch_budget_takes_the_tightest_cap(
     scanner_in_flight: int, team_in_flight: int, backfill_in_flight: int, expected: int
 ) -> None:
-    assert backfill_dispatch_budget(scanner_in_flight, team_in_flight, backfill_in_flight) == expected
+    in_flight = InFlight(team=team_in_flight, scanner=scanner_in_flight, backfill=backfill_in_flight)
+    assert backfill_dispatch_budget(in_flight) == expected
 
 
 @pytest.mark.django_db(transaction=True)
@@ -344,6 +348,21 @@ class TestBackfillTickActivities:
         scanner.save()
         running = _make_backfill(scanner)
         assert prepare_backfill_tick_activity(self._tick_inputs(running)).action == BackfillTickAction.SKIP
+
+    def test_a_child_environment_backfill_runs_under_the_scanners_team(self) -> None:
+        parent = _make_scanner().team
+        child = Team.objects.create(organization=parent.organization, project=parent.project, parent_team=parent)
+        scanner = _make_scanner(team=child)
+        backfill = _make_backfill(scanner)
+        assert _active_backfills_by_id()[backfill.id] == (child.id, scanner.id, BackfillStatus.RUNNING)
+
+        with patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls:
+            query_cls.return_value.run.return_value = []
+            result = find_backfill_candidates_activity(
+                FindBackfillCandidatesInputs(backfill_id=backfill.id, team_id=parent.id, candidate_limit=50)
+            )
+        assert query_cls.call_args.kwargs["team"].id == child.id
+        assert result.scanner_team_id == child.id
 
     def test_prepare_repauses_a_quota_paused_row(self) -> None:
         # The reaper can recreate a paused backfill's schedule unpaused; a SKIP here would tick forever.
@@ -779,6 +798,32 @@ class TestBackfillsApi(APIBaseTest):
         assert response.status_code == 400
         assert "ended before the start of the range" in response.json()["detail"]
 
+    @parameterized.expand([("sampled", 0.1, True), ("every_session", 1.0, False)])
+    @patch("products.replay_vision.backend.api.backfills.WindowedCandidateQuery")
+    def test_the_quote_samples_each_variant_at_the_rate_the_tick_uses(
+        self, _name: str, sampling_rate: float, balanced: bool, mock_query: MagicMock
+    ) -> None:
+        # A quote counted with the plain rate enumerates a different set of sessions than the tick dispatches.
+        mock_query.return_value.count.return_value = 3
+        experiment = create_experiment(self.team, "running-flag", launched=True, variants=["control", "test"])
+        self.scanner.scanner_type = ScannerType.EXPERIMENT
+        self.scanner.scanner_config = {"prompt": "p", "experiment_id": experiment.id}
+        self.scanner.sampling_rate = sampling_rate
+        self.scanner.save()
+        exposed = {"control": 900.0, "test": 100.0}
+
+        with patch(
+            "products.replay_vision.backend.queries.variant_sampling._variant_exposure_counts", return_value=exposed
+        ) as counted:
+            response = self.client.post(f"{self.base_url}/estimate/", self._window_body(), format="json")
+
+        assert response.status_code == 200, response.json()
+        plan = plan_variant_sampling(sampling_rate, exposed, None)
+        assert plan is not None
+        assert mock_query.call_args.kwargs["variant_sampling_rates"] == (plan.rates if balanced else None)
+        # At full sampling the exposure count changes nothing, so the quote must not pay for it.
+        assert counted.called is balanced
+
     def test_window_entirely_inside_the_settle_horizon_is_rejected(self) -> None:
         body = {
             "window_start": (timezone.now() - dt.timedelta(minutes=5)).isoformat(),
@@ -864,6 +909,39 @@ class TestBackfillsApi(APIBaseTest):
         assert ReplayScannerBackfill.objects.for_team(self.team.id).filter(scanner=self.scanner).count() == 1
         mock_upsert.assert_not_awaited()
         mock_resume.assert_not_awaited()
+
+    @patch("products.replay_vision.backend.temporal.schedule.a_resume_backfill_schedule", new_callable=AsyncMock)
+    @patch("products.replay_vision.backend.temporal.schedule.a_upsert_backfill_schedule", new_callable=AsyncMock)
+    @patch("products.replay_vision.backend.api.backfills.WindowedCandidateQuery")
+    def test_child_environment_reads_back_and_resumes_its_own_backfill(
+        self, mock_query: MagicMock, mock_upsert: AsyncMock, mock_resume: AsyncMock
+    ) -> None:
+        mock_query.return_value.count.return_value = 1
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        scanner = ReplayScanner.objects.create(
+            team=child,
+            name="child-scanner",
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "p"},
+            model=ScannerModel.GEMINI_3_8_FLASH,
+        )
+        base_url = f"/api/environments/{child.id}/vision/scanners/{scanner.id}/backfills"
+
+        created = self.client.post(f"{base_url}/", {**self._window_body(), "max_total_credits": 10**6}, format="json")
+        assert created.status_code == 201, created.json()
+        backfill_id = created.json()["id"]
+
+        assert [row["id"] for row in self.client.get(f"{base_url}/").json()["results"]] == [backfill_id]
+        assert self.client.get(f"{base_url}/{backfill_id}/").status_code == 200
+
+        ReplayScannerBackfill.objects.for_team(child.id).filter(pk=backfill_id).update(
+            status=BackfillStatus.PAUSED_QUOTA
+        )
+        resumed = self.client.post(f"{base_url}/{backfill_id}/resume/")
+        assert resumed.status_code == 200, resumed.json()
+        resume_call, upsert_call = mock_resume.await_args, mock_upsert.await_args
+        assert resume_call is not None and upsert_call is not None
+        assert resume_call.args[1] == upsert_call.args[1] == child.id
 
     def test_enumerating_actions_are_throttled_and_cheap_ones_are_not(self) -> None:
         # The global burst/sustained throttles extend PersonalApiKeyRateThrottle, which gates on
@@ -1040,15 +1118,16 @@ async def test_dispatch_starts_a_child_per_candidate_and_threads_the_walk_into_t
                 started_from_cursor_end_time=None,
                 started_from_cursor_session_id="",
                 more_work_below_cursor=True,
+                scanner_team_id=inputs.team_id + 1,
             ),
         }
     )
 
     await _run_backfill_tick(mocks, inputs)
 
-    assert [c["id"] for c in mocks.child_calls] == [
-        build_apply_scanner_workflow_id(inputs.scanner_id, "sess-a"),
-        build_apply_scanner_workflow_id(inputs.scanner_id, "sess-b"),
+    assert [(c["id"], c["inputs"].team_id) for c in mocks.child_calls] == [
+        (build_apply_scanner_workflow_id(inputs.scanner_id, "sess-a"), inputs.team_id + 1),
+        (build_apply_scanner_workflow_id(inputs.scanner_id, "sess-b"), inputs.team_id + 1),
     ]
     advance = next(call for fn, call in mocks.activity_calls if fn is advance_backfill_cursor_activity)
     # The activity owns how far the walk got; the workflow must not recompute it from the batch.
