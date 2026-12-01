@@ -10,7 +10,6 @@ import { VERDICT_COLOR } from './runStatus'
 export interface PushRound {
     headSha: string
     startedAt: string | null
-    /** Null until a run that did CI work completes. */
     wallSeconds: number | null
     failed: boolean
     pending: boolean

@@ -93,10 +93,6 @@ _SELECT = """
 # the author made, and gate runs are a PR's newest rounds, so they would push the author's own pushes
 # out of the per-PR cap.
 #
-# A no-op run sets neither end of a push's wall time, because a label, a review or a comment can start
-# runs on the same head SHA days before or after the push's CI work, and those runs skip in seconds.
-# No-op runs still count as a push and still set ``started_at``.
-#
 # The window functions run before ``LIMIT BY``, so ``pushes`` and ``rerun_cycles`` count every push.
 # Without the trailing ``LIMIT``, HogQL applies its default 100-row limit and truncates the result.
 _PUSH_ACTIVITY_SELECT = """
