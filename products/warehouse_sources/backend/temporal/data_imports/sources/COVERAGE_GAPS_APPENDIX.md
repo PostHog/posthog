@@ -2734,7 +2734,7 @@ Note: Fetched the official reference and read its complete list of three GET end
 
 ## Calendly — gaps
 
-Today (14): `activity_log_entries`, `contacts`, `event_type_memberships`, `event_types`, `group_relationships`, `groups`, `invitees`, `meeting_recap_transcripts`, `meeting_recaps`, `organization_memberships`, `outgoing_communications`, `routing_form_submissions`, `routing_forms`, `scheduled_events`
+Today (16): `activity_log_entries`, `contacts`, `event_type_memberships`, `event_types`, `group_relationships`, `groups`, `invitees`, `meeting_recap_transcripts`, `meeting_recaps`, `organization_invitations`, `organization_memberships`, `outgoing_communications`, `routing_form_submissions`, `routing_forms`, `scheduled_events`, `user_availability_schedules`
 
 Diffed against: <https://stoplight.io/api/v1/projects/cHJqOjY4NTM/table-of-contents>
 
@@ -2746,9 +2746,9 @@ Diffed against: <https://stoplight.io/api/v1/projects/cHJqOjY4NTM/table-of-conte
 - [x] `List activity log entries (/activity_log_entries)` — state/transition history for org and user changes; the audit trail for who changed what (medium)
 - [x] `List Recaps and Get Transcript (Notetaker)` — meeting recaps and transcripts tied to scheduled events, for content analysis of calls (medium)
 - [x] `List outgoing communications (/outgoing_communications)` — SMS and email sent per event — reminder/notification delivery data (medium)
-- [ ] `List User Availability Schedules (/user_availability_schedules)` — availability rules per user, needed to compute utilization against bookable hours (medium)
-- [ ] `Get Invitee No Show (/invitee_no_shows)` — no-show records; a headline meeting-quality metric (also surfaced on the invitee object) (medium)
-- [ ] `List Organization Invitations (/organizations/{uuid}/invitations)` — seat onboarding funnel — who was invited, when, and whether they accepted (low)
+- [x] `List User Availability Schedules (/user_availability_schedules)` — availability rules per user, needed to compute utilization against bookable hours (medium)
+- [ ] `Get Invitee No Show (/invitee_no_shows)` — no-show records; a headline meeting-quality metric (also surfaced on the invitee object) (medium) — skipped: the API has no list operation, only get, create and delete by UUID, and the synced `invitees` table already carries `no_show`
+- [x] `List Organization Invitations (/organizations/{uuid}/invitations)` — seat onboarding funnel — who was invited, when, and whether they accepted (low)
 
 Note: developer.calendly.com is a Gatsby shell with no fetchable spec; the real resource list is the Stoplight project it renders (project id cHJqOjY4NTM, browsable at https://calendly.stoplight.io/docs/api-docs). The table-of-contents JSON above lists every operation and model and is what I diffed against. Biggest issue: scheduled_events are synced without their invitees, so the source has meetings but no attendees.
 
