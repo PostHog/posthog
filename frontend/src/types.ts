@@ -378,6 +378,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
+    readonly type?: 'human' | 'service_account'
     uuid: string
     distinct_id: string
     first_name: string
