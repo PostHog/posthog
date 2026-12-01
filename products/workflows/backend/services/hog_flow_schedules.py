@@ -22,7 +22,6 @@ from products.workflows.backend.facade.contracts import ProcessedSchedules, Work
 from products.workflows.backend.facade.enums import HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import dispatch_queued_no_resolver
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences
 
@@ -212,6 +211,13 @@ def _never_reached_the_cdp_api(error: requests.ConnectionError) -> bool:
     return isinstance(cause, MaxRetryError) and isinstance(cause.reason, NewConnectionError)
 
 
+def _batch_dispatch_queued_nothing(error: Exception) -> bool:
+    # A 5xx can follow the enqueue, so only a rejection or a connect timeout proves no resolver runs.
+    if isinstance(error, requests.HTTPError):
+        return error.response is not None and error.response.status_code < 500
+    return isinstance(error, requests.ConnectTimeout)
+
+
 def _return_to_due(chunk: list[ScheduledRun]) -> None:
     for run in chunk:
         returned = HogFlowSchedule.objects.filter(
@@ -328,7 +334,7 @@ def process_due_schedules() -> ProcessedSchedules:
                             # Keep the job and its recorded cap: a failed dispatch may still have queued the resolver.
                             dispatch_error = e
                 if dispatch_error is not None:
-                    if dispatch_queued_no_resolver(dispatch_error):
+                    if _batch_dispatch_queued_nothing(dispatch_error):
                         _return_to_due([claim])
                     raise dispatch_error
                 if still_active:
