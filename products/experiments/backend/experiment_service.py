@@ -59,6 +59,7 @@ from posthog.exceptions import (
 from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
 from posthog.models.activity_logging.model_activity import is_impersonated_session
 from posthog.models.activity_logging.utils import get_changed_fields_local
+from posthog.models.integration.github import GITHUB_LOGIN_RE
 from posthog.models.person.util import get_person_ids_and_uuids_by_uuids
 from posthog.models.property.parse import parse_property_group_data
 from posthog.models.team.extensions import get_or_create_team_extension
@@ -2906,6 +2907,16 @@ class ExperimentService:
 
         return experiment
 
+    def _cleanup_pr_assignee_login(self) -> str | None:
+        if not isinstance(self.user, User):
+            return None
+        # The team fallback can hold another member's login: linking an existing installation
+        # copies the installer's login onto the new integration.
+        login = self.user.get_github_login(include_team_fallback=False)
+        if not login or not GITHUB_LOGIN_RE.fullmatch(login):
+            return None
+        return login
+
     def _maybe_open_cleanup_pr(
         self,
         experiment: Experiment,
@@ -2961,8 +2972,7 @@ class ExperimentService:
                 experiment.save(update_fields=["repository"])
 
             plan = cleanup_plan(conclusion, experiment.feature_flag.variants or [])
-            assignee_login = self.user.get_github_login() if isinstance(self.user, User) else None
-            title, description = build_cleanup_prompt(experiment, flag_key, plan, assignee_login)
+            title, description = build_cleanup_prompt(experiment, flag_key, plan, self._cleanup_pr_assignee_login())
             team = experiment.team
             user_id = self.user.id
             experiment_id = experiment.id

@@ -111,8 +111,8 @@ def build_cleanup_prompt(
     variants = ", ".join(variant_keys(experiment.feature_flag.variants or [])) or "(boolean / none)"
     assign_lines = (
         [
-            f'After opening the pull request, assign it to the GitHub user "{assignee_login}", who ended the experiment: `gh pr edit <number> --add-assignee {assignee_login}`.',
-            "If GitHub refuses the assignment, say so in your final note.",
+            f'After opening the pull request, assign it to the GitHub user "{assignee_login}", who ended the experiment: `gh pr edit --add-assignee {assignee_login}`.',
+            "If that command fails, leave the pull request unassigned.",
         ]
         if assignee_login
         else []

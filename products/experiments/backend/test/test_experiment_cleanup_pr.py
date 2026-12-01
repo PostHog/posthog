@@ -10,6 +10,7 @@ from parameterized import parameterized
 from rest_framework.test import APIRequestFactory
 from social_django.models import UserSocialAuth
 
+from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.user_integration import UserIntegration
@@ -238,9 +239,12 @@ class TestExperimentCleanupPr(APIBaseTest):
 
     @parameterized.expand(
         [
-            # (name, github_login, expected_assign_command or None)
-            ("github_login_known", "octo-dev", "gh pr edit <number> --add-assignee octo-dev"),
-            ("no_github_login", None, None),
+            # (name, social_auth_login, team_integration_login, expected_assign_command or None)
+            ("own_github_login", "octo-dev", None, "gh pr edit --add-assignee octo-dev"),
+            ("no_github_login", None, None, None),
+            # Linking an existing installation copies the installer's login onto the linker's integration.
+            ("only_team_integration_login", None, "installer-dev", None),
+            ("malformed_login", "octo-dev; rm -rf /", None, None),
         ]
     )
     @patch("products.experiments.backend.experiment_service.report_user_action")
@@ -249,7 +253,8 @@ class TestExperimentCleanupPr(APIBaseTest):
     def test_cleanup_pr_is_assigned_to_the_user_who_ended_the_experiment(
         self,
         _name,
-        github_login,
+        social_auth_login,
+        team_integration_login,
         expected_assign_command,
         mock_repository_names,
         mock_create_task,
@@ -257,9 +262,18 @@ class TestExperimentCleanupPr(APIBaseTest):
     ):
         mock_repository_names.return_value = {"posthog/posthog": "posthog/posthog"}
         mock_create_task.return_value = SimpleNamespace(task_id=uuid4())
-        if github_login:
+        if social_auth_login:
             UserSocialAuth.objects.create(
-                user=self.user, provider="github", uid="12345", extra_data={"login": github_login}
+                user=self.user, provider="github", uid="12345", extra_data={"login": social_auth_login}
+            )
+        if team_integration_login:
+            Integration.objects.create(
+                team=self.team,
+                kind="github",
+                integration_id="inst-1",
+                config={"connecting_user_github_login": team_integration_login},
+                sensitive_config={},
+                created_by=self.user,
             )
         experiment = self._running_experiment(repository="posthog/posthog")
 
