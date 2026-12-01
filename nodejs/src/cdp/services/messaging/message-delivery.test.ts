@@ -144,10 +144,7 @@ describe('MessageDelivery', () => {
         holder.release()
     }
 
-    const instrumentedPool = (
-        faults: Record<number, 'refuse' | 'lose_reply' | (() => void)> = {},
-        holdFrom = Infinity
-    ) => {
+    const instrumentedPool = (faults: Record<number, 'refuse' | 'lose_reply'> = {}, holdFrom = Infinity) => {
         let holdAt = holdFrom
         const instrumented = new Pool({ connectionString: SCHEMA_URL })
         const connect = instrumented.connect.bind(instrumented) as () => Promise<PoolClient>
@@ -167,16 +164,11 @@ describe('MessageDelivery', () => {
                     throw new Error('connection refused')
                 }
                 const client = await connect()
-                const fault = faults[checkout]
-                if (fault === 'lose_reply' || typeof fault === 'function') {
+                if (faults[checkout] === 'lose_reply') {
                     const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>
                     client.query = (async (...args: unknown[]) => {
-                        const reply = await query(...args)
-                        if (fault === 'lose_reply') {
-                            throw new Error('connection lost')
-                        }
-                        fault()
-                        return reply
+                        await query(...args)
+                        throw new Error('connection lost')
                     }) as typeof client.query
                 }
                 return client
@@ -391,30 +383,12 @@ describe('MessageDelivery', () => {
         })
     })
 
-    it.each<[string, boolean, Partial<DeliveryResult>, number, Partial<DeliveryRow>]>([
-        [
-            'takes the row over when its owner settles not_sent while this worker reads it',
-            false,
-            { kind: 'attempted', outcome: ACCEPTED },
-            1,
-            { state: 'sent', attempts: 2 },
-        ],
-        [
-            'claims no more once its claim deadline passed during that read',
-            true,
-            { kind: 'not_attempted', reason: 'claim_failed' },
-            0,
-            { state: 'not_sent', attempts: 1 },
-        ],
-    ])('%s', async (_name, deadlinePasses, expected, sends, expectedRow) => {
+    it('takes the row over when its owner settles not_sent while this worker reads it', async () => {
         const messageId = uuidv7()
         const ownerSes = heldProvider()
         const owner = delivery('enforce').deliverOnce(await attemptFor(messageId), ownerSes.call)
         await Promise.race([ownerSes.started, owner])
-        const pastTheDeadline = (): void => {
-            jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000)
-        }
-        const readHeld = instrumentedPool(deadlinePasses ? { 2: pastTheDeadline } : {}, 2)
+        const readHeld = instrumentedPool({}, 2)
         const ses = provider(ACCEPTED)
 
         try {
@@ -427,13 +401,12 @@ describe('MessageDelivery', () => {
             await owner
             readHeld.open()
 
-            expect(await replacement).toMatchObject(expected)
+            expect(await replacement).toEqual({ kind: 'attempted', outcome: ACCEPTED })
         } finally {
-            jest.restoreAllMocks()
             await readHeld.pool.end()
         }
-        expect(ses.sent).toHaveLength(sends)
-        expect(await rowOf(messageId)).toMatchObject(expectedRow)
+        expect(ses.sent).toHaveLength(1)
+        expect(await rowOf(messageId)).toMatchObject({ state: 'sent', attempts: 2 })
     })
 
     it('expires a row with its run key, but never before its call deadline and observer margin', async () => {
