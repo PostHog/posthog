@@ -81,9 +81,11 @@ META_PERMISSION_ERROR_CODE = 10
 # Meta error code 9005, "Video content was not found": a media page asks a video post that Meta can
 # no longer find for one of `MEDIA_REFUSABLE_FIELDS`.
 META_VIDEO_NOT_FOUND_ERROR_CODE = 9005
-# Posts in a row on a refused media page whose refusable-field read may fail with a retryable error before
-# the sync fails. A throttle or an outage fails every post, a post Meta cannot serve fails alone.
+# On a refused media page, the sync fails when the refusable-field read of 3 posts in a row fails with a
+# retryable error, or when such skips exceed max(3, a tenth of the page's posts). A throttle or an outage
+# fails many posts, a post Meta cannot serve fails alone, and a degraded Meta fails posts at random.
 MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS = 3
+MEDIA_MAX_RETRYABLE_SKIP_SHARE = 0.1
 
 
 class InstagramAPIError(Exception):
@@ -91,7 +93,9 @@ class InstagramAPIError(Exception):
 
 
 class InstagramRetryableError(InstagramAPIError):
-    pass
+    def __init__(self, message: str, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class InstagramAuthError(InstagramAPIError):
@@ -103,7 +107,7 @@ class InstagramPermissionError(InstagramAPIError):
 
 
 class InstagramBadRequestError(InstagramAPIError):
-    def __init__(self, message: str, code: Any = None) -> None:
+    def __init__(self, message: str, code: int | None = None) -> None:
         super().__init__(message)
         self.code = code
 
@@ -273,6 +277,10 @@ class InstagramClient:
         reraise=True,
     )
     def get(self, url: str) -> dict[str, Any]:
+        return self.get_once(url)
+
+    def get_once(self, url: str) -> dict[str, Any]:
+        """Send one request, without the retries of `get`."""
         if self._requests_made >= self._max_requests:
             # Backstop only: every loop that can fan out checks `has_request_budget` and
             # stops cleanly before it gets here, so reaching this is a caller bug and the
@@ -320,7 +328,7 @@ class InstagramClient:
             or code in META_THROTTLE_ERROR_CODES
             or code in META_TRANSIENT_ERROR_CODES
         ):
-            raise InstagramRetryableError(f"Instagram API error (retryable): {detail}")
+            raise InstagramRetryableError(f"Instagram API error (retryable): {detail}", code=code)
 
         if response.status_code == 401 or code in META_AUTH_ERROR_CODES:
             raise InstagramAuthError(f"{AUTH_ERROR_PREFIX}: {detail}")
@@ -391,17 +399,40 @@ def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger)
     Each post on a refused page then reads the refusable fields on its own, so only the post Meta
     cannot serve keeps them empty. The next page asks for every field again.
     """
+    transient_refusal = False
     try:
         return client.get(url)
     except InstagramBadRequestError as error:
         if error.code != META_VIDEO_NOT_FOUND_ERROR_CODE:
             raise
         logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
+    except InstagramRetryableError as error:
+        # Meta can also refuse such a page with a transient code on every retry.
+        if error.code not in META_TRANSIENT_ERROR_CODES:
+            raise
+        transient_refusal = True
+        logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
 
+    if not client.has_request_budget():
+        # Without a cursor the checkpoint stays on this page, so the next sync reads it again.
+        return {}
     body = client.get(_with_query_param(url, "fields", MEDIA_PAGE_SAFE_FIELDS))
+    if transient_refusal and client.has_request_budget():
+        # An outage fails the read above too. Meta answered it, so try the full page once more:
+        # a short outage that ended during the retries then costs one request, not one per post.
+        try:
+            return client.get_once(url)
+        except (InstagramAuthError, InstagramPermissionError):
+            raise
+        except (InstagramAPIError, requests.RequestException) as error:
+            logger.warning(f"Instagram: reading the refusable fields of a media page post by post: {error}")
+
     rows = body.get("data")
+    rows = rows if isinstance(rows, list) else []
+    max_retryable_skips = max(MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS, int(len(rows) * MEDIA_MAX_RETRYABLE_SKIP_SHARE))
     consecutive_retryable_skips = 0
-    for row in rows if isinstance(rows, list) else []:
+    retryable_skips = 0
+    for row in rows:
         if not isinstance(row, dict) or not row.get("id"):
             continue
         if not client.has_request_budget():
@@ -417,9 +448,13 @@ def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger)
             continue
         except InstagramRetryableError as error:
             # Meta already refused this page, so a post it cannot serve can answer with a transient error
-            # instead of 9005. Several in a row point at a throttle or an outage: fail so the sync retries.
+            # instead of 9005. Many point at a throttle or an outage: fail so the sync retries.
             consecutive_retryable_skips += 1
-            if consecutive_retryable_skips >= MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS:
+            retryable_skips += 1
+            if (
+                consecutive_retryable_skips >= MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS
+                or retryable_skips > max_retryable_skips
+            ):
                 raise
             logger.warning(f"Instagram: skipping refusable fields for media {media_id}: {error}")
             continue

@@ -15,7 +15,7 @@ from posthog.hogql import ast
 from posthog.hogql.parser import parse_expr
 
 from products.error_tracking.backend.facade.contracts import ErrorTrackingIssueBasics
-from products.today.backend.facade.contracts import HighlightContext
+from products.highlights.backend.facade.contracts import HighlightContext
 from products.web_analytics.backend import today_highlights
 from products.web_analytics.backend.facade.rage_pages import ErrorsBeforeRage, RagePage
 from products.web_analytics.backend.facade.today_highlights import HIGHLIGHT_SOURCES

@@ -247,6 +247,17 @@ _SCALAR_ARRAY_ITEM_TYPES = (
 )
 
 _POSIX_CLASS_PATTERN = re.compile(r"\[:\^?[a-z]+:\]")
+_TRANSFORM_SEARCH = "__hogql_transform_search"
+
+
+def _is_literal(expr: ast.Expr) -> bool:
+    if isinstance(expr, ast.Array):
+        return all(isinstance(item, ast.Constant) for item in expr.exprs)
+    return isinstance(expr, ast.Constant)
+
+
+def _maps_to_literals(transform: ast.Call) -> bool:
+    return len(transform.args) in {3, 4} and all(_is_literal(arg) for arg in transform.args[2:])
 
 
 def _is_null_constant(expr: ast.Expr) -> bool:
@@ -991,6 +1002,8 @@ class TrinoPrinter(PostgresPrinter):
             return self._visit_any_heavy(node)
         if name == "multimatchanyindex":
             return self._visit_multi_match_any_index(node)
+        if name == "transform" and _maps_to_literals(node):
+            return self._visit_literal_transform(node)
         if name in {"avgweighted", "avgweightedif"}:
             return self._visit_weighted_average(node)
         if name == "tonullablestring":
@@ -1277,7 +1290,7 @@ class TrinoPrinter(PostgresPrinter):
             binary_args = self._visit_binary_args(node)
             return f"any_match({binary_args.right}, __hogql_needle -> strpos(lower({binary_args.left}), lower(__hogql_needle)) > 0)"
         if name == "arrayelement":
-            return self._visit_binary_function(node, "element_at")
+            return self._visit_array_element_call(node)
         if name == "arraydistinct":
             return self._visit_unary_function(node, "array_distinct")
         if name == "extractall":
@@ -2809,6 +2822,17 @@ class TrinoPrinter(PostgresPrinter):
             return most_frequent
         default = "''" if isinstance(value_type, ast.StringType) else "BIGINT '0'"
         return f"coalesce({most_frequent}, {default})"
+
+    def _visit_literal_transform(self, node: ast.Call) -> str:
+        value, source, target = (self.visit(arg) for arg in node.args[:3])
+        bound_value = f"{_TRANSFORM_SEARCH}[1]"
+        bound_source = f"{_TRANSFORM_SEARCH}[2]"
+        fallback = self.visit(node.args[3]) if len(node.args) == 4 else bound_value
+        return (
+            f"element_at(transform(ARRAY[ROW({value}, {source})], {_TRANSFORM_SEARCH} -> "
+            f"CASE WHEN contains({bound_source}, {bound_value}) "
+            f"THEN element_at({target}, array_position({bound_source}, {bound_value})) ELSE {fallback} END), 1)"
+        )
 
     def _visit_multi_match_any_index(self, node: ast.Call) -> str:
         if len(node.args) != 2:
@@ -4883,7 +4907,20 @@ class TrinoPrinter(PostgresPrinter):
                 else "json_extract_scalar"
             )
             return f"{function}({self.visit(node.array)}, {self._json_path([self._constant_string(node.property)])})"
-        return f"element_at({self.visit(node.array)}, {self.visit(node.property)})"
+        return self._visit_element_at(node.array, node.property)
+
+    def _visit_array_element_call(self, node: ast.Call) -> str:
+        if len(node.args) != 2:
+            self._invalid_function_arguments(node, f"{node.name} expects exactly 2 arguments in Trino mode.")
+        return self._visit_element_at(node.args[0], node.args[1])
+
+    def _visit_element_at(self, container: ast.Expr, key: ast.Expr) -> str:
+        printed_container = self.visit(container)
+        printed_key = self.visit(key)
+        is_literal_index = isinstance(key, ast.Constant) and isinstance(key.value, int)
+        if isinstance(self._resolve_type(container), ast.ArrayType) and not is_literal_index:
+            printed_key = f"NULLIF({printed_key}, 0)"
+        return f"element_at({printed_container}, {printed_key})"
 
     def _constant_string(self, node: ast.Expr) -> str:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):

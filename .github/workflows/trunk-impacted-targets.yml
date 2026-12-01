@@ -67,9 +67,10 @@ jobs:
                   node-version-file: .nvmrc
                   token: ${{ github.token }}
 
-            # The target script runs .github/scripts/hoglint_map.py under `uv run
-            # --no-project` to find a changed product's importers; the script pins
-            # hoglint, so no Python project sync is needed. A missing uv widens those
+            # The target script runs .github/scripts/hoglint_run.py under `uv run
+            # --no-project` for `hoglint watched --map`: a changed product's importers,
+            # whether it is isolated and its watched files. The script pins Hoglint and
+            # Django, so no Python project sync is needed. A missing uv widens those
             # products to every backend lane rather than failing the job.
             - uses: ./.github/actions/setup-uv
               with:
@@ -340,12 +341,15 @@ jobs:
             }}
         runs-on: ubuntu-24.04
         timeout-minutes: 5
-        permissions: {}
+        permissions:
+            pull-requests: read
         steps:
             - name: Fail when Python or frontend changes ride with Node or Rust changes
               env:
                   LANE_PROPERTIES: ${{ needs.compute.outputs.telemetry }}
-                  OVERRIDDEN: ${{ contains(github.event.pull_request.labels.*.name, 'cross-lane-change') }}
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  EVENT_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
               run: |
                   set -uo pipefail
                   props="${LANE_PROPERTIES:-}"
@@ -371,11 +375,16 @@ jobs:
                   echo "Node or Rust PR queued behind this one would run the Django and frontend suites."
                   echo "Split it into separate PRs. hogli ci:preflight reports this before you push."
 
-                  if [ "$OVERRIDDEN" = "true" ]; then
+                  # Renovate adds its labels after it opens the PR, so the labels in the event payload can be out of date.
+                  if ! labels="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"; then
+                      echo "::notice::Could not read the current labels of this PR; using the labels in the event."
+                      labels="$(printf '%s' "$EVENT_LABELS" | jq -r '.[]')"
+                  fi
+                  if printf '%s\n' "$labels" | grep -qx 'cross-lane-change'; then
                       echo "::warning::This PR mixes lanes and carries the 'cross-lane-change' label, so the check passes."
                       exit 0
                   fi
-                  echo "::error::This PR mixes Python or frontend changes with Node or Rust changes. Split it, or, if the halves must land together, add the 'cross-lane-change' label and push again."
+                  echo "::error::This PR mixes Python or frontend changes with Node or Rust changes. Split it, or, if the halves must land together, add the 'cross-lane-change' label and re-run this job."
                   exit 1
 
     comment:
