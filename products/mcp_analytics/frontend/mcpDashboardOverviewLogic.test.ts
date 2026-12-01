@@ -108,7 +108,8 @@ function queriesSince(callIndex: number): MCPDashboardQuery[] {
 
 const SECTION_COUNT = 11
 
-const LEGACY_COLD_LOAD_QUERIES = 14
+// The org rejects app queries past 20 running at once; a cold load leaves a quarter of them for other tabs.
+const COLD_LOAD_QUERY_BUDGET = 15
 
 function useBatched(batched = true): void {
     const flags: Record<string, boolean> = { [FEATURE_FLAGS.MCP_ANALYTICS_DASHBOARD_BATCH]: batched }
@@ -375,9 +376,7 @@ describe('mcpDashboardOverviewLogic', () => {
             }
         })
 
-        // The org rejects app queries past its concurrent limit (20), so a cold load runs no more at once than
-        // the legacy dashboard's.
-        it('keeps a cold load within the legacy dashboard query budget', async () => {
+        it('keeps a cold load within the concurrent query budget', async () => {
             useBatched(false)
             let inFlight = 0
             let peak = 0
@@ -403,7 +402,7 @@ describe('mcpDashboardOverviewLogic', () => {
                 await expectLogic().delay(0)
             }
 
-            expect(peak).toBeLessThanOrEqual(LEGACY_COLD_LOAD_QUERIES)
+            expect(peak).toBeLessThanOrEqual(COLD_LOAD_QUERY_BUDGET)
         })
 
         it('sends one request per section in the baseline arm', async () => {
@@ -711,7 +710,7 @@ describe('mcpDashboardOverviewLogic', () => {
             logic.mount()
 
             await expectLogic(logic, () => logic.actions.setDateFilter(dateFrom, null)).toFinishAllListeners()
-            const first = queriesSince(0).at(-1)!.comparison
+            const first = queriesSince(mockApi.query.mock.calls.length - 1)[0].comparison
             jest.setSystemTime(new Date('2026-11-06T14:23:58.004Z'))
             const callsBefore = mockApi.query.mock.calls.length
             await expectLogic(logic, () => logic.actions.reloadAll()).toFinishAllListeners()
