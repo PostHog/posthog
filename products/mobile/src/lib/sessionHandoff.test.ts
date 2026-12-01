@@ -1,5 +1,5 @@
 import * as WebBrowser from 'expo-web-browser'
-import { Linking } from 'react-native'
+import { Linking, Platform } from 'react-native'
 import { useAuthStore } from '@/auth/authStore'
 import { redirectSystemPath } from '../../app/+native-intent'
 import { HANDOFF_PARAM, handoffId, handoffMarker, takeHandoff } from '../../shared/handoffProtocol'
@@ -8,7 +8,10 @@ import { openPostHogUrl, receiveSessionHandoff } from './sessionHandoff'
 
 jest.mock('@/auth/authStore', () => ({ useAuthStore: { getState: jest.fn() } }))
 jest.mock('./environment', () => ({ isInternalBuild: true }))
-jest.mock('expo-web-browser', () => ({ openBrowserAsync: jest.fn() }))
+jest.mock('expo-web-browser', () => ({
+    openBrowserAsync: jest.fn().mockResolvedValue({ type: 'opened' }),
+    getCustomTabsSupportingBrowsersAsync: jest.fn(),
+}))
 jest.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }))
 
 const ID = '00000000-0000-4000-8000-000000000001'
@@ -76,14 +79,38 @@ describe('session handoff', () => {
         'https://eu.posthog.com/project/3/inbox/reports/abc-123?link_source=slack',
     ])('opens the app link %s in an in-app browser', async (url) => {
         await openPostHogUrl(url)
-        expect(WebBrowser.openBrowserAsync).toHaveBeenCalledWith(expect.stringContaining(url.split('?')[0] ?? url))
+        expect(WebBrowser.openBrowserAsync).toHaveBeenCalledWith(expect.stringContaining(url), undefined)
         expect(Linking.openURL).not.toHaveBeenCalled()
     })
 
-    it('opens a web-only report page in the system browser', async () => {
-        const url = 'https://us.posthog.com/project/2/inbox/reports/triage'
+    it.each([
+        'https://us.posthog.com/project/2/inbox/reports/triage',
+        'https://posthog.example.com/project/2/inbox/reports/abc-123',
+        'https://example.com/inbox/reports/abc-123',
+    ])('opens %s in the system browser', async (url) => {
         await openPostHogUrl(url)
         expect(Linking.openURL).toHaveBeenCalledWith(expect.stringContaining(url))
+        expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled()
+    })
+
+    it('resolves while the in-app browser stays open, so callers can record the open', async () => {
+        jest.mocked(WebBrowser.openBrowserAsync).mockReturnValue(new Promise(() => undefined))
+        await expect(openPostHogUrl('https://us.posthog.com/project/2/inbox/reports/abc-123')).resolves.toBeUndefined()
+    })
+
+    it('falls back to the system browser when no in-app browser is available', async () => {
+        const restore = Platform.OS
+        Platform.OS = 'android'
+        jest.mocked(WebBrowser.getCustomTabsSupportingBrowsersAsync).mockResolvedValue({
+            browserPackages: [],
+            servicePackages: [],
+        })
+        try {
+            await openPostHogUrl('https://us.posthog.com/project/2/inbox/reports/abc-123')
+        } finally {
+            Platform.OS = restore
+        }
+        expect(Linking.openURL).toHaveBeenCalledWith(expect.stringContaining('/project/2/inbox/reports/abc-123'))
         expect(WebBrowser.openBrowserAsync).not.toHaveBeenCalled()
     })
 
