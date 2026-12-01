@@ -13,7 +13,6 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.personal_api_key import (
     PersonalAPIKeyRollSerializer,
@@ -28,11 +27,9 @@ from posthog.api.utils import action
 from posthog.auth import SessionAuthentication
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.ip_restrictions import enforce_credential_ip_restrictions
-from posthog.models import OrganizationMembership, PersonalAPIKey, Team, User
-from posthog.models.personal_api_key import max_personal_api_keys_for_user
+from posthog.models import OrganizationMembership, PersonalAPIKey, User
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission
-from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.service_accounts import operations
 from posthog.utils import posthoganalytics
 
@@ -221,36 +218,20 @@ class ServiceAccountViewSet(
         self.check_key_write_session(request)
         self.check_creation_enabled(request)
         membership = self.get_object()
-        owner = membership.user
-        if not owner.is_active:
-            raise serializers.ValidationError("Enable this service account before creating an API key.")
-        limit = max_personal_api_keys_for_user(owner)
-        if PersonalAPIKey.objects.filter(user=owner).count() >= limit:
-            raise serializers.ValidationError(f"This service account can have at most {limit} API keys.")
-
         data = request.validated_data
         organization_ids = [str(self.organization.id)]
         team_ids = data.get("scoped_teams", [])
-        scopes = normalize_personal_api_key_scopes(data["scopes"], owner)
+        scopes = normalize_personal_api_key_scopes(data["scopes"], membership.user)
         enforce_credential_ip_restrictions(request, organization_ids, team_ids)
         enforce_credential_two_factor(request, organization_ids, team_ids)
-        if Team.objects.filter(organization=self.organization, pk__in=team_ids).count() != len(set(team_ids)):
-            raise serializers.ValidationError({"scoped_teams": "Select projects in this organization."})
-        try:
-            teams = AccessibleTeams.for_user(owner, team_ids) if team_ids else AccessibleTeams.all_for(owner)
-            minted = mint_personal_api_key(
-                owner,
-                label=data["label"],
-                scopes=scopes,
-                teams=teams,
-                organization_ids=organization_ids,
-                expires_at=data.get("expires_at"),
-                description=data.get("description"),
-            )
-        except CredentialScopeDenied:
-            raise serializers.ValidationError(
-                {"scoped_teams": "The service account cannot access these projects."}
-            ) from None
+        minted = operations.create_api_key(
+            membership,
+            label=data["label"],
+            scopes=scopes,
+            team_ids=team_ids,
+            expires_at=data.get("expires_at"),
+            description=data.get("description"),
+        )
         result = {**ServiceAccountAPIKeySerializer(minted.key).data, "value": minted.value}
         return Response(result, status=status.HTTP_201_CREATED)
 
@@ -276,20 +257,7 @@ class ServiceAccountViewSet(
             except serializers.ValidationError as error:
                 raise serializers.ValidationError({"expires_at": error.detail}) from None
         if "scoped_teams" in data:
-            team_ids = data["scoped_teams"]
-            if Team.objects.filter(organization=self.organization, pk__in=team_ids).count() != len(set(team_ids)):
-                raise serializers.ValidationError({"scoped_teams": "Select projects in this organization."})
-            try:
-                teams = (
-                    AccessibleTeams.for_user(membership.user, team_ids)
-                    if team_ids
-                    else AccessibleTeams.all_for(membership.user)
-                )
-                data["scoped_teams"] = list(teams.team_ids or [])
-            except CredentialScopeDenied:
-                raise serializers.ValidationError(
-                    {"scoped_teams": "The service account cannot access these projects."}
-                ) from None
+            data["scoped_teams"] = list(operations.api_key_teams(membership, data["scoped_teams"]).team_ids or [])
         data["scoped_organizations"] = [str(self.organization.id)]
         serializer = PersonalAPIKeySerializer(context={"request": request})
         key = serializer.update(key, data)
