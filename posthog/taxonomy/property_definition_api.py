@@ -23,7 +23,12 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.statement_timeout import statement_timeout
-from posthog.api.tagged_item import TaggedItemSerializerMixin, TaggedItemViewSetMixin
+from posthog.api.tagged_item import (
+    BULK_UPDATE_TAGS_MAX_TAGS,
+    TAG_NAME_MAX_LENGTH,
+    TaggedItemSerializerMixin,
+    TaggedItemViewSetMixin,
+)
 from posthog.api.utils import action
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
@@ -35,6 +40,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE, property_usage_instance_id
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.utils import UUIDT
 from posthog.settings import EE_AVAILABLE
 from posthog.taxonomy.definition_listing import (
@@ -353,6 +359,14 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
         default=None,
     )
 
+    tags = serializers.CharField(
+        help_text=(
+            "JSON-encoded list of tag names, at most 100 names of up to 255 characters each. "
+            "Keeps properties that carry any of them."
+        ),
+        required=False,
+    )
+
     ordering = serializers.ChoiceField(
         choices=QueryUsageOrdering.choices,
         required=False,
@@ -369,6 +383,15 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
 
     def validate_excluded_properties(self, value: str) -> list[str]:
         return parse_json_encoded_list(value)
+
+    def validate_tags(self, value: str) -> list[str]:
+        tags = parse_json_encoded_list(value)
+        # Tag writes are capped at these sizes, so a longer list or name can match nothing and only costs the query.
+        if len(tags) > BULK_UPDATE_TAGS_MAX_TAGS:
+            raise ValidationError(f"At most {BULK_UPDATE_TAGS_MAX_TAGS} tags")
+        if any(len(tag) > TAG_NAME_MAX_LENGTH for tag in tags):
+            raise ValidationError(f"Tag names are at most {TAG_NAME_MAX_LENGTH} characters")
+        return tags
 
     def validate(self, attrs):
         type_ = attrs.get("type", "event")
@@ -606,6 +629,27 @@ class QueryContext:
                 ),
             )
         return self
+
+    def with_tags_filter(self, tags: list[str] | None) -> Self:
+        if not tags:
+            return self
+        # EXISTS, not a join, keeps one row per definition, so the page stays a page and the count stays a count.
+        tags_filter = (
+            " AND EXISTS (SELECT 1 FROM posthog_taggeditem"
+            " JOIN posthog_tag ON posthog_tag.id = posthog_taggeditem.tag_id"
+            " WHERE posthog_taggeditem.content_type_id = %(tagged_content_type_id)s"
+            f" AND posthog_taggeditem.object_uuid = {self.property_definition_table}.id"
+            " AND posthog_tag.name = ANY(%(tags)s))"
+        )
+        return dataclasses.replace(
+            self,
+            excluded_properties_filter=self.excluded_properties_filter + tags_filter,
+            params={
+                **self.params,
+                "tags": tags,
+                "tagged_content_type_id": content_type_for(PropertyDefinition).id,
+            },
+        )
 
     def with_restricted_filter(self, restricted_property_names: set[str]) -> Self:
         if not restricted_property_names:
@@ -953,6 +997,7 @@ class PropertyDefinitionViewSet(
                     else set()
                 )
                 .with_verified_filter(query.validated_data.get("verified"), use_enterprise_taxonomy=EE_AVAILABLE)
+                .with_tags_filter(query.validated_data.get("tags"))
             )
 
             span.set_attribute("joins_event_property", query_context.should_join_event_property)
@@ -1194,6 +1239,10 @@ class PropertyDefinitionViewSet(
 
         # Virtual properties exist for events, persons, and groups
         if v.get("type") not in ["event", "person", "group"]:
+            return False
+
+        # Virtual properties carry no tags
+        if v.get("tags"):
             return False
 
         # explicit name filter  (?properties=a,b,c)

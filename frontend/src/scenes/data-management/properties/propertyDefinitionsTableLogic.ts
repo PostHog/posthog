@@ -10,6 +10,7 @@ import { LemonSelectOption } from 'lib/lemon-ui/LemonSelect'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
+import { parseTagsFilter } from 'lib/utils/url'
 import {
     PropertyDefinitionsPaginatedResponse,
     normalizePropertyDefinitionEndpointUrl,
@@ -29,6 +30,7 @@ export interface Filters {
     verified?: boolean
     /** `-query_usage` or `query_usage`. The list has no other server-side sort. */
     ordering?: string
+    tags?: string[]
 }
 
 function cleanFilters(filter: Partial<Filters>): Filters {
@@ -38,6 +40,7 @@ function cleanFilters(filter: Partial<Filters>): Filters {
         group_type_index: null,
         verified: undefined,
         ordering: undefined,
+        tags: undefined,
         ...filter,
     }
 }
@@ -49,6 +52,7 @@ function removeDefaults(filter: Filters): Partial<Filters> {
         group_type_index: filter.group_type_index !== null ? filter.group_type_index : undefined,
         verified: filter.verified,
         ordering: filter.ordering,
+        tags: filter.tags?.length ? filter.tags : undefined,
     }
 }
 
@@ -307,6 +311,7 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                 verified: values.filters.verified,
                 ordering: values.showQueryUsage ? values.filters.ordering : undefined,
                 include: values.showQueryUsage ? 'query_usage' : undefined,
+                tags: values.filters.tags?.length ? JSON.stringify(values.filters.tags) : undefined,
             }
             actions.loadPropertyDefinitions(
                 normalizePropertyDefinitionEndpointUrl(values.propertyDefinitions.current, params, true)
@@ -358,6 +363,7 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                     searchParams.verified !== undefined
                         ? searchParams.verified === 'true' || searchParams.verified === true
                         : undefined,
+                tags: parseTagsFilter(searchParams.tags),
             }
             if (!objectsEqual(cleanFilters(values.filters), cleanFilters(parsedParams))) {
                 // setFilters merges, so a filter missing from the URL must be reset to its default explicitly.

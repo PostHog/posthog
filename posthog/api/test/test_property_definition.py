@@ -146,12 +146,30 @@ class TestPropertyDefinitionAPI(APIBaseTest):
         [
             ["malformed excluded_properties", "excluded_properties=abc"],
             ["malformed event_names", "event_names=%27"],
+            ["malformed tags", "tags=abc"],
         ]
     )
     def test_list_property_definitions_rejects_malformed_json_query_params(self, _name: str, query: str) -> None:
         response = self.client.get(f"/api/projects/{self.team.pk}/property_definitions/?{query}")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_list_property_definitions_filtered_by_tag(self):
+        for name, tags in (("plan", ["billing", "revenue"]), ("purchase", ["billing"])):
+            definition = PropertyDefinition.objects.get(team=self.team, name=name)
+            response = self.client.patch(
+                f"/api/projects/{self.team.pk}/property_definitions/{definition.id}/", {"tags": tags}
+            )
+            assert response.status_code == status.HTTP_200_OK, response.json()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/", {"tags": '["billing", "revenue"]'}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        # A property with both tags appears once, and no virtual property carries a tag.
+        assert sorted(row["name"] for row in response.json()["results"]) == ["plan", "purchase"]
+        assert response.json()["count"] == 2
 
     def test_list_property_definitions_with_exclude_restricted(self):
         from posthog.constants import AvailableFeature
@@ -1163,6 +1181,7 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
             ["defaults", {}],
             ["event with event_names", {"type": "event", "event_names": '["foo","bar"]'}],
             ["empty excluded_properties list", {"excluded_properties": "[]"}],
+            ["tags at the write limits", {"tags": json.dumps(["t" * 255] * 100)}],
             ["person", {"type": "person"}],
             ["group with valid index", {"type": "group", "group_type_index": 3}],
         ]
@@ -1178,6 +1197,8 @@ class TestPropertyDefinitionQuerySerializer(SimpleTestCase):
             ["excluded_properties not JSON", {"excluded_properties": "abc"}],
             ["excluded_properties not a list", {"excluded_properties": "1"}],
             ["excluded_properties with nested list", {"excluded_properties": '[["foo"]]'}],
+            ["more tags than a tag write allows", {"tags": json.dumps([f"t{i}" for i in range(101)])}],
+            ["tag name longer than a tag write allows", {"tags": json.dumps(["t" * 256])}],
             ["group type without index", {"type": "group"}],
             ["group_type_index above limit", {"type": "group", "group_type_index": 77}],
             ["negative group_type_index", {"type": "group", "group_type_index": -1}],
