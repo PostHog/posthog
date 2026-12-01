@@ -62,6 +62,18 @@ describe('unlayerToEmailDocument', () => {
         expect(unsupported).toHaveLength(1)
     })
 
+    it('keeps plain text the person owns when an edit elsewhere left only that mark of the old document', () => {
+        const marked = {
+            ...design([content('text', { text: '<p>x</p>' })]),
+            emailDocument: { doc: { attrs: { ownPlainText: true } } },
+        }
+
+        expect(unlayerToEmailDocument(marked).document?.doc.attrs?.ownPlainText).toBe(true)
+        expect(
+            unlayerToEmailDocument(design([content('text', { text: '<p>x</p>' })])).document?.doc.attrs?.ownPlainText
+        ).toBeUndefined()
+    })
+
     it('uses the background every row shares as the page, so the band around the email survives', () => {
         const { document } = unlayerToEmailDocument(
             design(

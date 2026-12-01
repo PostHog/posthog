@@ -32,7 +32,6 @@ from ..session_recordings.session_recording_playlist_api import SessionRecording
 from ..taxonomy import property_definition_api
 from . import (
     advanced_activity_logs,
-    async_migration,
     authentication,
     cimd_verification_token,
     cli_auth,
@@ -423,7 +422,6 @@ router.register(r"cli-auth", cli_auth.CLIAuthViewSet, "cli_auth")
 router.register(r"oauth_device", OAuthDeviceViewSet, "oauth_device")
 router.register(r"instance_status", instance_status.InstanceStatusViewSet, "instance_status")
 router.register(r"dead_letter_queue", dead_letter_queue.DeadLetterQueueViewSet, "dead_letter_queue")
-router.register(r"async_migrations", async_migration.AsyncMigrationsViewset, "async_migrations")
 router.register(r"instance_settings", instance_settings.InstanceSettingsViewset, "instance_settings")
 router.register(r"debug_ch_queries", debug_ch_queries.DebugCHQueries, "debug_ch_queries")
 router.register(r"query_performance_proxy", QueryPerformanceProxyViewSet, "query_performance_proxy")
