@@ -450,9 +450,13 @@ standard DRF validation errors (`type`, `code`, `attr`, `detail`). It keeps know
 codes and public request fields, replaces upstream messages with controlled text,
 and masks unrecognized failures. The shared MCP client handles these errors without
 a billing-specific tool wrapper.
+The proxy itself rejects unknown `usage_types` values before calling billing, and returns a standard validation error that lists the valid values.
 
-The billing usage/spend tools accept `usage_types` as an array of strings.
-Their field description lists the accepted identifiers from `ee/billing/billing_types.py`, through the generated API schema.
+The billing usage/spend tools accept `usage_types` as an array of enum values.
+`BillingUsageTypesSchema` in `services/mcp/src/schema/tool-inputs.ts` reads the enum from the `Valid values: a, b, c.` part of the generated field description, which lists the accepted identifiers from `ee/billing/billing_types.py`.
+That help text is the only copy of the list.
+Keep that exact format in the help text, or the MCP server fails when it loads the schema.
+After changing the list, regenerate `services/mcp/schema/tool-inputs.json` and the `billing-usage-get` and `billing-spend-get` tool schema snapshots.
 The MCP client JSON-encodes the array for the HTTP API.
 When both dates are omitted, the shared billing request serializer defaults usage/spend reads to the last 30 complete UTC days, ending yesterday.
 Explicit date ranges are unchanged; a start date without an end date still ends today.
@@ -654,7 +658,7 @@ Product teams own their definitions and control which operations are exposed as 
          Human-friendly description for the LLM.
        search_keywords: [prometheus, promql] # extra search words, matched at title weight
        list: true # marks as a list endpoint
-       enrich_url: '{id}' # appended to url_prefix for result URLs
+       enrich_url: "{id}" # appended to url_prefix for result URLs
        category: Other product # overrides the file-level category, e.g. for $mcp_tool_category in MCP analytics
        exclude_params: [field] # hide params from tool input
        include_params: [field] # whitelist params (excludes all others)
@@ -749,7 +753,6 @@ Product teams own their definitions and control which operations are exposed as 
    ```
 
    The module default-exports an object with any of these functions, written `export default { beforeRequest } satisfies ToolHooks<Params>` so a misspelled name fails typecheck:
-
    - `beforeRequest(context, params)` returns the params the request should use.
    - `transformBody(context, params, body)` returns the body to send after the handler selects its declared fields. Use it when a read must supply fields the caller does not pass, such as an experiment's stored parameters and concurrency version.
    - `afterResponse(context, params, result)` returns the result to send to the client.
