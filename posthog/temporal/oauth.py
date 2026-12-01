@@ -11,14 +11,9 @@ from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
 from posthog.models import OAuthApplication
 from posthog.models.oauth import mint_oauth_access_token
 from posthog.models.team.team import Team
-from posthog.scopes.catalog import (
-    API_SCOPE_OBJECTS,
-    MCP_BUILT_IN_AGENT_SCOPE,
-    SCOUT_MONITORING_RESULT_SCOPE,
-    SLACK_RUN_SCOPE,
-)
+from posthog.scopes.catalog import MCP_BUILT_IN_AGENT_SCOPE, SCOUT_MONITORING_RESULT_SCOPE, SLACK_RUN_SCOPE
 from posthog.scopes.ceilings import resolve_ceiling
-from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS, OAUTH_HIDDEN_SCOPE_OBJECTS
+from posthog.scopes.exposure import GRANTABLE_API_SCOPE_OBJECTS, OAUTH_SCOPES_HIDDEN
 from posthog.utils import get_instance_region
 
 from products.security.backend.facade.api import access_refused as security_access_refused
@@ -328,13 +323,8 @@ SCOUT_DEFAULT_WRITE_SCOPES: frozenset[str] = frozenset({"notebook:write"})
 # already covered by INTERNAL_SCOPES are excluded so resolve_scopes() doesn't
 # emit duplicates.
 def _build_mcp_scopes(action: Literal["read", "write"]) -> list[str]:
-    excluded_objects = INTERNAL_API_SCOPE_OBJECTS | OAUTH_HIDDEN_SCOPE_OBJECTS
-    internal_set = set(INTERNAL_SCOPES)
-    return [
-        f"{obj}:{action}"
-        for obj in API_SCOPE_OBJECTS
-        if obj not in excluded_objects and f"{obj}:{action}" not in internal_set
-    ]
+    excluded_scopes = OAUTH_SCOPES_HIDDEN.union(INTERNAL_SCOPES)
+    return [f"{obj}:{action}" for obj in GRANTABLE_API_SCOPE_OBJECTS if f"{obj}:{action}" not in excluded_scopes]
 
 
 MCP_READ_SCOPES: list[str] = _build_mcp_scopes("read")

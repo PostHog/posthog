@@ -2,8 +2,8 @@ from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.data_catalog.backend.facade.api import PendingGroup, PendingKind, build_team_pending_review
-from products.today.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
-from products.today.backend.facade.enums import HighlightLabel
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
+from products.highlights.backend.facade.enums import HighlightLabel
 
 from .facade.contracts import SUBJECT_SCOPE_OBJECTS, WAREHOUSE_SCOPE_OBJECT
 from .facade.enums import WarehouseSuggestionKind, WarehouseSuggestionSubjectKind, WarehouseSuggestionSurface

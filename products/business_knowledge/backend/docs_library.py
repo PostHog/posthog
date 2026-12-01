@@ -22,7 +22,7 @@ from .facade.contracts import DocsPage
 logger = structlog.get_logger(__name__)
 
 DOCS_LIBRARY_FLAG = "docs-search-business-knowledge-library"
-DOCS_LIBRARY_TIMEOUT = httpx.Timeout(4.0, connect=2.0)
+DOCS_LIBRARY_TIMEOUT = httpx.Timeout(10.0, connect=2.0)
 DOCS_LIBRARY_RESULT_LIMIT = 10
 # Every customer reads what the library returns. A source that someone adds to the library by mistake
 # can hold internal pages, so a result on any other host is dropped. Subdomains are not accepted,
@@ -139,6 +139,7 @@ async def search_docs_library(
         return []
     if time.monotonic() < _throttled_until:
         return []
+    started = time.monotonic()
     try:
         pages = await fetch_docs_library_pages(query, transport=transport)
     except Exception as error:
@@ -148,6 +149,7 @@ async def search_docs_library(
             "docs_library_search_failed",
             error_type=type(error).__name__,
             status_code=getattr(response, "status_code", None),
+            elapsed_seconds=round(time.monotonic() - started, 2),
         )
         return []
     if not pages:

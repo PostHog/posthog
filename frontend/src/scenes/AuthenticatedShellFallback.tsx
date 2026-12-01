@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
+
 // After this long the shell is almost certainly stuck (a stale-deploy chunk that
 // never resolves), so explain the wait and offer a reload.
 const RETRY_PROMPT_DELAY_MS = 8000
@@ -26,23 +28,30 @@ export function AuthenticatedShellFallback({ showSpinner }: { showSpinner: boole
         return () => clearTimeout(retryTimer)
     }, [])
 
+    const retryPrompt = showRetryPrompt ? (
+        <>
+            <p className="max-w-100 text-secondary">
+                PostHog is taking longer than usual to load. This can happen right after a new version ships.
+            </p>
+            <LemonButton
+                type="primary"
+                data-attr="authenticated-shell-fallback-reload"
+                onClick={() => window.location.reload()}
+            >
+                Reload
+            </LemonButton>
+        </>
+    ) : null
+
     return (
-        <div className="h-screen bg-primary flex flex-col items-center justify-center gap-3 text-center p-4">
-            {showSpinner && <Spinner className="text-5xl" />}
-            {showRetryPrompt && (
-                <>
-                    <p className="max-w-100 text-secondary">
-                        PostHog is taking longer than usual to load. This can happen right after a new version ships.
-                    </p>
-                    <LemonButton
-                        type="primary"
-                        data-attr="authenticated-shell-fallback-reload"
-                        onClick={() => window.location.reload()}
-                    >
-                        Reload
-                    </LemonButton>
-                </>
-            )}
-        </div>
+        <TodayBootFallback
+            notice={retryPrompt}
+            fallback={
+                <div className="h-screen bg-primary flex flex-col items-center justify-center gap-3 text-center p-4">
+                    {showSpinner && <Spinner className="text-5xl" />}
+                    {retryPrompt}
+                </div>
+            }
+        />
     )
 }

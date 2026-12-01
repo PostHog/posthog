@@ -10,6 +10,7 @@ from temporalio import activity
 from posthog.sync import database_sync_to_async_pool
 
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, Node
+from products.data_modeling.backend.temporal.activities.preempt_dag_run import preempt_single_node_run
 from products.data_modeling.backend.temporal.activities.utils import bind_data_modeling_log_context
 
 LOGGER = get_logger(__name__)
@@ -55,6 +56,7 @@ class RecordSkippedDataModelingJobsInputs:
     skipped_nodes: list[SkippedDataModelingNode]
     # Trino shadows reuse one parent workflow id across runs, so jobs from earlier runs must not count as already recorded.
     run_started_at: str | None = None
+    manually_triggered_by_id: int | None = None
 
 
 @database_sync_to_async_pool
@@ -94,6 +96,11 @@ async def create_data_modeling_job_activity(inputs: CreateDataModelingJobInputs)
     # Will always be defined if this activity was started by a workflow
     assert workflow_id
     assert workflow_run_id
+
+    # Only a DAG child has a parent. Preempting here, and not when the DAG run starts, spares the
+    # single-node runs of nodes that the DAG run skips.
+    if inputs.parent_workflow_id is not None and inputs.engine == DataModelingJobEngine.CLICKHOUSE:
+        await preempt_single_node_run(inputs.team_id, inputs.node_id)
 
     created = await _create_data_modeling_job(inputs, workflow_id, workflow_run_id)
     if created.saved_query_id is not None:
@@ -184,6 +191,7 @@ def _record_skipped_data_modeling_jobs(
                 workflow_id=workflow_id,
                 workflow_run_id=workflow_run_id,
                 parent_workflow_id=workflow_id,
+                manually_triggered_by_id=inputs.manually_triggered_by_id,
                 created_by_id=node.saved_query.created_by_id if node.saved_query else None,
             )
         )

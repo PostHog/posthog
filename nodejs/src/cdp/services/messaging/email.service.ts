@@ -311,7 +311,7 @@ function notSentError(outcome: SesSendOutcomeOf<'not_sent'>): Error {
             return new SESThrottleError(outcome.errorName, pickThrottleRetryDelayMs(), outcome.message)
         case 'before_deadline':
             return new EmailSendDeadlineError(outcome.cause)
-        case 'before_connect':
+        case 'never_reached_ses':
             return new SesNotReachedError(outcome.message)
     }
 }
@@ -554,6 +554,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
 }
 
@@ -663,6 +664,7 @@ export class EmailService {
     private workflowRunLinkTagTeams: ValueMatcher<number>
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
         private sesConfig: EmailServiceConfig,
@@ -692,6 +694,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
     private textPart(params: CyclotronInvocationQueueParametersEmailType, teamId: number): string {
@@ -945,7 +948,7 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (error instanceof SESThrottleError) {
+            if (error instanceof SESThrottleError && !isTest) {
                 // Treat as a transient delivery delay — reschedule rather than fail
                 // the job. Our local bucket is the primary throttle; this path
                 // catches the cases where SES disagrees with our estimate.
@@ -1059,6 +1062,7 @@ export class EmailService {
                     status: success ? 'sent' : 'failed',
                     reason: success ? sentStatusReason(invocation, trackingEnabled) : failureReason,
                     sendingDomain,
+                    providerMessageId: messageId,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
                 })
             }
@@ -1790,7 +1794,9 @@ export class EmailService {
         }
 
         const outcome = await this.sesTransport.send(
-            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams }
+            deadline
+                ? { email: sendEmailParams, files, deadline }
+                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
         )
         return messageIdOrSendError(outcome, from.email)
     }
