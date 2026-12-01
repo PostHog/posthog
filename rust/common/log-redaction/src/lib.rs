@@ -89,7 +89,7 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?:\b|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+)+(?P<token>{}+)",
+        r"(?:\b|(?P<encoded>{ESCAPE}))(?i:bearer)(?:\s|%20|\+|\\[nrt])+(?P<token>{}+)",
         body("A-Za-z0-9._~+/=-")
     ))
     .expect("the bearer pattern is valid")
@@ -509,6 +509,7 @@ mod tests {
             ("comma_separated_urls", "urls=https://example.com/a,https://u:pw@example.org/b done", "urls=https://example.com/a,https://example.org/b done"),
             ("json_escape_before_key", r#"{"message":"line one\nphx_fakeSecret123"}"#, r#"{"message":"line one\n[REDACTED]"}"#),
             ("json_escape_before_bearer", r#"{"message":"auth\tBearer fake0token0value0x"}"#, r#"{"message":"auth\t[REDACTED]"}"#),
+            ("json_escape_after_bearer", r#"{"message":"auth Bearer\tfake0token0value0x"}"#, r#"{"message":"auth [REDACTED]"}"#),
             ("json_unicode_escape_before_key", r#"{"message":"bell\u0007phx_fakeSecret123"}"#, r#"{"message":"bell\u0007[REDACTED]"}"#),
             ("fragment_in_nested_redirect", "open https://example.com/#/cb?next=https://example.org/cb#access_token=fake&step=2 now", "open https://example.com/#/cb?next=https://example.org/cb#access_token=[REDACTED]&step=2 now"),
             ("email_after_nested_url_kept", "GET https://example.com/?next=https://example.org&email=alice@example.com failed", "GET https://example.com/?next=https://example.org&email=alice@example.com failed"),
