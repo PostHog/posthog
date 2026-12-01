@@ -2,6 +2,25 @@ from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 _DOCS_URL = "https://apps.babelforce.com/developer-hub/manager"
 
+_CALL_REPORT_COLUMNS = {
+    "id": "Unique identifier (UUID) of the call.",
+    "session_id": "Identifier of the IVR session the call belongs to.",
+    "date_created": "When the call was created.",
+    "last_updated": "When the call record was last updated.",
+    "type": "Direction of the call: inboundCall or outboundCall.",
+    "queue_name": "Name of the queue the call waited in.",
+    "agent_name": "Name of the agent who handled the call.",
+    "bridged": "Whether the call was bridged to an agent or another endpoint.",
+    "duration": "Total call duration.",
+    "wait_time": "Time the caller waited before the call was bridged.",
+    "queue_wait_time": "Time the call waited in a queue.",
+    "bridge_time": "Time the call was bridged.",
+    "talk_time": "Talk time on the call.",
+    "hold_time": "Time the call was on hold.",
+    "wrapup_time": "Time the agent spent in wrap-up after the call.",
+    "handle_time": "Total time the agent spent handling the call.",
+}
+
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "calls": {
         "description": "Call reporting records for every inbound and outbound call leg, including timing, state, and finish reason.",
@@ -207,6 +226,43 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "dateCreated": "When the lead was added to the list.",
             "lastUpdated": "When the lead was last updated.",
             "data": "Custom fields carried with the lead.",
+        },
+    },
+    "inbound_call_reports": {
+        "description": "Simple call report for inbound calls: one row per call with its queue, agent, and timing metrics.",
+        "docs_url": _DOCS_URL,
+        "columns": _CALL_REPORT_COLUMNS,
+    },
+    "outbound_call_reports": {
+        "description": "Simple call report for outbound calls: one row per call with its agent and timing metrics.",
+        "docs_url": _DOCS_URL,
+        "columns": _CALL_REPORT_COLUMNS,
+    },
+    "dialer_call_reports": {
+        "description": "Simple call report for calls placed by the outbound dialer: one row per call with its agent and timing metrics.",
+        "docs_url": _DOCS_URL,
+        "columns": _CALL_REPORT_COLUMNS,
+    },
+    "phonebook": {
+        "description": "Phonebook entries that put a name to a phone number.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier (UUID) of the phonebook entry.",
+            "label": "Name shown for the number.",
+            "number": "The phone number.",
+            "tags": "Tags that describe the entry.",
+        },
+    },
+    "conferences": {
+        "description": "Conference calls, with their moderator and the members who joined.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier (UUID) of the conference.",
+            "state": "State of the conference: created or finished.",
+            "date_created": "When the conference was created.",
+            "last_updated": "When the conference was last updated.",
+            "moderator": "The member who moderates the conference, with their agent and call.",
+            "members": "The members of the conference, each with their state, agent, call, and hold flag.",
         },
     },
 }

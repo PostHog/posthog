@@ -9,6 +9,31 @@ import { expect, userEvent } from 'storybook/test'
 
 import { AdventCalendarScene } from './AdventCalendarScene'
 
+function pixel(...layers: string[]): number[] {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+    if (!context) {
+        throw new Error('No 2D canvas to resolve a color')
+    }
+    for (const color of layers) {
+        context.fillStyle = color
+        context.fillRect(0, 0, 1, 1)
+    }
+    return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3))
+}
+
+function luminance(...layers: string[]): number {
+    const [red, green, blue] = pixel(...layers).map((channel) => {
+        const value = channel / 255
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+function contrast(ink: string, tile: string): number {
+    const [light, dark] = [luminance(tile, ink), luminance(tile)].sort((a, b) => b - a)
+    return (light + 0.05) / (dark + 0.05)
+}
+
 const meta: Meta<typeof AdventCalendarScene> = {
     title: 'Scenes-App/Workflows/Advent calendar',
     component: AdventCalendarScene,
@@ -37,7 +62,31 @@ const meta: Meta<typeof AdventCalendarScene> = {
 
         await userEvent.click(await canvas.findByRole('button', { name: 'Door 1, ready' }))
 
-        await canvas.findByRole('button', { name: 'Share' })
+        const share = await waitFor(() => {
+            const button = canvas.getByRole('button', { name: 'Share' })
+            expect(button).not.toHaveAttribute('aria-disabled', 'true')
+            return button
+        })
+        await userEvent.click(share)
+
+        const card = await waitFor(() => {
+            const shown = document.querySelector<HTMLElement>('[data-attr="advent-share-card"]')
+            expect(shown).not.toBeNull()
+            return shown as HTMLElement
+        })
+        const closedDoors = within(within(card).getAllByRole('list')[0])
+            .getAllByRole('listitem')
+            .filter((door) => /^\d+$/.test(door.textContent ?? ''))
+        const doors = closedDoors.map((door) => {
+            const style = getComputedStyle(door)
+            return {
+                day: door.textContent,
+                border: style.borderTopColor,
+                ratio: contrast(style.color, style.backgroundColor),
+            }
+        })
+        await expect(new Set(doors.map((door) => door.border)).size).toBe(4)
+        await expect(doors.filter((door) => door.ratio < 4.5)).toEqual([])
     },
 }
 

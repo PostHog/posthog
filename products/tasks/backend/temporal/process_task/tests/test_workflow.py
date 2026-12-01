@@ -3896,6 +3896,69 @@ class TestProcessTaskWorkflowUnit:
             assert clone_options[repository]["retry_policy"].maximum_attempts == 6
         assert result.clone_ms is None
 
+    @pytest.mark.parametrize(
+        "git_egress, expected_peak",
+        [(True, process_task_workflow_module.GIT_EGRESS_CLONE_CONCURRENCY), (False, 5)],
+        ids=["git_egress", "direct"],
+    )
+    async def test_initial_clone_concurrency_matches_the_egress_transfer_cap(
+        self, monkeypatch, git_egress: bool, expected_peak: int
+    ) -> None:
+        workflow = ProcessTaskWorkflow()
+        workflow._context = _build_context(
+            github_integration_id=None if git_egress else 123,
+            state={"repositories": [f"posthog/repo{index}" for index in range(5)]},
+        )
+        if git_egress:
+            workflow._context.agent_egress_git_reads = True
+            workflow._git_egress_supported = True
+        prepared = PrepareSandboxForRepositoryOutput(
+            sandbox_name="sandbox-name",
+            repository="posthog/repo0",
+            github_token="",
+            branch=None,
+            environment_variables={},
+            snapshot_id=None,
+            snapshot_external_id=None,
+            used_snapshot=False,
+            should_create_snapshot=True,
+            shallow_clone=True,
+            image_source="base_image",
+            image_source_label="published sandbox base image",
+        )
+        created = CreateSandboxForRepositoryOutput(
+            sandbox_id="sandbox-123",
+            sandbox_url="https://sandbox.example",
+            connect_token="connect-token",
+        )
+        active = 0
+        peak = 0
+
+        async def fake_execute_activity(activity_fn: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal active, peak
+            if activity_fn is prepare_sandbox_for_repository:
+                return prepared
+            if activity_fn is create_sandbox_for_repository:
+                return created
+            if activity_fn is await_agent_egress_git:
+                return None
+            if activity_fn is emit_progress_activity:
+                return None
+            if activity_fn is clone_repository_in_sandbox:
+                active += 1
+                peak = max(peak, active)
+                await asyncio.sleep(0)
+                active -= 1
+                return None
+            raise AssertionError(f"Unexpected activity call: {activity_fn}")
+
+        monkeypatch.setattr(process_task_workflow_module.workflow, "execute_activity", fake_execute_activity)
+        monkeypatch.setattr(workflow, "_observe_egress", AsyncMock())
+
+        await workflow._get_sandbox_for_repository()
+
+        assert peak == expected_peak
+
     async def test_overlap_releases_agent_after_primary_clone_and_materializes_failed_secondary(self, monkeypatch):
         workflow = ProcessTaskWorkflow()
         workflow._context = _build_context(

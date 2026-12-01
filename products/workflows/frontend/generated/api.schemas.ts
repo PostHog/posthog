@@ -431,6 +431,30 @@ export const HogFlowOriginProductEnumApi = {
     TransactionalPush: 'transactional_push',
 } as const
 
+export type WorkflowKindEnumApi = (typeof WorkflowKindEnumApi)[keyof typeof WorkflowKindEnumApi]
+
+export const WorkflowKindEnumApi = {
+    Messaging: 'messaging',
+    Automation: 'automation',
+    Loop: 'loop',
+    Broadcast: 'broadcast',
+    TransactionalEmail: 'transactional_email',
+    TransactionalPush: 'transactional_push',
+} as const
+
+/**
+ * * `email` - Email
+ * * `sms` - SMS
+ * * `push` - Push
+ */
+export type MessageChannelEnumApi = (typeof MessageChannelEnumApi)[keyof typeof MessageChannelEnumApi]
+
+export const MessageChannelEnumApi = {
+    Email: 'email',
+    Sms: 'sms',
+    Push: 'push',
+} as const
+
 /**
  * * `engineering` - Engineering
  * * `data` - Data
@@ -528,6 +552,10 @@ export interface HogFlowMinimalApi {
     readonly version: number
     readonly status: HogFlowStateEnumApi
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -804,6 +832,10 @@ export interface HogFlowApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     /**
      * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
      * @maxLength 255
@@ -928,6 +960,10 @@ export interface HogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -1040,6 +1076,10 @@ export interface PatchedHogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind?: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels?: readonly MessageChannelEnumApi[]
     readonly created_at?: string
     readonly created_by?: UserBasicApi
     readonly updated_at?: string
@@ -2986,6 +3026,12 @@ export interface AdventCalendarQuestionResultApi {
 export interface AdventCalendarResultsApi {
     /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
     questions: AdventCalendarQuestionResultApi[]
+    /**
+     * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+     * @items.minimum 1
+     * @items.maximum 24
+     */
+    ticket_days: number[]
 }
 
 export interface AdventCalendarDoorOpenRequestApi {
@@ -3007,6 +3053,8 @@ export interface AdventCalendarDoorOpenRequestApi {
      * @maximum 840
      */
     utc_offset_minutes: number
+    /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
+    user_uuid?: string
 }
 
 export interface AdventCalendarDoorOpenApi {
@@ -3014,6 +3062,14 @@ export interface AdventCalendarDoorOpenApi {
     day: number
     /** When the server stored the person's first open of this door. Opening it again keeps this time. */
     opened_at: string
+    /**
+     * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+     * @items.minimum 1
+     * @items.maximum 24
+     */
+    ticket_days: number[]
+    /** True only when this request stored the person's first open of this door and that open counts as a raffle ticket, because it came on the door's day in their time zone. False when the door was already open, and false for a first open on any other day. */
+    ticket_earned: boolean
 }
 
 export interface DataSuggestionBuildRequestApi {
