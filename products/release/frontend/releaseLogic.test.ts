@@ -243,9 +243,13 @@ describe('releaseLogic', () => {
     })
 
     it.each([
-        ['counts an accepted suggestion with the group it came from', 'maybe' as const, [{ group: 'maybe' }]],
-        ['counts nothing when the same link comes from search', undefined, []],
-    ])('%s', async (_name, suggestionGroup, expected) => {
+        [
+            'counts an accepted suggestion with the group and surface it came from',
+            { group: 'maybe', surface: 'combobox' } as const,
+            { release_id: 'r1', kind: 'flag', group: 'maybe', surface: 'combobox' },
+        ],
+        ['counts a plain link when the same item comes from search', undefined, { release_id: 'r1', kind: 'flag' }],
+    ])('%s', async (_name, accepted, expected) => {
         const capture = jest.mocked(posthog.capture)
         capture.mockClear()
         const release = {
@@ -267,12 +271,12 @@ describe('releaseLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.addLink('r1', { key: 'flag:7', kind: 'flag', id: '7', label: 'quiet-theme' }, suggestionGroup)
+        logic.actions.addLink('r1', { key: 'flag:7', kind: 'flag', id: '7', label: 'quiet-theme' }, accepted)
         await expectLogic(logic).toFinishAllListeners()
 
         expect(mockedPartialUpdate).toHaveBeenCalledWith(expect.any(String), 'r1', { feature_flag_ids: [7] })
-        expect(capture.mock.calls.filter(([event]) => event === 'release suggestion accepted')).toEqual(
-            expected.map(({ group }) => ['release suggestion accepted', { release_id: 'r1', kind: 'flag', group }])
-        )
+        expect(capture.mock.calls.filter(([event]) => event === 'release item linked')).toEqual([
+            ['release item linked', expected],
+        ])
     })
 })

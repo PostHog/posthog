@@ -45,7 +45,7 @@ class TestReleaseAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("auto_named", True, "Quiet theme", ["release renamed"]),
+            ("auto_named", True, "Checkout", ["release renamed"]),
             ("hand_named", False, "Quiet theme", ["release renamed"]),
             ("unchanged", True, None, []),
         ]
@@ -633,6 +633,28 @@ class TestReleaseAPI(APIBaseTest):
         assert body["feature_flag_ids"] == flags
         assert body["survey_ids"] == [survey_id]
         assert list(Release.objects.unscoped().filter(team=self.team).values_list("id", flat=True)) == [kept.id]
+
+    @parameterized.expand([("renamed", "Checkout v2", True), ("kept_its_name", None, False)])
+    def test_merging_reports_whether_it_renamed_the_release(
+        self, _name: str, new_name: str | None, renamed: bool
+    ) -> None:
+        kept = Release.objects.unscoped().create(team=self.team, name="Checkout", auto_named=True)
+        other = Release.objects.unscoped().create(team=self.team, name="Checkout copy")
+        payload = {"release_ids": [str(other.id)], **({"name": new_name} if new_name else {})}
+
+        with patch("products.release.backend.presentation.views.report_user_action") as report:
+            response = self.client.post(self._url(f"{kept.id}/merge/"), payload, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        merged = [call for call in report.call_args_list if call.args[1] == "releases merged"]
+        expected: dict[str, str | int | bool] = {
+            "release_id": str(kept.id),
+            "merged_count": 1,
+            "renamed": renamed,
+        }
+        if renamed:
+            expected["was_auto_named"] = True
+        assert [call.args[2] for call in merged] == [expected]
 
     @parameterized.expand(
         [

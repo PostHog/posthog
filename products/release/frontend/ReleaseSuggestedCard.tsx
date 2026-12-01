@@ -11,6 +11,7 @@ import { urls } from 'scenes/urls'
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 
 import { linkSuggestionsKey, releaseLogic } from './releaseLogic'
+import { type SuggestionKind, impressionProperties } from './releaseRelated'
 import { releaseRelatedLogic } from './releaseRelatedLogic'
 import { ReleaseShowMore } from './ReleaseShowMore'
 import { linkedKeys } from './releaseTracks'
@@ -20,7 +21,7 @@ const GROUP_LIMIT = 3
 
 interface Suggestion {
     key: string
-    kind: 'flag' | 'broadcast' | 'survey' | 'insight'
+    kind: SuggestionKind
     icon: 'feature_flag' | 'broadcasts' | 'survey' | 'insight/trends'
     label: string
     reason: string
@@ -145,16 +146,21 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
                           : insightsById[Number(item.id)]
                             ? urls.insightView(insightsById[Number(item.id)].shortId as never)
                             : undefined,
-                  add: () => linkRelated(row.id, item.kind, item.id, item.detected ? 'found' : 'maybe'),
+                  add: () =>
+                      linkRelated(row.id, item.kind, item.id, {
+                          group: item.detected ? 'found' : 'maybe',
+                          surface: 'card',
+                      }),
               }))
             : []
-    const linkItems: Suggestion[] = (linkSuggestionsFor === linkSuggestionsKey(row) ? loaded : []).map((candidate) => ({
+    const linksReady = linkSuggestionsFor === linkSuggestionsKey(row)
+    const linkItems: Suggestion[] = (linksReady ? loaded : []).map((candidate) => ({
         key: candidate.key,
         kind: candidate.kind,
         icon: candidate.kind === 'flag' ? 'feature_flag' : 'broadcasts',
         label: candidate.label,
         reason: 'Name matches this release',
-        add: () => addLink(row.id, candidate, 'maybe'),
+        add: () => addLink(row.id, candidate, { group: 'maybe', surface: 'card' }),
     }))
 
     const found = relatedItems.filter((item) => item.detected && visible(item.key))
@@ -163,21 +169,20 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
 
     const failed = relatedSuggestions?.releaseId === row.id && relatedSuggestions.failed
 
+    const ready = canEditReleases && linksReady && relatedSuggestions?.releaseId === row.id
     const foundCount = found.length
     const maybeCount = maybe.length
     const shownRef = useRef<string | null>(null)
     useEffect(() => {
-        const key = `${row.id}:${foundCount}:${maybeCount}`
-        if (!canEditReleases || loading || (!foundCount && !maybeCount) || shownRef.current === key) {
-            return
-        }
-        shownRef.current = key
-        posthog.capture('release suggestions shown', {
-            release_id: row.id,
-            found_count: foundCount,
-            maybe_count: maybeCount,
+        const properties = impressionProperties(shownRef.current, row.id, ready, {
+            found: foundCount,
+            maybe: maybeCount,
         })
-    }, [row.id, foundCount, maybeCount, loading, canEditReleases])
+        if (properties) {
+            shownRef.current = row.id
+            posthog.capture('release suggestions shown', properties)
+        }
+    }, [row.id, foundCount, maybeCount, ready])
 
     if (!canEditReleases || (!loading && !found.length && !maybe.length && !failed)) {
         return null
@@ -201,14 +206,18 @@ export function ReleaseSuggestedCard({ row }: { row: ReleaseRow }): JSX.Element 
                             key={`found-${row.id}`}
                             title="Uses this release's flags"
                             items={found}
-                            onDismiss={(item) => dismissSuggestion(row.id, item.key, item.kind, 'found')}
+                            onDismiss={(item) =>
+                                dismissSuggestion(row.id, item.key, item.kind, { group: 'found', surface: 'card' })
+                            }
                             dataAttr="release-suggested-found"
                         />
                         <Group
                             key={`maybe-${row.id}`}
                             title="Similar name"
                             items={maybe}
-                            onDismiss={(item) => dismissSuggestion(row.id, item.key, item.kind, 'maybe')}
+                            onDismiss={(item) =>
+                                dismissSuggestion(row.id, item.key, item.kind, { group: 'maybe', surface: 'card' })
+                            }
                             dataAttr="release-suggested-maybe"
                         />
                         {failed && (

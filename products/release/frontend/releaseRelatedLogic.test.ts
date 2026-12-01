@@ -100,10 +100,16 @@ describe('releaseRelatedLogic', () => {
         ['unlinks a survey', 'unlinkRelated', 'survey', 's1', { survey_ids: [] }],
         ['unlinks an insight', 'unlinkRelated', 'insight', '4', { insight_ids: [] }],
     ] as const)('%s', async (_name, action, kind, id, payload) => {
+        const capture = jest.mocked(posthog.capture)
+        capture.mockClear()
+
         logic.actions[action]('r1', kind, id)
         await expectLogic(releaseLogic).toFinishAllListeners()
 
         expect(mockedPartialUpdate).toHaveBeenCalledWith(expect.any(String), 'r1', payload)
+        expect(capture.mock.calls.filter(([event]) => event === 'release item linked')).toEqual(
+            action === 'linkRelated' ? [['release item linked', { release_id: 'r1', kind }]] : []
+        )
     })
 
     it('passes the linked survey summaries from the release to the calendar', () => {
@@ -133,13 +139,24 @@ describe('releaseRelatedLogic', () => {
         const capture = jest.mocked(posthog.capture)
         capture.mockClear()
 
-        logic.actions.linkRelated('r1', 'survey', 's2', group)
+        logic.actions.linkRelated('r1', 'survey', 's2', { group, surface: 'card' })
         await expectLogic(releaseLogic).toFinishAllListeners()
 
         expect(mockedPartialUpdate).toHaveBeenCalledWith(expect.any(String), 'r1', { survey_ids: ['s1', 's2'] })
-        expect(capture.mock.calls.filter(([event]) => event === 'release suggestion accepted')).toEqual([
-            ['release suggestion accepted', { release_id: 'r1', kind: 'survey', group }],
+        expect(capture.mock.calls.filter(([event]) => event === 'release item linked')).toEqual([
+            ['release item linked', { release_id: 'r1', kind: 'survey', group, surface: 'card' }],
         ])
+    })
+
+    it('counts no accepted suggestion when the link cannot be saved', async () => {
+        const capture = jest.mocked(posthog.capture)
+        capture.mockClear()
+        mockedPartialUpdate.mockRejectedValue(new Error('offline') as never)
+
+        logic.actions.linkRelated('r1', 'survey', 's2', { group: 'maybe', surface: 'card' })
+        await expectLogic(releaseLogic).toFinishAllListeners()
+
+        expect(capture.mock.calls.filter(([event]) => event === 'release item linked')).toEqual([])
     })
 
     it('counts a dismissed suggestion without linking anything', async () => {
@@ -147,13 +164,13 @@ describe('releaseRelatedLogic', () => {
         capture.mockClear()
         mockedPartialUpdate.mockClear()
 
-        logic.actions.dismissSuggestion('r1', 'survey:s2', 'survey', 'maybe')
+        logic.actions.dismissSuggestion('r1', 'survey:s2', 'survey', { group: 'maybe', surface: 'card' })
         await expectLogic(logic).toFinishAllListeners()
 
         expect(mockedPartialUpdate).not.toHaveBeenCalled()
         expect(logic.values.dismissed['r1:survey:s2']).toBe(true)
         expect(capture.mock.calls.filter(([event]) => event === 'release suggestion dismissed')).toEqual([
-            ['release suggestion dismissed', { release_id: 'r1', kind: 'survey', group: 'maybe' }],
+            ['release suggestion dismissed', { release_id: 'r1', kind: 'survey', group: 'maybe', surface: 'card' }],
         ])
     })
 })

@@ -31,6 +31,7 @@ import type {
     PatchedUpdateReleaseApi,
     ReleaseDTOApi,
 } from './generated/api.schemas'
+import type { SuggestionKind } from './releaseRelated'
 import {
     CALENDAR_DAYS_AFTER,
     CALENDAR_DAYS_BEFORE,
@@ -171,9 +172,17 @@ interface ReleaseLogicActions {
         successMessage?: string,
         usageEvent?: ReleaseUsageEvent
     ) => { id: string; changes: PatchedUpdateReleaseApi; successMessage?: string; usageEvent?: ReleaseUsageEvent }
-    linkFlag: (id: string, flagId: number) => { id: string; flagId: number }
+    linkFlag: (
+        id: string,
+        flagId: number,
+        accepted?: SuggestionSource
+    ) => { id: string; flagId: number; accepted?: SuggestionSource }
     unlinkFlag: (id: string, flagId: number) => { id: string; flagId: number }
-    linkBroadcast: (id: string, broadcastId: string) => { id: string; broadcastId: string }
+    linkBroadcast: (
+        id: string,
+        broadcastId: string,
+        accepted?: SuggestionSource
+    ) => { id: string; broadcastId: string; accepted?: SuggestionSource }
     autoLinkBroadcasts: (id: string) => { id: string }
     unlinkBroadcast: (id: string, broadcastId: string) => { id: string; broadcastId: string }
     loadBroadcastSends: () => void
@@ -190,13 +199,32 @@ interface ReleaseLogicActions {
     addLink: (
         id: string,
         candidate: LinkCandidate,
-        suggestionGroup?: SuggestionGroup
-    ) => { id: string; candidate: LinkCandidate; suggestionGroup?: SuggestionGroup }
+        accepted?: SuggestionSource
+    ) => { id: string; candidate: LinkCandidate; accepted?: SuggestionSource }
 }
 
 type releaseLogicType = MakeLogicType<ReleaseLogicValues, ReleaseLogicActions, { id?: string }>
 
 export type SuggestionGroup = 'found' | 'maybe'
+
+export type SuggestionSurface = 'card' | 'combobox'
+
+export interface SuggestionSource {
+    group: SuggestionGroup
+    surface: SuggestionSurface
+}
+
+export function linkedProperties(
+    releaseId: string,
+    kind: SuggestionKind,
+    accepted?: SuggestionSource
+): Record<string, string> {
+    return {
+        release_id: releaseId,
+        kind,
+        ...(accepted ? { group: accepted.group, surface: accepted.surface } : {}),
+    }
+}
 
 export interface ReleaseUsageEvent {
     event:
@@ -363,14 +391,18 @@ export const releaseLogic = kea<releaseLogicType>([
             successMessage,
             usageEvent,
         }),
-        linkFlag: (id: string, flagId: number) => ({ id, flagId }),
+        linkFlag: (id: string, flagId: number, accepted?: SuggestionSource) => ({ id, flagId, accepted }),
         unlinkFlag: (id: string, flagId: number) => ({ id, flagId }),
-        linkBroadcast: (id: string, broadcastId: string) => ({ id, broadcastId }),
+        linkBroadcast: (id: string, broadcastId: string, accepted?: SuggestionSource) => ({
+            id,
+            broadcastId,
+            accepted,
+        }),
         autoLinkBroadcasts: (id: string) => ({ id }),
-        addLink: (id: string, candidate: LinkCandidate, suggestionGroup?: SuggestionGroup) => ({
+        addLink: (id: string, candidate: LinkCandidate, accepted?: SuggestionSource) => ({
             id,
             candidate,
-            suggestionGroup,
+            accepted,
         }),
         unlinkBroadcast: (id: string, broadcastId: string) => ({ id, broadcastId }),
     }),
@@ -1006,14 +1038,14 @@ export const releaseLogic = kea<releaseLogicType>([
             })
             await cache.saving
         },
-        linkFlag: ({ id, flagId }) => {
+        linkFlag: ({ id, flagId, accepted }) => {
             const release = values.releases.find((item) => item.id === id)
             if (release && !release.feature_flag_ids.includes(flagId)) {
                 actions.updateRelease(
                     id,
                     { feature_flag_ids: [...release.feature_flag_ids, flagId] },
                     'Flag linked to the release',
-                    { event: 'release item linked', properties: { release_id: id, kind: 'flag' } }
+                    { event: 'release item linked', properties: linkedProperties(id, 'flag', accepted) }
                 )
             }
         },
@@ -1028,14 +1060,14 @@ export const releaseLogic = kea<releaseLogicType>([
                 )
             }
         },
-        linkBroadcast: ({ id, broadcastId }) => {
+        linkBroadcast: ({ id, broadcastId, accepted }) => {
             const release = values.releases.find((item) => item.id === id)
             if (release && !release.broadcast_ids.includes(broadcastId)) {
                 actions.updateRelease(
                     id,
                     { broadcast_ids: [...release.broadcast_ids, broadcastId] },
                     'Broadcast linked to the release',
-                    { event: 'release item linked', properties: { release_id: id, kind: 'broadcast' } }
+                    { event: 'release item linked', properties: linkedProperties(id, 'broadcast', accepted) }
                 )
             }
         },
@@ -1094,18 +1126,11 @@ export const releaseLogic = kea<releaseLogicType>([
                 )
             }
         },
-        addLink: ({ id, candidate, suggestionGroup }) => {
-            if (suggestionGroup) {
-                posthog.capture('release suggestion accepted', {
-                    release_id: id,
-                    kind: candidate.kind,
-                    group: suggestionGroup,
-                })
-            }
+        addLink: ({ id, candidate, accepted }) => {
             if (candidate.kind === 'flag') {
-                actions.linkFlag(id, Number(candidate.id))
+                actions.linkFlag(id, Number(candidate.id), accepted)
             } else {
-                actions.linkBroadcast(id, candidate.id)
+                actions.linkBroadcast(id, candidate.id, accepted)
             }
             actions.loadLinkSuggestionsSuccess(values.linkSuggestions.filter((item) => item.key !== candidate.key))
         },
