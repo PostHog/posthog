@@ -117,7 +117,7 @@ The product skill has the calls, the queries, and the reading rules for each pat
 - **Response-rate cratering.** Check `survey-get` for an edit near the inflection before you suspect anything upstream.
 - **Abandonment spike.** Write a `noise:` entry when a dismiss rate is structurally high (a widget, an exit-intent survey); don't re-flag it every run.
 - **Recurring theme in open-text responses.** The highest-value pattern, and the one with the highest false-positive risk. Don't file when responses are rating-only, when the theme is evenly split, or when an `addressed:` entry already covers it.
-- **Targeting drift.** Memory-worthy unless the survey is load-bearing (e.g. NPS the team reports on publicly) — then file a report so the team knows the sample frame changed.
+- **Targeting drift.** When a survey gates on an insight, cross-check `inbox-reports-list` for any insight-side issues. Memory-worthy unless the survey is load-bearing (e.g. NPS the team reports on publicly) — then file a report so the team knows the sample frame changed.
 - **Stale or abandoned surveys.** A survey created > 90 days ago with steadily declining response volume and no `updated_at` activity is probably forgotten. P3 recommendation, not an anomaly: suggest the team retire it, refresh the question, or rotate the audience. Don't re-file if a memory entry already flagged it.
 - **Theme correlated with recent change.** The finding lands much harder with the matching activity-log entry. Timing is hint, not proof — say "matches" rather than "caused by".
 - **Theme drift across survey iterations.** Name the iteration explicitly in the evidence ("iteration 3 of `nps-q1-2026`, last 14d") so the team reads it against the right baseline.
