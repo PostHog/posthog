@@ -201,15 +201,6 @@ Quote short excerpts only. {_PERSONAL_DETAILS_RULE}
     )
 
 
-def pick_slack_channels(
-    *, team_id: int, user_access_control: UserAccessControl, source_id: str, channel_ids: list[str]
-) -> list[SlackChannel]:
-    """The picked channels of one of the team's Slack sources the caller may view."""
-    return select_slack_channels(
-        list_slack_channel_sources(team_id, user_access_control), source_id=source_id, channel_ids=channel_ids
-    )
-
-
 def plan_slack_channel_scout(
     *,
     team_id: int,
@@ -221,8 +212,8 @@ def plan_slack_channel_scout(
     description: str = "",
 ) -> SlackScoutDefinition:
     """The scout text and pre-check for the picked channels of one of the team's Slack sources the caller may view."""
-    channels = pick_slack_channels(
-        team_id=team_id, user_access_control=user_access_control, source_id=source_id, channel_ids=channel_ids
+    channels = select_slack_channels(
+        list_slack_channel_sources(team_id, user_access_control), source_id=source_id, channel_ids=channel_ids
     )
     return build_slack_scout_definition(
         channels=channels, steer=steer, instructions=instructions, description=description

@@ -26,13 +26,17 @@ from posthog.models.user import User
 from posthog.permissions import APIScopePermission
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.facade.slack_channel_scouts import (
     MAX_SLACK_SCOUT_CHANNELS,
     SLACK_SCOUT_NAME_MAX_LENGTH,
     SLACK_SCOUT_STEER_MAX_LENGTH,
     SlackChannel,
     SlackChannelSelectionError,
-    pick_slack_channels,
+    list_slack_channel_sources,
+    select_slack_channels,
 )
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
@@ -414,14 +418,18 @@ class SignalScoutChatTaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
             user = cast(User, request.user)
             # The same checks as the Slack scout form: only sources and tables the caller may view
             # reach the prompt, so the chat cannot read a channel the form would hide.
-            if not UserAccessControl(
-                user=user, team=canonical_team, organization_id=self.organization_id
-            ).check_access_level_for_resource("external_data_source", "viewer"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType.EXTERNAL_DATA_SOURCE, project_id=canonical_team.pk),
+                action=Action.VIEW,
+                subject=Subject(user_id=user.pk),
+            ):
                 raise exceptions.PermissionDenied("Reading Slack channels requires access to data warehouse sources.")
             source_id = str(slack["source_id"])
             try:
-                channels = pick_slack_channels(
-                    team=canonical_team, user=user, source_id=source_id, channel_ids=slack["channel_ids"]
+                channels = select_slack_channels(
+                    list_slack_channel_sources(canonical_team, user),
+                    source_id=source_id,
+                    channel_ids=slack["channel_ids"],
                 )
             except SlackChannelSelectionError as error:
                 raise exceptions.ValidationError({"slack_channels": str(error)})

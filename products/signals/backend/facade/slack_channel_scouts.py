@@ -13,22 +13,13 @@ from products.signals.backend.slack_channel_scouts import (
     SlackChannelSelectionError as SlackChannelSelectionError,
     SlackChannelSource as SlackChannelSource,
     SlackScoutDefinition as SlackScoutDefinition,
+    select_slack_channels as select_slack_channels,
 )
 
 
 def list_slack_channel_sources(team: Team, user: User) -> list[SlackChannelSource]:
     """The Slack warehouse sources `user` may view on `team`, each with the channels it syncs."""
     return _slack_channel_scouts.list_slack_channel_sources(team.id, UserAccessControl(user=user, team=team))
-
-
-def pick_slack_channels(*, team: Team, user: User, source_id: str, channel_ids: list[str]) -> list[SlackChannel]:
-    """The picked channels of one of the team's Slack sources `user` may view. Every channel must have synced."""
-    return _slack_channel_scouts.pick_slack_channels(
-        team_id=team.id,
-        user_access_control=UserAccessControl(user=user, team=team),
-        source_id=source_id,
-        channel_ids=channel_ids,
-    )
 
 
 def plan_slack_channel_scout(
