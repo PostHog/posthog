@@ -101,6 +101,8 @@ def test_all_cases_return(
         [CountPerActorMathType.P90_COUNT_PER_ACTOR, True],
         [CountPerActorMathType.P95_COUNT_PER_ACTOR, True],
         [CountPerActorMathType.P99_COUNT_PER_ACTOR, True],
+        [PropertyMathType.CUSTOM_PERCENTILE, False],
+        [CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR, True],
         ["hogql", False],
     ],
 )
@@ -121,6 +123,53 @@ def test_requiring_query_orchestration(
     agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
     res = agg_ops.requires_query_orchestration()
     assert res == result
+
+
+@pytest.mark.parametrize(
+    "math_percentile,expected_level",
+    [
+        [80, 0.8],
+        [99.9, 0.999],
+        [0, 0.0],
+        [100, 1.0],
+    ],
+)
+def test_custom_percentile_uses_math_percentile(math_percentile: float, expected_level: float):
+    team = Team()
+    series = EventsNode(
+        event="$pageview",
+        math=PropertyMathType.CUSTOM_PERCENTILE,
+        math_property="$browser",
+        math_percentile=math_percentile,
+    )
+    query_date_range = QueryDateRange(date_range=None, interval=None, now=datetime.now(), team=team)
+
+    agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
+    res = agg_ops.select_aggregation()
+
+    assert isinstance(res, ast.Call)
+    quantile_call = res.args[0]
+    assert isinstance(quantile_call, ast.Call)
+    assert quantile_call.name == "quantile"
+    assert quantile_call.params is not None
+    assert quantile_call.params[0].value == pytest.approx(expected_level)
+
+
+@pytest.mark.parametrize("math_percentile", [None, -1, 100.5])
+def test_custom_percentile_rejects_missing_or_out_of_range_percentile(math_percentile: float | None):
+    team = Team()
+    series = EventsNode(
+        event="$pageview",
+        math=PropertyMathType.CUSTOM_PERCENTILE,
+        math_property="$browser",
+        math_percentile=math_percentile,
+    )
+    query_date_range = QueryDateRange(date_range=None, interval=None, now=datetime.now(), team=team)
+
+    agg_ops = AggregationOperations(team, series, ChartDisplayType.ACTIONS_LINE_GRAPH, query_date_range, False)
+
+    with pytest.raises(ValueError, match="math_percentile between 0 and 100"):
+        agg_ops.select_aggregation()
 
 
 @pytest.mark.parametrize(
@@ -289,6 +338,7 @@ def test_actor_id_returns_correct_field(
         [PropertyMathType.P90, True, True],
         [PropertyMathType.P95, True, True],
         [PropertyMathType.P99, True, True],
+        [PropertyMathType.CUSTOM_PERCENTILE, True, True],
         [PropertyMathType.SUM, True, False],
         [PropertyMathType.AVG, True, False],
         [PropertyMathType.MIN, True, False],

@@ -4,6 +4,7 @@ from posthog.schema import (
     ActionsNode,
     BaseMathType,
     ChartDisplayType,
+    CountPerActorMathType,
     DataWarehouseNode,
     EventsNode,
     GroupMathType,
@@ -140,6 +141,8 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                 return self._math_quantile(0.95)
             elif self.series.math == "p99":
                 return self._math_quantile(0.99)
+            elif self.series.math == PropertyMathType.CUSTOM_PERCENTILE:
+                return self._math_quantile(self._custom_percentile())
 
         return parse_expr("count()")  # All "count per actor" get replaced during query orchestration
 
@@ -206,7 +209,7 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
         """@deprecated: Use aggregating_on_session_property() instead."""
         return self.aggregating_on_session_property()
 
-    def is_count_per_actor_variant(self):
+    def is_count_per_actor_variant(self) -> bool:
         return self.series.math in [
             "avg_count_per_actor",
             "min_count_per_actor",
@@ -216,6 +219,7 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             "p90_count_per_actor",
             "p95_count_per_actor",
             "p99_count_per_actor",
+            CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR,
         ]
 
     def is_active_users_math(self):
@@ -401,6 +405,12 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             ],
         )
 
+    def _custom_percentile(self) -> float:
+        percentile = self.series.math_percentile
+        if percentile is None or not 0 <= percentile <= 100:
+            raise ValueError(f"The {self.series.math} math type needs a math_percentile between 0 and 100.")
+        return percentile / 100
+
     def _math_quantile(self, percentile: float, override_chain: Optional[list[str | int]] = None) -> ast.Call:
         chain = override_chain or self._get_math_chain()
 
@@ -513,6 +523,8 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                 math_func = self._math_quantile(0.95, ["total"])
             elif self.series.math == "p99_count_per_actor":
                 math_func = self._math_quantile(0.99, ["total"])
+            elif self.series.math == CountPerActorMathType.CUSTOM_PERCENTILE_COUNT_PER_ACTOR:
+                math_func = self._math_quantile(self._custom_percentile(), ["total"])
             else:
                 raise NotImplementedError()
 

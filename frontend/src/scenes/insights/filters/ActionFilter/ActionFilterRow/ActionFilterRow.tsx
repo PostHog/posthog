@@ -32,6 +32,7 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { getEventNamesForAction } from 'lib/utils/events'
+import { isCustomPercentileMath } from 'lib/utils/mathSettings'
 import { databaseTableListLogic } from 'scenes/data-management/database/databaseTableListLogic'
 import {
     FEATURE_FLAG_CALLED_EVENT,
@@ -57,6 +58,7 @@ import {
 
 import { funnelDataLogic } from 'products/product_analytics/frontend/insights/funnels/funnelDataLogic'
 import {
+    DEFAULT_CUSTOM_PERCENTILE,
     MathCategory,
     mathTypeToApiValues,
     mathsLogic,
@@ -79,6 +81,7 @@ import {
 } from '../seriesNode'
 import { ActionFilterRowMenu } from './ActionFilterRowMenu'
 import { getValue, taxonomicGroupTypeToSeriesNodeKind } from './actionFilterRowUtils'
+import { CustomPercentileInput } from './CustomPercentileInput'
 import { HogQLMathEditorDropdown } from './HogQLMathEditor'
 import { MathSelector } from './MathSelector'
 import { getDefaultMathHogQLExpression } from './mathUtils'
@@ -254,6 +257,7 @@ export function ActionFilterRow({
         math_property: mathProperty,
         math_property_type: mathPropertyType,
         math_hogql: mathHogQL,
+        math_percentile: mathPercentile,
         math_group_type_index: mathGroupTypeIndex,
     } = node
     const defaultMathHogQLExpression = getDefaultMathHogQLExpression(insightType)
@@ -406,10 +410,14 @@ export function ActionFilterRow({
                 mathDefinitions[selectedMath]?.category === MathCategory.HogQLExpression
                     ? (mathHogQL ?? defaultMathHogQLExpression)
                     : undefined
+            const math_percentile = isCustomPercentileMath(selectedMath)
+                ? (mathPercentile ?? DEFAULT_CUSTOM_PERCENTILE)
+                : undefined
             mathProperties = {
                 ...mathTypeToApiValues(selectedMath),
                 math_property,
                 math_hogql,
+                math_percentile,
                 math_property_type: mathPropertyType,
             }
         } else {
@@ -417,6 +425,7 @@ export function ActionFilterRow({
                 math_property: undefined,
                 math_property_type: undefined,
                 math_hogql: undefined,
+                math_percentile: undefined,
                 math_group_type_index: undefined,
                 math: undefined,
             }
@@ -443,6 +452,10 @@ export function ActionFilterRow({
             math_hogql: hogql,
             math_group_type_index: mathGroupTypeIndex,
         })
+    }
+
+    const onMathPercentileChange = (_: unknown, percentile: number): void => {
+        updateSeriesMath(index, { math_percentile: percentile })
     }
 
     const nodeKey = seriesNodeKey(node)
@@ -766,6 +779,14 @@ export function ActionFilterRow({
                                                     truncateText={{ maxWidthClass: 'max-w-full' }}
                                                 />
                                             </div>
+                                        )}
+                                        {!isBoxPlotContext && isCustomPercentileMath(math) && (
+                                            <CustomPercentileInput
+                                                percentile={mathPercentile}
+                                                index={index}
+                                                onChange={onMathPercentileChange}
+                                                disabled={readOnly}
+                                            />
                                         )}
                                         {(isBoxPlotContext ||
                                             mathDefinitions[math || BaseMathType.TotalCount]?.category ===

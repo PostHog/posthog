@@ -1449,6 +1449,10 @@
                 "math_multiplier": {
                     "type": "number"
                 },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
+                    "type": "number"
+                },
                 "math_property": {
                     "type": "string"
                 },
@@ -5961,6 +5965,10 @@
                 "math_multiplier": {
                     "type": "number"
                 },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
+                    "type": "number"
+                },
                 "math_property": {
                     "type": "string"
                 },
@@ -6111,6 +6119,10 @@
                     "type": "string"
                 },
                 "math_multiplier": {
+                    "type": "number"
+                },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                     "type": "number"
                 },
                 "math_property": {
@@ -21122,6 +21134,10 @@
                         "math_multiplier": {
                             "type": "number"
                         },
+                        "math_percentile": {
+                            "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
+                            "type": "number"
+                        },
                         "math_property": {
                             "type": "string"
                         },
@@ -21214,6 +21230,10 @@
                             "type": "string"
                         },
                         "math_multiplier": {
+                            "type": "number"
+                        },
+                        "math_percentile": {
+                            "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                             "type": "number"
                         },
                         "math_property": {
@@ -21310,6 +21330,10 @@
                             "type": "string"
                         },
                         "math_multiplier": {
+                            "type": "number"
+                        },
+                        "math_percentile": {
+                            "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                             "type": "number"
                         },
                         "math_property": {
@@ -21431,7 +21455,8 @@
                 "p75_count_per_actor",
                 "p90_count_per_actor",
                 "p95_count_per_actor",
-                "p99_count_per_actor"
+                "p99_count_per_actor",
+                "custom_percentile_count_per_actor"
             ],
             "type": "string"
         },
@@ -24433,6 +24458,10 @@
                 "math_multiplier": {
                     "type": "number"
                 },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
+                    "type": "number"
+                },
                 "math_property": {
                     "type": "string"
                 },
@@ -26428,6 +26457,10 @@
                     "type": "string"
                 },
                 "math_multiplier": {
+                    "type": "number"
+                },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                     "type": "number"
                 },
                 "math_property": {
@@ -28654,6 +28687,10 @@
                 "math_multiplier": {
                     "type": "number"
                 },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
+                    "type": "number"
+                },
                 "math_property": {
                     "type": "string"
                 },
@@ -29457,6 +29494,10 @@
                     "type": "string"
                 },
                 "math_multiplier": {
+                    "type": "number"
+                },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                     "type": "number"
                 },
                 "math_property": {
@@ -32144,6 +32185,10 @@
                 "math_multiplier": {
                     "type": "number"
                 },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
+                    "type": "number"
+                },
                 "math_property": {
                     "type": "string"
                 },
@@ -32218,6 +32263,10 @@
                     "type": "string"
                 },
                 "math_multiplier": {
+                    "type": "number"
+                },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                     "type": "number"
                 },
                 "math_property": {
@@ -32475,6 +32524,10 @@
                     "type": "string"
                 },
                 "math_multiplier": {
+                    "type": "number"
+                },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                     "type": "number"
                 },
                 "math_property": {
@@ -32963,6 +33016,10 @@
                     "type": "string"
                 },
                 "math_multiplier": {
+                    "type": "number"
+                },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                     "type": "number"
                 },
                 "math_property": {
@@ -35776,6 +35833,10 @@
                     "type": "string"
                 },
                 "math_multiplier": {
+                    "type": "number"
+                },
+                "math_percentile": {
+                    "description": "Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.",
                     "type": "number"
                 },
                 "math_property": {
@@ -47351,7 +47412,7 @@
             "type": "object"
         },
         "PropertyMathType": {
-            "enum": ["avg", "sum", "min", "max", "median", "p75", "p90", "p95", "p99"],
+            "enum": ["avg", "sum", "min", "max", "median", "p75", "p90", "p95", "p99", "custom_percentile"],
             "type": "string"
         },
         "PropertyOperator": {

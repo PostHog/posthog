@@ -24,6 +24,7 @@ import {
 import { SortableDragIcon } from 'lib/lemon-ui/icons'
 import { LemonDropdown } from 'lib/lemon-ui/LemonDropdown'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+import { isCustomPercentileMath } from 'lib/utils/mathSettings'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { GroupNode, NodeKind } from '~/queries/schema/schema-general'
@@ -33,6 +34,7 @@ import { MathCategory, mathsLogic } from 'products/product_analytics/frontend/in
 
 import { ActionFilterRow, MathSelector } from '../ActionFilterRow/ActionFilterRow'
 import { taxonomicGroupTypeToSeriesNodeKind } from '../ActionFilterRow/actionFilterRowUtils'
+import { CustomPercentileInput } from '../ActionFilterRow/CustomPercentileInput'
 import { getDefaultMathHogQLExpression } from '../ActionFilterRow/mathUtils'
 import { QuillHogQLMathPopover } from '../ActionFilterRow/QuillHogQLMathPopover'
 import { MathAvailability } from '../ActionFilterRow/types'
@@ -110,6 +112,7 @@ export function ActionFilterGroup({
         setMath,
         setMathProperty,
         setMathHogQL,
+        setMathPercentile,
         setHogQLDropdownVisible,
     } = useActions(groupLogic)
     const quillSurface = useQuillSurface()
@@ -138,8 +141,11 @@ export function ActionFilterGroup({
     }
 
     const mathCategory = mathDefinitions[node.math || BaseMathType.TotalCount]?.category
+    const isCustomPercentile = isCustomPercentileMath(node.math)
     const hasSecondaryMathDropdown =
-        mathCategory === MathCategory.PropertyValue || mathCategory === MathCategory.HogQLExpression
+        mathCategory === MathCategory.PropertyValue ||
+        mathCategory === MathCategory.HogQLExpression ||
+        isCustomPercentile
     const showMath = mathAvailability !== MathAvailability.None && mathAvailability !== MathAvailability.FunnelsOnly
 
     const mathSelectorProps = {
@@ -273,6 +279,14 @@ export function ActionFilterGroup({
                             <div className="flex-1 min-w-0 overflow-hidden">
                                 <MathSelector {...mathSelectorProps} fullWidth truncateText={{ maxWidthClass: '' }} />
                             </div>
+                            {isCustomPercentile && (
+                                <CustomPercentileInput
+                                    percentile={node.math_percentile}
+                                    index={index}
+                                    onChange={(_, percentile) => setMathPercentile(percentile)}
+                                    disabled={disabled || readOnly}
+                                />
+                            )}
                             {mathCategory === MathCategory.PropertyValue && (
                                 <div className="flex-1 min-w-0 overflow-hidden">
                                     <TaxonomicStringPopover

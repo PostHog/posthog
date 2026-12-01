@@ -1211,6 +1211,8 @@ export interface EntityNode extends Node {
     math_property_type?: string
     math_property_revenue_currency?: RevenueCurrencyPropertyConfig
     math_hogql?: string
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number
     math_group_type_index?: 0 | 1 | 2 | 3 | 4
     /** Properties configurable in the interface */
     properties?: AnyPropertyFilter[]
