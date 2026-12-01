@@ -61,7 +61,7 @@ def has_issue_created_alert(team_id: int) -> bool:
     native = ErrorTrackingAlert.objects.for_team(team_id).filter(
         enabled=True, triggers__contains=[ErrorTrackingAlert.Trigger.ISSUE_CREATED]
     )
-    if native_alerts_enabled(team_id) and native.exists():
+    if native.exists() and native_alerts_enabled(team_id):
         return True
     return HogFunction.objects.filter(
         team_id=team_id,

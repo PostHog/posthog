@@ -11,7 +11,7 @@ from posthog.models import Team, User
 from posthog.models.oauth import has_live_claude_app_oauth_access
 from posthog.products import load_product_modules
 
-from products.alerts.backend.facade.api import insight_ids_with_alerts
+from products.alerts.backend.facade.api import insight_ids_with_enabled_alerts
 from products.product_analytics.backend.facade.api import recently_viewed_insights, viewable_insights_are_trends
 from products.signals.backend.facade.inbox_status import InboxSetupState, InboxStatus, get_inbox_status
 
@@ -78,7 +78,7 @@ class Facts:
 
     @cached_property
     def has_insight_alert(self) -> bool:
-        return bool(insight_ids_with_alerts(self.recent_trends_insight_ids))
+        return bool(insight_ids_with_enabled_alerts(team_id=self.team.id, insight_ids=self.recent_trends_insight_ids))
 
     @cached_property
     def inbox(self) -> InboxStatus:

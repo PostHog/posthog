@@ -135,20 +135,37 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             response = self.client.get(f"/api/projects/{team.id}/today/seasonal_checklist/", **headers)
         return [item["key"] for item in response.json()["items"]]
 
-    def test_a_project_denial_hides_the_item_in_an_environment(self) -> None:
+    @parameterized.expand([("denied on the project", "project"), ("denied on the environment", "environment")])
+    def test_a_denial_on_either_team_hides_the_item_in_an_environment(self, _name: str, denied_on: str) -> None:
         campaign = make_campaign()
         add_item(campaign, "errors", 0, {"prompt": "Alert on new errors"}, rule="error_alerts")
         add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
         add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
         self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
         self.organization.save()
-        create_access_control(team_id=self.team.id, resource="error_tracking", access_level="none")
+        environment = self._environment()
+        denied_team = self.team if denied_on == "project" else environment
+        create_access_control(team_id=denied_team.id, resource="error_tracking", access_level="none")
         member = User.objects.create_and_join(self.organization, "today-member@example.com", "password")
         self.client.force_login(member)
 
-        items = self._get_items(self._environment(), {"error_tracking.has_issues": lambda team, user: True})
+        items = self._get_items(environment, {"error_tracking.has_issues": lambda team, user: True})
 
         assert items == ["first", "second"]
+
+    def test_the_rollout_item_follows_flag_access_on_every_request(self) -> None:
+        campaign = make_campaign()
+        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="flags_rollout")
+        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
+        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
+        visible = [True]
+        facts = {"feature_flags.has_partial_rollout": lambda team, user: visible[0]}
+
+        before = self._get_items(self.team, facts)
+        visible[0] = False
+        after = self._get_items(self.team, facts)
+
+        assert (before, after) == (["flags", "first", "second"], ["first", "second"])
 
     @parameterized.expand(
         [

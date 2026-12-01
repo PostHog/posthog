@@ -126,13 +126,15 @@ def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owne
             return False
     if rule.filters_objects:
         return True
+    teams = {team.pk, team.parent_team_id or team.pk}
     return all(
         authorization.check(
-            resource=Resource(type=ResourceType(scope.split(":")[0]), project_id=team.parent_team_id or team.pk),
+            resource=Resource(type=ResourceType(scope.split(":")[0]), project_id=team_id),
             action=Action.VIEW,
             subject=Subject(user_id=user.pk),
         )
         for scope in required
+        for team_id in teams
     )
 
 
@@ -145,16 +147,19 @@ def _rule_results(
         if rule in SeasonalItemRule.values
         and _allowed(team, user, scopes, project_owner_access, RULES[SeasonalItemRule(rule)])
     }
-    key = f"today:seasonal_rules:{team.id}:{user.id}:{','.join(sorted(allowed))}"
+    fresh = {rule for rule in allowed if RULES[SeasonalItemRule(rule)].filters_objects}
+    cacheable = allowed - fresh
+    facts = Facts(team, user)
+    key = f"today:seasonal_rules:{team.id}:{user.id}:{','.join(sorted(cacheable))}"
     cached = cache.get(key)
     if isinstance(cached, dict):
         found = {rule: RuleResult(*value) for rule, value in cached.items()}
     else:
-        facts = Facts(team, user)
-        found = {rule: evaluate(rule, facts) for rule in allowed}
+        found = {rule: evaluate(rule, facts) for rule in cacheable}
         cache.set(
             key, {rule: (result.shown, result.done) for rule, result in found.items()}, RULE_RESULTS_CACHE_SECONDS
         )
+    found.update({rule: evaluate(rule, facts) for rule in fresh})
     return {rule: found.get(rule, HIDDEN) for rule in rules}
 
 
