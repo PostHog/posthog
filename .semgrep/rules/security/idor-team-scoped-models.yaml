@@ -77,6 +77,8 @@ rules:
                               |AEOKeyword
                               |AEOPrompt
                               |AEOPromptVersion
+                              |AEORun
+                              |AEORunStat
                               |AEOTeamConfig
                               |AgentApplication
                               |AgentArtifact
@@ -1534,6 +1536,7 @@ rules:
                               |IdJagIdentity
                               |IdentityProviderConfig
                               |LegalDocument
+                              |ManagedWarehouseOrgSettings
                               |ManagedWarehouseSourceLifecycle
                               |ManagedWarehouseViewTranslationJob
                               |OrganizationMembership
@@ -1623,6 +1626,7 @@ rules:
                         |IdJagIdentity
                         |IdentityProviderConfig
                         |LegalDocument
+                        |ManagedWarehouseOrgSettings
                         |ManagedWarehouseSourceLifecycle
                         |ManagedWarehouseViewTranslationJob
                         |OrganizationMembership
