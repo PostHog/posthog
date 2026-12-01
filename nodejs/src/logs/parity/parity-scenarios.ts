@@ -1163,7 +1163,7 @@ export async function buildParityScenarios(): Promise<ParityScenario[]> {
         const f = new MessageFactory(rng)
         const s = baseScenario(
             'transformations-filters',
-            'Filtered log transformations: a filter scopes each function, and an invalid or throwing filter skips every record.',
+            'Filtered log transformations: a filter scopes each function, a negated condition matches a missing field, and an invalid or throwing filter fails the function.',
             {
                 LOGS_TRANSFORMATIONS_ENABLED_TEAMS: '*',
                 LOGS_TRANSFORMATIONS_HOG_TIMEOUT_MS: 2000,
@@ -1187,6 +1187,14 @@ export async function buildParityScenarios(): Promise<ParityScenario[]> {
             await hogFunction(plain, 'Empty filter', `let rec := record\nrec.attributes.all := 'yes'\nreturn rec`, {
                 filters: { filter_group: { type: 'AND', values: [{ type: 'AND', values: [] }] } },
             }),
+            await hogFunction(
+                plain,
+                'Tag non-prod',
+                `let rec := record\nrec.attributes.non_prod := 'yes'\nreturn rec`,
+                {
+                    filters: { filter_group: group('AND', leaf('env', 'is_not', 'prod')) },
+                }
+            ),
             await hogFunction(json, 'Invalid filter', `return null`, {
                 filters: { filter_group: [leaf('service_name', 'exact', 'api', 'log')] },
             }),

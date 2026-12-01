@@ -1,14 +1,22 @@
 //! Port of `transformations/log-transformation-filter.ts`.
 
-use crate::filter_group::{match_filter_group, FilterGroupNode};
+use crate::filter_group::{match_filter_group_with, FilterGroupNode, MAX_FILTER_GROUP_DEPTH};
 use crate::js::JsValue;
 use crate::record::LogRecord;
 
 #[derive(Debug, Clone)]
 pub enum LogFilter {
     All,
-    None,
+    Invalid,
     Group(FilterGroupNode),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFilterResult {
+    Match,
+    Skip,
+    /// The filter cannot be evaluated. The caller fails the function instead of skipping it.
+    Invalid,
 }
 
 fn prop<'a>(value: &'a JsValue, name: &str) -> Option<&'a JsValue> {
@@ -18,39 +26,46 @@ fn prop<'a>(value: &'a JsValue, name: &str) -> Option<&'a JsValue> {
     }
 }
 
-/// Arrays are objects in JavaScript, so `hasLeaf` counts them as leaves.
-fn has_leaf(node: &JsValue) -> bool {
-    match node {
-        JsValue::Object(_) | JsValue::Array(_) => {}
-        _ => return false,
+/// True only for a well-formed tree of AND/OR groups with no leaves, within the depth limit.
+fn is_empty_group_tree(node: &JsValue, depth: usize) -> bool {
+    if depth > MAX_FILTER_GROUP_DEPTH {
+        return false;
     }
     match (prop(node, "type"), prop(node, "values")) {
         (Some(JsValue::String(t)), Some(JsValue::Array(values))) if t == "AND" || t == "OR" => {
-            values.iter().any(has_leaf)
+            values
+                .iter()
+                .all(|child| is_empty_group_tree(child, depth + 1))
         }
-        _ => true,
+        _ => false,
     }
 }
 
 impl LogFilter {
-    /// A group that does not parse, or throws while parsing, matches no record.
     pub fn compile(filters: &JsValue) -> Self {
-        let raw = prop(filters, "filter_group").unwrap_or(&JsValue::Null);
-        if !has_leaf(raw) {
+        let raw = match prop(filters, "filter_group") {
+            None | Some(JsValue::Null) => return LogFilter::All,
+            Some(raw) => raw,
+        };
+        if is_empty_group_tree(raw, 0) {
             return LogFilter::All;
         }
         match crate::sampling::parse_filter_group(raw) {
             Ok(Some(group)) => LogFilter::Group(group),
-            _ => LogFilter::None,
+            _ => LogFilter::Invalid,
         }
     }
 
-    /// A throw while matching skips the record, like the TypeScript catch.
-    pub fn matches(&self, record: &LogRecord) -> bool {
+    /// A missing field matches negated operators, as in HogQL, so the filter selects what the Logs UI shows.
+    pub fn evaluate(&self, record: &LogRecord) -> LogFilterResult {
         match self {
-            LogFilter::All => true,
-            LogFilter::None => false,
-            LogFilter::Group(group) => match_filter_group(group, record).unwrap_or(false),
+            LogFilter::All => LogFilterResult::Match,
+            LogFilter::Invalid => LogFilterResult::Invalid,
+            LogFilter::Group(group) => match match_filter_group_with(group, record, true) {
+                Ok(true) => LogFilterResult::Match,
+                Ok(false) => LogFilterResult::Skip,
+                Err(_) => LogFilterResult::Invalid,
+            },
         }
     }
 }
@@ -74,29 +89,46 @@ mod tests {
         ]))
     }
 
-    fn compile(json: &str) -> LogFilter {
-        LogFilter::compile(&json_parse(json).unwrap())
+    fn evaluate(json: &str, r: &LogRecord) -> LogFilterResult {
+        LogFilter::compile(&json_parse(json).unwrap()).evaluate(r)
     }
 
     #[test]
-    fn compiles_like_the_typescript_filter() {
+    fn evaluates_like_the_typescript_filter() {
         let r = record(&[("level", "\"warn\"")]);
-        for all in [
-            "null",
-            "{}",
-            r#"{"filter_group":null}"#,
-            r#"{"filter_group":{"type":"AND","values":[{"type":"AND","values":[]}]}}"#,
-        ] {
-            assert!(compile(all).matches(&r), "{all}");
+        let leaf = |op: &str, key: &str, value: &str| {
+            format!(
+                r#"{{"filter_group":{{"type":"AND","values":[{{"type":"AND","values":[{{"key":"{key}","operator":"{op}","value":"{value}"}}]}}]}}}}"#
+            )
+        };
+        let cases = [
+            ("null".to_string(), LogFilterResult::Match),
+            ("{}".to_string(), LogFilterResult::Match),
+            (r#"{"filter_group":null}"#.to_string(), LogFilterResult::Match),
+            (
+                r#"{"filter_group":{"type":"AND","values":[{"type":"OR","values":[]}]}}"#.to_string(),
+                LogFilterResult::Match,
+            ),
+            (r#"{"filter_group":"bad"}"#.to_string(), LogFilterResult::Invalid),
+            (
+                r#"{"filter_group":{"type":"AND","values":[null]}}"#.to_string(),
+                LogFilterResult::Invalid,
+            ),
+            (
+                r#"{"filter_group":[{"key":"level","operator":"exact","value":"warn"}]}"#.to_string(),
+                LogFilterResult::Invalid,
+            ),
+            (
+                r#"{"filter_group":{"type":"AND","values":[{"type":"AND","values":[{"key":"__defineGetter__","operator":"is_set"}]}]}}"#.to_string(),
+                LogFilterResult::Invalid,
+            ),
+            (leaf("exact", "level", "warn"), LogFilterResult::Match),
+            (leaf("exact", "level", "error"), LogFilterResult::Skip),
+            (leaf("is_not", "env", "prod"), LogFilterResult::Match),
+            (leaf("exact", "env", "prod"), LogFilterResult::Skip),
+        ];
+        for (json, expected) in cases {
+            assert_eq!(evaluate(&json, &r), expected, "{json}");
         }
-        for none in [
-            r#"{"filter_group":[{"key":"level","operator":"exact","value":"warn"}]}"#,
-            r#"{"filter_group":{"type":"AND","values":[{"type":"AND","values":[{"key":"__defineGetter__","operator":"is_set"}]}]}}"#,
-            r#"{"filter_group":{"type":"AND","values":[{"type":"AND","values":[{"key":"level","operator":"exact","value":"error"}]}]}}"#,
-        ] {
-            assert!(!compile(none).matches(&r), "{none}");
-        }
-        let group = r#"{"filter_group":{"type":"AND","values":[{"type":"AND","values":[{"key":"level","operator":"exact","value":"warn"}]}]}}"#;
-        assert!(compile(group).matches(&r));
     }
 }

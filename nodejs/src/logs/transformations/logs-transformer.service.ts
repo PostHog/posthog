@@ -18,7 +18,7 @@ import {
     refreshLogRecordGlobalsRecord,
     resolveLogTransformationInputs,
 } from './hog-log-exec'
-import { logTransformationFilterMatches } from './log-transformation-filter'
+import { matchLogTransformationFilter } from './log-transformation-filter'
 
 // Iterative with a visited set: no depth cap (a secret below any cap would escape
 // redaction entirely) and safe against cyclic values.
@@ -254,6 +254,7 @@ export class LogsTransformerService {
                         messageVmMs += ms
                         batchBudget?.add(ms)
                     },
+                    budgetExhausted: () => !!batchBudget?.exhausted || messageVmMs >= this.config.messageBudgetMs,
                 })
             })
 
@@ -290,6 +291,7 @@ export class LogsTransformerService {
             sensitiveValuesCache: Map<string, string[]>
             recordsDroppedByFunctionId: Map<string, number>
             addVmMs: (ms: number) => void
+            budgetExhausted: () => boolean
         }
     ): boolean {
         // Built once per record, not per function: the decoded maps change only when a
@@ -303,18 +305,46 @@ export class LogsTransformerService {
         // Refreshed only after a function actually wrote to the record (a mutation or a
         // failure annotation): most functions leave most records untouched.
         let recordDirty = false
-        for (const fn of functions) {
+        for (const [index, fn] of functions.entries()) {
             const agg = this.getAggregates(ctx.aggregates, fn.id)
+
+            // One record can run several functions, so the budget is rechecked between them, not only per record.
+            if (index > 0 && ctx.budgetExhausted()) {
+                record.attributes = record.attributes ?? {}
+                record.attributes[ATTR_TRANSFORMATIONS_SKIPPED] = encodeLogAttributeValue('budget')
+                transformationRecordsCounter.inc({ result: 'budget_skipped' })
+                for (const skipped of functions.slice(index)) {
+                    this.getAggregates(ctx.aggregates, skipped.id).budgetSkipped++
+                }
+                break
+            }
 
             // Filters read sender-controlled content, so matching counts toward the budgets like VM time.
             const filterStart = performance.now()
-            const matches = logTransformationFilterMatches(fn.filters, record)
+            const filterResult = matchLogTransformationFilter(fn.filters, record)
             const filterMs = performance.now() - filterStart
             ctx.addVmMs(filterMs)
             agg.totalDurationMs += filterMs
-            if (!matches) {
+            if (filterResult === 'skip') {
                 agg.filtered++
                 transformationRecordsCounter.inc({ result: 'filtered' })
+                continue
+            }
+            if (filterResult === 'invalid') {
+                // A scrub must not silently stop running, so a broken filter fails like a broken function.
+                agg.failed++
+                transformationRecordsCounter.inc({ result: 'failed' })
+                this.annotateFailure(record, fn)
+                recordDirty = true
+                this.captureErrorLogs(
+                    fn,
+                    ctx.teamId,
+                    ctx.instanceId,
+                    agg,
+                    [],
+                    'Filters could not be evaluated; the function did not run.',
+                    []
+                )
                 continue
             }
 

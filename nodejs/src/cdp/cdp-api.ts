@@ -13,7 +13,7 @@ import {
     executeLogTransformation,
     resolveLogTransformationInputs,
 } from '~/logs/transformations/hog-log-exec'
-import { logTransformationFilterMatches } from '~/logs/transformations/log-transformation-filter'
+import { matchLogTransformationFilter } from '~/logs/transformations/log-transformation-filter'
 import { PluginEvent } from '~/plugin-scaffold'
 
 import {
@@ -1013,7 +1013,17 @@ export class CdpApi {
                     bytes_uncompressed: null,
                 }
 
-                if (!logTransformationFilterMatches(compoundConfiguration.filters, record)) {
+                const filterResult = matchLogTransformationFilter(compoundConfiguration.filters, record)
+                if (filterResult === 'invalid') {
+                    return res.json({
+                        result: null,
+                        status: 'error',
+                        errors: ['The filters could not be evaluated against this record.'],
+                        logs: [],
+                        request_origins: [...requestOrigins].sort(),
+                    })
+                }
+                if (filterResult === 'skip') {
                     return res.json({
                         result: buildLogRecordGlobals(record, triggerGlobals.project, {}).record,
                         status: 'skipped',
