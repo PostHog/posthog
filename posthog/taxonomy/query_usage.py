@@ -287,7 +287,8 @@ def fetch_query_usage_totals(
         return None
     if len(rows or []) > MAX_DEFINITIONS_FOR_USAGE_ORDERING:
         raise TooManyDefinitionsToOrderByUsage()
-    return {instance_id: int(total) for instance_id, total in rows or []}
+    # Query text can reference a name with a NUL byte, which no definition has and Postgres refuses as a parameter.
+    return {instance_id: int(total) for instance_id, total in rows or [] if "\x00" not in instance_id}
 
 
 def query_usage_by_definition_id(

@@ -148,6 +148,15 @@ class TestQueryUsageUnavailable(SimpleTestCase):
         assert usage is not None
         assert usage["event:signed_up"].tracked_since == (first_day if expected else None)
 
+    def test_totals_skip_names_postgres_cannot_take(self) -> None:
+        team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
+
+        with patch(
+            "posthog.taxonomy.query_usage.sync_execute",
+            return_value=[("event:signed_up", 4), ("event:bad\x00name", 2)],
+        ):
+            assert fetch_query_usage_totals(team, EVENT_USAGE_APP_SOURCE, "event:") == {"event:signed_up": 4}
+
     def test_refuses_to_sort_when_too_many_definitions_have_usage(self) -> None:
         team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
         rows = [(f"event:e{index}", 1) for index in range(3)]
