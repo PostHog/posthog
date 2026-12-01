@@ -13,6 +13,7 @@ const brand = (
     visibility: number
 ): (typeof EXAMPLE_PROMPT_SET_RANKINGS.brands)[0] => ({
     domain,
+    brand_id: null,
     name: domain.split('.')[0],
     is_target: isTarget,
     answers_mentioning: 0,
