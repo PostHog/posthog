@@ -4019,7 +4019,8 @@ class TestRenameOutcome(SimpleTestCase):
             ("stale", ModelRenamePlanStaleError(), "stale"),
             ("blocked", ModelRenameBlockedError(_plan(blocked=True)), "blocked"),
             ("forbidden", exceptions.PermissionDenied(), "forbidden"),
-            ("model_missing", DataWarehouseSavedQuery.DoesNotExist(), "not_found"),
+            # `rename_plan` lets it escape as a 500, so it is not an expected refusal.
+            ("model_deleted_during_plan", DataWarehouseSavedQuery.DoesNotExist(), None),
             ("lookup_404", Http404(), "not_found"),
             ("api_not_found", exceptions.NotFound(), "not_found"),
             ("invalid_body", exceptions.ValidationError("bad"), "invalid"),

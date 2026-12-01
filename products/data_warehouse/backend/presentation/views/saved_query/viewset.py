@@ -848,17 +848,6 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         ):
             raise exceptions.PermissionDenied(RENAME_NEEDS_EDIT_ACCESS_DETAIL)
 
-    @contextmanager
-    def _reporting_rename(self, stage: RenameStage) -> Iterator[RenameReport]:
-        """Report one event for the request, whatever way it ends, and let the error go on unchanged."""
-        report = RenameReport(stage=stage, saved_query_id=route_saved_query_id(self.kwargs.get("pk")))
-        try:
-            yield report
-        except Exception as error:
-            self._send_rename_report(report, error)
-            raise
-        self._send_rename_report(report, None)
-
     def _send_rename_report(self, report: RenameReport, error: Exception | None) -> None:
         properties = report.properties(error)
         if properties is None:
@@ -878,6 +867,17 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         except Exception as reporting_error:
             capture_exception(reporting_error)
             logger.exception("Failed to report rename", analytics_event=RENAME_EVENT)
+
+    @contextmanager
+    def _reporting_rename(self, stage: RenameStage) -> Iterator[RenameReport]:
+        """Report one event for the request, whatever way it ends, and let the error go on unchanged."""
+        report = RenameReport(stage=stage, saved_query_id=route_saved_query_id(self.kwargs.get("pk")))
+        try:
+            yield report
+        except Exception as error:
+            self._send_rename_report(report, error)
+            raise
+        self._send_rename_report(report, None)
 
     @extend_schema(
         request=SavedQueryRenamePlanRequestSerializer,

@@ -16,7 +16,6 @@ from products.data_modeling.backend.facade.api import (
     ModelRenameRefusedError,
     ModelRenameTooLargeError,
 )
-from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
 RENAME_EVENT = "view rename requested"
 
@@ -27,7 +26,6 @@ _DOMAIN_ERRORS = (
     ModelRenameBlockedError,
     ModelRenamePlanStaleError,
     ModelRenameRefusedError,
-    DataWarehouseSavedQuery.DoesNotExist,
 )
 
 
@@ -62,7 +60,7 @@ def rename_outcome(error: Exception | None, plan: ModelRenamePlan | None) -> Ren
         return "stale"
     if isinstance(error, exceptions.PermissionDenied):
         return "forbidden"
-    if isinstance(error, DataWarehouseSavedQuery.DoesNotExist | Http404 | exceptions.NotFound):
+    if isinstance(error, Http404 | exceptions.NotFound):
         return "not_found"
     if isinstance(error, exceptions.ValidationError | exceptions.ParseError):
         return "invalid"
