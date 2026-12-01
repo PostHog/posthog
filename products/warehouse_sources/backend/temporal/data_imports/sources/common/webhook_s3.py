@@ -46,7 +46,8 @@ WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
 # Informational key on a job's `schema_snapshot`. The job keeps `sync_type: webhook`, because the next
 # run compares it with the schema's sync type to decide whether it may continue this job's cursor.
 WEBHOOK_FALLBACK_SNAPSHOT_KEY = "webhook_fallback"
-# Informational key on the job that polls once more after the webhook starts to deliver (see `WebhookState.CATCH_UP`).
+# Key on the job that polls once more after the webhook starts to deliver (see `WebhookState.CATCH_UP`).
+# The next run reads it to stop catching up.
 WEBHOOK_CATCH_UP_SNAPSHOT_KEY = "webhook_catch_up"
 # Key on a catch-up job whose poll stopped before it read every row, so the next run catches up again.
 WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY = "webhook_catch_up_incomplete"
@@ -102,12 +103,15 @@ def _last_completed_run_left_rows_unread(job_id: str, team_id: int, schema_id: s
     )
     if not isinstance(snapshot, dict):
         return False
+    # Checked before the sync type, because a job created just before the switch can run the catch-up itself.
+    if WEBHOOK_CATCH_UP_SNAPSHOT_KEY in snapshot:
+        return snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
     # The table switched to webhook sync after this job polled. The webhook only exists since the switch,
     # so it never delivers the rows created between this poll and the switch.
     sync_type = snapshot.get("sync_type")
     if sync_type is not None and sync_type != ExternalDataSchema.SyncType.WEBHOOK:
         return True
-    return WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot or snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
+    return WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot
 
 
 @frozen
