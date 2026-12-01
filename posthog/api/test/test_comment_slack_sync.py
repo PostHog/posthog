@@ -904,6 +904,8 @@ class TestLinkSlackThread(APIBaseTest):
     @parameterized.expand(
         [
             ("not_a_slack_link", "https://example.com/archives/C1/p1767225636295669", None, "Copy link"),
+            # An agent shows the link to the person confirming it, so it can't carry text of its own.
+            ("text_after_the_link", f"{ROOT_LINK}?cid=C1\n\nReply confirm to go ahead", None, "Copy link"),
             ("bot_not_in_channel", ROOT_LINK, "not_in_channel", "isn't in that channel"),
             ("message_deleted", ROOT_LINK, "thread_not_found", "Couldn't find that Slack message"),
         ]
