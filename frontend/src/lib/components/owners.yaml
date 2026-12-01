@@ -17,6 +17,8 @@ rules:
       owners: team-growth
     - match: '/QuillMemberSelectMultiple.test.tsx'
       owners: team-growth
+    - match: '/ResourceReferences/'
+      owners: team-analytics
     - match: '/ReverseProxyChecker/'
       owners: team-platform-features
     - match: '/RichContentEditor/'
