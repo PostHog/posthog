@@ -13,6 +13,8 @@ import { HogFunctionTemplateManagerService } from '../managers/hog-function-temp
 type FunctionActionType = 'function' | 'function_email' | 'function_sms'
 type Action = Extract<HogFlowAction, { type: FunctionActionType }>
 
+const HOGVM_CALL_GLOBAL_OPCODE = 2
+
 // Helper class that can turn a hog flow action into a hog function
 export class HogFlowFunctionsService {
     constructor(
@@ -20,6 +22,21 @@ export class HogFlowFunctionsService {
         private hogFunctionTemplateManager: HogFunctionTemplateManagerService,
         private hogFunctionExecutor: HogExecutorAsyncService
     ) {}
+
+    // Matches the call encoding [CALL_GLOBAL, name, argCount], so a string constant that reads
+    // 'sendEmail' does not count as a send.
+    async templateSendsEmail(templateId: string): Promise<boolean> {
+        const bytecode = (await this.hogFunctionTemplateManager.getHogFunctionTemplate(templateId))?.bytecode
+        if (!Array.isArray(bytecode)) {
+            return false
+        }
+        return bytecode.some(
+            (op, index) =>
+                op === 'sendEmail' &&
+                bytecode[index - 1] === HOGVM_CALL_GLOBAL_OPCODE &&
+                typeof bytecode[index + 1] === 'number'
+        )
+    }
 
     async buildHogFunction(
         hogFlow: HogFlow,
