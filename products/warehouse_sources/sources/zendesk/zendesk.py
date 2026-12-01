@@ -683,7 +683,9 @@ def zendesk_fanout_source(
     initial_state = _initial_fanout_state(manager)
 
     parent = FANOUT_PARENTS[fanout.parent_name]
-    resource = cast(
+    # Returned as built, with no wrapper: the pipeline reads the framework's page checkpoints from
+    # it to stage buffered rows before a shutdown hand-off.
+    return cast(
         Resource,
         build_dependent_resource(
             endpoint_configs={config.name: config, parent.name: parent},
@@ -714,9 +716,6 @@ def zendesk_fanout_source(
             resume_parent_pagination=True,
         ),
     )
-    if initial_state is None or manager is None:
-        return resource
-    return _clear_rejected_resume_cursor(resource, manager)
 
 
 def _fanout_resume_hook(
@@ -839,12 +838,7 @@ def zendesk_source(
     )
     if initial_paginator_state is None or resumable_source_manager is None:
         return resource
-    return _clear_rejected_resume_cursor(resource, resumable_source_manager)
 
-
-def _clear_rejected_resume_cursor(
-    resource: Resource, resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig]
-) -> Resource:
     def iter_resource():
         try:
             yield from resource
