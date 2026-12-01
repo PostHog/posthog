@@ -748,11 +748,12 @@ describe('StateManager', () => {
             }
         )
 
-        it('drops a frozen project that is deleted while the same token stays in use', async () => {
+        it('checks a frozen project at most once per cache TTL and drops it once deleted', async () => {
             vi.useFakeTimers()
             try {
                 let currentUser = mockUser
                 let lookup: unknown = { success: true, data: { id: 456 } }
+                let projectLookups = 0
                 const tokenCache = new MemoryCache<State>('same-token-deleted-project')
                 await tokenCache.clear()
                 await tokenCache.setMany({ apiKey: readableKey, oauthClientId: 'client-1' })
@@ -761,7 +762,12 @@ describe('StateManager', () => {
                 const api = {
                     config: { apiToken: 'pha_same' },
                     users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
-                    projects: () => ({ get: async () => lookup }),
+                    projects: () => ({
+                        get: async () => {
+                            projectLookups += 1
+                            return lookup
+                        },
+                    }),
                 } as unknown as ApiClient
                 const mintedConversation = async (id: string): Promise<StateManager> => {
                     const sessionCache = new MemoryCache<SessionScopedState>(`minted-${id}`)
@@ -776,12 +782,18 @@ describe('StateManager', () => {
                     )
                 }
 
-                expect((await (await mintedConversation('first')).setDefaultOrganizationAndProject()).projectId).toBe(
-                    456
-                )
-                expect((await (await mintedConversation('checked')).setDefaultOrganizationAndProject()).projectId).toBe(
-                    456
-                )
+                const projectAfter = async (id: string, elapsedMs: number): Promise<number | undefined> => {
+                    vi.advanceTimersByTime(elapsedMs)
+                    return (await (await mintedConversation(id)).setDefaultOrganizationAndProject()).projectId
+                }
+
+                // Seeding reads the current project, so it counts as the first check.
+                expect(await projectAfter('first', 0)).toBe(456)
+                expect(await projectAfter('inside-ttl', 9 * 60 * 1000)).toBe(456)
+                expect(projectLookups).toBe(0)
+                expect(await projectAfter('past-ttl', 2 * 60 * 1000)).toBe(456)
+                expect(projectLookups).toBe(1)
+
                 lookup = { success: false, error: notFound }
                 currentUser = {
                     ...mockUser,
