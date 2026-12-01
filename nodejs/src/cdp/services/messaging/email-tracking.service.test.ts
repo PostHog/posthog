@@ -1315,6 +1315,7 @@ describe('EmailTrackingService', () => {
                 teamId = team.id,
                 actionId = 'action-id',
                 transactional = false,
+                code = 'signed',
                 snsMessageId = new UUIDT().toString(),
             }: {
                 eventType: 'Send' | 'Delivery' | 'Bounce'
@@ -1323,17 +1324,19 @@ describe('EmailTrackingService', () => {
                 teamId?: number
                 actionId?: string | null
                 transactional?: boolean
+                code?: 'signed' | 'unsigned' | 'test send'
                 snsMessageId?: string
             }): Promise<void> => {
-                const trackingCode = signer.generate(
+                const signedCode = signer.generate(
                     {
                         functionId: 'flow-id',
                         id: invocationId,
                         teamId,
                         ...(actionId ? { state: { actionId } } : {}),
                     },
-                    false
+                    code === 'test send'
                 )
+                const trackingCode = code === 'unsigned' ? signedCode.split('.')[0] : signedCode
                 const response = await postEnvelope({
                     Type: 'Notification',
                     MessageId: snsMessageId,
@@ -1399,6 +1402,16 @@ describe('EmailTrackingService', () => {
                         const destinationTag = new UUIDT().toString()
                         const transactional = { messageTag: transactionalTag, actionId: null, transactional: true }
                         const destination = { eventType: 'Send' as const, messageTag: destinationTag, actionId: null }
+                        const untrusted = {
+                            eventType: 'Send' as const,
+                            messageTag: new UUIDT().toString(),
+                            code: 'unsigned' as const,
+                        }
+                        const testSend = {
+                            eventType: 'Send' as const,
+                            messageTag: new UUIDT().toString(),
+                            code: 'test send' as const,
+                        }
 
                         const firstSend = new UUIDT().toString()
                         expect(
@@ -1419,8 +1432,16 @@ describe('EmailTrackingService', () => {
                                     sesMessageId: new UUIDT().toString(),
                                     teamId: team.id + 1,
                                 })
-                                await postProviderEvent({ ...destination, sesMessageId: new UUIDT().toString() })
-                                await postProviderEvent({ ...destination, sesMessageId: new UUIDT().toString() })
+                                for (const send of [
+                                    destination,
+                                    untrusted,
+                                    testSend,
+                                    testSend,
+                                    untrusted,
+                                    destination,
+                                ]) {
+                                    await postProviderEvent({ ...send, sesMessageId: new UUIDT().toString() })
+                                }
                                 await postProviderEvent({
                                     ...transactional,
                                     eventType: 'Send',
