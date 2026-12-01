@@ -151,7 +151,7 @@ const isCredentialName = (name: string): boolean => {
 
 const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
-const WHITESPACE = /\s/g
+const QUOTED_URL_END = /[\s"<>`]/g
 
 const nextMatch = (pattern: RegExp, text: string, from: number): number => {
     pattern.lastIndex = from
@@ -216,11 +216,12 @@ const scrubUrlsInText = (text: string): string => {
     for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
         let end = match.index + match[0].length
         // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one. Once
-        // the authority has ended, the URL runs on to the next whitespace. Scrubbing changes only credentials,
-        // so a quote and fields after it stay, unless they follow a credential value, which has no end marker.
+        // the authority has ended, the URL runs on to the next whitespace, double quote, angle bracket or
+        // backtick. Scrubbing changes only credentials, so a quote and fields after it stay, unless they
+        // follow a credential value, which has no end marker.
         if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
-            const space = nextMatch(WHITESPACE, text, end)
-            end = space < 0 ? text.length : space
+            const stop = nextMatch(QUOTED_URL_END, text, end)
+            end = stop < 0 ? text.length : stop
         }
         output += text.slice(last, match.index) + scrubUrl(text.slice(match.index, end), true)
         last = end

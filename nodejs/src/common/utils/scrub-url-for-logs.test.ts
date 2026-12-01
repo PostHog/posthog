@@ -326,6 +326,11 @@ describe('scrubUrlForLogs', () => {
             "GET https://example.com/O'Brien?token=[REDACTED]&page=2 failed",
         ],
         [
+            'apostrophe_path_in_json',
+            '{"url":"https://example.com/O\'Brien?token=fake","status":500}',
+            '{"url":"https://example.com/O\'Brien?token=[REDACTED]","status":500}',
+        ],
+        [
             'quoted_url_then_fields_kept',
             "Event: 'https://example.com/p?event=signup',status=500 done",
             "Event: 'https://example.com/p?event=signup',status=500 done",
