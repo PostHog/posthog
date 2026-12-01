@@ -4,7 +4,7 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
+import { ErrorTrackingIssueFilter, EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
 import { ErrorTrackingPlatformAlertConfigurationCreateApi } from 'products/alerts_platform/frontend/generated/api.schemas'
@@ -49,8 +49,18 @@ describe('Error tracking alert creation', () => {
                     value: ['checkout'],
                 },
             ]
+            const issueFilter: ErrorTrackingIssueFilter = {
+                type: PropertyFilterType.ErrorTrackingIssue,
+                key: 'severity',
+                operator: PropertyOperator.Exact,
+                value: ['high'],
+            }
             list.actions.openEditor(null)
-            editor.actions.setAlertFormValues({ name: ' Checkout issue changes ', cooldownMinutes: 10, properties })
+            editor.actions.setAlertFormValues({
+                name: ' Checkout issue changes ',
+                cooldownMinutes: 10,
+                properties: [issueFilter, ...properties],
+            })
             editor.actions.setTrigger('issue_assigned', true)
 
             destinations.actions.addPendingDestination({
@@ -76,7 +86,9 @@ describe('Error tracking alert creation', () => {
                     enabled: true,
                     source_config: {
                         condition: { triggers: ['issue_created', 'issue_assigned'] },
-                        filters: { properties },
+                        filters: {
+                            properties: [{ ...issueFilter, type: PropertyFilterType.Event }, ...properties],
+                        },
                     },
                     grouping: { mode: 'by_result_labels', keys: ['issue_id'] },
                     cooldown_minutes: 10,

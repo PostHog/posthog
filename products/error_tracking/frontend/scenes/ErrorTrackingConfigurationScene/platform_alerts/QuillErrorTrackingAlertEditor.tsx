@@ -1,10 +1,12 @@
+import './ErrorTrackingAlertEditor.scss'
+
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId, useState } from 'react'
 
+import { IconChevronDown, IconChevronRight } from '@posthog/icons'
 import {
     Button,
-    Checkbox,
     Collapsible,
     CollapsibleContent,
     CollapsibleTrigger,
@@ -15,17 +17,19 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    DropdownMenu,
+    DropdownMenuCheckboxItem,
+    DropdownMenuContent,
+    DropdownMenuTrigger,
     Field,
     FieldDescription,
     FieldError,
     FieldLabel,
-    FieldLegend,
     FieldSet,
     Input,
     Item,
     ItemContent,
     ItemDescription,
-    Separator,
     Switch,
     Text,
 } from '@posthog/quill'
@@ -39,9 +43,10 @@ import { ErrorTrackingAlertEditorProps } from './ErrorTrackingAlertEditor'
 import { errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
 import { ErrorTrackingAlertFilters } from './ErrorTrackingAlertFilters'
 import {
-    ALERT_TRIGGERS,
     ALERT_DESTINATION_DESCRIPTION,
     ALERT_TRIGGER_LABELS,
+    ALERT_TRIGGERS,
+    AlertEditorView,
     ERROR_TRACKING_DESTINATION_TYPES,
     ERROR_TRACKING_SOURCE,
     MAX_ALERT_COOLDOWN,
@@ -54,18 +59,19 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
     const { alertForm, alertFormAllErrors, showAlertFormErrors, alertFormChanged, saving, createdAlertId, saveError } =
         useValues(logic)
     const { setAlertFormValue, setTrigger } = useActions(logic)
-    const { pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
+    const { destinations, pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
         platformAlertDestinationsLogic({ alertId: alert?.id, sourceKind: ERROR_TRACKING_SOURCE })
     )
     const formId = useId()
     const busy = saving || savingDestinations || deletingDestinationIds.size > 0
-    const [advancedOpen, setAdvancedOpen] = useState(alertForm.cooldownMinutes !== 0 || !alertForm.enabled)
-    const saveLabel = createdAlertId ? 'Retry destinations' : alert ? 'Save changes' : 'Create alert'
-    const saveDisabledReason = busy
-        ? 'Wait for the current changes to finish'
-        : alert && !alertFormChanged
-          ? 'No changes to save'
-          : undefined
+    const busyReason = busy ? 'Wait for the current changes to finish' : undefined
+    const [page, setPage] = useState<AlertEditorView>('overview')
+    const [advancedOpen, setAdvancedOpen] = useState(alertForm.cooldownMinutes !== 0)
+    const view = createdAlertId ? 'destinations' : page
+    const title =
+        view === 'filters' ? 'Filters' : view === 'destinations' ? 'Destinations' : alert ? 'Edit alert' : 'New alert'
+    const canSubmit = view === 'overview' || !!createdAlertId
+    const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
     const errors = showAlertFormErrors ? alertFormAllErrors : {}
 
     return (
@@ -86,8 +92,8 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
         >
             <DialogContent size="wide" className="max-w-160" showCloseButton={!busy}>
                 <DialogHeader>
-                    <DialogTitle>{alert ? 'Edit alert' : 'New alert'}</DialogTitle>
-                    <DialogDescription>Choose which issue changes send notifications.</DialogDescription>
+                    <DialogTitle>{title}</DialogTitle>
+                    {view === 'filters' && <DialogDescription>All filters must match.</DialogDescription>}
                 </DialogHeader>
                 <DialogBody>
                     <Form
@@ -95,7 +101,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                         logic={errorTrackingAlertEditorLogic}
                         props={props}
                         formKey="alertForm"
-                        enableFormOnSubmit
+                        enableFormOnSubmit={canSubmit}
                         className="flex flex-col gap-4"
                     >
                         {saveError && (
@@ -105,10 +111,10 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                 </ItemContent>
                             </Item>
                         )}
-                        {!createdAlertId && (
+                        {view === 'overview' && (
                             <FieldSet disabled={saving} className="min-w-0 gap-4">
                                 <Field data-invalid={!!errors.name}>
-                                    <FieldLabel htmlFor={`${formId}-name`}>Alert name</FieldLabel>
+                                    <FieldLabel htmlFor={`${formId}-name`}>Name</FieldLabel>
                                     <Input
                                         id={`${formId}-name`}
                                         value={alertForm.name}
@@ -120,58 +126,77 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     />
                                     <FieldError>{errors.name}</FieldError>
                                 </Field>
-                                <FieldSet className="gap-2">
-                                    <FieldLegend variant="label">Notify when</FieldLegend>
-                                    <FieldDescription>Notify for any selected issue change.</FieldDescription>
-                                    <div className="flex flex-wrap gap-x-4 gap-y-2">
-                                        {ALERT_TRIGGERS.map((trigger) => (
-                                            <FieldLabel key={trigger} className="font-normal">
-                                                <Checkbox
-                                                    checked={alertForm.triggers.includes(trigger)}
-                                                    onCheckedChange={(checked) => setTrigger(trigger, checked)}
+                                <Field data-invalid={!!errors.triggers}>
+                                    <FieldLabel htmlFor={`${formId}-triggers`}>Triggers</FieldLabel>
+                                    <DropdownMenu modal={false}>
+                                        <DropdownMenuTrigger
+                                            render={
+                                                <Button
+                                                    id={`${formId}-triggers`}
+                                                    variant="outline"
+                                                    className="w-full justify-between"
                                                 />
-                                                {ALERT_TRIGGER_LABELS[trigger]}
-                                            </FieldLabel>
-                                        ))}
-                                    </div>
+                                            }
+                                        >
+                                            <span>
+                                                {alertForm.triggers.length
+                                                    ? `${alertForm.triggers.length} selected`
+                                                    : 'Select triggers'}
+                                            </span>
+                                            <IconChevronDown />
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent align="start">
+                                            {ALERT_TRIGGERS.map((trigger) => (
+                                                <DropdownMenuCheckboxItem
+                                                    key={trigger}
+                                                    checked={alertForm.triggers.includes(trigger)}
+                                                    closeOnClick={false}
+                                                    onCheckedChange={(checked) => setTrigger(trigger, checked)}
+                                                >
+                                                    {ALERT_TRIGGER_LABELS[trigger]}
+                                                </DropdownMenuCheckboxItem>
+                                            ))}
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
                                     <FieldError>{errors.triggers}</FieldError>
-                                </FieldSet>
-                                <Field>
-                                    <Text weight="semibold" size="sm">
-                                        Filters (optional)
-                                    </Text>
-                                    <FieldDescription>All filters must match the exception event.</FieldDescription>
-                                    <ErrorTrackingAlertFilters {...props} />
+                                </Field>
+                                <Field data-invalid={!!errors.properties}>
+                                    <FieldLabel htmlFor={`${formId}-filters`}>Filters</FieldLabel>
+                                    <Button
+                                        id={`${formId}-filters`}
+                                        variant="outline"
+                                        className="w-full justify-between"
+                                        onClick={() => setPage('filters')}
+                                    >
+                                        <span>
+                                            {alertForm.properties.length
+                                                ? `Edit filters (${alertForm.properties.length})`
+                                                : 'Add filters'}
+                                        </span>
+                                        <IconChevronRight />
+                                    </Button>
                                     <FieldError>{errors.properties}</FieldError>
                                 </Field>
-                            </FieldSet>
-                        )}
-
-                        <Separator />
-                        <section className="space-y-2" aria-label="Destinations" {...(saving ? { inert: '' } : {})}>
-                            <Text size="sm" weight="semibold" render={<h4 />}>
-                                Notifications
-                            </Text>
-                            <PlatformAlertNotifications
-                                alertId={alert?.id}
-                                sourceKind={ERROR_TRACKING_SOURCE}
-                                typeOptions={ERROR_TRACKING_DESTINATION_TYPES}
-                                description={ALERT_DESTINATION_DESCRIPTION}
-                            />
-                        </section>
-                        {!createdAlertId && (
-                            <FieldSet disabled={saving} className="min-w-0">
+                                <Field>
+                                    <FieldLabel htmlFor={`${formId}-destinations`}>Destinations</FieldLabel>
+                                    <Button
+                                        id={`${formId}-destinations`}
+                                        variant="outline"
+                                        className="w-full justify-between"
+                                        onClick={() => setPage('destinations')}
+                                    >
+                                        <span>{`Manage destinations (${destinations.length + pendingDestinations.length})`}</span>
+                                        <IconChevronRight />
+                                    </Button>
+                                </Field>
                                 <Collapsible
                                     open={advancedOpen || !!errors.cooldownMinutes}
                                     onOpenChange={setAdvancedOpen}
                                 >
                                     <CollapsibleTrigger className="w-full justify-between">
-                                        <span>Advanced options</span>
-                                        <Text size="xs" variant="muted" render={<span />}>
-                                            {`${alertForm.cooldownMinutes ?? 0} min cooldown · ${alertForm.enabled ? 'Enabled' : 'Disabled'}`}
-                                        </Text>
+                                        Advanced options
                                     </CollapsibleTrigger>
-                                    <CollapsibleContent className="pt-3 space-y-4">
+                                    <CollapsibleContent className="pt-3">
                                         <Field data-invalid={!!errors.cooldownMinutes}>
                                             <FieldLabel htmlFor={`${formId}-cooldown`}>
                                                 Notification cooldown
@@ -204,38 +229,65 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                             </FieldDescription>
                                             <FieldError>{errors.cooldownMinutes}</FieldError>
                                         </Field>
-                                        <Field orientation="horizontal" className="justify-between">
-                                            <FieldLabel htmlFor={`${formId}-enabled`}>Alert enabled</FieldLabel>
-                                            <Switch
-                                                id={`${formId}-enabled`}
-                                                checked={alertForm.enabled}
-                                                onCheckedChange={(checked) => setAlertFormValue('enabled', checked)}
-                                            />
-                                        </Field>
                                     </CollapsibleContent>
                                 </Collapsible>
                             </FieldSet>
                         )}
+                        {view === 'filters' && (
+                            <Field data-invalid={!!errors.properties}>
+                                <ErrorTrackingAlertFilters {...props} />
+                                <FieldError>{errors.properties}</FieldError>
+                            </Field>
+                        )}
+                        {view === 'destinations' && (
+                            <section
+                                aria-label="Destinations"
+                                className="ErrorTrackingAlertEditor__destinations"
+                                {...(saving ? { inert: '' } : {})}
+                            >
+                                <PlatformAlertNotifications
+                                    alertId={alert?.id}
+                                    sourceKind={ERROR_TRACKING_SOURCE}
+                                    typeOptions={ERROR_TRACKING_DESTINATION_TYPES}
+                                    description={ALERT_DESTINATION_DESCRIPTION}
+                                />
+                            </section>
+                        )}
                     </Form>
                 </DialogBody>
                 <DialogFooter>
-                    <Button
-                        variant="outline"
-                        onClick={onClose}
-                        disabledReason={busy ? 'Wait for the current changes to finish' : undefined}
-                    >
-                        {createdAlertId ? 'Close' : 'Cancel'}
-                    </Button>
-                    <Button
-                        variant="primary"
-                        type="submit"
-                        form={formId}
-                        loading={saving}
-                        disabledReason={saveDisabledReason}
-                        data-attr="error-tracking-platform-alert-save"
-                    >
-                        {saveLabel}
-                    </Button>
+                    {canSubmit ? (
+                        <>
+                            {view === 'overview' && (
+                                <Field orientation="horizontal" className="mr-auto w-auto">
+                                    <Switch
+                                        id={`${formId}-enabled`}
+                                        checked={alertForm.enabled}
+                                        onCheckedChange={(checked) => setAlertFormValue('enabled', checked)}
+                                        disabledReason={busyReason}
+                                    />
+                                    <FieldLabel htmlFor={`${formId}-enabled`}>Enabled</FieldLabel>
+                                </Field>
+                            )}
+                            <Button variant="outline" onClick={onClose} disabledReason={busyReason}>
+                                {createdAlertId ? 'Close' : 'Cancel'}
+                            </Button>
+                            <Button
+                                variant="primary"
+                                type="submit"
+                                form={formId}
+                                loading={saving}
+                                disabledReason={saveDisabledReason}
+                                data-attr="error-tracking-platform-alert-save"
+                            >
+                                {createdAlertId ? 'Retry destinations' : alert ? 'Save changes' : 'Create alert'}
+                            </Button>
+                        </>
+                    ) : (
+                        <Button variant="outline" onClick={() => setPage('overview')} disabledReason={busyReason}>
+                            Back to alert
+                        </Button>
+                    )}
                 </DialogFooter>
             </DialogContent>
         </Dialog>
