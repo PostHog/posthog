@@ -4,11 +4,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
 from parameterized import param, parameterized
 
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.test.persons import create_person
 
@@ -31,7 +33,7 @@ from products.feature_flags.backend.flag_windows.backtest import (
 )
 from products.feature_flags.backend.flag_windows.baseline import HOUR, BaselineHour, HourErrors
 from products.feature_flags.backend.flag_windows.errors import ErrorBucket, ErrorCounts
-from products.feature_flags.backend.flag_windows.exposure import ExposureBucket
+from products.feature_flags.backend.flag_windows.exposure import ExposureBucket, exposure_by_bucket
 from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion, flag_histories, settle
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.query import WatchedCondition
@@ -516,3 +518,21 @@ class TestFetchData(ClickhouseTestMixin, BaseTest):
 
         with self.assertRaisesRegex(ValueError, "one in 16"):
             fetch_data(self.team, [_window()], DEFAULT_PARAMETERS, now=EDITED_AT, earlier=earlier)
+
+    def test_an_edit_whose_queries_run_out_of_time_is_skipped_and_not_read_again(self) -> None:
+        window = _window()
+        slow_edit = dataclasses.replace(window.edit, id="slow")
+        slow = dataclasses.replace(window, window=dataclasses.replace(window.window, edit=slow_edit))
+        read = exposure_by_bucket
+
+        def exposure_or_timeout(team: Any, edits: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
+            if any(edit.id == "slow" for edit in edits):
+                raise ClickHouseQueryTimeOut()
+            return read(team, edits, *args, **kwargs)
+
+        now = EDITED_AT + timedelta(days=3)
+        with patch(f"{fetch_data.__module__}.exposure_by_bucket", side_effect=exposure_or_timeout) as exposure:
+            data = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now)
+            rerun = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now, earlier=data)
+
+        assert (set(rerun.windows), rerun.skipped, exposure.call_count) == ({window.edit.id}, frozenset({"slow"}), 3)

@@ -87,6 +87,7 @@ class Command(BaseCommand):
             results = run_backtest(candidates, histories, data, parameters)
             report = {
                 "sample_one_in": data.sample_one_in,
+                "skipped_edits": sorted(data.skipped),
                 "summary": summarize(results, candidates, start, end),
                 "windows": [_row(result) for result in results],
             }

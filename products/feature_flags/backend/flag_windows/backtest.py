@@ -31,7 +31,10 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from posthog.hogql.errors import TransientQueryError
+
 from posthog.dataclasses import frozen
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models import Team
 
 from products.feature_flags.backend.exposure_change import (
@@ -327,6 +330,8 @@ class BacktestData:
     until: datetime
     # The exposure counts hold the people of one in this many distinct ids.
     sample_one_in: int = 1
+    # The edits whose own queries ran out of time, so that a rerun doesn't read them again.
+    skipped: frozenset[str] = frozenset()
 
     def actor(self, group_type_index: int | None) -> ActorHours:
         for actor in self.actors:
@@ -357,7 +362,9 @@ def fetch_data(
     sample_one_in: int = 1,
 ) -> BacktestData:
     """Reads what the windows need, with one set of queries per day of edits. It skips what `earlier` holds, and
-    passes what it has read so far to `checkpoint` after each day, so that a failed query doesn't lose the run.
+    passes what it has read so far to `checkpoint` after each day, so that a failed query doesn't lose the run. When
+    the queries of a chunk of edits run out of time, each edit of the chunk gets its own queries, and an edit whose own
+    queries also run out of time is skipped.
 
     `sample_one_in` counts the exposure of only one in that many distinct ids, so that a team too large for a full
     scan fits in the time limit. A sampled run reads no counts by last value, because the flag calls can come from
@@ -378,16 +385,38 @@ def fetch_data(
     hours = {kind: dict(known[kind].hours) if kind in known else {} for kind in kinds}
     baseline = {kind: dict(known[kind].baseline) if kind in known else {} for kind in kinds}
     days = {kind: set(known[kind].days) if kind in known else set() for kind in kinds}
+    skipped: set[str] = set(earlier.skipped) if earlier is not None else set()
 
     def snapshot() -> BacktestData:
         actors = tuple(
             ActorHours(group_type_index=kind, hours=hours[kind], baseline=baseline[kind], days=frozenset(days[kind]))
             for kind in kinds
         )
-        return BacktestData(team_id=team.pk, windows=data, actors=actors, until=until, sample_one_in=sample_one_in)
+        return BacktestData(
+            team_id=team.pk,
+            windows=data,
+            actors=actors,
+            until=until,
+            sample_one_in=sample_one_in,
+            skipped=frozenset(skipped),
+        )
+
+    def read(edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
+        exposure = exposure_by_bucket(team, edits, day, end, HOUR, sample_one_in=sample_one_in)
+        errors = errors_by_bucket(team, edits, day, end, HOUR)
+        last_values = {} if sampled else last_values_by_bucket(team, edits, day, end, HOUR)
+        for edit in edits:
+            values = last_values.get(edit.id)
+            data[edit.id] = WindowData(
+                exposure=tuple(exposure[edit.id]),
+                errors=tuple(errors[edit.id]),
+                last_values=tuple(values) if values is not None else None,
+            )
 
     by_day: dict[datetime, list[WatchedEdit]] = {}
     for window in windows:
+        if window.edit.id in skipped:
+            continue
         cached = data.get(window.edit.id)
         # The query of the counts by last value can run out of time on one run and fit on the next.
         if cached is None or (cached.last_values is None and not sampled):
@@ -398,16 +427,18 @@ def fetch_data(
             if end <= day:
                 continue
             for chunk in _chunks(edits, EDITS_PER_QUERY):
-                exposure = exposure_by_bucket(team, chunk, day, end, HOUR, sample_one_in=sample_one_in)
-                errors = errors_by_bucket(team, chunk, day, end, HOUR)
-                last_values = {} if sampled else last_values_by_bucket(team, chunk, day, end, HOUR)
-                for edit in chunk:
-                    values = last_values.get(edit.id)
-                    data[edit.id] = WindowData(
-                        exposure=tuple(exposure[edit.id]),
-                        errors=tuple(errors[edit.id]),
-                        last_values=tuple(values) if values is not None else None,
-                    )
+                try:
+                    read(chunk, day, end)
+                except (ClickHouseQueryTimeOut, TransientQueryError):
+                    if len(chunk) == 1:
+                        skipped.add(chunk[0].id)
+                        continue
+                    # The filters or the flag calls of one edit can make the queries of its whole chunk too slow.
+                    for edit in chunk:
+                        try:
+                            read([edit], day, end)
+                        except (ClickHouseQueryTimeOut, TransientQueryError):
+                            skipped.add(edit.id)
             if checkpoint is not None:
                 checkpoint(snapshot())
 
