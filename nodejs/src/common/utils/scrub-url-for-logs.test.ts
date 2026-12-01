@@ -304,6 +304,26 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/search?q=bearer+bond+market+prices done',
         ],
         [
+            'short_jwt_like_bearer_in_url',
+            'GET https://example.com/?h=Bearer%20fake.jwt-token done',
+            'GET https://example.com/?h=[REDACTED] done',
+        ],
+        [
+            'host_only_url_then_email_field_kept',
+            'url=https://docs.example.org,owner=someone@example.com done',
+            'url=https://docs.example.org,owner=someone@example.com done',
+        ],
+        [
+            'quoted_credential_url_then_colon_field',
+            "GET 'https://example.com/?token=fake':status=500",
+            "GET 'https://example.com/?token=[REDACTED]':status=500",
+        ],
+        [
+            'key_then_encoded_space_keeps_next_word',
+            'GET https://example.com/?q=phx_example%20public done',
+            'GET https://example.com/?q=[REDACTED]%20public done',
+        ],
+        [
             'closing_paren_not_opened_before_the_url',
             'GET https://example.com/?password=one);two&page=2 failed',
             'GET https://example.com/?password=[REDACTED]&page=2 failed',

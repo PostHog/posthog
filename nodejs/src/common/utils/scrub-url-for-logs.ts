@@ -41,7 +41,9 @@ const SPECIAL_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp'])
 const START = String.raw`(?:(?<=%[0-9A-Fa-f]{2})|\b)`
 const UNDERSCORE = String.raw`(?:_|%5[Ff])`
 const HYPHEN = String.raw`(?:-|%2[Dd])`
-const body = (chars: string): string => String.raw`(?:[${chars}]|%[0-9A-Fa-f]{2})`
+// An encoded space, tab or line break ends a key or a token, as the raw character would.
+const ESCAPE = String.raw`%(?!20|09|0[AaDd])[0-9A-Fa-f]{2}`
+const body = (chars: string): string => String.raw`(?:[${chars}]|${ESCAPE})`
 
 const SECRET_SHAPES = new RegExp(
     [
@@ -56,16 +58,18 @@ const SECRET_SHAPES = new RegExp(
 )
 
 const BEARER_TOKEN = new RegExp(
-    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)((?:[A-Za-z0-9._~+/=_-]|%(?!20|09|0[AaDd])[0-9A-Fa-f]{2})+)`,
+    String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)(${body('A-Za-z0-9._~+/=_-')}+)`,
     'g'
 )
 
 // The digits of a percent escape, such as the `2` in `%2F`, say nothing about whether the token is random.
-const hasDigit = (token: string): boolean => /[0-9]/.test(token.replace(/%[0-9A-Fa-f]{2}/g, ''))
+const withoutEscapes = (token: string): string => token.replace(/%[0-9A-Fa-f]{2}/g, '')
+const hasDigit = (token: string): boolean => /[0-9]/.test(withoutEscapes(token))
 const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
 // In a URL, a `+` encodes a space, so a run of short words such as `bond+market+prices` is a search term.
+// Token punctuation, such as the dots of a JWT, marks a credential however short it is.
 const looksLikeTokenInUrl = (token: string): boolean =>
-    hasDigit(token) || token.split('+').some((word) => word.length >= 16)
+    hasDigit(token) || /[._~/=-]/.test(withoutEscapes(token)) || token.split('+').some((word) => word.length >= 16)
 
 const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
     text
@@ -263,7 +267,7 @@ const URL_IN_TEXT =
 const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
 
 const QUOTED_URL_END = /[\s"<>`]/
-const CLOSES_QUOTE = /[\s"<>`,;)\]}]/
+const CLOSES_QUOTE = /[\s"<>`,;:)\]}]/
 const SCHEME_AHEAD = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}/y
 
 const startsUrl = (text: string, at: number): boolean => {
@@ -321,12 +325,21 @@ const escapingBackslash = (text: string, start: number, end: number): number => 
     return text[end] === '"' && backslashes % 2 === 1 ? 1 : 0
 }
 
+// A host with no user info mark before a comma and a field name, as in `url=https://a.example.com,owner=x@y`,
+// ends the URL at the comma, so the `@` of a later field is not read as the end of user info.
+const HOST_THEN_FIELD = /[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^/\\?#@:,\s]*(?=,[A-Za-z_][\w.-]*=)/y
+
 const scrubUrlsInText = (text: string): string => {
     let output = ''
     let last = 0
     URL_IN_TEXT.lastIndex = 0
     for (let match = URL_IN_TEXT.exec(text); match; match = URL_IN_TEXT.exec(text)) {
         let end = match.index + match[0].length
+        HOST_THEN_FIELD.lastIndex = match.index
+        const host = HOST_THEN_FIELD.exec(text)
+        if (host && match.index + host[0].length < end) {
+            end = match.index + host[0].length
+        }
         // An apostrophe often closes a quoted URL, but a path or a credential value can also hold one.
         if (text[end] === "'" && AUTHORITY_ENDED.test(match[0])) {
             end = endOfQuotedUrl(text, match.index)
