@@ -123,8 +123,9 @@ def includes_the_warehouse(team_id: int, destination_ids: Sequence[str]) -> bool
     """Whether a run that lists these destinations writes to the PostHog warehouse. An empty list means only there."""
     if not destination_ids:
         return True
+    # Not `canonical`: destinations belong to the project, and an environment's run carries the environment id.
     return (
-        ExternalDataDestination.objects.for_team(team_id, canonical=True)
+        ExternalDataDestination.objects.for_team(team_id)
         .filter(id__in=list(destination_ids), type=ExternalDataDestination.Type.POSTHOG_WAREHOUSE, deleted=False)
         .exists()
     )
