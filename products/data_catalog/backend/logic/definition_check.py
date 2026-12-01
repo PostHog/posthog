@@ -12,7 +12,14 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.errors import BaseHogQLError, QueryError, TransientQueryError
+from posthog.hogql.errors import (
+    BaseHogQLError,
+    ImpossibleASTError,
+    QueryError,
+    ServerConfigurationQueryError,
+    TransientQueryError,
+)
+from posthog.hogql.functions.prompt_jev import PromptJevFinder
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_ast_for_printing
 from posthog.hogql.query import execute_hogql_query
@@ -53,8 +60,9 @@ class DefinitionCheck:
 
 def check_outcome(error: Exception) -> CheckOutcome:
     """The outcome of a check that raised ``error``."""
-    # A transient HogQL error is a QueryError, so this comes before the HogQL branch.
-    if isinstance(error, TransientQueryError):
+    # A transient HogQL error is a QueryError, so this comes before the HogQL branch. A server configuration fault and
+    # an AST that the compiler should never build are faults of the server, not of the definition.
+    if isinstance(error, TransientQueryError | ServerConfigurationQueryError | ImpossibleASTError):
         return CheckOutcome.INCONCLUSIVE
     # The query service classifies an internal HogQL error, such as a ResolutionError, as a system fault. Here only
     # the definition reached the resolver, so the definition is at fault.
@@ -74,6 +82,8 @@ def _with_row_limit(query: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQu
         limit = select.limit
         if not (isinstance(limit, ast.Constant) and isinstance(limit.value, int) and limit.value <= _CHECK_ROWS):
             select.limit = ast.Constant(value=_CHECK_ROWS)
+        # WITH TIES returns every row tied at the limit, so the limit would bound nothing.
+        select.limit_with_ties = None
     return limited
 
 
@@ -91,6 +101,10 @@ def check_definition(team: Team, database: Database, definition: str) -> Definit
         # The HogQL dialect records an unknown column as an error and goes on, where the ClickHouse dialect raises.
         if resolution.errors:
             raise QueryError(resolution.errors[0].message)
+        # A decision call sends rows to a model when the query runs. The check needs no answer from the model, so a
+        # definition with one passes once it resolves.
+        if PromptJevFinder.contains(query):
+            return DefinitionCheck(outcome=CheckOutcome.PASSED)
         with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
             execute_hogql_query(
                 query=_with_row_limit(query),
@@ -108,7 +122,11 @@ def check_definition(team: Team, database: Database, definition: str) -> Definit
 
 
 def _team_database(team: Team) -> Database:
-    return Database.create_for(team=team, trigger=DatabaseBuildTrigger.DEFINITION_CHECK)
+    # No person runs the check, and a read of the list hides each suggestion that reads a table the reader may not
+    # query. So the check reads the warehouse tables as a background job, as other team-level jobs do.
+    return Database.create_for(
+        team=team, trigger=DatabaseBuildTrigger.DEFINITION_CHECK, bypass_warehouse_access_control=True
+    )
 
 
 async def check_definitions(
