@@ -20,19 +20,23 @@ from ..feature_flags import is_agent_launch_enabled
 from ..settings import WriterSettings, writer_settings
 from .caps import (
     OPEN_PULL_REQUEST_CAP,
+    PageBusy,
     WriterCapReached,
     alert_cap_reached,
     daily_run_cap_reached,
-    in_flight_writer_run_count,
+    in_flight_routed_page_keys,
+    in_flight_task_ids,
 )
 from .grounding import UNREAD_PULL_REQUEST_NUMBER, read_source_diff
-from .launch import rules_file_paths, start_writer
+from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
     GITHUB_READ_ERRORS,
+    OpenDocsPullRequest,
     OpenPullRequestsUnavailable,
     capture_writer_event,
     docs_github,
-    open_writer_pull_requests,
+    is_any_page_in_open_pull_request,
+    open_docs_pull_requests,
     source_github,
     source_repository_github,
 )
@@ -48,12 +52,14 @@ from .records import (
 from .releases import SHIPPED_AT_MERGE, ShipState, ship_state
 from .routing import route_request
 from .server_commit import DocsCommitFailed, base_tree, docs_branch_head
+from .writer_change import docs_folders_of
 
 logger = structlog.get_logger(__name__)
 
 VERDICT_EVENT = "knowledge_writer verdict"
 MAX_RULES_FILE_BYTES = 256 * 1024
 MAX_RULES_TOTAL_BYTES = 1024 * 1024
+DOCS_READ_ERRORS = (*GITHUB_READ_ERRORS, OpenPullRequestsUnavailable, DocsCommitFailed)
 
 _verdict_validator = TypeAdapter(AdapterVerdict)
 
@@ -143,18 +149,25 @@ def launch_request(
         return IntakeOutcome(status="docs_in_source_repo")
     try:
         base_sha = docs_base_sha(writer)
-        open_pull_requests = open_writer_pull_requests(writer)
-        rules_text_by_path = (
-            {} if base_sha is None else docs_rules_texts(writer, base_sha, rules_file_paths(request, routing, writer))
-        )
-    except (*GITHUB_READ_ERRORS, OpenPullRequestsUnavailable, DocsCommitFailed) as error:
+        open_pull_requests = open_docs_pull_requests(writer)
+    except DOCS_READ_ERRORS as error:
         raise WriterLaunchDeferred("the docs repository could not be read") from error
     if base_sha is None:
         return IntakeOutcome(status="unconfigured")
     if open_pull_requests is None:
         alert_cap_reached("open_pull_request_lookup", team_id=team_id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
-    listed_open_count = len(open_pull_requests)
+    routed_page_keys = routed_page_keys_of(routing, docs_url_path_of(writer))
+    docs_folders = docs_folders_of(writer, request.docs_content_root)
+    if can_wait and is_page_busy(writer, routed_page_keys, open_pull_requests, docs_folders):
+        logger.info("knowledge_writer_page_busy", dedupe_id=request.dedupe_id, team_id=team_id)
+        return IntakeOutcome(status="waiting")
+    try:
+        rules_text_by_path = docs_rules_texts(writer, base_sha, rules_file_paths(request, routing, writer))
+    except DOCS_READ_ERRORS as error:
+        raise WriterLaunchDeferred("the docs repository could not be read") from error
+    listed_open_count = sum(1 for listed in open_pull_requests if listed.writer_pull_request is not None)
+    waiting_page_keys = routed_page_keys if can_wait else frozenset()
     source_change = source_change_of(request)
     try:
         task_id = start_writer(
@@ -166,14 +179,30 @@ def launch_request(
             source_diff=read_source_diff(source_github(team_id, source_change, writer.docs_repository), source_change),
             rules_text_by_path=rules_text_by_path,
             shipped_releases=ship.releases if ship else (),
-            before_task_create=lambda: admit_launch(writer, listed_open_count, request, replacing_task_id),
+            before_task_create=lambda: admit_launch(
+                writer, listed_open_count, request, replacing_task_id, waiting_page_keys
+            ),
         )
+    except PageBusy:
+        logger.info("knowledge_writer_page_busy", dedupe_id=request.dedupe_id, team_id=team_id)
+        return IntakeOutcome(status="waiting")
     except WriterCapReached:
         alert_cap_reached("open_pull_request", team_id=team_id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
     except IntegrityError:
         return IntakeOutcome(status="duplicate")
     return IntakeOutcome(status="started", task_id=task_id)
+
+
+def is_page_busy(
+    writer: WriterSettings,
+    routed_page_keys: frozenset[str],
+    open_pull_requests: list[OpenDocsPullRequest],
+    docs_folders: tuple[str, ...],
+) -> bool:
+    if is_any_page_in_open_pull_request(routed_page_keys, open_pull_requests, docs_folders):
+        return True
+    return bool(routed_page_keys & in_flight_routed_page_keys(writer, in_flight_task_ids(writer)))
 
 
 def read_ship_state(request: DocsRequest, writer: WriterSettings, *, team_id: int) -> ShipState | None:
@@ -272,21 +301,24 @@ def remove_held_entry(task_id: UUID, entry: object, team_id: int) -> None:
 
 
 def admit_launch(
-    writer: WriterSettings, open_pull_request_count: int, request: DocsRequest, replacing_task_id: UUID | None
+    writer: WriterSettings,
+    open_pull_request_count: int,
+    request: DocsRequest,
+    replacing_task_id: UUID | None,
+    waiting_page_keys: frozenset[str],
 ) -> None:
-    admit_under_open_pull_request_cap(writer, open_pull_request_count)
-    if replacing_task_id is not None:
-        tasks_facade.release_task_origin_key(writer.team_id, request.dedupe_id)
-
-
-def admit_under_open_pull_request_cap(writer: WriterSettings, open_pull_request_count: int) -> None:
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
             [f"knowledge-writer-open-pull-request-cap:{writer.team_id}:{writer.user_id}"],
         )
-    if open_pull_request_count + in_flight_writer_run_count(writer) >= OPEN_PULL_REQUEST_CAP:
+    task_ids = in_flight_task_ids(writer)
+    if waiting_page_keys & in_flight_routed_page_keys(writer, task_ids):
+        raise PageBusy("a writer run that has not published holds a routed page")
+    if open_pull_request_count + len(task_ids) >= OPEN_PULL_REQUEST_CAP:
         raise WriterCapReached("open_pull_request")
+    if replacing_task_id is not None:
+        tasks_facade.release_task_origin_key(writer.team_id, request.dedupe_id)
 
 
 def docs_base_sha(writer: WriterSettings) -> str | None:

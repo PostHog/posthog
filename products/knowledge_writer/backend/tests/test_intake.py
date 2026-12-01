@@ -285,6 +285,8 @@ class DocsGitHub:
         source_diff: str = SOURCE_DIFF,
         source_committed_at: str | None = None,
         releases: list[dict] | None = None,
+        changed_paths_by_number: Mapping[int, tuple[str, ...]] | None = None,
+        renamed_from_by_path: Mapping[str, str] | None = None,
     ) -> None:
         self.listed: list[dict] = [
             {
@@ -315,6 +317,8 @@ class DocsGitHub:
         self.source_diff = source_diff
         self.source_committed_at = source_committed_at
         self.releases = releases or []
+        self.changed_paths_by_number = changed_paths_by_number or {}
+        self.renamed_from_by_path = renamed_from_by_path or {}
         self.trees: list[dict] = []
         self.commits: list[dict] = []
         self.commit_shas: list[str] = []
@@ -367,6 +371,8 @@ class DocsGitHub:
             return MagicMock(status_code=200 if is_published else 404)
         if path.startswith("/repos/PostHog/posthog/contents/"):
             return MagicMock(status_code=200, text=SOURCE_FILE_TEXT)
+        if "/pulls/" in path and path.endswith("/files"):
+            return _replied(self.listed_files(int(path.rsplit("/", 2)[1])))
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
             return _replied(
                 {"number": OPENED_PULL_REQUEST_NUMBER, "requested_reviewers": self.requested_logins_payload()}
@@ -410,6 +416,8 @@ class DocsGitHub:
         if self.graphql_status_code != 200:
             return MagicMock(status_code=self.graphql_status_code, text="unavailable")
         query, variables = body["query"], body["variables"]
+        if "pullRequests" in query:
+            return self.open_pull_requests_page()
         if "defaultBranchRef" in query:
             head = {"target": {"oid": self.default_branch_head}} if self.default_branch_head else None
             return _replied({"data": {"repository": {"defaultBranchRef": head}}})
@@ -426,6 +434,47 @@ class DocsGitHub:
             if path in self.graphql_failing_paths
         ]
         return _replied({"data": {"repository": objects}, **({"errors": errors} if errors else {})})
+
+    def open_pull_requests_page(self) -> MagicMock:
+        if self.listing_status_code != 200:
+            return MagicMock(status_code=self.listing_status_code, text="unavailable")
+        nodes = [self.open_pull_request_node(listed) for listed in self.listed]
+        listing = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}
+        return _replied({"data": {"repository": {"pullRequests": listing}}})
+
+    def open_pull_request_node(self, listed: dict) -> dict:
+        login = listed["user"]["login"]
+        changed_paths = self.changed_paths_by_number.get(listed["number"], ())
+        return {
+            "number": listed["number"],
+            "url": listed["html_url"],
+            "body": listed["body"],
+            "headRefName": listed["head"]["ref"],
+            "author": {
+                "__typename": "Bot" if login.endswith("[bot]") else "User",
+                "login": login.removesuffix("[bot]"),
+            },
+            "headRepository": {"nameWithOwner": listed["head"]["repo"]["full_name"]},
+            "files": {
+                "nodes": [
+                    {"path": changed_path, "changeType": self.change_type(changed_path)}
+                    for changed_path in changed_paths
+                ]
+            },
+        }
+
+    def change_type(self, changed_path: str) -> str:
+        return "RENAMED" if changed_path in self.renamed_from_by_path else "MODIFIED"
+
+    def listed_files(self, pull_request_number: int) -> list[dict]:
+        return [
+            {
+                "filename": changed_path,
+                "status": self.change_type(changed_path).lower(),
+                "previous_filename": self.renamed_from_by_path.get(changed_path),
+            }
+            for changed_path in self.changed_paths_by_number.get(pull_request_number, ())
+        ]
 
     def tree_object(self, path: str, *, is_tree: bool) -> dict | None:
         if path in self.base_files:
@@ -1569,23 +1618,33 @@ def test_no_agent_starts_past_a_cap_and_the_cap_raises_an_alert(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_concurrent_requests_at_the_open_pull_request_cap_start_one_writer(team, writer_env, monkeypatch) -> None:
-    monkeypatch.setattr(intake, "OPEN_PULL_REQUEST_CAP", 1)
+@pytest.mark.parametrize(
+    "open_pull_request_cap, suggested_page_urls, can_wait, expected_outcomes",
+    [
+        pytest.param(1, (), False, ["capped", "started"], id="open_pull_request_cap"),
+        pytest.param(10, (RETENTION_PAGE,), True, ["started", "waiting"], id="same_page"),
+    ],
+)
+def test_concurrent_requests_for_one_slot_start_one_writer(
+    team, writer_env, monkeypatch, open_pull_request_cap, suggested_page_urls, can_wait, expected_outcomes
+) -> None:
+    monkeypatch.setattr(intake, "OPEN_PULL_REQUEST_CAP", open_pull_request_cap)
     both_counted = threading.Barrier(2, timeout=2)
-    count_in_flight_runs = intake.in_flight_writer_run_count
+    read_in_flight_task_ids = intake.in_flight_task_ids
 
-    def count_then_wait_for_the_other_request(writer) -> int:
-        in_flight_count = count_in_flight_runs(writer)
+    def read_then_wait_for_the_other_request(writer) -> set[uuid.UUID]:
+        in_flight = read_in_flight_task_ids(writer)
         with contextlib.suppress(threading.BrokenBarrierError):
             both_counted.wait()
-        return in_flight_count
+        return in_flight
 
-    monkeypatch.setattr(intake, "in_flight_writer_run_count", count_then_wait_for_the_other_request)
+    monkeypatch.setattr(intake, "in_flight_task_ids", read_then_wait_for_the_other_request)
     outcomes: list[str] = []
 
     def submit(pull_request_number: int) -> None:
+        verdict = _verdict(pull_request_number, suggested_page_urls)
         try:
-            outcomes.append(intake.submit(_verdict(pull_request_number), team_id=team.id).status)
+            outcomes.append(intake.submit(verdict, team_id=team.id, can_wait=can_wait).status)
         finally:
             connection.close()
 
@@ -1596,12 +1655,56 @@ def test_concurrent_requests_at_the_open_pull_request_cap_start_one_writer(team,
         for request_thread in requests:
             request_thread.join()
 
-    assert sorted(outcomes) == ["capped", "started"]
+    assert sorted(outcomes) == expected_outcomes
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "failing_listing", ["open_pull_request_listing", "open_pull_request_listing_raises", "docs_base_read"]
+    "changed_path, renamed_from, can_wait, expected_status",
+    [
+        pytest.param(DOCS_PAGE_PATH, None, True, "waiting", id="waits_while_another_pull_request_changes_the_page"),
+        pytest.param(NEW_PAGE_PATH, DOCS_PAGE_PATH, True, "waiting", id="waits_while_another_pull_request_renames_it"),
+        pytest.param(DOCS_PAGE_PATH, None, False, "started", id="final_attempt_launches_onto_a_busy_page"),
+        pytest.param(SHARING_PAGE_PATH, None, True, "started", id="another_page_in_a_pull_request_leaves_it_free"),
+    ],
+)
+def test_a_request_waits_while_an_open_docs_pull_request_changes_its_page(
+    team, writer_env, changed_path, renamed_from, can_wait, expected_status
+) -> None:
+    docs_github = DocsGitHub(
+        (9, "Rewrite the retention page."),
+        author_login="octo-person",
+        changed_paths_by_number={9: (changed_path,)},
+        renamed_from_by_path={changed_path: renamed_from} if renamed_from else None,
+    )
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        outcome = intake.submit(_verdict(suggested_page_urls=(RETENTION_PAGE,)), team_id=team.id, can_wait=can_wait)
+
+    assert outcome.status == expected_status
+
+
+PARTIAL_OPEN_PULL_REQUEST_LISTING = {
+    "data": {
+        "repository": {
+            "pullRequests": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"number": 9, "url": "", "body": "", "headRefName": "docs/retention", "files": None}],
+            }
+        }
+    },
+    "errors": [{"path": ["repository", "pullRequests", "nodes", 0, "files"], "message": "timeout"}],
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "failing_listing",
+    [
+        "open_pull_request_listing",
+        "open_pull_request_listing_raises",
+        "open_pull_request_listing_partial",
+        "docs_base_read",
+    ],
 )
 def test_a_transient_launch_lookup_failure_retries_on_the_same_report_and_records_a_failure_on_the_last_attempt(
     team, writer_env, failing_listing
@@ -1609,10 +1712,13 @@ def test_a_transient_launch_lookup_failure_retries_on_the_same_report_and_record
     healthy_github = DocsGitHub()
 
     def failing_github(method: str, path: str, **kwargs: object) -> MagicMock:
-        if failing_listing == "open_pull_request_listing" and path.endswith("/pulls"):
-            return MagicMock(status_code=502)
-        if failing_listing == "open_pull_request_listing_raises" and path.endswith("/pulls"):
+        is_listing = "pullRequests" in str(kwargs.get("json_body"))
+        if failing_listing == "open_pull_request_listing" and is_listing:
+            return MagicMock(status_code=502, text="unavailable")
+        if failing_listing == "open_pull_request_listing_raises" and is_listing:
             raise GitHubRateLimitError("rate limited")
+        if failing_listing == "open_pull_request_listing_partial" and is_listing:
+            return _replied(PARTIAL_OPEN_PULL_REQUEST_LISTING)
         if failing_listing == "docs_base_read" and "defaultBranchRef" in str(kwargs.get("json_body")):
             return MagicMock(status_code=502, text="unavailable")
         return healthy_github(method, path, **kwargs)

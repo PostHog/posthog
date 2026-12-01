@@ -1,6 +1,6 @@
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
@@ -13,6 +13,7 @@ import requests
 import structlog
 from pydantic import ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
@@ -36,6 +37,7 @@ from .docs_pages import (
     changed_file_status,
     companion_check,
     decoded_text,
+    docs_folder_page_key,
     extra_pages,
     is_companion_path,
     is_editable_base_mode,
@@ -83,6 +85,27 @@ LINK_BACK_START = "<!-- knowledge-writer-sources -->"
 LINK_BACK_END = "<!-- /knowledge-writer-sources -->"
 PULL_REQUESTS_PER_PAGE = 100
 MAX_PULL_REQUEST_PAGES = 20
+OPEN_PULL_REQUESTS_PER_QUERY = 50
+OPEN_PULL_REQUEST_FILES = 100
+MAX_OPEN_PULL_REQUEST_QUERIES = 40
+OPEN_PULL_REQUESTS_QUERY = """
+query($owner: String!, $name: String!, $first: Int!, $after: String, $files: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: $first, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        url
+        body
+        headRefName
+        author { __typename login }
+        headRepository { nameWithOwner }
+        files(first: $files) { nodes { path changeType } }
+      }
+    }
+  }
+}
+"""
 DRAFT_EVENT = "knowledge_writer draft"
 OUTCOME_EVENT = "knowledge_writer outcome"
 REVIEWS_PER_PAGE = 100
@@ -212,17 +235,52 @@ def github_app_login() -> str | None:
 
 
 def writer_pull_request(listed: dict, docs_repository: str, app_login: str | None) -> WriterPullRequest | None:
-    body = listed.get("body") or ""
     head = listed.get("head") or {}
-    head_repository = str((head.get("repo") or {}).get("full_name", "")).lower()
-    author_login = str((listed.get("user") or {}).get("login", "")).lower()
-    if app_login is None or author_login != app_login:
+    return writer_pull_request_of(
+        number=listed["number"],
+        url=listed["html_url"],
+        head_branch=head.get("ref", ""),
+        author_login=str((listed.get("user") or {}).get("login", "")),
+        head_repository=str((head.get("repo") or {}).get("full_name", "")),
+        body=listed.get("body") or "",
+        docs_repository=docs_repository,
+        app_login=app_login,
+    )
+
+
+def listed_writer_pull_request(node: dict, docs_repository: str, app_login: str | None) -> WriterPullRequest | None:
+    author = node.get("author") or {}
+    login = str(author.get("login", ""))
+    return writer_pull_request_of(
+        number=node["number"],
+        url=node["url"],
+        head_branch=node.get("headRefName", ""),
+        author_login=f"{login}[bot]" if author.get("__typename") == "Bot" else login,
+        head_repository=str((node.get("headRepository") or {}).get("nameWithOwner", "")),
+        body=node.get("body") or "",
+        docs_repository=docs_repository,
+        app_login=app_login,
+    )
+
+
+def writer_pull_request_of(
+    *,
+    number: int,
+    url: str,
+    head_branch: str,
+    author_login: str,
+    head_repository: str,
+    body: str,
+    docs_repository: str,
+    app_login: str | None,
+) -> WriterPullRequest | None:
+    if app_login is None or author_login.lower() != app_login:
         return None
-    if head_repository != docs_repository.lower():
+    if head_repository.lower() != docs_repository.lower():
         return None
     if LINK_BACK_START not in body:
         return None
-    return WriterPullRequest(number=listed["number"], url=listed["html_url"], head_branch=head["ref"])
+    return WriterPullRequest(number=number, url=url, head_branch=head_branch)
 
 
 class OpenPullRequestsUnavailable(Exception):
@@ -233,41 +291,132 @@ def is_transient_status(status_code: int) -> bool:
     return status_code >= 500 or status_code == 429
 
 
-def open_writer_pull_requests(writer: WriterSettings) -> list[WriterPullRequest] | None:
+@frozen
+class OpenDocsPullRequest:
+    writer_pull_request: WriterPullRequest | None
+    changed_paths: tuple[str, ...]
+
+
+def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest] | None:
     github = docs_github(writer.team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.NORMAL)
     if github is None:
         return None
+    owner, name = writer.docs_repository.split("/", 1)
     app_login = github_app_login()
-    found: list[WriterPullRequest] = []
-    for page in range(1, MAX_PULL_REQUEST_PAGES + 1):
-        try:
-            response = github.api_request(
-                "GET",
-                f"/repos/{writer.docs_repository}/pulls",
-                endpoint="/repos/{owner}/{repo}/pulls",
-                params={"state": "open", "per_page": PULL_REQUESTS_PER_PAGE, "page": page},
-            )
-        except GITHUB_READ_ERRORS as error:
-            logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
-            raise OpenPullRequestsUnavailable(type(error).__name__) from error
-        if is_transient_status(response.status_code):
-            logger.warning("knowledge_writer_open_pull_requests_deferred", status_code=response.status_code)
-            raise OpenPullRequestsUnavailable(f"status {response.status_code}")
-        if response.status_code != 200:
-            logger.warning("knowledge_writer_open_pull_requests_failed", status_code=response.status_code)
+    found: list[OpenDocsPullRequest] = []
+    after: str | None = None
+    for _query in range(MAX_OPEN_PULL_REQUEST_QUERIES):
+        listing = open_pull_requests_page(github, owner, name, after)
+        if listing is None:
             return None
-        listed_page = response.json()
-        found.extend(
-            pull_request
-            for pull_request in (
-                writer_pull_request(listed, writer.docs_repository, app_login) for listed in listed_page
+        for node in listing["nodes"]:
+            changed_paths = changed_paths_of(github, writer.docs_repository, node)
+            if changed_paths is None:
+                return None
+            found.append(
+                OpenDocsPullRequest(
+                    writer_pull_request=listed_writer_pull_request(node, writer.docs_repository, app_login),
+                    changed_paths=changed_paths,
+                )
             )
-            if pull_request is not None
-        )
-        if len(listed_page) < PULL_REQUESTS_PER_PAGE:
+        if not listing["pageInfo"]["hasNextPage"]:
             return found
-    logger.warning("knowledge_writer_open_pull_requests_truncated", pages=MAX_PULL_REQUEST_PAGES)
+        after = listing["pageInfo"]["endCursor"]
+    logger.warning("knowledge_writer_open_pull_requests_truncated", queries=MAX_OPEN_PULL_REQUEST_QUERIES)
     return None
+
+
+def open_pull_requests_page(github: GitHubIntegration, owner: str, name: str, after: str | None) -> dict | None:
+    try:
+        listing_reply = github._gh_graphql(
+            OPEN_PULL_REQUESTS_QUERY,
+            {
+                "owner": owner,
+                "name": name,
+                "first": OPEN_PULL_REQUESTS_PER_QUERY,
+                "after": after,
+                "files": OPEN_PULL_REQUEST_FILES,
+            },
+            endpoint="/graphql:knowledgeWriterOpenPullRequests",
+        )
+    except GITHUB_READ_ERRORS as error:
+        status_code = getattr(error, "status_code", None)
+        if status_code is not None and not is_transient_status(status_code):
+            logger.warning("knowledge_writer_open_pull_requests_failed", status_code=status_code)
+            return None
+        logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
+        raise OpenPullRequestsUnavailable(type(error).__name__) from error
+    listing = (listing_reply.get("repository") or {}).get("pullRequests")
+    if listing is None:
+        logger.warning("knowledge_writer_open_pull_requests_failed", status_code=None)
+        return None
+    if not is_complete_listing(listing):
+        logger.warning("knowledge_writer_open_pull_requests_deferred", error_type="partial_listing")
+        raise OpenPullRequestsUnavailable("partial_listing")
+    return listing
+
+
+def is_complete_listing(listing: dict) -> bool:
+    nodes = listing.get("nodes")
+    if nodes is None or None in nodes:
+        return False
+    return all(is_complete_node(node) for node in nodes)
+
+
+def is_complete_node(node: dict) -> bool:
+    files = node.get("files")
+    return files is not None and files.get("nodes") is not None and None not in files["nodes"]
+
+
+def changed_paths_of(github: GitHubIntegration, docs_repository: str, node: dict) -> tuple[str, ...] | None:
+    changed_files = node["files"]["nodes"]
+    listed_paths = tuple(changed["path"] for changed in changed_files)
+    if not any(
+        changed["changeType"] == "RENAMED" and changed["path"].endswith(DOCS_SOURCE_EXTENSIONS)
+        for changed in changed_files
+    ):
+        return listed_paths
+    renamed_from = renamed_from_paths(github, docs_repository, node["number"])
+    if renamed_from is None:
+        return None
+    return (*listed_paths, *renamed_from)
+
+
+def renamed_from_paths(github: GitHubIntegration, docs_repository: str, number: int) -> tuple[str, ...] | None:
+    try:
+        response = github.api_request(
+            "GET",
+            f"/repos/{docs_repository}/pulls/{number}/files",
+            endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/files",
+            params={"per_page": OPEN_PULL_REQUEST_FILES},
+        )
+    except GITHUB_READ_ERRORS as error:
+        logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
+        raise OpenPullRequestsUnavailable(type(error).__name__) from error
+    if is_transient_status(response.status_code):
+        logger.warning("knowledge_writer_open_pull_requests_deferred", status_code=response.status_code)
+        raise OpenPullRequestsUnavailable(f"status {response.status_code}")
+    if response.status_code != 200:
+        logger.warning("knowledge_writer_open_pull_requests_failed", status_code=response.status_code)
+        return None
+    return tuple(changed["previous_filename"] for changed in response.json() if changed.get("previous_filename"))
+
+
+def open_writer_pull_requests(writer: WriterSettings) -> list[WriterPullRequest] | None:
+    open_pull_requests = open_docs_pull_requests(writer)
+    if open_pull_requests is None:
+        return None
+    return [listed.writer_pull_request for listed in open_pull_requests if listed.writer_pull_request is not None]
+
+
+def is_any_page_in_open_pull_request(
+    routed_page_keys: frozenset[str], open_pull_requests: Sequence[OpenDocsPullRequest], docs_folders: tuple[str, ...]
+) -> bool:
+    return any(
+        docs_folder_page_key(path, docs_folders) in routed_page_keys
+        for listed in open_pull_requests
+        for path in listed.changed_paths
+    )
 
 
 class WriterPullRequestFailed(Exception):
