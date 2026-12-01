@@ -444,6 +444,13 @@ DIFF_CHECKS: list[DiffCheck] = [
         run=check_merge_queue_lane,
         soft=True,
     ),
+    DiffCheck(
+        key="agent-instruction-paths",
+        label="agent instruction files naming paths that do not exist",
+        triggers=["*.md"],
+        verify=["python", "posthog/test/repo_invariants/agent_instruction_paths.py"],
+        soft=True,
+    ),
 ]
 
 

@@ -7,8 +7,12 @@ lines are fingerprinted, because other runners do not print ``FAILED <id>::<id>`
 from typing import TYPE_CHECKING
 
 from posthog.hogql.database.models import DateTimeDatabaseField, FieldOrTable, IntegerDatabaseField, StringDatabaseField
+from posthog.hogql.escape_sql import escape_hogql_string
 
-from products.engineering_analytics.backend.logic.job_logs.constants import CI_LOGS_SERVICE_NAME
+from products.engineering_analytics.backend.logic.job_logs.constants import (
+    CI_LOGS_SERVICE_NAME,
+    PYTEST_FAILED_TEST_PATTERN,
+)
 from products.engineering_analytics.backend.logic.sources import resolve_job_source_tables
 
 if TYPE_CHECKING:
@@ -64,7 +68,7 @@ _SELECT = """
             -- form, for FAILED lines without a ' - ' detail suffix. Residual limitation: a param value
             -- containing a literal ' - ' still truncates at it — regex can't disambiguate that from the
             -- message separator.
-            coalesce(nullIf(regexpExtract(body, 'FAILED (.+?::.*?) - '), ''), regexpExtract(body, 'FAILED ([^[:space:]]+::[^[:space:]]+)')) AS test_id,
+            coalesce(nullIf(regexpExtract(body, 'FAILED (.+?::.*?) - '), ''), regexpExtract(body, __FAILED_TEST_PATTERN__)) AS test_id,
             substring(replaceRegexpAll(regexpExtract(body, ' - (.*)$'), '[0-9a-fA-F-]{8,}|[0-9]+', 'N'), 1, 200) AS signature,
             attributes['branch'] AS branch,
             attributes['head_sha'] AS head_sha,
@@ -77,14 +81,16 @@ _SELECT = """
             nullIf(attributes['conclusion'], '') AS conclusion,
             nullIf(attributes['ci_engine'], '') AS ci_engine
         FROM logs
-        WHERE service_name = '__SERVICE_NAME__' AND regexpExtract(body, 'FAILED ([^[:space:]]+::[^[:space:]]+)') != ''
+        WHERE service_name = '__SERVICE_NAME__' AND regexpExtract(body, __FAILED_TEST_PATTERN__) != ''
     )
 """
 
 
 def build_query() -> str:
     """The view's SELECT. It takes no table name because Logs are not scoped to a GitHub source."""
-    return _SELECT.replace("__SERVICE_NAME__", CI_LOGS_SERVICE_NAME)
+    return _SELECT.replace("__SERVICE_NAME__", CI_LOGS_SERVICE_NAME).replace(
+        "__FAILED_TEST_PATTERN__", escape_hogql_string(PYTEST_FAILED_TEST_PATTERN)
+    )
 
 
 def build_team_view(team: "Team") -> str | None:
