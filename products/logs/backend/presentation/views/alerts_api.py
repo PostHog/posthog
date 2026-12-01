@@ -90,6 +90,12 @@ from products.alerts_platform.backend.presentation.views.platform_alert import (
     GroupingSerializer,
 )
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource as AuthorizationResource
+from products.authorization.backend.facade.enums import (
+    Action as AuthorizationAction,
+    ResourceType,
+)
 from products.logs.backend.alert_check_query import AlertCheckQuery, BucketedCount
 from products.logs.backend.alert_destinations import (
     LOGS_ALERT_EVENT_IDS,
@@ -1798,7 +1804,10 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # A token's scopes do not limit what its user may do, and a user restricted to viewer can still
         # create a key with write scopes. Access control refuses that user's writes, so require the
         # level that a write needs.
-        return self.user_access_control.check_access_level_for_resource(self.scope_object, "editor")
+        return authorization.check(
+            resource=AuthorizationResource(type=ResourceType(self.scope_object), project_id=self.team_id),
+            action=AuthorizationAction.EDIT,
+        )
 
     def get_serializer_class(self) -> type[LogsAlertConfigurationSerializer]:
         # Only a single-alert read carries the destinations. Every other action would pay

@@ -218,6 +218,12 @@ from products.alerts_platform.backend.facade.delivery import (
 from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_start_time
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource as AuthorizationResource
+from products.authorization.backend.facade.enums import (
+    Action as AuthorizationAction,
+    ResourceType,
+)
 from products.product_analytics.backend.facade.api import lock_insight_for_evaluation
 from products.product_analytics.backend.facade.models import Insight, resolve_insight_by_id_or_short_id
 
@@ -2280,7 +2286,10 @@ class AlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # A token's scopes do not limit what its user may do, and a user restricted to viewer can still
         # create a key with write scopes. Access control refuses that user's writes, so require the
         # level that a write needs.
-        return self.user_access_control.check_access_level_for_resource(self.scope_object, "editor")
+        return authorization.check(
+            resource=AuthorizationResource(type=ResourceType(self.scope_object), project_id=self.team_id),
+            action=AuthorizationAction.EDIT,
+        )
 
     def check_throttles(self, request) -> None:
         # DRF checks permissions first. Reject an unscoped charged request before it
