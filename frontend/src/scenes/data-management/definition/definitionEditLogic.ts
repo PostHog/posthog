@@ -116,6 +116,7 @@ export interface definitionEditLogicActions {
                   name: string
                   owner?: UserBasicType | null
                   primary_property?: string | null
+                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
                   scheduled_deletion_at?: string | null
                   tags?: string[]
                   updated_at?: string
@@ -164,6 +165,7 @@ export interface definitionEditLogicActions {
                   name: string
                   owner?: UserBasicType | null
                   primary_property?: string | null
+                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
                   scheduled_deletion_at?: string | null
                   tags?: string[]
                   updated_at?: string
