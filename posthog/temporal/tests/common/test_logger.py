@@ -307,7 +307,7 @@ async def test_logger_scrubs_credential_urls(log_capture):
     entry_dict = json.loads(entry)
     assert entry_dict["msg"] == f"Fetching {scrubbed}"
     assert entry_dict["request"] == {"url": scrubbed}
-    assert entry_dict["error"] == f"ValueError('404 for url: {scrubbed}')"
+    assert entry_dict["error"] == f"404 for url: {scrubbed}"
     assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
 
 

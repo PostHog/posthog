@@ -74,6 +74,7 @@ _NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?
 _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
 _ANSI_RESET = "\x1b[0m"
+_MAX_NESTED_URLS = 4
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 _JSON_SCALARS = (bool, int, float, type(None))
 _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
@@ -94,6 +95,7 @@ def scrub_log_text(text: str) -> str:
 def scrub_log_event(
     _logger: object, _method_name: str, event_dict: MutableMapping[str, Any]
 ) -> MutableMapping[str, Any]:
+    suffixes: dict[Any, int] = {}
     for key in list(event_dict):
         if key == "exc_info":
             continue
@@ -103,7 +105,7 @@ def scrub_log_event(
             event_dict[key] = value
         else:
             del event_dict[key]
-            event_dict[_unique_key(scrubbed_key, event_dict)] = value
+            event_dict[_unique_key(scrubbed_key, event_dict, suffixes)] = value
     return event_dict
 
 
@@ -135,29 +137,34 @@ def _scrub_log_value(value: object, depth: int) -> object:
         return value if scrubbed_url == url else scrubbed_url
     if depth > 0 and isinstance(value, dict):
         scrubbed_dict: dict[object, object] = {}
+        suffixes: dict[Any, int] = {}
         for key, item in value.items():
-            scrubbed_dict[_unique_key(_scrub_log_value(key, 0), scrubbed_dict)] = _scrub_log_value(item, depth - 1)
+            scrubbed_key = _unique_key(_scrub_log_value(key, 0), scrubbed_dict, suffixes)
+            scrubbed_dict[scrubbed_key] = _scrub_log_value(item, depth - 1)
         return scrubbed_dict
     if depth > 0 and isinstance(value, list):
         return [_scrub_log_value(item, depth - 1) for item in value]
     if depth > 0 and isinstance(value, tuple):
         return tuple(_scrub_log_value(item, depth - 1) for item in value)
     try:
-        text = repr(value)
+        shown = str(value)
+        detailed = repr(value)
     except Exception:
         return value
-    scrubbed = scrub_log_text(text)
-    return value if scrubbed == text else scrubbed
+    # JSON sinks fall back to str() or repr(), so a credential in either replaces the value.
+    scrubbed = scrub_log_text(shown)
+    return value if scrubbed == shown and scrub_log_text(detailed) == detailed else scrubbed
 
 
-def _unique_key(key: Any, existing: MutableMapping[Any, Any]) -> Any:
+def _unique_key(key: Any, existing: MutableMapping[Any, Any], suffixes: dict[Any, int]) -> Any:
     # Two keys can scrub to the same text, such as one URL signed twice; keep both entries.
     if key not in existing:
         return key
-    suffix = 2
-    while f"{key} ({suffix})" in existing:
+    suffix = suffixes.get(key, 1)
+    while (candidate := f"{key} ({suffix + 1})") in existing:
         suffix += 1
-    return f"{key} ({suffix})"
+    suffixes[key] = suffix + 1
+    return candidate
 
 
 def _scrub_urls_in_text(text: str) -> str:
@@ -176,6 +183,11 @@ def _scrub_urls_in_text(text: str) -> str:
                 next_at = at if at >= 0 else len(text) + 1
             if next_at < next_space:
                 end = next_space
+        elif text.startswith("'", end) and _ends_in_credential(match[0]):
+            if next_space < end:
+                space = _WHITESPACE.search(text, end)
+                next_space = space.start() if space is not None else len(text)
+            end = next_space
         parts += [text[position : match.start()], _scrub_url(text[match.start() : end], in_text=True)]
         position = end
     parts.append(text[position:])
@@ -194,12 +206,18 @@ def _authority_cut_short(url: str) -> bool:
     return _has_invalid_port(url[start:]) or url.endswith(":")
 
 
-def _scrub_url(text: str, in_text: bool) -> str:
+def _ends_in_credential(url: str) -> bool:
+    field = url[max(url.rfind("?"), url.rfind("&"), url.rfind("#")) + 1 :]
+    name, equals, _ = field.partition("=")
+    return bool(equals) and _is_credential_name(name)
+
+
+def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
     before_fragment, hash_sign, fragment = _strip_user_info(text).partition("#")
     head, separator, query = before_fragment.partition("?")
-    scrubbed = head + separator + _redact_credential_params(query)
+    scrubbed = head + separator + _redact_credential_params(query, nesting)
     if in_text and hash_sign:
-        scrubbed += hash_sign + _redact_credential_params(fragment)
+        scrubbed += hash_sign + _redact_credential_params(fragment, nesting)
     return _redact_secret_shapes(scrubbed, _any_token)
 
 
@@ -272,14 +290,14 @@ def _strip_user_info(text: str) -> str:
     return text if at < 0 else text[:start] + text[at + 1 :]
 
 
-def _redact_credential_params(params: str) -> str:
+def _redact_credential_params(params: str, nesting: int) -> str:
     if not params:
         return params
     params = _NESTED_USER_INFO.sub(r"\1", params)
-    return "&".join(_redact_field(field) for field in params.split("&"))
+    return "&".join(_redact_field(field, nesting) for field in params.split("&"))
 
 
-def _redact_field(field: str) -> str:
+def _redact_field(field: str, nesting: int) -> str:
     # A `?` before the next `=` starts a nested query, as in a routed fragment or a URL-valued
     # param. A credential's value runs to the end of the field, `?` included.
     parts = []
@@ -304,7 +322,7 @@ def _redact_field(field: str) -> str:
             break
         value_start = equals + 1
         if _ENCODED_URL.match(field, value_start):
-            parts += [field[position:value_start], _scrub_encoded_url(field[value_start:])]
+            parts += [field[position:value_start], _scrub_encoded_url(field[value_start:], nesting)]
             break
         parts.append(field[position:value_start])
         position = value_start
@@ -316,7 +334,9 @@ def _is_credential_name(name: str) -> bool:
     return decoded in CREDENTIAL_QUERY_PARAMS or CREDENTIAL_NAME_SUFFIX.search(decoded) is not None
 
 
-def _scrub_encoded_url(value: str) -> str:
+def _scrub_encoded_url(value: str, nesting: int) -> str:
+    if nesting >= _MAX_NESTED_URLS:
+        return REDACTED
     decoded = unquote(value)
-    scrubbed = _scrub_url(decoded, in_text=True)
+    scrubbed = _scrub_url(decoded, in_text=True, nesting=nesting + 1)
     return value if scrubbed == decoded else quote(scrubbed, safe="[]")

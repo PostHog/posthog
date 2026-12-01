@@ -1,6 +1,6 @@
 import re
 from collections import OrderedDict
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from django.test import SimpleTestCase
 
@@ -73,6 +73,17 @@ CHAOS_ALPHABET = "abcdefxyzABCDEXYZ0123456789 :/?&=#@%._-+'\"[]{}()<>\n\t"
 UNSAFE_NOISE = re.compile(r"(?i):[/\\]{2}|ph[sxarhe]_|gh[pousr]_|github_pat_|sk-|xox[bpa]-|bearer[\s+%]")
 
 LONG_UNICODE_URL = "https://example.com/" + "日本語-ünïcödé/" * 200 + "?q=caf%C3%A9&lang=日本"
+
+
+class _ClientWithUrlInStr:
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def __str__(self) -> str:
+        return f"client for {self.url}"
+
+    def __repr__(self) -> str:
+        return "_ClientWithUrlInStr()"
 
 
 class TestScrubUrlForLogs(SimpleTestCase):
@@ -332,6 +343,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "open https://example.com/cb#access_token=[REDACTED]&state=s now",
             ),
             (
+                "apostrophe_in_query_password",
+                "login https://example.com/?password=pa'ss now",
+                "login https://example.com/?password=[REDACTED] now",
+            ),
+            (
                 "password_starting_with_quote",
                 "connecting to postgres://app:'ss@db.example.com/x now",
                 "connecting to postgres://db.example.com/x now",
@@ -379,6 +395,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("fragment_path_at", "https://example.com/#next=https://docs.example.com/users//alice@example.com"),
             ("fragment_login_hint", "https://example.com/cb#next=https://app.example.com&login_hint=user@example.org"),
             ("port_then_apostrophe_and_email", "https://host.example.com:8080'someone@example.com"),
+            ("quoted_url_ending_in_a_safe_param", "Fetching 'https://example.com/?page=2' failed"),
             ("quoted_host_then_email", "https://host.example.com'by'someone@example.com"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
@@ -399,11 +416,13 @@ class TestScrubUrlForLogs(SimpleTestCase):
         url = "https://user:pw@example.com/a?api_key=abc"
         scrubbed = "https://example.com/a?api_key=[REDACTED]"
         safe_target = urlsplit("https://example.com/a")
+        client = _ClientWithUrlInStr(url)
         event = {
             "event": url,
             "request": OrderedDict({url: [url]}),
             "target": urlsplit(url),
             "safe_target": safe_target,
+            "client": client,
             "count": 3,
         }
 
@@ -412,6 +431,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
             "request": {scrubbed: [scrubbed]},
             "target": scrubbed,
             "safe_target": safe_target,
+            "client": f"client for {scrubbed}",
             "count": 3,
         }
 
@@ -420,10 +440,19 @@ class TestScrubUrlForLogs(SimpleTestCase):
         second = "https://example.com/a?api_key=two"
         scrubbed = "https://example.com/a?api_key=[REDACTED]"
 
-        assert scrub_log_event(None, "info", {first: 1, "nested": {first: 1, second: 2}}) == {
+        third = "https://example.com/a?api_key=three"
+
+        assert scrub_log_event(None, "info", {first: 1, "nested": {first: 1, second: 2, third: 3}}) == {
             scrubbed: 1,
-            "nested": {scrubbed: 1, f"{scrubbed} (2)": 2},
+            "nested": {scrubbed: 1, f"{scrubbed} (2)": 2, f"{scrubbed} (3)": 3},
         }
+
+    def test_never_raises_on_deeply_nested_encoded_urls(self) -> None:
+        url = "https://example.com/?code=fake"
+        for _ in range(200):
+            url = f"https://example.com/?next={quote(url, safe='')}"
+
+        assert "code=fake" not in scrub_url_for_logs(url)
 
     def test_rendered_log_closes_a_color_on_a_changed_line(self) -> None:
         rendered = "\x1b[1mfirst\nhttps://user:pw@example.com/a\x1b[0m\nlast"
