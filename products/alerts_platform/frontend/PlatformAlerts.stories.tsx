@@ -271,6 +271,8 @@ const DRAWER_CONFIGURATION: PlatformAlertConfigurationApi = {
     ...CONFIGURATION,
     id: '0192a5b0-0000-7000-8000-000000000009',
     name: 'Checkout errors above 10 in 5 min',
+    // Logs keeps its destinations outside the platform, so the Notifications tab needs a kind that does not.
+    source_kind: 'metrics',
     owner: 'platform',
     legacy_configuration_id: null,
     check_interval_minutes: 5,
