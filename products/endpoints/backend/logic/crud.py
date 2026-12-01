@@ -229,13 +229,14 @@ class EndpointCrudService:
                 # Activation affects throttle classification — force a lazy re-check.
                 clear_endpoint_materialization_cache(self.team.pk, endpoint.name)
 
-            step = "versioning"
-            target_version, version_was_created, old_bucket_overrides = self._apply_query_change(
-                endpoint, data, target_version, was_materialized
-            )
-
-            # A rejected enable must also roll back changes to the direct query cache duration.
+            # A rejected update must roll back the new version and the version-field
+            # writes (e.g. the direct query cache duration) with it.
             with transaction.atomic():
+                step = "versioning"
+                target_version, version_was_created, old_bucket_overrides = self._apply_query_change(
+                    endpoint, data, target_version, was_materialized
+                )
+
                 step = "version_fields"
                 self._apply_version_field_updates(endpoint, target_version, data, raw_data, version_targeted)
 
@@ -435,9 +436,24 @@ class EndpointCrudService:
             return None
 
         bucket_overrides = raw_data.get("bucket_overrides")
-        if bucket_overrides is None and version_was_created:
+        overrides_inherited = bucket_overrides is None and version_was_created
+        if overrides_inherited:
             bucket_overrides = old_bucket_overrides
-        validate_bucket_overrides(bucket_overrides)
+        try:
+            validate_bucket_overrides(bucket_overrides)
+        except ValidationError as e:
+            if not overrides_inherited:
+                raise
+            # The failing value lives on the stored version, not in this request —
+            # say so and point at the way out.
+            raise ValidationError(
+                {
+                    "bucket_overrides": (
+                        f"The current version's stored bucket_overrides are invalid: {bucket_overrides}. "
+                        "Pass bucket_overrides with valid values to replace them."
+                    )
+                }
+            ) from e
         stored_bucket_overrides = target_version.bucket_overrides
 
         try:
