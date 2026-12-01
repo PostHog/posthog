@@ -5253,6 +5253,11 @@ export interface InstanceSetting {
     is_secret: boolean
 }
 
+export interface MovedInstanceSetting {
+    key: string
+    status: 'env_var_not_set' | 'env_var_differs'
+}
+
 export enum FunnelMathType {
     AnyMatch = 'total',
     FirstTimeForUser = 'first_time_for_user',
