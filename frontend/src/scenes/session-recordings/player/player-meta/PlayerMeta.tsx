@@ -2,6 +2,7 @@ import './PlayerMeta.scss'
 
 import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
+import { Suspense } from 'react'
 
 import { LemonSelect, LemonSelectOption, Link } from '@posthog/lemon-ui'
 
@@ -11,6 +12,7 @@ import { useResizeBreakpoints } from 'lib/hooks/useResizeObserver'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { isObject } from 'lib/utils/guards'
+import { lazyWithRetry } from 'lib/utils/retryImport'
 import { DraggableToNotebook } from 'scenes/notebooks/AddToNotebook/DraggableToNotebook'
 import { IconWindow } from 'scenes/session-recordings/player/icons'
 import {
@@ -32,6 +34,10 @@ import { PlayerMetaExperimentTags } from './PlayerMetaExperimentTags'
 import { playerMetaLogic } from './playerMetaLogic'
 import { InspectDOM, SetPlaybackSpeed, usePlayerChromeMenuItems } from './PlayerMetaTopSettings'
 import { PlayerPersonMeta } from './PlayerPersonMeta'
+
+const MessagingCtaChip = lazyWithRetry(() =>
+    import('products/workflows/frontend/MessagingCta/MessagingCtaChip').then((m) => ({ default: m.MessagingCtaChip }))
+)
 
 export function parseUrl(lastUrl: unknown): { urlToUse: string | undefined; isValidUrl: boolean; isWebUrl: boolean } {
     let urlToUse: string | undefined = typeof lastUrl === 'string' ? lastUrl : undefined
@@ -130,9 +136,8 @@ function PlayerMetaControls({ size }: { size: PlayerMetaBreakpoints }): JSX.Elem
 export function PlayerMeta(): JSX.Element {
     const { logicProps, isFullScreen } = useValues(sessionRecordingPlayerLogic)
 
-    const { windowIds, trackedWindow, lastPageviewEvent, currentURL, currentWindowIndex, loading } = useValues(
-        playerMetaLogic(logicProps)
-    )
+    const { windowIds, trackedWindow, lastPageviewEvent, currentURL, currentWindowIndex, loading, startedFromEmail } =
+        useValues(playerMetaLogic(logicProps))
 
     const { setTrackedWindow } = useActions(playerMetaLogic(logicProps))
 
@@ -219,6 +224,13 @@ export function PlayerMeta(): JSX.Element {
                         )}
                     </div>
                     <PlayerMetaExperimentTags />
+                    {startedFromEmail && (
+                        <span className="flex min-w-0 max-w-max grow basis-0 overflow-hidden empty:hidden">
+                            <Suspense fallback={null}>
+                                <MessagingCtaChip placement="replay.player_chip" />
+                            </Suspense>
+                        </span>
+                    )}
                     <PlayerMetaControls size={size} />
                 </div>
             </div>

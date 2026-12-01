@@ -1,22 +1,19 @@
 from temporalio import activity
 
+from products.replay_vision.backend.capacity import count_in_flight_rows, in_flight_headroom
 from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import advance_scanner_watermark
 from products.replay_vision.backend.temporal.activities.check_scanner_budget import check_scanner_budget
-from products.replay_vision.backend.temporal.activities.count_in_flight_applies import (
-    count_in_flight_applies,
-    count_in_flight_rows,
-)
+from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
 from products.replay_vision.backend.temporal.activities.find_scanner_candidates import find_scanner_candidates
-from products.replay_vision.backend.temporal.constants import COUNT_IN_FLIGHT_APPLIES_TIMEOUT, in_flight_headroom
+from products.replay_vision.backend.temporal.constants import COUNT_IN_FLIGHT_APPLIES_TIMEOUT
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import record_sweep_outcome
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 from products.replay_vision.backend.temporal.sweep_types import (
     CheckScannerBudgetInputs,
-    CountInFlightAppliesInputs,
     FindScannerCandidatesInputs,
     FindScannerCandidatesOutput,
     SweepScannerInputs,
@@ -44,9 +41,7 @@ def sweep_scanner_tick_activity(inputs: SweepScannerInputs) -> SweepScannerTickO
         )
 
     try:
-        in_flight = count_in_flight_applies(
-            CountInFlightAppliesInputs(scanner_id=inputs.scanner_id, team_id=inputs.team_id)
-        )
+        in_flight = count_in_flight_applies(inputs.team_id, inputs.scanner_id)
     except Exception:
         # Ends the tick rather than retrying it or dispatching against an unknown load; the next tick counts again.
         record_sweep_outcome("in_flight_count_failed")
@@ -54,7 +49,7 @@ def sweep_scanner_tick_activity(inputs: SweepScannerInputs) -> SweepScannerTickO
             "replay_vision.in_flight_count_failed", extra={"scanner_id": str(inputs.scanner_id)}, exc_info=True
         )
         return SweepScannerTickOutput()
-    headroom = in_flight_headroom(in_flight.scanner, in_flight.team)
+    headroom = in_flight_headroom(in_flight, scheduled=True)
     if headroom <= 0:
         # At a cap, so drain before fetching more. The watermark holds and the next tick resumes from it.
         activity.logger.info(
@@ -104,8 +99,8 @@ def _claim_dispatch_slots(
             team_id=inputs.team_id,
             scanner_id=inputs.scanner_id,
             workflow_ids=[build_apply_scanner_workflow_id(inputs.scanner_id, c.session_id) for c in ordered],
-            team_in_flight_rows=rows["team"],
-            scanner_in_flight_rows=rows["scanner"],
+            team_in_flight_rows=rows.team,
+            scanner_in_flight_rows=rows.scanner,
             scheduled=True,
         )
     fast = found.candidates[:admitted]
@@ -113,7 +108,7 @@ def _claim_dispatch_slots(
     priming = found.priming_candidates[: admitted - len(fast) - len(deep)]
     if found.priming_candidates and not priming:
         # The candidate query marked priming done, so re-arm it when the claim refused every priming candidate.
-        ReplayScanner.objects.filter(pk=inputs.scanner_id).update(primed_at=None)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=inputs.scanner_id).update(primed_at=None)
     if admitted == 0:
         return None
 

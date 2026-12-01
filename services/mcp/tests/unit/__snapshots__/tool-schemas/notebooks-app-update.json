@@ -15,6 +15,12 @@
                                         "enum": ["output", "source", "both"],
                                         "type": "string"
                                     },
+                                    "end_variable": {
+                                        "default": "",
+                                        "description": "End date variable for a date range.",
+                                        "maxLength": 80,
+                                        "type": "string"
+                                    },
                                     "height": {
                                         "description": "Card height in pixels. Omit for automatic height.",
                                         "maximum": 1600,
@@ -28,8 +34,8 @@
                                     },
                                     "input_kind": {
                                         "default": "auto",
-                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `slider` - Slider\n* `table` - Editable table",
-                                        "enum": ["auto", "select", "slider", "table"],
+                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `query_select` - Query dropdown\n* `date_range` - Date range\n* `slider` - Slider\n* `table` - Editable table",
+                                        "enum": ["auto", "select", "query_select", "date_range", "slider", "table"],
                                         "type": "string"
                                     },
                                     "kind": {
@@ -53,6 +59,12 @@
                                         "maxLength": 160,
                                         "type": "string"
                                     },
+                                    "option_column": {
+                                        "default": "",
+                                        "description": "Column supplying choices for a query dropdown.",
+                                        "maxLength": 256,
+                                        "type": "string"
+                                    },
                                     "options": {
                                         "description": "Allowed values for a dropdown.",
                                         "items": {
@@ -61,6 +73,47 @@
                                         },
                                         "maxItems": 100,
                                         "type": "array"
+                                    },
+                                    "selection": {
+                                        "anyOf": [
+                                            {
+                                                "properties": {
+                                                    "column": {
+                                                        "description": "Result column whose selected value sets the input.",
+                                                        "maxLength": 256,
+                                                        "type": "string"
+                                                    },
+                                                    "condition": {
+                                                        "default": "",
+                                                        "description": "Optional Hog condition over row, value, and inputs.",
+                                                        "maxLength": 1200,
+                                                        "type": "string"
+                                                    },
+                                                    "condition_bytecode": {
+                                                        "description": "Hog bytecode compiled by the server for this selection.",
+                                                        "items": {},
+                                                        "type": "array"
+                                                    },
+                                                    "tab_id": {
+                                                        "default": "",
+                                                        "description": "Tab to open after selection.",
+                                                        "maxLength": 80,
+                                                        "type": "string"
+                                                    },
+                                                    "variable": {
+                                                        "description": "Published input to update.",
+                                                        "maxLength": 80,
+                                                        "type": "string"
+                                                    }
+                                                },
+                                                "required": ["column", "variable"],
+                                                "type": "object"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Action when a viewer selects a result."
                                     },
                                     "step": {
                                         "default": 1,
@@ -174,6 +227,12 @@
                                         "enum": ["output", "source", "both"],
                                         "type": "string"
                                     },
+                                    "end_variable": {
+                                        "default": "",
+                                        "description": "End date variable for a date range.",
+                                        "maxLength": 80,
+                                        "type": "string"
+                                    },
                                     "height": {
                                         "description": "Card height in pixels. Omit for automatic height.",
                                         "maximum": 1600,
@@ -187,8 +246,8 @@
                                     },
                                     "input_kind": {
                                         "default": "auto",
-                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `slider` - Slider\n* `table` - Editable table",
-                                        "enum": ["auto", "select", "slider", "table"],
+                                        "description": "Control used for an input.\n\n* `auto` - Automatic\n* `select` - Dropdown\n* `query_select` - Query dropdown\n* `date_range` - Date range\n* `slider` - Slider\n* `table` - Editable table",
+                                        "enum": ["auto", "select", "query_select", "date_range", "slider", "table"],
                                         "type": "string"
                                     },
                                     "kind": {
@@ -212,6 +271,12 @@
                                         "maxLength": 160,
                                         "type": "string"
                                     },
+                                    "option_column": {
+                                        "default": "",
+                                        "description": "Column supplying choices for a query dropdown.",
+                                        "maxLength": 256,
+                                        "type": "string"
+                                    },
                                     "options": {
                                         "description": "Allowed values for a dropdown.",
                                         "items": {
@@ -220,6 +285,47 @@
                                         },
                                         "maxItems": 100,
                                         "type": "array"
+                                    },
+                                    "selection": {
+                                        "anyOf": [
+                                            {
+                                                "properties": {
+                                                    "column": {
+                                                        "description": "Result column whose selected value sets the input.",
+                                                        "maxLength": 256,
+                                                        "type": "string"
+                                                    },
+                                                    "condition": {
+                                                        "default": "",
+                                                        "description": "Optional Hog condition over row, value, and inputs.",
+                                                        "maxLength": 1200,
+                                                        "type": "string"
+                                                    },
+                                                    "condition_bytecode": {
+                                                        "description": "Hog bytecode compiled by the server for this selection.",
+                                                        "items": {},
+                                                        "type": "array"
+                                                    },
+                                                    "tab_id": {
+                                                        "default": "",
+                                                        "description": "Tab to open after selection.",
+                                                        "maxLength": 80,
+                                                        "type": "string"
+                                                    },
+                                                    "variable": {
+                                                        "description": "Published input to update.",
+                                                        "maxLength": 80,
+                                                        "type": "string"
+                                                    }
+                                                },
+                                                "required": ["column", "variable"],
+                                                "type": "object"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Action when a viewer selects a result."
                                     },
                                     "step": {
                                         "default": 1,
