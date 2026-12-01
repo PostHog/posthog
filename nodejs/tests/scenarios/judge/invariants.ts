@@ -58,10 +58,12 @@ export const deliveryKey = (unitId: string, actionId: string): string => `${unit
 
 const ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES = ['TooManyRequestsException', 'ThrottlingException']
 
+const SES_THROTTLE_STATUS = 429
+
 export const isAccepted = (status: number): boolean => status >= 200 && status < 300
 
-export const isThrottled = ({ detail }: TruthRecord): boolean =>
-    ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES.includes(detail.errorType ?? '')
+export const isThrottled = ({ status, detail }: TruthRecord): boolean =>
+    status === SES_THROTTLE_STATUS || ERROR_TYPES_THE_EMAIL_SERVICE_RETRIES.includes(detail.errorType ?? '')
 
 const UNANSWERED = 0
 
@@ -510,7 +512,7 @@ export const noLoss: InvariantDefinition = {
                         records.filter(({ seq }) => seq <= horizon.seq),
                         ({ flowId }) => flowId
                     ).values(),
-                ].filter(endedUnanswered).length
+                ].filter((flow) => endedUnanswered(flow) && !flow.some(({ status }) => isAccepted(status))).length
                 const min = Math.max(0, bounds.min - unansweredFlows)
                 const { max } = bounds
                 const accepted = records.filter(({ status }) => isAccepted(status))

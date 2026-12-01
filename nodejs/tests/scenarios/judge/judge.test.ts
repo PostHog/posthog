@@ -276,6 +276,20 @@ describe('judge', () => {
             },
         ],
         [
+            'answered only with a bare 429 that names no error type',
+            offered(),
+            async () => {
+                answerNextSendWith(429, '')
+                await deliver(UNIT)
+            },
+            {
+                passed: false,
+                observed: 1,
+                violation: `${UNIT} email: the last of 1 attempts was answered 429`,
+                unitIds: [UNIT],
+            },
+        ],
+        [
             'answered only with a throttling error type on a 400',
             offered(),
             async () => {
@@ -635,6 +649,17 @@ describe('judge', () => {
             },
             {},
             { passed: false, observed: 1, missing: [UNIT], extra: [] },
+        ],
+        [
+            'with a follow-up the intake accepted, whose first flow was accepted and then dropped unanswered on a replay, and follow-up never',
+            { ...offered(), followUp: { accepted: true } },
+            async () => {
+                await deliver(UNIT)
+                dropNextSendUnanswered()
+                await deliver(UNIT)
+            },
+            {},
+            { passed: false, missing: [UNIT], extra: [] },
         ],
         [
             'with a follow-up the intake accepted, whose first flow sent twice and follow-up never',
