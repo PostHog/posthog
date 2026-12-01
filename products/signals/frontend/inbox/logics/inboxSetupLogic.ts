@@ -1453,7 +1453,17 @@ export const inboxSetupLogic = kea<inboxSetupLogicType>([
         if (values.currentTeamId) {
             actions.loadSetup()
         }
+        let lastRefetch = 0
         cache.disposables.add(() => {
+            const now = Date.now()
+            if (
+                values.savedState?.github_optional_available &&
+                !values.savedStateLoading &&
+                now - lastRefetch >= 5000
+            ) {
+                lastRefetch = now
+                actions.loadSetup()
+            }
             const timer = window.setInterval(() => {
                 if (
                     !values.savedStateLoading &&

@@ -24,6 +24,7 @@ from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.github_disconnect import clear_disconnect_after_reconnect
 from products.signals.backend.github_readiness import check_report_github_readiness
@@ -72,8 +73,9 @@ class TestInboxOnboarding(APIBaseTest):
             "implementation_priority": "P1",
         }
 
+    @parameterized.expand([(False,), (True,)])
     @patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=True)
-    def test_last_disconnect_requires_one_current_project_confirmation(self, _flag):
+    def test_last_disconnect_requires_one_current_project_confirmation(self, scanner_only, _flag):
         def connect(name):
             return Integration.objects.create(
                 team=self.team,
@@ -83,13 +85,16 @@ class TestInboxOnboarding(APIBaseTest):
                 repository_cache_updated_at=timezone.now(),
             )
 
-        report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.CANDIDATE)
+        if scanner_only:
+            self.source.delete()
+            ReplayScanner.objects.create(team=self.team, name="Example scanner", enabled=True, emits_signals=True)
         first, second = connect("first"), connect("second")
         IntegrationManager.github.oauth.delete(self.team.id, first.id)
         assert not self.client.get(self.url).json()["github_disconnect_id"]
         IntegrationManager.github.oauth.delete(self.team.id, second.id)
         episode = self.client.get(self.url).json()["github_disconnect_id"]
         assert episode
+        report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.CANDIDATE)
         assert not check_report_github_readiness(self.team.id, str(report.pk))
         replacement = connect("replacement")
         with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[{"full_name": "example/app"}]):
