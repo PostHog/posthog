@@ -51,13 +51,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arrow_array::cast::AsArray;
+use arrow_array::types::{Float32Type, Float64Type};
 use arrow_array::{
-    new_null_array, Array, ArrayRef, BooleanArray, RecordBatch, StringArray, UInt32Array,
+    new_null_array, Array, ArrayRef, BooleanArray, LargeListArray, ListArray, RecordBatch,
+    StringArray, StructArray, UInt32Array,
 };
+use arrow_buffer::OffsetBuffer;
 use arrow_cast::{cast_with_options, CastOptions};
 use arrow_ord::sort::sort_to_indices;
 use arrow_row::{RowConverter, Rows, SortField};
-use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef, TimeUnit};
 use arrow_select::concat::concat;
 use arrow_select::filter::{filter, filter_record_batch};
 use arrow_select::interleave::interleave_record_batch;
@@ -87,7 +90,7 @@ use crate::upsert::{
     commit_partition_overwrite, ensure_supported_table, json_cmp, list_files_by_partition,
     max_row_group_fetch_bytes, min_max_json, open_builder, open_rewrite_stream,
     relax_columns_to_nullable, resolve_target_file_size, roll_writer, source_slice_rows,
-    BudgetPermit, Budgets, RelaxCache, TargetFile, DEFAULT_MAX_FETCH_BYTES,
+    BudgetPermit, Budgets, Committed, RelaxCache, TargetFile, DEFAULT_MAX_FETCH_BYTES,
     INITIAL_PROBE_ESTIMATE_BYTES,
 };
 use crate::writer::StreamingWriter;
@@ -124,6 +127,12 @@ pub struct HistoryUpsertOptions {
     /// in the source. A redelivery must carry the first delivery's `valid_from`, since
     /// only versions around the source's `valid_from` values are read.
     pub dedupe_column: Option<String>,
+    /// Columns whose values make a new version. A source row newer than the key's open row
+    /// that equals it on these columns is dropped and counted in `rows_unchanged`, so
+    /// the open row stays open. Each later source row of the key is compared with the
+    /// version before it, kept or open. Not allowed with `late_rows = Insert` or a
+    /// `dedupe_column`, because those can place a row before a closed version.
+    pub skip_unchanged: Option<Vec<String>>,
     pub commit_metadata: Option<HashMap<String, Value>>,
     pub probe_concurrency: usize,
     pub max_parallel_files: usize,
@@ -152,6 +161,7 @@ impl Default for HistoryUpsertOptions {
             tie_break_column: String::new(),
             late_rows: LateRows::Drop,
             dedupe_column: None,
+            skip_unchanged: None,
             commit_metadata: None,
             probe_concurrency: 8,
             max_parallel_files: 4,
@@ -223,6 +233,8 @@ pub struct HistoryUpsertStats {
     /// Source rows dropped because their `valid_from` falls outside their neighbours' in
     /// order value, so they cannot join the chain. Only when closed versions take part.
     pub rows_order_mismatch: usize,
+    /// Source rows dropped by `skip_unchanged`.
+    pub rows_unchanged: usize,
     /// Open versions written (one per key that kept a row).
     pub versions_opened: usize,
     /// Existing open rows closed and moved to their month partition.
@@ -313,7 +325,7 @@ async fn history_with_relax(
     relax_cache: &mut RelaxCache,
 ) -> Result<(HistoryUpsertStats, Option<DeltaTableState>)> {
     // Before the relax, so an unsupported table or source never makes a metadata commit.
-    ensure_history_table(table, &opts)?;
+    ensure_history_table(table, &opts.partition_column)?;
     validate_source(table, &source_batches, &source_schema, &opts)?;
     let relax_started = Instant::now();
     let mut relax =
@@ -395,15 +407,14 @@ fn validate_source(
     Ok(())
 }
 
-fn ensure_history_table(table: &DeltaTable, opts: &HistoryUpsertOptions) -> Result<()> {
+pub(crate) fn ensure_history_table(table: &DeltaTable, partition_column: &str) -> Result<()> {
     ensure_supported_table(table)?;
     let snapshot = table.snapshot()?;
     let partition_columns = snapshot.metadata().partition_columns();
-    if partition_columns.len() != 1 || partition_columns[0] != opts.partition_column {
+    if partition_columns.len() != 1 || partition_columns[0] != partition_column {
         return Err(Error::Unsupported(format!(
-            "history_upsert needs a table partitioned by exactly '{}', table is partitioned \
-             by {partition_columns:?}",
-            opts.partition_column
+            "a history table must be partitioned by exactly '{partition_column}', table is \
+             partitioned by {partition_columns:?}"
         )));
     }
     Ok(())
@@ -413,6 +424,7 @@ struct Columns {
     key_idx: Vec<usize>,
     order_idx: Vec<usize>,
     dedupe_idx: Option<usize>,
+    check_idx: Vec<usize>,
     valid_from_idx: usize,
     valid_to_idx: usize,
     partition_idx: usize,
@@ -422,6 +434,27 @@ struct Columns {
 }
 
 impl Columns {
+    /// Enough to rewrite files by row: closing never reads the order, dedupe, check or
+    /// tie-break columns.
+    fn for_rewrite(
+        key_idx: Vec<usize>,
+        valid_from_idx: usize,
+        valid_to_idx: usize,
+        partition_idx: usize,
+    ) -> Self {
+        Self {
+            key_idx,
+            order_idx: Vec::new(),
+            dedupe_idx: None,
+            check_idx: Vec::new(),
+            valid_from_idx,
+            valid_to_idx,
+            partition_idx,
+            tie_source_idx: 0,
+            strip_tie: false,
+        }
+    }
+
     fn resolve(
         table_schema: &SchemaRef,
         source_schema: &SchemaRef,
@@ -432,13 +465,7 @@ impl Columns {
                 "key_columns must not be empty for a history upsert".into(),
             ));
         }
-        if is_month_name(&opts.current_partition) || opts.current_partition.is_empty() {
-            return Err(Error::Generic(format!(
-                "current_partition '{}' must be non-empty and must not look like a month \
-                 partition (YYYY-MM)",
-                opts.current_partition
-            )));
-        }
+        let (valid_to_idx, partition_idx) = resolve_validity(table_schema, opts)?;
         let set_by_operation = [&opts.valid_to_column, &opts.partition_column];
         let table_idx = |name: &str, role: &str| {
             table_schema.index_of(name).map_err(|_| {
@@ -476,9 +503,26 @@ impl Columns {
             .as_deref()
             .map(|c| source_column(c, "dedupe"))
             .transpose()?;
+        let check_idx = match &opts.skip_unchanged {
+            None => Vec::new(),
+            Some(_) if opts.reads_closed_versions() => {
+                return Err(Error::Generic(
+                    "skip_unchanged compares a row with the key's open row only, so it cannot \
+                     run with late_rows = 'insert' or a dedupe_column"
+                        .into(),
+                ))
+            }
+            Some(columns) if columns.is_empty() => {
+                return Err(Error::Generic(
+                    "skip_unchanged must name at least one column".into(),
+                ))
+            }
+            Some(columns) => columns
+                .iter()
+                .map(|c| source_column(c, "skip_unchanged"))
+                .collect::<Result<Vec<_>>>()?,
+        };
         let valid_from_idx = source_column(&opts.valid_from_column, "valid_from")?;
-        let valid_to_idx = table_idx(&opts.valid_to_column, "valid_to")?;
-        let partition_idx = table_idx(&opts.partition_column, "partition")?;
 
         for c in set_by_operation {
             if source_schema.index_of(c).is_ok() {
@@ -525,31 +569,11 @@ impl Columns {
                  Additive schema evolution must run before history_upsert."
             )));
         }
-
-        if !matches!(
-            table_schema.field(partition_idx).data_type(),
-            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
-        ) {
-            return Err(Error::Unsupported(format!(
-                "history partition column '{}' must be a string column, table has {}",
-                opts.partition_column,
-                table_schema.field(partition_idx).data_type()
-            )));
-        }
-        let valid_to_type = table_schema.field(valid_to_idx).data_type();
-        if !matches!(
-            valid_to_type,
-            DataType::Timestamp(_, _) | DataType::Date32 | DataType::Date64
-        ) {
-            return Err(Error::SchemaMismatch(format!(
-                "valid_to column '{}' must be a date or timestamp column, table has {valid_to_type}",
-                opts.valid_to_column
-            )));
-        }
         Ok(Self {
             key_idx,
             order_idx,
             dedupe_idx,
+            check_idx,
             valid_from_idx,
             valid_to_idx,
             partition_idx,
@@ -557,6 +581,49 @@ impl Columns {
             strip_tie,
         })
     }
+}
+
+/// The table indexes of the `valid_to` and partition columns, after checking the columns
+/// and `current_partition` can hold a history table's versions.
+fn resolve_validity(
+    table_schema: &SchemaRef,
+    opts: &HistoryUpsertOptions,
+) -> Result<(usize, usize)> {
+    if is_month_name(&opts.current_partition) || opts.current_partition.is_empty() {
+        return Err(Error::Generic(format!(
+            "current_partition '{}' must be non-empty and must not look like a month \
+             partition (YYYY-MM)",
+            opts.current_partition
+        )));
+    }
+    let table_idx = |name: &str, role: &str| {
+        table_schema.index_of(name).map_err(|_| {
+            Error::SchemaMismatch(format!("{role} column '{name}' not found in table schema"))
+        })
+    };
+    let valid_to_idx = table_idx(&opts.valid_to_column, "valid_to")?;
+    let partition_idx = table_idx(&opts.partition_column, "partition")?;
+    if !matches!(
+        table_schema.field(partition_idx).data_type(),
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+    ) {
+        return Err(Error::Unsupported(format!(
+            "history partition column '{}' must be a string column, table has {}",
+            opts.partition_column,
+            table_schema.field(partition_idx).data_type()
+        )));
+    }
+    let valid_to_type = table_schema.field(valid_to_idx).data_type();
+    if !matches!(
+        valid_to_type,
+        DataType::Timestamp(_, _) | DataType::Date32 | DataType::Date64
+    ) {
+        return Err(Error::SchemaMismatch(format!(
+            "valid_to column '{}' must be a date or timestamp column, table has {valid_to_type}",
+            opts.valid_to_column
+        )));
+    }
+    Ok((valid_to_idx, partition_idx))
 }
 
 enum FirstKeyRange {
@@ -604,6 +671,9 @@ struct SourcePlan {
     valid_from_rows: Option<Rows>,
     dedupe_converter: Option<RowConverter>,
     dedupe: Option<Rows>,
+    /// Every source row's `skip_unchanged` values, as [`comparable`] bytes.
+    check_converter: Option<RowConverter>,
+    checks: Option<Rows>,
     /// Every source row's `valid_from`, cast to the table's `valid_to` type.
     valid_from: ArrayRef,
     /// The source rows that take part, sorted by key, then order value, then tie-break
@@ -675,6 +745,12 @@ impl SourcePlan {
             } else {
                 0
             }
+            + cols
+                .check_idx
+                .iter()
+                .map(|i| column_bytes(*i))
+                .sum::<usize>()
+                * 2
             + tie_bytes;
         let footprint = SourceFootprint {
             source_bytes: batches
@@ -744,6 +820,23 @@ impl SourcePlan {
                 (Some(converter), Some(rows))
             }
             None => (None, None),
+        };
+        let (check_converter, checks) = if cols.check_idx.is_empty() {
+            (None, None)
+        } else {
+            let values = cols
+                .check_idx
+                .iter()
+                .map(|i| comparable(&column(*i)?))
+                .collect::<Result<Vec<_>>>()?;
+            let converter = RowConverter::new(
+                values
+                    .iter()
+                    .map(|v| SortField::new(v.data_type().clone()))
+                    .collect(),
+            )?;
+            let rows = converter.convert_columns(&values)?;
+            (Some(converter), Some(rows))
         };
 
         let first_key = KeyRange::of(keys[0].as_ref());
@@ -815,6 +908,8 @@ impl SourcePlan {
             valid_from_rows,
             dedupe_converter,
             dedupe,
+            check_converter,
+            checks,
             valid_from,
             deduped,
             groups,
@@ -875,17 +970,17 @@ impl SourcePlan {
         Ok(KeyRange::of(first.as_ref()))
     }
 
-    /// Choose the kept rows of every key against the open order values the probe found.
-    fn decide(&self, open: &[Option<Box<[u8]>>]) -> Decision {
+    /// Choose the kept rows of every key against the open rows the probe found.
+    fn decide(&self, open: &[Option<OpenRow>]) -> Decision {
         let mut d = Decision::new(self.groups.len());
         for (group, &(start, end)) in self.groups.iter().enumerate() {
             let rows = &self.deduped[start as usize..end as usize];
             let kept_from = match &open[group] {
                 None => 0,
                 Some(open) => {
-                    let kept_from = rows.partition_point(|r| self.order(*r) <= open.as_ref());
+                    let kept_from = rows.partition_point(|r| self.order(*r) <= &*open.order);
                     for r in &rows[..kept_from] {
-                        if self.order(*r) == open.as_ref() {
+                        if self.order(*r) == &*open.order {
                             d.rows_reread += 1;
                         } else {
                             d.rows_backwards += 1;
@@ -894,7 +989,19 @@ impl SourcePlan {
                     kept_from
                 }
             };
-            let kept = &rows[kept_from..];
+            let mut kept = rows[kept_from..].to_vec();
+            if let Some(checks) = &self.checks {
+                let mut before = open[group].as_ref().and_then(|o| o.check.as_deref());
+                kept.retain(|r| {
+                    let check = checks.row(*r as usize).data();
+                    if before == Some(check) {
+                        d.rows_unchanged += 1;
+                        return false;
+                    }
+                    before = Some(check);
+                    true
+                });
+            }
             let Some(first) = kept.first() else {
                 continue;
             };
@@ -1159,10 +1266,109 @@ struct Decision {
     rows_late: usize,
     rows_redelivered: usize,
     rows_order_mismatch: usize,
+    rows_unchanged: usize,
     versions_opened: usize,
     versions_closed: usize,
     versions_split: usize,
     chain_rows_closed: usize,
+}
+
+/// The open row of a key, when closed versions do not take part.
+#[derive(Clone)]
+struct OpenRow {
+    order: Box<[u8]>,
+    check: Option<Box<[u8]>>,
+}
+
+impl OpenRow {
+    fn check_bytes(&self) -> usize {
+        self.check.as_ref().map_or(0, |c| c.len())
+    }
+}
+
+/// `array` in a form whose arrow-row bytes are equal exactly when the values are equal.
+/// arrow-row cannot encode a map, and map entries have no order, so a map becomes a list of
+/// its entries sorted by key. Every NaN becomes one NaN and -0.0 becomes 0.0. Timestamps and
+/// decimals need no change, because both sides are cast to the table's type first.
+fn comparable(array: &ArrayRef) -> Result<ArrayRef> {
+    let with_type = |f: &FieldRef, values: &ArrayRef| -> FieldRef {
+        Arc::new(
+            f.as_ref()
+                .clone()
+                .with_data_type(values.data_type().clone()),
+        )
+    };
+    Ok(match array.data_type() {
+        DataType::Float32 => Arc::new(
+            array
+                .as_primitive::<Float32Type>()
+                .unary::<_, Float32Type>(|v| if v.is_nan() { f32::NAN } else { v + 0.0 }),
+        ),
+        DataType::Float64 => Arc::new(
+            array
+                .as_primitive::<Float64Type>()
+                .unary::<_, Float64Type>(|v| if v.is_nan() { f64::NAN } else { v + 0.0 }),
+        ),
+        DataType::Struct(fields) => {
+            let s = array.as_struct();
+            let columns = s
+                .columns()
+                .iter()
+                .map(comparable)
+                .collect::<Result<Vec<_>>>()?;
+            let fields: Fields = fields
+                .iter()
+                .zip(&columns)
+                .map(|(f, c)| with_type(f, c))
+                .collect();
+            Arc::new(StructArray::try_new(fields, columns, s.nulls().cloned())?)
+        }
+        DataType::List(field) => {
+            let l = array.as_list::<i32>();
+            let values = comparable(l.values())?;
+            Arc::new(ListArray::try_new(
+                with_type(field, &values),
+                l.offsets().clone(),
+                values,
+                l.nulls().cloned(),
+            )?)
+        }
+        DataType::LargeList(field) => {
+            let l = array.as_list::<i64>();
+            let values = comparable(l.values())?;
+            Arc::new(LargeListArray::try_new(
+                with_type(field, &values),
+                l.offsets().clone(),
+                values,
+                l.nulls().cloned(),
+            )?)
+        }
+        DataType::Map(field, _) => {
+            let m = array.as_map();
+            let entries: ArrayRef = Arc::new(m.entries().clone());
+            let entries = comparable(&entries)?;
+            let keys = entries.as_struct().column(0).clone();
+            let converter = RowConverter::new(vec![SortField::new(keys.data_type().clone())])?;
+            let keys = converter.convert_columns(&[keys])?;
+            let offsets = m.value_offsets();
+            let first = offsets[0];
+            let mut order: Vec<u32> = Vec::with_capacity((offsets[m.len()] - first) as usize);
+            for pair in offsets.windows(2) {
+                let start = order.len();
+                order.extend(pair[0] as u32..pair[1] as u32);
+                order[start..].sort_by(|a, b| keys.row(*a as usize).cmp(&keys.row(*b as usize)));
+            }
+            let sorted = take(entries.as_ref(), &UInt32Array::from(order), None)?;
+            let offsets = OffsetBuffer::new(offsets.iter().map(|o| o - first).collect());
+            Arc::new(ListArray::try_new(
+                with_type(field, &sorted),
+                offsets,
+                sorted,
+                m.nulls().cloned(),
+            )?)
+        }
+        _ => array.clone(),
+    })
 }
 
 impl Decision {
@@ -1176,6 +1382,7 @@ impl Decision {
             rows_late: 0,
             rows_redelivered: 0,
             rows_order_mismatch: 0,
+            rows_unchanged: 0,
             versions_opened: 0,
             versions_closed: 0,
             versions_split: 0,
@@ -1385,8 +1592,8 @@ fn key_and_order_columns(
 
 struct FileProbe {
     file: TargetFile,
-    /// Without closed versions: the highest order value of each key in the file.
-    open: HashMap<u32, Box<[u8]>>,
+    /// Without closed versions: the row with the highest order value of each key in the file.
+    open: HashMap<u32, OpenRow>,
     seen: Vec<Existing>,
     /// Index in `seen` of the lowest-order candidate per (key, source value), see
     /// [`keep_closed`].
@@ -1419,7 +1626,7 @@ fn keep_lowest(
 struct ProbeSpec<'a> {
     /// Name and table type of the key columns, then the order columns, then, when closed
     /// versions take part, `valid_from` and `valid_to` (as the `valid_to` type) and the
-    /// dedupe column.
+    /// dedupe column, else the `skip_unchanged` columns.
     columns: Vec<(String, DataType)>,
     key_count: usize,
     order_count: usize,
@@ -1474,6 +1681,8 @@ impl<'a> ProbeSpec<'a> {
             columns.push((opts.valid_from_column.clone(), time.clone()));
             columns.push((opts.valid_to_column.clone(), time));
             columns.extend(cols.dedupe_idx.iter().map(field));
+        } else {
+            columns.extend(cols.check_idx.iter().map(field));
         }
         Self {
             columns,
@@ -1536,6 +1745,16 @@ async fn probe_file(
         } else {
             None
         };
+        let checks = match &plan.check_converter {
+            Some(c) => {
+                let values = cols[kc + oc..]
+                    .iter()
+                    .map(comparable)
+                    .collect::<Result<Vec<_>>>()?;
+                Some(c.convert_columns(&values)?)
+            }
+            None => None,
+        };
         for i in 0..batch.num_rows() {
             let Some(&group) = plan.by_key.get(keys.row(i).as_ref()) else {
                 continue;
@@ -1543,11 +1762,18 @@ async fn probe_file(
             let order = orders.row(i);
             if !spec.closed {
                 probe.newer = probe.newer || plan.newest_order(group) > order.as_ref();
-                match probe.open.get_mut(&group) {
-                    Some(o) if **o >= *order.as_ref() => {}
-                    Some(o) => *o = order.as_ref().into(),
-                    None => {
-                        probe.open.insert(group, order.as_ref().into());
+                if probe
+                    .open
+                    .get(&group)
+                    .is_none_or(|o| *o.order < *order.as_ref())
+                {
+                    let row = OpenRow {
+                        order: order.as_ref().into(),
+                        check: checks.as_ref().map(|c| c.row(i).as_ref().into()),
+                    };
+                    retained.add(row.check_bytes())?;
+                    if let Some(old) = probe.open.insert(group, row) {
+                        retained.sub(old.check_bytes());
                     }
                 }
                 continue;
@@ -1659,14 +1885,16 @@ struct ProbedFile {
 /// Resident bytes of the versions the probes keep, checked against the source guard as
 /// each version is kept, so concurrent probes stop before they outgrow it.
 struct Retained {
+    operation: &'static str,
     bytes: AtomicUsize,
     footprint: usize,
     ceiling: Option<usize>,
 }
 
 impl Retained {
-    fn new(footprint: usize, opts: &HistoryUpsertOptions) -> Self {
+    fn new(operation: &'static str, footprint: usize, opts: &HistoryUpsertOptions) -> Self {
         Self {
+            operation,
             bytes: AtomicUsize::new(0),
             footprint,
             ceiling: resolve_max_source_bytes(opts.max_source_bytes),
@@ -1678,9 +1906,10 @@ impl Retained {
         match self.ceiling {
             Some(max) if self.footprint.saturating_add(held) > max => {
                 Err(Error::SourceTooLarge(format!(
-                    "history upsert is too large: ~{} MB of source plus ~{} MB of existing \
-                     versions read for its keys exceeds the {} MB ceiling. Split the source \
-                     by key_buckets, or raise max_source_bytes.",
+                    "{} is too large: ~{} MB of source plus ~{} MB of existing rows read \
+                     for its keys exceeds the {} MB ceiling. Split the source by key_buckets, \
+                     or raise max_source_bytes.",
+                    self.operation,
                     self.footprint >> 20,
                     held >> 20,
                     max >> 20
@@ -1698,8 +1927,8 @@ impl Retained {
 #[derive(Default)]
 struct Probed {
     files: Vec<ProbedFile>,
-    /// Without closed versions: the open order value of each key, folded per file.
-    open: Vec<Option<Box<[u8]>>>,
+    /// Without closed versions: the open row of each key, folded per file.
+    open: Vec<Option<OpenRow>>,
     existing: Vec<Existing>,
     /// Index in `existing` of the lowest-order candidate per (key, source value).
     next_after: HashMap<(u32, u32), usize>,
@@ -1752,11 +1981,16 @@ async fn probe_files(
         if !probe.open.is_empty() && probed.open.is_empty() {
             probed.open = vec![None; plan.groups.len()];
         }
-        for (group, order) in probe.open {
+        for (group, row) in probe.open {
             groups.push(group);
             let slot = &mut probed.open[group as usize];
-            if slot.as_ref().is_none_or(|o| order > *o) {
-                *slot = Some(order);
+            let loser = if slot.as_ref().is_none_or(|o| row.order > o.order) {
+                slot.replace(row)
+            } else {
+                Some(row)
+            };
+            if let Some(loser) = loser {
+                retained.sub(loser.check_bytes());
             }
         }
         for (at, mut e) in probe.seen.into_iter().enumerate() {
@@ -1801,7 +2035,7 @@ struct CloseOutcome {
 
 /// Which rows of a rewritten file get a `valid_to`, as an index into the `valid_to` pool.
 enum CloseRows {
-    ByKey(Arc<Vec<Option<u32>>>),
+    ByKey(Arc<SourcePlan>, Arc<Vec<Option<u32>>>),
     ByRow(HashMap<u32, u32>),
 }
 
@@ -1812,7 +2046,6 @@ async fn close_file(
     store: Arc<dyn ObjectStore>,
     f: TargetFile,
     partition: String,
-    plan: Arc<SourcePlan>,
     closes: CloseRows,
     pool: ArrayRef,
     cols: Arc<Columns>,
@@ -1846,7 +2079,7 @@ async fn close_file(
         let batch = add_partition_column(&batch, &opts.partition_column, &partition)?;
         let batch = cast_to_schema(&batch, &table_schema)?;
         let closing: UInt32Array = match &closes {
-            CloseRows::ByKey(closing) => {
+            CloseRows::ByKey(plan, closing) => {
                 let key_cols: Vec<ArrayRef> = cols
                     .key_idx
                     .iter()
@@ -2009,7 +2242,7 @@ async fn history_inner(
 ) -> Result<(HistoryUpsertStats, Option<DeltaTableState>)> {
     // Again here: after a relax the snapshot is reloaded, and a concurrent commit may have
     // enabled a feature that makes a blind rewrite unsafe.
-    ensure_history_table(table, opts)?;
+    ensure_history_table(table, &opts.partition_column)?;
     let snapshot = table.snapshot()?;
     let table_schema: SchemaRef = RecordBatchWriter::for_table(table)?.arrow_schema();
     let cols = Columns::resolve(&table_schema, &source_schema, opts)?;
@@ -2060,7 +2293,7 @@ async fn history_inner(
     let probe_started = Instant::now();
     stats.files_probed = candidates.len();
     let mut probed = Probed::default();
-    let retained = Retained::new(plan.footprint_bytes, opts);
+    let retained = Retained::new("history upsert", plan.footprint_bytes, opts);
     let spec = ProbeSpec::new(&table_schema, &cols, opts, None);
     probe_files(
         &store,
@@ -2126,6 +2359,7 @@ async fn history_inner(
     stats.rows_backwards = decision.rows_backwards;
     stats.rows_late = decision.rows_late;
     stats.rows_order_mismatch = decision.rows_order_mismatch;
+    stats.rows_unchanged = decision.rows_unchanged;
     stats.rows_redelivered += decision.rows_redelivered;
     stats.versions_opened = decision.versions_opened;
     stats.versions_split = decision.versions_split;
@@ -2137,6 +2371,7 @@ async fn history_inner(
         return Ok((stats, None));
     }
 
+    let plan = Arc::new(plan);
     let mut rewrite: Vec<(TargetFile, String, CloseRows)> = Vec::new();
     let closing = Arc::new(decision.closing);
     let mut moves = decision.moves;
@@ -2147,7 +2382,7 @@ async fn history_inner(
             p.groups
                 .iter()
                 .any(|group| closing[*group as usize].is_some())
-                .then(|| CloseRows::ByKey(closing.clone()))
+                .then(|| CloseRows::ByKey(plan.clone(), closing.clone()))
         };
         match closes {
             Some(closes) => rewrite.push((p.file, p.partition, closes)),
@@ -2156,11 +2391,151 @@ async fn history_inner(
         }
     }
 
-    // Open rows and closed rows go through separate writers, so a flush of closed rows
-    // never cuts a current-partition file short.
     let rewrite_started = Instant::now();
-    let plan = Arc::new(plan);
     let cols = Arc::new(cols);
+    let Rewritten {
+        mut current_writer,
+        mut closed_writer,
+        mut adds,
+        removes,
+        rows_copied,
+        versions_closed,
+        bytes_read,
+    } = rewrite_files(
+        table,
+        rewrite,
+        &pool,
+        &cols,
+        &table_schema,
+        opts,
+        &budgets,
+        target_file_size,
+    )
+    .await?;
+    stats.rows_copied = rows_copied;
+    stats.bytes_read = bytes_read;
+    // With closed versions, the rewrite also moves split versions; the decision tells
+    // the two apart.
+    stats.versions_closed = if opts.reads_closed_versions() {
+        decision.versions_closed
+    } else {
+        versions_closed
+    };
+
+    let (opens, mut chain): (Vec<KeptRow>, Vec<KeptRow>) = decision
+        .writes
+        .into_iter()
+        .partition(|(_, next)| next.is_none());
+    let source = SourceWriter {
+        plan: &plan,
+        pool: &pool,
+        cols: &cols,
+        table_schema: &table_schema,
+        opts,
+        target_file_size,
+    };
+    for chunk in opens.chunks(opts.read_batch_size.max(1)) {
+        source
+            .write_open(chunk, &mut current_writer, &mut adds)
+            .await?;
+    }
+    // Sorted by month, so the closed-row writer moves through months in order instead of
+    // reopening them; `write_closed` keeps the open month files under the limit.
+    let next_rows: UInt32Array = chain.iter().map(|(_, next)| *next).collect();
+    let months = format_months(take(pool.as_ref(), &next_rows, None)?.as_ref())?;
+    let mut by_month: Vec<usize> = (0..chain.len()).collect();
+    by_month.sort_by_key(|i| months.value(*i));
+    chain = by_month.iter().map(|i| chain[*i]).collect();
+    for chunk in chain.chunks(opts.read_batch_size.max(1)) {
+        write_closed(
+            &mut closed_writer,
+            &source.stamped(chunk)?,
+            cols.partition_idx,
+            &mut adds,
+            target_file_size,
+            opts.max_row_group_bytes,
+        )
+        .await?;
+    }
+    adds.extend(current_writer.flush().await?);
+    adds.extend(closed_writer.flush().await?);
+    stats.rewrite_ms = rewrite_started.elapsed().as_millis() as u64;
+    stats.files_added = adds.len();
+    stats.files_removed = removes.len();
+    stats.bytes_written = adds.iter().map(|a| a.size.max(0) as u64).sum();
+
+    let committed = commit_history(table, snapshot, removes, adds, opts).await?;
+    stats.commit_ms = committed.commit_ms;
+    stats.maintenance_ms = committed.maintenance_ms;
+    stats.committed = true;
+    stats.version = committed.version;
+    info!(
+        version = stats.version,
+        rows_in = stats.rows_in,
+        versions_opened = stats.versions_opened,
+        versions_closed = stats.versions_closed,
+        chain_rows_closed = stats.chain_rows_closed,
+        rows_reread = stats.rows_reread,
+        rows_backwards = stats.rows_backwards,
+        rows_late = stats.rows_late,
+        rows_unchanged = stats.rows_unchanged,
+        versions_split = stats.versions_split,
+        rows_redelivered = stats.rows_redelivered,
+        files_added = stats.files_added,
+        files_removed = stats.files_removed,
+        "history upsert committed"
+    );
+    Ok((stats, Some(committed.state)))
+}
+
+async fn commit_history(
+    table: &DeltaTable,
+    snapshot: &DeltaTableState,
+    removes: Vec<Action>,
+    adds: Vec<Add>,
+    opts: &HistoryUpsertOptions,
+) -> Result<Committed> {
+    let mut actions = removes;
+    actions.extend(adds.into_iter().map(Action::Add));
+    // Zero commit retries: without DataFusion, delta-rs does not check a `Write` against
+    // a concurrent commit that only adds files, so a rebased commit could open a key a
+    // second time. A stale commit fails as a conflict instead, and the handle re-plans.
+    commit_partition_overwrite(
+        table,
+        snapshot,
+        actions,
+        std::slice::from_ref(&opts.partition_column),
+        0,
+        opts.commit_metadata.clone(),
+    )
+    .await
+}
+
+struct Rewritten {
+    current_writer: StreamingWriter,
+    closed_writer: StreamingWriter,
+    adds: Vec<Add>,
+    removes: Vec<Action>,
+    rows_copied: usize,
+    versions_closed: usize,
+    bytes_read: u64,
+}
+
+/// Stream every file of `rewrite` through [`close_file`]. The returned writers stay open
+/// for the caller's own rows. Open rows and closed rows go through separate writers, so a
+/// flush of closed rows never cuts a current-partition file short.
+#[allow(clippy::too_many_arguments)]
+async fn rewrite_files(
+    table: &DeltaTable,
+    rewrite: Vec<(TargetFile, String, CloseRows)>,
+    pool: &ArrayRef,
+    cols: &Arc<Columns>,
+    table_schema: &SchemaRef,
+    opts: &HistoryUpsertOptions,
+    budgets: &Budgets,
+    target_file_size: usize,
+) -> Result<Rewritten> {
+    let store: Arc<dyn ObjectStore> = table.object_store();
     let opts_arc = Arc::new(opts.clone());
     let current_writer = StreamingWriter::for_table(table)?;
     let closed_writer = StreamingWriter::for_table(table)?;
@@ -2204,7 +2579,7 @@ async fn history_inner(
     for (f, partition, closes) in rewrite {
         let sem = file_sem.clone();
         let failed = reader_failed.clone();
-        let (store, plan, pool, cols) = (store.clone(), plan.clone(), pool.clone(), cols.clone());
+        let (store, pool, cols) = (store.clone(), pool.clone(), cols.clone());
         let (schema, opts, budgets, tx) = (
             table_schema.clone(),
             opts_arc.clone(),
@@ -2222,7 +2597,7 @@ async fn history_inner(
             let outcome = async {
                 let _global = opts.limits.acquire_file().await?;
                 close_file(
-                    store, f, partition, plan, closes, pool, cols, schema, opts, budgets, tx,
+                    store, f, partition, closes, pool, cols, schema, opts, budgets, tx,
                 )
                 .await
             }
@@ -2235,114 +2610,395 @@ async fn history_inner(
     }
     drop(tx);
 
-    let mut removes: Vec<Action> = Vec::new();
+    let mut outcomes = Vec::with_capacity(readers.len());
     let mut reader_err: Option<Error> = None;
-    let mut versions_closed = 0usize;
     for h in readers {
         match h
             .await
             .map_err(|e| Error::Generic(format!("file worker panicked: {e}")))?
         {
-            Ok(Some(o)) => {
-                stats.rows_copied += o.rows_copied;
-                versions_closed += o.versions_closed;
-                stats.bytes_read += o.bytes_read;
-                removes.push(o.remove);
-            }
+            Ok(Some(o)) => outcomes.push(o),
             Ok(None) => {}
             Err(e) => reader_err = reader_err.or(Some(e)),
         }
     }
-    let (mut current_writer, mut closed_writer, mut adds) = writer_task
+    let (current_writer, closed_writer, adds) = writer_task
         .await
         .map_err(|e| Error::Generic(format!("writer task panicked: {e}")))??;
     if let Some(e) = reader_err {
         return Err(e);
     }
-    // With closed versions, the rewrite also moves split versions; the decision tells
-    // the two apart.
-    stats.versions_closed = if opts.reads_closed_versions() {
-        decision.versions_closed
-    } else {
-        versions_closed
+    Ok(Rewritten {
+        current_writer,
+        closed_writer,
+        adds,
+        rows_copied: outcomes.iter().map(|o| o.rows_copied).sum(),
+        versions_closed: outcomes.iter().map(|o| o.versions_closed).sum(),
+        bytes_read: outcomes.iter().map(|o| o.bytes_read).sum(),
+        removes: outcomes.into_iter().map(|o| o.remove).collect(),
+    })
+}
+
+/// The keys one [`close_missing_keys`] call owns: those [`key_buckets`] puts in `bucket`.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyBucket {
+    pub bucket: u32,
+    pub n_buckets: u32,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct CloseMissingKeysStats {
+    /// The committed table version, or the version the call read when it made no commit.
+    pub version: i64,
+    pub committed: bool,
+    pub source_keys: usize,
+    pub rows_closed: usize,
+    pub rows_copied: usize,
+    pub files_probed: usize,
+    pub files_removed: usize,
+    pub files_added: usize,
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+    pub probe_ms: u64,
+    pub rewrite_ms: u64,
+    pub commit_ms: u64,
+    pub maintenance_ms: u64,
+}
+
+/// Close every open row whose key is not in `source_keys`: its `valid_to` becomes
+/// `close_at` (one value) and it moves to the month partition of `close_at`, in one commit.
+///
+/// From `opts` it reads the key, `valid_from`, `valid_to` and partition columns,
+/// `current_partition`, `commit_metadata` and the read and write limits; the order and
+/// tie-break options are unused. With `bucket`, only open rows whose key falls in that
+/// bucket are closed, so `source_keys` only needs that bucket's keys. An empty
+/// `source_keys` closes every open row (of the bucket). A `close_at` before the
+/// `valid_from` of a row it would close is an error; equal makes a zero-length version.
+pub async fn close_missing_keys(
+    table: &DeltaTable,
+    source_keys: Vec<RecordBatch>,
+    close_at: ArrayRef,
+    bucket: Option<KeyBucket>,
+    opts: &HistoryUpsertOptions,
+) -> Result<(CloseMissingKeysStats, Option<DeltaTableState>)> {
+    ensure_history_table(table, &opts.partition_column)?;
+    if let Some(b) = bucket {
+        if b.n_buckets == 0 {
+            return Err(Error::Generic("n_buckets must be at least 1".into()));
+        }
+        if b.bucket >= b.n_buckets {
+            return Err(Error::Generic(format!(
+                "bucket {} is outside 0..{}",
+                b.bucket, b.n_buckets
+            )));
+        }
+    }
+    if opts.key_columns.is_empty() {
+        return Err(Error::Generic("key_columns must not be empty".into()));
+    }
+    if opts.key_columns.contains(&opts.partition_column) {
+        return Err(Error::Generic(format!(
+            "key_columns must not include the partition column '{}'",
+            opts.partition_column
+        )));
+    }
+    if opts.key_columns.contains(&opts.valid_to_column) {
+        return Err(Error::Generic(format!(
+            "'{}' is set by close_missing_keys and cannot be a key column",
+            opts.valid_to_column
+        )));
+    }
+    if opts.valid_from_column == opts.valid_to_column {
+        return Err(Error::Generic(format!(
+            "valid_from and valid_to must be different columns, both are '{}'",
+            opts.valid_to_column
+        )));
+    }
+    let snapshot = table.snapshot()?;
+    let table_schema: SchemaRef = RecordBatchWriter::for_table(table)?.arrow_schema();
+    let (valid_to_idx, partition_idx) = resolve_validity(&table_schema, opts)?;
+    let table_idx = |name: &str, role: &str| {
+        table_schema.index_of(name).map_err(|_| {
+            Error::SchemaMismatch(format!("{role} column '{name}' not found in table schema"))
+        })
+    };
+    let key_idx = opts
+        .key_columns
+        .iter()
+        .map(|k| table_idx(k, "key"))
+        .collect::<Result<Vec<_>>>()?;
+    let valid_from_idx = table_idx(&opts.valid_from_column, "valid_from")?;
+
+    let time_type = table_schema.field(valid_to_idx).data_type().clone();
+    if close_at.len() != 1 || close_at.null_count() > 0 {
+        return Err(Error::Generic("close_at must be one non-null value".into()));
+    }
+    let close_at = cast_strict(&close_at, &time_type)?;
+    let time_converter = RowConverter::new(vec![SortField::new(time_type.clone())])?;
+    let close_at_row: Box<[u8]> = time_converter
+        .convert_columns(std::slice::from_ref(&close_at))?
+        .row(0)
+        .as_ref()
+        .into();
+
+    let mut columns: Vec<(String, DataType)> = key_idx
+        .iter()
+        .map(|i| {
+            let f = table_schema.field(*i);
+            (f.name().clone(), f.data_type().clone())
+        })
+        .collect();
+    let key_converter = RowConverter::new(
+        columns
+            .iter()
+            .map(|(_, ty)| SortField::new(ty.clone()))
+            .collect(),
+    )?;
+    let mut present: HashSet<Box<[u8]>> = HashSet::new();
+    for batch in &source_keys {
+        let keys = columns
+            .iter()
+            .map(|(name, ty)| {
+                let c = batch.column_by_name(name).ok_or_else(|| {
+                    Error::SchemaMismatch(format!("key column '{name}' is missing from the source"))
+                })?;
+                // Checked after the cast: a dictionary column can hold a null value
+                // behind a non-null index, which its own null count does not report.
+                let c = cast_strict(c, ty)?;
+                if c.logical_null_count() > 0 {
+                    return Err(Error::Generic(format!(
+                        "source key column '{name}' has a null; a missing key cannot be told \
+                         apart from a key with a null part"
+                    )));
+                }
+                Ok(c)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let rows = key_converter.convert_columns(&keys)?;
+        present.extend(rows.iter().map(|r| Box::<[u8]>::from(r.as_ref())));
+    }
+    drop(source_keys);
+    let retained = Retained::new(
+        "close_missing_keys",
+        present.iter().map(|k| k.len() + 16).sum(),
+        opts,
+    );
+    retained.add(0)?;
+    columns.push((opts.valid_from_column.clone(), time_type));
+    let finder = MissingKeys {
+        columns,
+        key_converter,
+        time_converter,
+        present,
+        close_at: close_at_row,
+        bucket,
     };
 
-    let (opens, mut chain): (Vec<KeptRow>, Vec<KeptRow>) = decision
-        .writes
-        .into_iter()
-        .partition(|(_, next)| next.is_none());
-    let source = SourceWriter {
-        plan: &plan,
-        pool: &pool,
-        cols: &cols,
-        table_schema: &table_schema,
-        opts,
-        target_file_size,
+    let files = list_files_by_partition(
+        table,
+        Some(&opts.partition_column),
+        &[opts.current_partition.as_str()],
+    )
+    .await?
+    .into_iter()
+    .next()
+    .unwrap_or_default();
+    let mut stats = CloseMissingKeysStats {
+        version: snapshot.version() as i64,
+        source_keys: finder.present.len(),
+        files_probed: files.len(),
+        ..Default::default()
     };
-    for chunk in opens.chunks(opts.read_batch_size.max(1)) {
-        source
-            .write_open(chunk, &mut current_writer, &mut adds)
-            .await?;
+    let budgets = Budgets::new(
+        opts.max_buffered_bytes,
+        opts.max_fetch_bytes,
+        opts.limits.clone(),
+    );
+    let store: Arc<dyn ObjectStore> = table.object_store();
+    let _partition_permit = opts.limits.acquire_partition().await?;
+    let probe_started = Instant::now();
+    let probes = futures::stream::iter(files.into_iter().map(|f| {
+        let (store, finder, budgets, retained) = (store.clone(), &finder, &budgets, &retained);
+        async move {
+            let rows = finder
+                .rows_to_close(&store, &f, budgets, retained, opts)
+                .await?;
+            Ok::<_, Error>((f, rows))
+        }
+    }))
+    .buffered(opts.probe_concurrency.max(1));
+    futures::pin_mut!(probes);
+    let mut rewrite = Vec::new();
+    while let Some((f, rows)) = probes.try_next().await? {
+        if !rows.is_empty() {
+            rewrite.push((f, opts.current_partition.clone(), CloseRows::ByRow(rows)));
+        }
     }
-    // Sorted by month, so the closed-row writer moves through months in order instead of
-    // reopening them; `write_closed` keeps the open month files under the limit.
-    let next_rows: UInt32Array = chain.iter().map(|(_, next)| *next).collect();
-    let months = format_months(take(pool.as_ref(), &next_rows, None)?.as_ref())?;
-    let mut by_month: Vec<usize> = (0..chain.len()).collect();
-    by_month.sort_by_key(|i| months.value(*i));
-    chain = by_month.iter().map(|i| chain[*i]).collect();
-    for chunk in chain.chunks(opts.read_batch_size.max(1)) {
-        write_closed(
-            &mut closed_writer,
-            &source.stamped(chunk)?,
-            partition_idx,
-            &mut adds,
-            target_file_size,
-            max_row_group_bytes,
-        )
-        .await?;
+    stats.probe_ms = probe_started.elapsed().as_millis() as u64;
+    if rewrite.is_empty() {
+        return Ok((stats, None));
     }
+
+    let rewrite_started = Instant::now();
+    let target_file_size = resolve_target_file_size(
+        opts.target_file_size,
+        snapshot.table_config().target_file_size().get() as usize,
+    );
+    let cols = Arc::new(Columns::for_rewrite(
+        key_idx,
+        valid_from_idx,
+        valid_to_idx,
+        partition_idx,
+    ));
+    let Rewritten {
+        mut current_writer,
+        mut closed_writer,
+        mut adds,
+        removes,
+        rows_copied,
+        versions_closed,
+        bytes_read,
+    } = rewrite_files(
+        table,
+        rewrite,
+        &close_at,
+        &cols,
+        &table_schema,
+        opts,
+        &budgets,
+        target_file_size,
+    )
+    .await?;
     adds.extend(current_writer.flush().await?);
     adds.extend(closed_writer.flush().await?);
+    stats.rows_closed = versions_closed;
+    stats.rows_copied = rows_copied;
+    stats.bytes_read = bytes_read;
     stats.rewrite_ms = rewrite_started.elapsed().as_millis() as u64;
     stats.files_added = adds.len();
     stats.files_removed = removes.len();
     stats.bytes_written = adds.iter().map(|a| a.size.max(0) as u64).sum();
 
-    let mut actions = removes;
-    actions.extend(adds.into_iter().map(Action::Add));
-    // Zero commit retries: without DataFusion, delta-rs does not check a `Write` against
-    // a concurrent commit that only adds files, so a rebased commit could open a key a
-    // second time. A stale commit fails as a conflict instead, and the handle re-plans.
-    let committed = commit_partition_overwrite(
-        table,
-        snapshot,
-        actions,
-        std::slice::from_ref(&opts.partition_column),
-        0,
-        opts.commit_metadata.clone(),
-    )
-    .await?;
+    let committed = commit_history(table, snapshot, removes, adds, opts).await?;
     stats.commit_ms = committed.commit_ms;
     stats.maintenance_ms = committed.maintenance_ms;
     stats.committed = true;
     stats.version = committed.version;
     info!(
         version = stats.version,
-        rows_in = stats.rows_in,
-        versions_opened = stats.versions_opened,
-        versions_closed = stats.versions_closed,
-        chain_rows_closed = stats.chain_rows_closed,
-        rows_reread = stats.rows_reread,
-        rows_backwards = stats.rows_backwards,
-        rows_late = stats.rows_late,
-        versions_split = stats.versions_split,
-        rows_redelivered = stats.rows_redelivered,
+        source_keys = stats.source_keys,
+        rows_closed = stats.rows_closed,
         files_added = stats.files_added,
         files_removed = stats.files_removed,
-        "history upsert committed"
+        "history missing keys closed"
     );
     Ok((stats, Some(committed.state)))
+}
+
+struct MissingKeys {
+    /// The key columns, then `valid_from` as the `valid_to` type, with their table types.
+    columns: Vec<(String, DataType)>,
+    key_converter: RowConverter,
+    time_converter: RowConverter,
+    present: HashSet<Box<[u8]>>,
+    close_at: Box<[u8]>,
+    bucket: Option<KeyBucket>,
+}
+
+impl MissingKeys {
+    /// The rows of `f` to close, each pointing at the single `close_at` value.
+    async fn rows_to_close(
+        &self,
+        store: &Arc<dyn ObjectStore>,
+        f: &TargetFile,
+        budgets: &Budgets,
+        retained: &Retained,
+        opts: &HistoryUpsertOptions,
+    ) -> Result<HashMap<u32, u32>> {
+        let (builder, held_fetch) = open_builder(store, f, budgets).await?;
+        let metadata = builder.metadata().clone();
+        let file_schema = builder.schema().clone();
+        let mut projection: Vec<usize> = self
+            .columns
+            .iter()
+            .filter_map(|(name, _)| file_schema.index_of(name).ok())
+            .collect();
+        projection.sort_unstable();
+        projection.dedup();
+
+        let mut rows = HashMap::new();
+        let mut row_base = 0u32;
+        let k = self.columns.len() - 1;
+        let mut note = |batch: &RecordBatch| -> Result<()> {
+            let cols = key_and_order_columns(batch, &self.columns)?;
+            let keys = self.key_converter.convert_columns(&cols[..k])?;
+            let from = self.time_converter.convert_columns(&cols[k..])?;
+            let before = rows.len();
+            for i in 0..batch.num_rows() {
+                let key = keys.row(i);
+                let other_bucket = self
+                    .bucket
+                    .is_some_and(|b| bucket_of(key.as_ref(), b.n_buckets) != b.bucket);
+                if other_bucket || self.present.contains(key.as_ref()) {
+                    continue;
+                }
+                if from.row(i).as_ref() > &*self.close_at {
+                    return Err(Error::Generic(
+                        "close_at is before the valid_from of an open row it would close".into(),
+                    ));
+                }
+                rows.insert(row_base + i as u32, 0);
+            }
+            row_base += batch.num_rows() as u32;
+            // Row positions are held until the rewrite, so they are charged per batch,
+            // counting hash-map slack, to stop before a large file outgrows the guard.
+            retained.add((rows.len() - before) * 2 * std::mem::size_of::<(u32, u32)>())?;
+            Ok(())
+        };
+
+        if projection.is_empty() {
+            // No key column in the file: every key is null, which no source key matches.
+            let num_rows = metadata.file_metadata().num_rows() as usize;
+            note(&RecordBatch::try_new_with_options(
+                Arc::new(Schema::empty()),
+                vec![],
+                &arrow_array::RecordBatchOptions::new().with_row_count(Some(num_rows)),
+            )?)?;
+            return Ok(rows);
+        }
+        let fetch = match held_fetch {
+            Some(fetch) => fetch,
+            None => {
+                budgets
+                    .acquire_fetch(max_row_group_fetch_bytes(&metadata, Some(&projection)))
+                    .await?
+            }
+        };
+        let mask = ProjectionMask::roots(builder.parquet_schema(), projection);
+        let batch_rows = byte_bounded_batch_rows(
+            &metadata,
+            INITIAL_PROBE_ESTIMATE_BYTES,
+            opts.read_batch_size,
+        );
+        let mut stream = builder
+            .with_projection(mask)
+            .with_batch_size(batch_rows)
+            .build()?;
+        let mut estimate_bytes = INITIAL_PROBE_ESTIMATE_BYTES;
+        loop {
+            let mut permit = budgets.acquire_bytes(estimate_bytes).await?;
+            let Some(batch) = stream.try_next().await? else {
+                break;
+            };
+            let actual = batch.get_array_memory_size();
+            budgets.top_up(&mut permit, actual).await?;
+            estimate_bytes = actual.max(16 * 1024);
+            note(&batch)?;
+        }
+        drop(stream);
+        drop(fetch);
+        Ok(rows)
+    }
 }
 
 /// A bucket in `0..n` for every row of `batches`, from the values of `key_columns`.
@@ -2394,11 +3050,13 @@ pub fn key_buckets(
             })
             .collect::<Result<_>>()?;
         let rows = converter.convert_columns(&cols)?;
-        out.extend(rows.iter().map(|row| {
-            (twox_hash::XxHash64::oneshot(KEY_BUCKET_SEED, row.as_ref()) % u64::from(n)) as u32
-        }));
+        out.extend(rows.iter().map(|row| bucket_of(row.as_ref(), n)));
     }
     Ok(UInt32Array::from(out))
+}
+
+fn bucket_of(encoded_key: &[u8], n: u32) -> u32 {
+    (twox_hash::XxHash64::oneshot(KEY_BUCKET_SEED, encoded_key) % u64::from(n)) as u32
 }
 
 #[cfg(test)]

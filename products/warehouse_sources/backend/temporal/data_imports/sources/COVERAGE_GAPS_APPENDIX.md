@@ -4946,7 +4946,7 @@ Note (2026-11-19): Source is the official Python SDK api.md plus the resource mo
 
 ## DoIt — **thin**
 
-Today: report tables are discovered from the user's account at sync time, alongside the fixed `Budgets`, `Insights`, `InsightResourceResults`, `Anomalies`, `Invoices`, `Assets`, `Annotations`, and `SupportTickets` tables.
+Today: report tables are discovered from the user's account at sync time, alongside the fixed `Budgets`, `Insights`, `InsightResourceResults`, `Anomalies`, `Invoices`, `Assets`, `Annotations`, `SupportTickets`, `Commitments`, and `Allocations` tables.
 
 Diffed against: <https://developer.doit.com/openapi/doit-api.yaml>
 
@@ -4956,8 +4956,8 @@ Diffed against: <https://developer.doit.com/openapi/doit-api.yaml>
 - [x] `Budgets (GET /analytics/v1/budgets)` — compare budget limits with current utilization, forecasts, and risk status (high)
 - [x] `Insights (GET /insights/v1/results)` — track optimization opportunities, estimated savings, and operational risks (high)
 - [x] `Insight resource results (GET /insights/v1/results/source/{sourceID}/insight/{insightKey}/resource-results)` — identify cloud resources responsible for savings opportunities and risks (medium)
-- [ ] `Commitments (GET /analytics/v1/commitment-manager)` — compare contractual cloud commitments with current attainment and forecast spending (medium)
-- [ ] `Allocations (GET /analytics/v1/allocations)` — explain how cloud spending is assigned to teams, products, and cost centers (medium)
+- [x] `Commitments (GET /analytics/v1/commitment-manager)` — compare contractual cloud commitments with current attainment and forecast spending (medium)
+- [x] `Allocations (GET /analytics/v1/allocations)` — explain how cloud spending is assigned to teams, products, and cost centers (medium)
 - [x] `Annotations (GET /analytics/v1/annotations)` — relate spending changes to recorded operational events and report annotations (medium)
 - [x] `Support requests (GET /support/v1/tickets)` — analyze support demand, resolution times, and ticket status alongside cloud spending (medium)
 
@@ -12113,10 +12113,10 @@ Diffed against: <https://www.pulumi.com/docs/reference/cloud-rest-api/>
 - [x] `GET /api/orgs/{orgName}/resources/summary` — resources under management, the org's headline usage/billing metric (high)
 - [x] `GET /api/orgs/{orgName}/members` — org membership lookup that resolves the user logins appearing on stack updates and audit logs (high)
 - [x] `GET /api/stacks/{orgName}/{projectName}/{stackName}/tags` — stack tags (environment, owner, cost centre) - the lookup that makes stack and update data groupable (high)
-- [ ] `GET /api/orgs/{orgName}/teams (and /teams/{teamName})` — team lookup for ownership and access reporting on stacks (medium)
-- [ ] `GET /api/orgs/{orgName}/policyresults/policies` — policy definitions lookup that names the policies referenced by violations (medium)
-- [ ] `GET /api/orgs/{orgName}/policyresults/compliance` — aggregated compliance posture over time (medium)
-- [ ] `GET /api/preview/insights/{orgName}/accounts and /accounts/{accountName}/scans` — Pulumi Insights cloud accounts and their scan history, the source of discovered (unmanaged) resources (medium)
+- [x] `GET /api/orgs/{orgName}/teams (and /teams/{teamName})` — team lookup for ownership and access reporting on stacks (medium)
+- [x] `GET /api/orgs/{orgName}/policyresults/policies` — policy definitions lookup that names the policies referenced by violations (medium)
+- [ ] `GET /api/orgs/{orgName}/policyresults/compliance` — aggregated compliance posture over time (medium). Skipped: deprecated, and it returns a current heat map (dynamic columns with score arrays), not a time series.
+- [ ] `GET /api/preview/insights/{orgName}/accounts and /accounts/{accountName}/scans` — Pulumi Insights cloud accounts and their scan history, the source of discovered (unmanaged) resources (medium). Skipped: Preview-visibility routes in the OpenAPI spec, not a stable API.
 - [ ] `GET /api/orgs/{orgName}/discovered-resources/summary` — unmanaged vs managed resource counts, pairs with resources/summary (medium)
 - [ ] `GET /api/esc/environments (and /{orgName}/{projectName}/{envName}/versions)` — ESC environments and their version history, a first-class Pulumi Cloud object entirely unsynced (medium)
 - [ ] `GET /api/orgs/{orgName}/policypacks` — policy pack inventory and versions (low)
@@ -13109,8 +13109,8 @@ Diffed against: <https://developer.secureframe.com/>
 - [x] `ssp_report_assessment_objectives (GET /ssp_report_assessment_objectives)` — per-objective assessment results underpinning control status (medium)
 - [x] `ssp_reports (GET /ssp_reports)` — System Security Plan report headers, the parent for all ssp\_\* sections (low)
 - [x] `ssp_report_sections and ssp_report_section_blocks` — section-level SSP content for report reconstruction (low)
-- [ ] `ssp_roles / ssp_duties / ssp_duty_roles` — role and duty assignment lookups referenced from SSP reports (low)
-- [ ] `ssp_vendors (GET /ssp_vendors)` — vendors as recorded in the SSP, distinct from the vendors and tprm/vendors tables (low)
+- [x] `ssp_roles / ssp_duties / ssp_duty_roles` — role and duty assignment lookups referenced from SSP reports (low)
+- [x] `ssp_vendors (GET /ssp_vendors)` — vendors as recorded in the SSP, distinct from the vendors and tprm/vendors tables (low)
 
 Note: The docs page is a Scalar viewer with the full OpenAPI YAML inlined — parse the HTML rather than fetching a separate spec file. Deliberately excluded: /user_security_settings (config), /integration_connections/{id}/archive and similar action endpoints. Note that knowledge_base_questions, knowledge_base_answers, security_questionnaires, evidences and test_exports have no GET index (create-only or fetch-by-id), so they are not syncable as tables.
 
