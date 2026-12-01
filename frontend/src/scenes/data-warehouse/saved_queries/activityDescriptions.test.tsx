@@ -90,6 +90,20 @@ describe('dataWarehouseSavedQueryActivityDescriber', () => {
         )
     })
 
+    it('says a rename of another view rewrote the query', () => {
+        expect(
+            describeText(
+                [change('query', { query: 'select 1 from stg' }, { query: 'select 1 from staging' })],
+                'updated',
+                {
+                    job_type: 'model_rename',
+                    job_id: 'renamed-view-id',
+                    payload: { old_name: 'stg', new_name: 'staging' },
+                }
+            )
+        ).toBe('Max Hog updated the query on daily view because the view stg was renamed to staging')
+    })
+
     it('attributes a plan floor rewrite to PostHog', () => {
         expect(
             describeText([change('sync_frequency_interval', '0:15:00', '6:00:00')], 'sync_frequency_plan_floor')
