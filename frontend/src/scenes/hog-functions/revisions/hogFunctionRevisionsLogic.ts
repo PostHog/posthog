@@ -222,14 +222,17 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
             } catch (error) {
                 if (error instanceof ApiError && error.status === 409) {
                     lemonToast.error('The staged draft changed while you were confirming. Review it and try again.')
+                    // The reload's success releases the lock, so the form stays locked until it lands.
                     actions.loadHogFunction()
-                } else if (error instanceof ApiError) {
+                    return
+                }
+                actions.setDraftActionPending(null)
+                if (error instanceof ApiError) {
                     lemonToast.error('Could not restore this version. Try again.')
                 } else {
                     throw error
                 }
             } finally {
-                actions.setDraftActionPending(null)
                 actions.setRestoringVersion(null)
             }
         },
