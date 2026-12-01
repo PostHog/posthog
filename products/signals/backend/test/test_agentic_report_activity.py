@@ -289,7 +289,7 @@ async def _run_activity_with_output(
 
     async def fake_run_multi_turn_research(*args, **kwargs):
         if research_kwargs is not None:
-            research_kwargs.update(kwargs)
+            research_kwargs.update(kwargs, read_grant=args[1].github_read_repositories)
         if during_research is not None:
             await during_research()
         return output
@@ -3053,7 +3053,7 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
     report = await SignalReport.objects.acreate(team=ateam, status=SignalReport.Status.IN_PROGRESS)
     initial = RepoSelectionResult(repository="example/web", reason="Initial lookup")
     if pinned:
-        editor = await User.objects.acreate(email="editor@example.com")
+        editor = await User.objects.acreate(email=f"editor-{ateam.id}@example.com")
         await database_sync_to_async(SignalReportArtefact.append_status)(
             team_id=ateam.id,
             report_id=str(report.pk),
@@ -3068,11 +3068,17 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
     mod = "products.signals.backend.temporal.agentic.report"
     monkeypatch.setattr(f"{mod}.resolve_acting_user_id_for_team", lambda *args: 1)
 
-    def candidates(team_id, scope):
-        assert "example/web" in scope.source_repositories
-        return ["example/web", "example/api"]
-
-    monkeypatch.setattr(f"{mod}.discovery_candidates", candidates)
+    await Integration.objects.acreate(
+        team=ateam,
+        kind="github",
+        integration_id="123",
+        config={"installation_id": 123},
+        repository_cache=[
+            {"id": 1, "name": "web", "full_name": "example/web", "private": False},
+            {"id": 2, "name": "api", "full_name": "example/api", "private": True},
+        ],
+        repository_cache_updated_at=timezone.now(),
+    )
     monkeypatch.setattr(f"{mod}.check_report_github_readiness", lambda *args: True)
     monkeypatch.setattr(f"{mod}.ResearchAccessPolicy.repository_available", lambda *args: True)
     research: dict[str, object] = {}
@@ -3083,8 +3089,9 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
         team_id=ateam.id, report_id=str(report.pk), model=RepoSelectionResult
     )
     assert latest is not None
-    assert result.repository == latest.repository == ("example/web" if pinned else "example/api")
     assert research["repository_candidates"] == ([] if pinned else ["example/web", "example/api"])
+    assert research["read_grant"] == (() if pinned else ("example/web",))
+    assert result.repository == latest.repository == ("example/web" if pinned else "example/api")
 
 
 @pytest.mark.parametrize(

@@ -1378,7 +1378,12 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             candidates = await database_sync_to_async(discovery_candidates, thread_sensitive=False)(
                 input.team_id, discovery_scope
             )
-        if repository and discovery_scope is not None and repository.lower() not in candidates:
+        readable = candidates
+        if discovery_scope is not None and not discovery_scope.require_private_destination:
+            readable = await database_sync_to_async(filter_repository_candidates_for_sources, thread_sensitive=False)(
+                input.team_id, candidates, (), team_only=True, public_only=True
+            )
+        if repository and discovery_scope is not None and repository.lower() not in readable:
             repository = None
             input = replace(
                 input,
@@ -1440,7 +1445,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             custom_image_id = await database_sync_to_async(resolve_custom_image_id, thread_sensitive=False)(
                 input.team_id, SignalAgentRole.RESEARCH
             )
-            read_candidates = tuple(repo for repo in candidates if not tasks_facade.is_public_sandbox_repo(repo))
+            read_candidates = tuple(repo for repo in readable if not tasks_facade.is_public_sandbox_repo(repo))
             github_access = None
             if repository is None or candidates:
                 github_access = GithubAccess.READ if read_candidates else GithubAccess.NONE
@@ -1448,8 +1453,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 team_id=input.team_id,
                 user_id=user_id,
                 repository=repository,
-                github_read_access=bool(read_candidates)
-                or (not candidates and input.github_optional and repository is not None),
+                github_read_access=github_access is None and input.github_optional and repository is not None,
                 github_read_repositories=read_candidates,
                 github_access=github_access,
                 sandbox_environment_id=sandbox_env_id,

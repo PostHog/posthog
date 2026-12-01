@@ -3295,7 +3295,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
 
     def _spawn_credential_refresh(self, sandbox_id: str) -> asyncio.Task[None] | None:
-        if not (self.context.has_github_credentials or self._git_egress_required()):
+        if not (self.context.has_github_credentials or self.context.github_read_access or self._git_egress_required()):
             return None
         return asyncio.ensure_future(self._run_credential_refresh_until_sandbox_gone(sandbox_id))
 

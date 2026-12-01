@@ -571,6 +571,15 @@ class TestBuildSandboxCredentials:
         credentials = build_sandbox_credentials(_context())
         assert [c.kind for c in credentials] == ["github"]
 
+    def test_checkout_free_read_access_is_refreshed(self):
+        ctx = _context(
+            repository=None,
+            github_integration_id=None,
+            github_user_integration_id=None,
+            state={"github_read_access": True},
+        )
+        assert [credential.kind for credential in build_sandbox_credentials(ctx)] == ["github"]
+
     def test_empty_without_github_credentials(self):
         ctx = _context(github_integration_id=None, github_user_integration_id=None)
         assert build_sandbox_credentials(ctx) == []

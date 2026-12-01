@@ -358,7 +358,7 @@ async def _create_task_and_trigger(
         github_access=context.github_access,
     )
     extra_run_state: dict[str, Any] = {}
-    if context.github_read_access and context.github_read_repositories:
+    if (context.github_read_access or context.github_access == GithubAccess.READ) and context.github_read_repositories:
         extra_run_state["github_access_repositories"] = list(context.github_read_repositories)
     if context.system_prompt is not None:
         extra_run_state["systemPrompt"] = context.system_prompt
