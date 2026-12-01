@@ -421,29 +421,6 @@ class TestCollectThreadMessages:
         handlers = [h for h in self.slack.client.retry_handlers if isinstance(h, RateLimitErrorRetryHandler)]
         assert len(handlers) == 1
         assert handlers[0].max_retry_count == 3
-        # If block rendering blows up for one message, the rest of the thread still flows.
-        self._set_thread(
-            [
-                {
-                    "bot_id": "B_ALERT",
-                    "bot_profile": {"name": "PostHog"},
-                    "text": "",
-                    "blocks": [{"type": "section"}],
-                },
-                {"user": "U_ANDY", "text": "still here"},
-            ]
-        )
-        self.mock_get_user_info.return_value = {"user": {"profile": {"display_name": "andy"}}}
-
-        with patch(
-            "products.slack_app.backend.services.slack_message_text._render_block",
-            side_effect=RuntimeError("boom"),
-        ):
-            result = collect_thread_messages(self.slack, self.integration, "C001", "1.234", our_bot_id="B_OUR")
-
-        assert len(result) == 2
-        assert result[0].user == "PostHog"
-        assert result[1].text == "still here"
 
     @parameterized.expand(["thread_not_found", "message_not_found"])
     def test_deleted_root_reads_as_an_empty_thread(self, error):

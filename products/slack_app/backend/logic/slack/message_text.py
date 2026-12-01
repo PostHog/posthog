@@ -7,9 +7,13 @@ The renderer reads each Block Kit type on purpose, so links keep their URLs and 
 keeps its mentions, lists, quotes and code.
 """
 
+import re
+import html
 from typing import Any
 
 import structlog
+
+from posthog.slack.formatting import escape_slack_mrkdwn
 
 logger = structlog.get_logger(__name__)
 
@@ -26,11 +30,19 @@ def slack_message_to_text(msg: dict[str, Any]) -> str:
     if text:
         pieces.append(text)
 
-    blocks = _as_list(msg.get("blocks"))
-    if text:
-        # A `rich_text` block is Slack's structured mirror of `text`, so rendering it too only
-        # repeats the message, close enough to read twice but not equal for the dedup below.
-        blocks = [block for block in blocks if not (isinstance(block, dict) and block.get("type") == "rich_text")]
+    # A person's message carries a `rich_text` mirror of `text`. Its rendering differs from
+    # `text` only in markup, so the exact dedup below misses it. An app's `rich_text` body
+    # holds more than its short fallback `text`, so it is kept.
+    blocks = [
+        block
+        for block in _as_list(msg.get("blocks"))
+        if not (
+            text
+            and isinstance(block, dict)
+            and block.get("type") == "rich_text"
+            and _words(_render_rich_text(block)) in _words(text)
+        )
+    ]
     pieces.extend(_render_blocks(blocks))
 
     for attachment in _as_list(msg.get("attachments")):
@@ -39,13 +51,7 @@ def slack_message_to_text(msg: dict[str, Any]) -> str:
         except Exception:
             logger.warning("slack_message_attachment_render_failed", exc_info=True)
 
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for piece in pieces:
-        if piece and piece not in seen:
-            seen.add(piece)
-            deduped.append(piece)
-    return "\n".join(deduped)
+    return "\n".join(dict.fromkeys(piece for piece in pieces if piece))
 
 
 def _render_blocks(blocks: Any) -> list[str]:
@@ -66,20 +72,21 @@ def _render_block(block: Any) -> list[str]:
     match block.get("type"):
         case "section":
             return [
-                *_text_object(block.get("text")),
-                *(line for field in _as_list(block.get("fields")) for line in _text_object(field)),
+                *_non_empty(_clean_text(block.get("text"))),
+                *(line for field in _as_list(block.get("fields")) for line in _non_empty(_clean_text(field))),
                 *_render_element(block.get("accessory")),
             ]
         case "header" | "markdown":
-            return _text_object(block.get("text"))
+            return _non_empty(_clean_text(block.get("text")))
         case "context" | "actions":
             return [line for element in _as_list(block.get("elements")) for line in _render_element(element)]
         case "rich_text":
             return _non_empty(_render_rich_text(block))
         case "image":
-            return _non_empty(
-                _link(_image_url(block), _clean_text(block.get("title")) or _clean(block.get("alt_text")))
-            )
+            # The caption only. The image URL is often private to Slack and adds nothing an agent can read.
+            return _non_empty(_clean_text(block.get("title")))
+        case "container":
+            return [*_non_empty(_clean_text(block.get("title"))), *_render_blocks(block.get("child_blocks"))]
         case "video":
             return _non_empty(
                 _link(_clean(block.get("title_url")) or _clean(block.get("video_url")), _clean_text(block.get("title")))
@@ -98,16 +105,12 @@ def _render_element(element: Any) -> list[str]:
         return []
     match element.get("type"):
         case "mrkdwn" | "plain_text":
-            return _text_object(element)
+            return _non_empty(_clean_text(element))
         case "button":
             # Block Kit wraps the label in a text object, and a legacy attachment action gives a plain string.
-            label = _clean_text(element.get("text"))
+            # A button with no URL only sends an action back to its app, so it carries no content.
             url = _clean(element.get("url"))
-            if url:
-                return [_link(url, label)]
-            return [f"[{label}]"] if label else []
-        case "image":
-            return _non_empty(_link(_image_url(element), _clean(element.get("alt_text"))))
+            return [_link(url, _clean_text(element.get("text")))] if url else []
         case "overflow":
             return [
                 _link(_clean(option.get("url")), _clean_text(option.get("text")))
@@ -115,7 +118,7 @@ def _render_element(element: Any) -> list[str]:
                 if isinstance(option, dict) and _clean(option.get("url"))
             ]
         case _:
-            # Selects, date pickers and inputs show a placeholder, not content.
+            # Selects, date pickers and inputs show a placeholder, and context images are icons.
             return []
 
 
@@ -133,7 +136,7 @@ def _render_rich_text_part(part: Any) -> str:
         case "rich_text_quote":
             return "\n".join(f"> {line}" for line in _render_inline(part.get("elements")).strip("\n").split("\n"))
         case "rich_text_preformatted":
-            return f"```\n{_render_inline(part.get('elements')).strip(chr(10))}\n```"
+            return f"```\n{_render_inline(part.get('elements')).strip('\n')}\n```"
         case "rich_text_list":
             indent = "  " * _as_int(part.get("indent"))
             ordered = part.get("style") == "ordered"
@@ -153,10 +156,15 @@ def _render_inline(elements: Any) -> str:
         if not isinstance(element, dict):
             continue
         match element.get("type"):
+            # Rich text holds raw characters, while callers decode the output as escaped Slack
+            # mrkdwn. Unescaped, a literal `<!channel>` in a code span would become a live mention.
             case "text":
-                out.append(element.get("text") or "")
+                raw = element.get("text")
+                value = escape_slack_mrkdwn(raw if isinstance(raw, str) else "")
+                style = element.get("style")
+                out.append(f"`{value}`" if isinstance(style, dict) and style.get("code") and value.strip() else value)
             case "link":
-                out.append(_link(_clean(element.get("url")), _clean(element.get("text"))))
+                out.append(_link(_clean(element.get("url")), escape_slack_mrkdwn(_clean(element.get("text")))))
             case "user":
                 out.append(f"<@{element.get('user_id', '')}>")
             case "usergroup":
@@ -203,7 +211,6 @@ def _render_attachment(attachment: Any) -> list[str]:
         out.extend(_non_empty(f"{title}: {value}" if title and value else title or value))
     out.extend(_render_blocks(attachment.get("blocks")))
     out.extend(line for action in _as_list(attachment.get("actions")) for line in _render_element(action))
-    out.extend(_non_empty(_link(_clean(attachment.get("image_url")), "")))
     out.extend(_non_empty(_clean(attachment.get("footer"))))
     # `fallback` restates the attachment for clients that cannot render it, so it is the
     # content only when the attachment carries nothing else.
@@ -221,10 +228,6 @@ def _fallback_text(node: Any) -> list[str]:
     return []
 
 
-def _text_object(value: Any) -> list[str]:
-    return _non_empty(_clean_text(value))
-
-
 def _clean_text(value: Any) -> str:
     """The string inside a Block Kit text object, or the value itself when it is already a string."""
     if isinstance(value, dict):
@@ -232,9 +235,11 @@ def _clean_text(value: Any) -> str:
     return _clean(value)
 
 
-def _image_url(node: dict[str, Any]) -> str:
-    slack_file = node.get("slack_file")
-    return _clean(node.get("image_url")) or (_clean(slack_file.get("url")) if isinstance(slack_file, dict) else "")
+_NON_WORD = re.compile(r"\W+")
+
+
+def _words(text: str) -> str:
+    return _NON_WORD.sub("", html.unescape(text)).lower()
 
 
 def _link(url: str, label: str) -> str:

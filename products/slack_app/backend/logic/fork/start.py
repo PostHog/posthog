@@ -15,6 +15,7 @@ from products.slack_app.backend.logic.shared_channels import (
     SharedChannelAccess,
     shared_channel_access,
 )
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared
 
 logger = structlog.get_logger(__name__)
@@ -436,17 +437,11 @@ def _fork_title(root: dict[str, Any]) -> str:
     Falls back to a generic label for a thread that opens with a file, an image, or a
     bare mention: better an unhelpful title than an empty one.
     """
-    from products.slack_app.backend.services.slack_message_text import (  # noqa: PLC0415 — products import, deferred like the rest
-        slack_message_to_text,
-    )
     from products.slack_app.backend.services.slack_messages import (  # noqa: PLC0415 — products import, deferred like the rest
         labeled_mentions_to_display_names,
     )
 
-    try:
-        text = slack_message_to_text(root)
-    except Exception:
-        text = (root.get("text") or "").strip()
+    text = slack_message_to_text(root)
     # A thread that opens with "@PostHog do X" is named after the ask, not the tag. The
     # seed message would otherwise repeat the mention as a chip in front of the title.
     lines = (_LEADING_MENTIONS.sub("", line).strip() for line in text.splitlines())

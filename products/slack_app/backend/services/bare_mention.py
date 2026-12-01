@@ -3,7 +3,7 @@ from typing import Any
 
 from django.core.cache import cache
 
-from products.slack_app.backend.services.slack_message_text import slack_message_to_text
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 
 AWAITED_REQUEST_TTL_SECONDS = 60 * 60
 

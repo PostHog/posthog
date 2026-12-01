@@ -1,6 +1,9 @@
+from unittest.mock import patch
+
 from parameterized import parameterized
 
-from products.slack_app.backend.services.slack_message_text import slack_message_to_text
+from products.slack_app.backend.logic.slack import message_text
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 
 
 def _section(text: str) -> dict:
@@ -98,6 +101,28 @@ class TestSlackMessageToText:
                 "• first\n• second\n  1. nested step\n> quoted\n> lines\n```\nx = 1\n```",
             ),
             (
+                "app_rich_text_body_kept_beside_short_fallback_text",
+                {
+                    "text": "Alert fired",
+                    "blocks": [
+                        _rich_text(
+                            _rich_section(
+                                {"type": "text", "text": "Alert fired: reached "},
+                                {"type": "text", "text": "42", "style": {"code": True}},
+                                {"type": "text", "text": " for "},
+                                {"type": "text", "text": "a<b & <!channel>", "style": {"code": True}},
+                            )
+                        ),
+                        {
+                            "type": "container",
+                            "title": {"type": "plain_text", "text": "AI summary"},
+                            "child_blocks": [_rich_text(_rich_section({"type": "text", "text": "Signups dipped"}))],
+                        },
+                    ],
+                },
+                "Alert fired\nAlert fired: reached `42` for `a&lt;b &amp; &lt;!channel&gt;`\nAI summary\nSignups dipped",
+            ),
+            (
                 "card_buttons_keep_urls_and_labels",
                 {
                     "text": "Bad rating View details button Retry button",
@@ -120,7 +145,7 @@ class TestSlackMessageToText:
                     ],
                 },
                 "Bad rating View details button Retry button\nBad rating\n"
-                "<https://example.com/details/abc|View details>\n<mailto:someone@example.com>\n[Retry]",
+                "<https://example.com/details/abc|View details>\n<mailto:someone@example.com>",
             ),
             (
                 "section_fields_accessory_context_and_image",
@@ -145,11 +170,15 @@ class TestSlackMessageToText:
                                 {"type": "mrkdwn", "text": "service: web"},
                             ],
                         },
-                        {"type": "image", "image_url": "https://example.com/chart.png", "alt_text": "Signups chart"},
+                        {
+                            "type": "image",
+                            "image_url": "https://example.com/chart.png",
+                            "alt_text": "chart",
+                            "title": {"type": "plain_text", "text": "Signups chart"},
+                        },
                     ]
                 },
-                "New report\n*Value:* 42\n<https://example.com/r/7|Open>\n<https://example.com/i.png|logo>\n"
-                "service: web\n<https://example.com/chart.png|Signups chart>",
+                "New report\n*Value:* 42\n<https://example.com/r/7|Open>\nservice: web\nSignups chart",
             ),
             (
                 "legacy_attachment_renders_every_part_and_skips_fallback",
@@ -191,3 +220,9 @@ class TestSlackMessageToText:
     )
     def test_renders_message(self, _name: str, msg: dict, expected: str) -> None:
         assert slack_message_to_text(msg) == expected
+
+    def test_one_failing_block_costs_only_that_block(self) -> None:
+        msg = {"blocks": [_section("broken"), _section("kept")]}
+
+        with patch.object(message_text, "_render_block", side_effect=[RuntimeError("boom"), ["kept"]]):
+            assert slack_message_to_text(msg) == "kept"

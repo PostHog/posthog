@@ -42,8 +42,8 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.slack.markdown import opens_with_line_anchored_markdown
 from posthog.utils import absolute_uri
 
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 from products.slack_app.backend.services.model_catalogue import describe_run_model
-from products.slack_app.backend.services.slack_message_text import slack_message_to_text
 from products.slack_app.backend.services.slack_user_info import get_cached_bot_user_id, get_slack_user_info
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
