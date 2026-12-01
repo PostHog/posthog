@@ -16,7 +16,7 @@ import { chartMenuActions } from './chartMenuActions'
 import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
-import { categoriesFromFrames } from './data/frameShapes'
+import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
@@ -112,7 +112,7 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...heatmapSpec, Component: HeatmapViz, Loading: HeatmapLoading }),
     defineViz({ ...scatterSpec, Component: ScatterViz, Loading: ScatterLoading }),
     defineViz({ ...boxPlotSpec, Component: BoxPlotViz, Loading: BoxPlotLoading }),
-    defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading }),
+    defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading, isEmpty: (frames) => !hasSlopeEnds(frames) }),
     defineViz({ ...sankeySpec, Component: SankeyViz, Loading: SankeyLoading }),
     defineViz({ ...flameGraphSpec, Component: FlameGraphViz, Loading: FlameGraphLoading }),
 ]
