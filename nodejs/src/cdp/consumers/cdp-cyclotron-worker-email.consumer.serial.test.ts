@@ -20,7 +20,7 @@ import { FakeSes, startFakeSes } from '~/cdp/_tests/fake-ses'
 import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
 import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { HogFlow } from '~/cdp/schema/hogflow'
-import { CyclotronV2Manager } from '~/cdp/services/cyclotron-v2'
+import { CyclotronV2Janitor, CyclotronV2Manager } from '~/cdp/services/cyclotron-v2'
 import { createHogFlowInvocation } from '~/cdp/services/hogflows/hogflow-executor.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '~/cdp/services/hogflows/hogflow-sensitivity'
 import { CONSUMER_STOP_DEADLINE_MS, CyclotronJobQueuePostgresV2 } from '~/cdp/services/job-queue/job-queue-postgres-v2'
@@ -227,17 +227,29 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                     ...(delayAfterEmail && {
                         delay: { type: 'delay', config: { delay_duration: delayAfterEmail } },
                     }),
-                    ...(emailAfterDelay && { next_email: { ...emailStep, type: stepAfterDelay } }),
+                    ...(emailAfterDelay && {
+                        next_email: withSubject({ ...emailStep, type: stepAfterDelay }, 'Your receipt'),
+                    }),
                     exit: { type: 'exit', config: {} },
                 },
                 edges: [
                     { from: 'trigger', to: 'email', type: 'continue' },
-                    { from: 'email', to: delayAfterEmail ? 'delay' : 'exit', type: 'continue' },
+                    { from: 'email', to: delayAfterEmail ? 'delay' : afterDelay, type: 'continue' },
                     ...(delayAfterEmail ? [{ from: 'delay', to: afterDelay, type: 'continue' }] : []),
                     ...(emailAfterDelay ? [{ from: 'next_email', to: 'exit', type: 'continue' }] : []),
                 ],
             } as any)
             .build()
+    }
+
+    function withSubject<Step extends { config: { inputs: { email: { value: object } } } }>(
+        step: Step,
+        subject: string
+    ): Step {
+        return {
+            ...step,
+            config: { ...step.config, inputs: { email: { value: { ...step.config.inputs.email.value, subject } } } },
+        }
     }
 
     const insertEmailFlow = (...shape: Parameters<typeof emailFlow>): Promise<HogFlow> =>
@@ -292,6 +304,13 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             ...(files && { attachments: files }),
         }
         return { ...invocation, queue: 'email', queuePriority: 0, ...overrides }
+    }
+
+    function workflowRun(): CyclotronJobInvocation {
+        const run = transactionalSend(null)
+        run.state!.event.event = '$pageview'
+        delete run.state!.send
+        return run
     }
 
     async function enqueue(...sends: CyclotronJobInvocation[]): Promise<string[]> {
@@ -378,6 +397,76 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             }
         }
     )
+
+    it.each([
+        ['one email step', 'exit', ['Your invoice']],
+        ['two email steps in a row', 'function_email', ['Your invoice', 'Your receipt']],
+    ] as const)(
+        'a workflow with %s sends each email once, each on its own claim of the job',
+        async (_name, stepAfterEmail, subjects) => {
+            hogFlow = await insertEmailFlow(undefined, stepAfterEmail)
+            const [id] = await enqueue(workflowRun())
+            const sends: { subject: string | undefined; claim: string }[] = []
+            const transport = sesTransportFor(ses)
+            const send = transport.send.bind(transport)
+            transport.send = async (request) => {
+                const { rows } = await db.query('SELECT lock_id FROM cyclotron_jobs WHERE id = $1', [id])
+                sends.push({ subject: request.email.Content?.Simple?.Subject?.Data, claim: rows[0].lock_id })
+                return send(request)
+            }
+            await startWorker(null, transport)
+
+            expect(await ended(id)).toBe('completed')
+            expect(sends).toEqual(subjects.map((subject) => ({ subject, claim: expect.any(String) })))
+            expect(new Set(sends.map(({ claim }) => claim)).size).toBe(subjects.length)
+            expect(ses.sent.map((email) => email.subject)).toEqual(subjects)
+            const { rows } = await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])
+            expect(rows[0].transition_count).toBe(subjects.length * 2)
+        }
+    )
+
+    it('a worker that dies sending the second of two emails leaves the first sent once, and the next claim sends only the second', async () => {
+        hogFlow = await insertEmailFlow(undefined, 'function_email')
+        const [id] = await enqueue(workflowRun())
+        let calls = 0
+        let secondSendStarted!: () => void
+        const secondSend = new Promise<void>((resolve) => (secondSendStarted = resolve))
+        let workerDies!: (error: Error) => void
+        const transport = sesTransportFor(ses)
+        const send = transport.send.bind(transport)
+        transport.send = (email) => {
+            calls += 1
+            if (calls !== 2) {
+                return send(email)
+            }
+            secondSendStarted()
+            return new Promise((_resolve, reject) => (workerDies = reject))
+        }
+        await startWorker(null, transport)
+        await secondSend
+
+        const janitor = new CyclotronV2Janitor({
+            pool: { dbUrl: cyclotron.url },
+            cleanupGraceMs: 0,
+            stallTimeoutMs: 0,
+            maxTouchCount: 2,
+            stallBackoffBaseMs: 0,
+        })
+        try {
+            await waitForExpect(async () => {
+                await janitor.runOnce()
+                const { rows } = await db.query('SELECT status FROM cyclotron_jobs WHERE id = $1', [id])
+                expect(rows[0].status).toBe('available')
+            })
+            await startWorker(null)
+
+            expect(await ended(id)).toBe('completed')
+        } finally {
+            workerDies(new Error('the worker died mid-send'))
+            await janitor.stop()
+        }
+        expect(ses.sent.map((email) => email.subject)).toEqual(['Your invoice', 'Your receipt'])
+    })
 
     it('counts a deleted sender separately in Prometheus and retains the workflow failure metric', async () => {
         await posthogDb.query('DELETE FROM posthog_integration WHERE id = $1 AND team_id = $2', [
