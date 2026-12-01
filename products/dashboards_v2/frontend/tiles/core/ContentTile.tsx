@@ -68,7 +68,7 @@ function WarningIcon({ warning }: { warning: TileWarning }): JSX.Element {
             >
                 <IconWarning />
             </PopoverTrigger>
-            <PopoverContent align="start" className="dash-ContentTile__warning">
+            <PopoverContent align="start" className="dash-ContentTile__warning gap-2">
                 <span className="dash-ContentTile__warning-title">{warning.title}</span>
                 <ul className="dash-ContentTile__warning-list">
                     {warning.items.map(({ label, detail }) => (

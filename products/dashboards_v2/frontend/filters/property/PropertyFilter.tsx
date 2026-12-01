@@ -73,7 +73,7 @@ export function PropertyFilter({
             <PopoverTrigger render={<Button size="sm" variant="outline" data-attr="dashboard-v2-filter-property" />}>
                 <FilterPillContent label={filter.label ?? key} summary={summary(value, options)} />
             </PopoverTrigger>
-            <PopoverContent align="start" className="PropertyFilter__popover">
+            <PopoverContent align="start" className="PropertyFilter__popover gap-2">
                 <span className="PropertyFilter__title">{filter.label ?? key}</span>
                 {drafts.map((draft, index) => (
                     <div key={draft.id} className="PropertyFilter__row">
@@ -91,7 +91,7 @@ export function PropertyFilter({
                                     <Button
                                         size="sm"
                                         variant="outline"
-                                        className="PropertyFilter__summary"
+                                        className="PropertyFilter__summary justify-start"
                                         data-attr="dashboard-v2-filter-condition"
                                         onClick={() => edit(draft.id)}
                                     >
