@@ -46,35 +46,29 @@ def get_account_scout_report_page(
         .filter(account_id=account_id)
         .order_by("-published_at", "-report_id")
     )
+    if before is not None:
+        published_at, report_id = before
+        links = links.filter(Q(published_at__lt=published_at) | Q(published_at=published_at, report_id__lt=report_id))
+    rows = list(links.values_list("published_at", "report_id")[: REPORT_LINK_BATCH_SIZE + 1])
+    if not rows:
+        return AccountScoutReportPage(results=[], next_before=None)
+
+    has_more = len(rows) > REPORT_LINK_BATCH_SIZE
+    rows = rows[:REPORT_LINK_BATCH_SIZE]
+    reports = {
+        report.id: report
+        for report in list_visible_report_cards(team_id=team_id, report_ids=[report_id for _, report_id in rows])
+    }
     results: list[AccountScoutReport] = []
-    next_before: tuple[datetime, UUID] | None = None
-    while True:
-        page_links = links
-        if before is not None:
-            published_at, report_id = before
-            page_links = page_links.filter(
-                Q(published_at__lt=published_at) | Q(published_at=published_at, report_id__lt=report_id)
-            )
-        rows = list(page_links.values_list("published_at", "report_id")[:REPORT_LINK_BATCH_SIZE])
-        if not rows:
-            break
-        reports = {
-            report.id: report
-            for report in list_visible_report_cards(team_id=team_id, report_ids=[report_id for _, report_id in rows])
-        }
-        for published_at, report_id in rows:
-            report = reports.get(report_id)
-            if report is None:
-                continue
+    for published_at, report_id in rows:
+        report = reports.get(report_id)
+        if report is not None:
             if len(results) == limit:
-                return AccountScoutReportPage(results=results, next_before=next_before)
+                return AccountScoutReportPage(results=results, next_before=before)
             results.append(
                 AccountScoutReport(
                     id=report.id, title=report.title, scout_name=report.scout_name, created_at=published_at
                 )
             )
-            next_before = (published_at, report_id)
-        if len(rows) < REPORT_LINK_BATCH_SIZE:
-            break
-        before = rows[-1]
-    return AccountScoutReportPage(results=results, next_before=None)
+        before = (published_at, report_id)
+    return AccountScoutReportPage(results=results, next_before=before if has_more else None)

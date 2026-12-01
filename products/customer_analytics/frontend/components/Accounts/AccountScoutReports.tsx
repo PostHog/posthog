@@ -46,7 +46,11 @@ export function AccountScoutReports(props: AccountScoutReportsProps): JSX.Elemen
                     rowKey="id"
                     dataSource={page?.results ?? []}
                     loading={!page && !error}
-                    emptyState="No Scout reports are linked to this account."
+                    emptyState={
+                        page?.next
+                            ? 'No Scout reports found yet. Load more to check older reports.'
+                            : 'No Scout reports are linked to this account.'
+                    }
                     columns={[
                         {
                             title: 'Report',

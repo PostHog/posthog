@@ -1,12 +1,14 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from django.utils import timezone
 
 from parameterized import parameterized
+from pydantic import JsonValue
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
@@ -20,7 +22,7 @@ from products.signals.backend.facade.testing import create_scout_report_for_test
 
 class TestAccountScoutReportViewSet(APIBaseTest):
     def _link_reports(self, account_id: UUID, report_ids: tuple[UUID, ...], published_at: datetime) -> None:
-        context = {"account_ids": [str(account_id)]}
+        context: dict[str, JsonValue] = {"account_ids": [str(account_id)]}
         handler = get_report_publication_handler({"kind": "customer_analytics.account_links", "data": context})
         for report_id in report_ids:
             handler(self.team.id, report_id, published_at, context)
@@ -59,6 +61,26 @@ class TestAccountScoutReportViewSet(APIBaseTest):
         second = self.client.get(f"{next_page.path}?{next_page.query}")
         assert second.status_code == 200, second.json()
         assert [row["id"] for row in second.json()["results"]] == [str(older)]
+        assert second.json()["next"] is None
+
+    def test_list_can_continue_after_a_page_of_hidden_reports(self) -> None:
+        account = create_account(team_id=self.team.id, name="Cedar")
+        visible = create_scout_report_for_test(team_id=self.team.id, title="Older visible report")
+        first_hidden = create_scout_report_for_test(team_id=self.team.id, title="Hidden", status="suppressed")
+        second_hidden = create_scout_report_for_test(team_id=self.team.id, title="Also hidden", status="suppressed")
+        now = timezone.now()
+        self._link_reports(account.id, (visible,), now - timedelta(seconds=1))
+        self._link_reports(account.id, (first_hidden, second_hidden), now)
+
+        with patch("products.customer_analytics.backend.logic.scout_reports.REPORT_LINK_BATCH_SIZE", 2):
+            first = self.client.get(self._endpoint(account.id))
+            assert first.status_code == 200, first.json()
+            assert first.json()["results"] == []
+            next_page = urlsplit(first.json()["next"])
+            second = self.client.get(f"{next_page.path}?{next_page.query}")
+
+        assert second.status_code == 200, second.json()
+        assert [row["id"] for row in second.json()["results"]] == [str(visible)]
         assert second.json()["next"] is None
 
     @parameterized.expand([("account", 404), ("task", 403)])

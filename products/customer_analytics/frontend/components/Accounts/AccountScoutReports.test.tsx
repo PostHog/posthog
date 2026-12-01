@@ -89,6 +89,19 @@ describe('AccountScoutReports', () => {
         })
     })
 
+    it('can load older reports when the first page has no visible reports', async () => {
+        listReports
+            .mockResolvedValueOnce({ results: [], next: 'http://localhost/?before=2026-11-30&before_id=hidden' })
+            .mockResolvedValueOnce({ results: [report], next: null })
+        render(tile('account-one'))
+
+        expect(
+            await screen.findByText('No Scout reports found yet. Load more to check older reports.')
+        ).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+        expect(await screen.findByText(report.title!)).toBeInTheDocument()
+    })
+
     it('does not show a previous account response after navigation', async () => {
         type ReportPage = Awaited<ReturnType<typeof accountsScoutReportsList>>
         let resolvePrevious!: (page: ReportPage) => void

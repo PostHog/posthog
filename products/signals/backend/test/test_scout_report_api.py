@@ -150,7 +150,7 @@ class TestScoutReportAPI(APIBaseTest):
     def test_emit_report_rejects_invalid_publication_context(self, _case, kind, data, message) -> None:
         run = _make_run(self.team)
         with (
-            _safe_judge(),
+            patch(JUDGE_PATH, new=AsyncMock(side_effect=AssertionError("Invalid context reached the safety judge."))),
             patch(EMBED_PATH),
             patch.dict("posthog.scout_report_extensions._handlers", {"example.consumer": "example"}),
         ):

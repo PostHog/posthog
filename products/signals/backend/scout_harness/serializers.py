@@ -2275,7 +2275,7 @@ class EmitReportRequestSerializer(serializers.Serializer):
 
 class ReportPublicationContextSerializer(serializers.Serializer):
     kind = serializers.RegexField(r"\A[a-z][a-z0-9_.]*\Z", max_length=80)
-    data = serializers.DictField(child=serializers.JSONField())
+    data = serializers.DictField(child=serializers.JSONField())  # type: ignore[assignment]
 
 
 class ScoutEmitReportRequestSerializer(EmitReportRequestSerializer):

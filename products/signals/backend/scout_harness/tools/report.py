@@ -50,7 +50,11 @@ from posthog.git import extract_linked_repo
 from posthog.llm.gateway_client import private_scout_gateway
 from posthog.models import Team
 from posthog.models.github_integration_base import GitHubIntegrationBase
-from posthog.scout_report_extensions import ReportPublicationContext
+from posthog.scout_report_extensions import (
+    InvalidReportPublicationContext,
+    ReportPublicationContext,
+    validate_report_publication_context,
+)
 from posthog.sync import database_sync_to_async
 
 from products.signals.backend.artefact_schemas import (
@@ -1677,6 +1681,14 @@ def _assert_emit_link_targets_live(team: Team, links: Sequence[ReportLink]) -> N
         raise InvalidScoutReportError(f"Report {missing[0]} was not found in this project.")
 
 
+def _validate_emit_publication_context(context: ReportPublicationContext | None) -> None:
+    if context is not None:
+        try:
+            validate_report_publication_context(context)
+        except InvalidReportPublicationContext as error:
+            raise InvalidScoutReportError(str(error)) from error
+
+
 def _connected_repositories(team_id: int) -> list[str]:
     """The repos the team's own GitHub installation can reach, or an empty list when it has none.
 
@@ -2463,6 +2475,8 @@ async def emit_report(
     if existing is not None:
         return await finish(_replay_result(existing))
 
+    _validate_emit_publication_context(publication_context)
+
     # Resolves user_uuid → github_login (a DB read), so bridge it off the event loop. Runs before the
     # safety judge so an unresolvable reviewer fails fast rather than after paying for the LLM call.
     reviewers = await database_sync_to_async(_build_suggested_reviewers, thread_sensitive=False)(
@@ -2694,6 +2708,8 @@ def emit_report_sync(
         existing = find_scout_report_by_idempotency_key(team_id=team.id, idempotency_key=emit_key)
     if existing is not None:
         return finish(_replay_result(existing))
+
+    _validate_emit_publication_context(publication_context)
 
     reviewers = _build_suggested_reviewers(team, suggested_reviewers, skill_name=author.skill_name)
 

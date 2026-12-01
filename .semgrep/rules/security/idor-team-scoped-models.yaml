@@ -64,6 +64,7 @@ rules:
                               |AccountRelationship
                               |AccountRelationshipControl
                               |AccountRelationshipDefinition
+                              |AccountScoutReportLink
                               |AccountTrackRuleRun
                               |AccountView
                               |Action
@@ -651,6 +652,7 @@ rules:
                         |AccountRelationship
                         |AccountRelationshipControl
                         |AccountRelationshipDefinition
+                        |AccountScoutReportLink
                         |AccountTrackRuleRun
                         |AccountView
                         |Action

@@ -42,7 +42,7 @@ def register_report_publication_handler(kind: str, handler_path: str) -> None:
         raise ValueError(f"A report publication handler is already registered for {kind}.")
 
 
-def get_report_publication_handler(context: ReportPublicationContext) -> ReportPublicationHandler:
+def validate_report_publication_context(context: ReportPublicationContext) -> str:
     try:
         encoded = json.dumps(context, allow_nan=False, separators=(",", ":"))
     except (TypeError, ValueError, RecursionError) as error:
@@ -52,7 +52,11 @@ def get_report_publication_handler(context: ReportPublicationContext) -> ReportP
     handler_path = _handlers.get(context["kind"])
     if handler_path is None:
         raise InvalidReportPublicationContext("Report publication context kind is not registered.")
-    return import_string(handler_path)
+    return handler_path
+
+
+def get_report_publication_handler(context: ReportPublicationContext) -> ReportPublicationHandler:
+    return import_string(validate_report_publication_context(context))
 
 
 def register_canonical_scout_directory(directory: Path) -> None:

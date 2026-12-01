@@ -2304,7 +2304,7 @@ class AccountViewSet(
         if page is None:
             raise NotFound()
 
-        next_params = None
+        next_params: dict[str, str | int] | None = None
         if page.next_before is not None:
             created_at, report_id = page.next_before
             next_params = {"before": created_at.isoformat(), "before_id": str(report_id)}

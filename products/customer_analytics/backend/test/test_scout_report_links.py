@@ -6,6 +6,7 @@ from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from parameterized import parameterized
+from pydantic import JsonValue
 
 from posthog.models import Team
 from posthog.scout_report_extensions import InvalidReportPublicationContext, get_report_publication_handler
@@ -20,7 +21,7 @@ class TestAccountScoutReportLinks(BaseTest):
         second = Account.objects.for_team(self.team.id).create(team=self.team, name="Juniper")
         report_id = create_scout_report_for_test(team_id=self.team.id, title="Usage shifted")
         published_at = timezone.now()
-        context = {"account_ids": [str(first.id), str(second.id), str(first.id)]}
+        context: dict[str, JsonValue] = {"account_ids": [str(first.id), str(second.id), str(first.id)]}
         handler = get_report_publication_handler({"kind": "customer_analytics.account_links", "data": context})
 
         handler(self.team.id, report_id, published_at, context)
@@ -56,7 +57,7 @@ class TestAccountScoutReportLinks(BaseTest):
             "foreign": [str(foreign.id)],
             "oversized": [str(account.id)] * 10,
         }
-        context = {"account_ids": [str(account.id), *ids[case]]}
+        context: dict[str, JsonValue] = {"account_ids": [str(account.id), *ids[case]]}
         handler = get_report_publication_handler({"kind": "customer_analytics.account_links", "data": context})
 
         with self.assertRaises(InvalidReportPublicationContext):

@@ -51,10 +51,10 @@ export interface accountScoutReportsLogicActions {
         reportsState: ReportListState
         payload?: boolean
     }
-    reportOpened: () => {
+    refreshReports: () => {
         value: true
     }
-    refreshReports: () => {
+    reportOpened: () => {
         value: true
     }
 }
