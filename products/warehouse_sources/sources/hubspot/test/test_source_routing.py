@@ -75,6 +75,15 @@ class TestShouldUseSearchPath:
         ):
             assert src._should_use_search_path(inputs) is False
 
+    def test_false_when_db_lookup_fails(self) -> None:
+        src = HubspotSource()
+        inputs = _make_inputs()
+        with patch(
+            "products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema.objects.get",
+            side_effect=Exception("db down"),
+        ):
+            assert src._should_use_search_path(inputs) is False
+
 
 class TestGetSchemasAppendSupport:
     def test_searchable_engagement_endpoints_offer_append(self) -> None:
@@ -93,15 +102,6 @@ class TestGetSchemasAppendSupport:
         assert len(schemas) == 1
         assert schemas[0].supports_incremental is True
         assert schemas[0].supports_append is False
-
-    def test_false_when_db_lookup_fails(self) -> None:
-        src = HubspotSource()
-        inputs = _make_inputs()
-        with patch(
-            "products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema.objects.get",
-            side_effect=Exception("db down"),
-        ):
-            assert src._should_use_search_path(inputs) is False
 
 
 class TestSourceForPipelineRouting:

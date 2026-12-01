@@ -293,8 +293,8 @@ class HubspotEndpointConfig:
     # Whether HubSpot's CRM Objects Search API (POST .../search) accepts this object type. An
     # endpoint with False always syncs through the GET path (get_rows), which ignores the
     # incremental watermark, so it is not offered append mode (see `HubspotSource.get_schemas`).
-    # Every endpoint is searchable today: engagement objects (emails, calls, meetings, notes, tasks,
-    # communications) all return 200 from search in production.
+    # Every endpoint is searchable today: HubSpot documents search for all engagement objects, and
+    # emails, calls, meetings, notes, tasks and communications searches return 200 in production.
     supports_search: bool = True
 
 
