@@ -4,11 +4,8 @@ import { type ReactNode, useContext, useEffect, useRef } from 'react'
 import { LemonBanner, LemonButton, LemonSelect } from '@posthog/lemon-ui'
 
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
-import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { Spinner } from 'lib/lemon-ui/Spinner'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { objectsEqual } from 'lib/utils/objects'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 import { notebookNodeLogic } from 'scenes/notebooks/Nodes/notebookNodeLogic'
 import { UnsupportedNodePlaceholder } from 'scenes/notebooks/Nodes/sharedNodeSupport'
@@ -17,7 +14,6 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
-import { acceptsNotebookInputValue } from '../notebookInputValue'
 import { prepareNotebookInsightDataframes } from '../prepareNotebookInsightDataframes'
 import { applyReusableWidgetBinding, getReusableWidgetInputBinding } from '../ReusableWidget/reusableWidgetBindings'
 import {
@@ -33,10 +29,10 @@ import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NotebookWidgetSourceModal } from './NotebookWidgetSourceModal'
 import { NotebookWidgetTrustControls } from './NotebookWidgetTrustControls'
 import { getNotebookWidgetTrust, notebookWidgetTrustLogic } from './notebookWidgetTrustLogic'
-import { widgetControlNames } from './widgetArtifactBridge'
 import { WidgetArtifactFrame } from './WidgetArtifactFrame'
 import { WidgetFrameSessionContext } from './widgetFrameSession'
 import { DEFAULT_WIDGET_MODEL, WIDGET_MODEL_OPTIONS, isWidgetModel, type WidgetModel } from './widgetModels'
+import { useLiveWidgetControls } from './widgetNotebookControls'
 
 export type NotebookNodeGeneratedWidgetAttributes = {
     id?: string
@@ -77,12 +73,6 @@ function ExpandedWidget({
     const isEditable = canEditNotebook && !componentPanelState?.outputOnly
     const { currentTeamId } = useValues(teamLogic)
     const { user } = useValues(userLogic)
-    const { featureFlags } = useValues(featureFlagLogic)
-    const { variables, isLocalOnly, mode } = useValues(notebookLogic)
-    const notebookControls =
-        !!featureFlags[FEATURE_FLAGS.NOTEBOOK_APP_BUILDER] && isEditable && !isLocalOnly && mode === 'notebook'
-    const grantedNames = widgetControlNames(attributes.variableControls)
-    const inputs = notebookControls ? variables.filter((v) => grantedNames.includes(v.name)) : []
     const notebookShortId = notebookLogic.props.shortId
     // Markdown props are cast without runtime validation, so a hand-written or legacy
     // tag can supply a non-string prompt or an unsupported model. Coerce both here, the
@@ -109,6 +99,7 @@ function ExpandedWidget({
         getContent: () => notebookLogic.values.content ?? null,
     }
     const logic = notebookNodeGeneratedWidgetLogic(logicProps)
+    const controlProps = useLiveWidgetControls(notebookLogic, logic, attributes.variableControls, isEditable)
     const trustLogic = useMountedLogic(notebookWidgetTrustLogic)
     const { sessionBuildHashes, trustByUser } = useValues(trustLogic)
     const {
@@ -120,7 +111,6 @@ function ExpandedWidget({
         elapsedSeconds,
         frameRevision,
         updatedFrames,
-        pendingFrameNames,
         generationError,
         generationRequestLoading,
         isWorking,
@@ -368,39 +358,7 @@ function ExpandedWidget({
                             title="Widget"
                             allowedFrames={activeFrameNames}
                             frameUpdates={updatedFrames}
-                            pendingFrames={notebookControls ? pendingFrameNames : undefined}
-                            inputs={inputs}
-                            onStreamingChange={notebookControls ? logic.actions.streamFrame : undefined}
-                            onSetInput={
-                                notebookControls
-                                    ? (name, value) => {
-                                          const current = notebookLogic.values.variables
-                                          const input = current.find((v) => v.name === name)
-                                          if (
-                                              !grantedNames.includes(name) ||
-                                              !input ||
-                                              !acceptsNotebookInputValue(input.type, value)
-                                          ) {
-                                              throw new Error(
-                                                  'This widget cannot set that notebook variable to this value.'
-                                              )
-                                          }
-                                          if (objectsEqual(input.value, value)) {
-                                              return
-                                          }
-                                          if (
-                                              logic.values.notebookRunInProgress ||
-                                              (logic.values.notebookIsBusy && !logic.values.isDataChainRunning)
-                                          ) {
-                                              throw new Error('Wait for the current notebook operation to finish.')
-                                          }
-                                          notebookLogic.actions.setVariables(
-                                              current.map((v) => (v === input ? { ...v, value } : v)),
-                                              name
-                                          )
-                                      }
-                                    : undefined
-                            }
+                            {...controlProps}
                             onReadFrame={async (name, offset, limit, runId, signal) => {
                                 const frame = await frameSession.read(
                                     name,

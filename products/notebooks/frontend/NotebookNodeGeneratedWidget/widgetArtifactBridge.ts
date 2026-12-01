@@ -44,10 +44,6 @@ export async function readWidgetFrame(
     return await loadFrame(name, offset, Math.min(limit, MAX_FRAME_PAGE_ROWS), signal)
 }
 
-export function widgetControlNames(raw: unknown): string[] {
-    return Array.isArray(raw) ? raw.filter((name): name is string => typeof name === 'string') : []
-}
-
 export type WidgetHostCallbacks = {
     onDataRequest: (method: string, payload: unknown, signal: AbortSignal) => Promise<unknown> | unknown
     onFrameWatch?: (name: string) => void

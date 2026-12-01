@@ -126,6 +126,7 @@ import {
     getNotebookVariableErrors,
     droppedSavedNotebookVariables,
     getRunnableNotebookVariables,
+    changedNotebookVariableNames,
     getSavableNotebookVariables,
     isNotebookVariableDraft,
     parseNotebookVariables,
@@ -1639,28 +1640,25 @@ export const notebookLogic = kea<notebookLogicType>([
             // value, so mark it (and its downstream) stale — the same contract as an upstream
             // cell's run landing. Diffed against the pre-reducer state so a rename counts as
             // both halves: the old name disappeared and the new one appeared.
-            const previous = selectors.variables(previousState)
-            const previousByName = new Map(previous.map((variable) => [variable.name, variable.value]))
-            const nextByName = new Map(variables.map((variable) => [variable.name, variable.value]))
-            const affected = new Set<string>()
-            for (const [name, value] of nextByName) {
-                if (!objectsEqual(previousByName.get(name), value)) {
-                    affected.add(name)
-                }
-            }
-            for (const name of previousByName.keys()) {
-                if (!nextByName.has(name)) {
-                    affected.add(name)
-                }
-            }
+            const affected = changedNotebookVariableNames(selectors.variables(previousState), variables)
             notebookNodeStalenessLogic
                 .findMounted({ shortId: props.shortId })
-                ?.actions.variablesChanged([...affected].filter(Boolean), values.content)
+                ?.actions.variablesChanged(affected, values.content)
 
             if (values.isLocalOnly || !values.notebook) {
                 return
             }
             await breakpoint(500)
+
+            // A slider can return to its original value while the first PATCH is in flight.
+            // Compare against the value that reached the server before skipping the second save.
+            if (cache.pendingWidgetInputs?.size && cache.variableWrite) {
+                const earlier: NotebookType | null = await cache.variableWrite.catch(() => null)
+                breakpoint()
+                if (earlier?.variables) {
+                    actions.notebookVariablesSaved(earlier.variables)
+                }
+            }
 
             // Adding a row, or typing a name the API would reject, changes nothing the server can
             // store. Saving anyway returned a 400 and an error toast for a row the person had not
@@ -1687,7 +1685,8 @@ export const notebookLogic = kea<notebookLogicType>([
 
             let response: NotebookType
             try {
-                response = await api.notebooks.update(props.shortId, { variables: savable })
+                cache.variableWrite = api.notebooks.update(props.shortId, { variables: savable })
+                response = await cache.variableWrite
             } catch (error) {
                 // The bar keeps the edit, so the next change retries it. Losing a value silently
                 // would be worse than an error the user can act on.
@@ -1704,6 +1703,7 @@ export const notebookLogic = kea<notebookLogicType>([
             // the newer save replaced. Outside the catch above: this throws to abort, not to fail.
             breakpoint()
 
+            delete cache.variableWrite
             actions.receiveNotebookUpdate(response)
             // notebooksModel only holds list rows, so the notebook this logic renders from needs
             // the saved list too. Without it the bar drops back to the copy the page loaded with
@@ -1712,14 +1712,11 @@ export const notebookLogic = kea<notebookLogicType>([
             actions.notebookVariablesSaved(response.variables ?? savable)
             const pending: Set<string> | undefined = cache.pendingWidgetInputs
             if (pending?.size) {
-                const changed = savable.filter(
-                    (v) => pending.has(v.name) && !objectsEqual(saved.find((s) => s.name === v.name)?.value, v.value)
-                )
+                const changed = changedNotebookVariableNames(saved, savable).filter((name) => pending.has(name))
                 pending.clear()
-                notebookNodeStalenessLogic.findMounted({ shortId: props.shortId })?.actions.runForWidgetVariables(
-                    changed.map((v) => v.name),
-                    values.content
-                )
+                notebookNodeStalenessLogic
+                    .findMounted({ shortId: props.shortId })
+                    ?.actions.runForWidgetVariables(changed, values.content)
             }
             // Only drop the local copy when it still matches what we just saved — a keystroke that
             // landed during the request is newer and must survive to its own save. A draft that

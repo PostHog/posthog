@@ -6,6 +6,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel } from '~/types'
 
+import { notebookNodeSQLV2Logic } from '../Nodes/notebookNodeSQLV2Logic'
 import { NotebookType } from '../types'
 import { buildMarkdownNotebookContent } from './markdownNotebookV2'
 import { notebookLogic } from './notebookLogic'
@@ -45,8 +46,10 @@ describe('notebook variables wiring', () => {
     let logic: ReturnType<typeof notebookLogic.build>
     let stalenessLogic: ReturnType<typeof notebookNodeStalenessLogic.build>
     let updateSpy: jest.SpyInstance
+    let cellCleanup: Array<() => void>
 
     beforeEach(() => {
+        cellCleanup = []
         localStorage.clear()
         useMocks({
             get: {
@@ -85,7 +88,32 @@ describe('notebook variables wiring', () => {
         throw new Error(`Expected ${count} save requests, saw ${updateSpy.mock.calls.length}`)
     }
 
+    function recordCellRuns(): string[] {
+        const runs: string[] = []
+        jest.spyOn(api.notebooks, 'sqlV2Run').mockImplementation(async (_id, request) => {
+            runs.push(request.node_id)
+            return { run_id: 'run-' + request.node_id }
+        })
+        jest.spyOn(api.notebooks, 'sqlV2RunResult').mockResolvedValue({
+            status: 'done',
+            result: { columns: [], first_page: [], row_count: 0 },
+            error: null,
+        })
+        for (const nodeId of ['sql_cell', 'py_cell']) {
+            cellCleanup.push(
+                notebookNodeSQLV2Logic({
+                    nodeId,
+                    notebookShortId: SHORT_ID,
+                    updateAttributes: jest.fn(),
+                    getContent: () => notebookFixture.content,
+                }).mount()
+            )
+        }
+        return runs
+    }
+
     afterEach(() => {
+        cellCleanup.forEach((unmount) => unmount())
         logic?.unmount()
         stalenessLogic?.unmount()
         jest.restoreAllMocks()
@@ -103,23 +131,44 @@ describe('notebook variables wiring', () => {
 
     it('runs widget dependencies once the last edit is saved', async () => {
         await expectLogic(logic).toFinishAllListeners()
-        const rerun = jest.spyOn(stalenessLogic.actions, 'runForWidgetVariables')
+        const runs = recordCellRuns()
         logic.actions.setVariables([{ name: 'country', type: 'string', value: 'FR' }], 'country')
         logic.actions.setVariables([{ name: 'country', type: 'string', value: 'DE' }], 'country')
-        expect(rerun).not.toHaveBeenCalled()
+        expect(runs).toEqual([])
         await expectLogic(logic).toFinishAllListeners()
-        expect(updateSpy).toHaveBeenCalledTimes(1)
-        expect(rerun).toHaveBeenCalledTimes(1)
-        expect(rerun).toHaveBeenCalledWith(['country'], notebookFixture.content)
+        expect(runs).toEqual(['sql_cell', 'py_cell'])
+        expect(logic.values.variables[0].value).toBe('DE')
+    })
+
+    it('persists a slider reversal after its first write is already in flight', async () => {
+        await expectLogic(logic).toFinishAllListeners()
+        let commitFirst!: () => void
+        let stored = 'US'
+        updateSpy.mockImplementation(async (_id: string, data: { variables: Array<{ value: string }> }) => {
+            if (data.variables[0].value === 'DE') {
+                await new Promise<void>((resolve) => {
+                    commitFirst = resolve
+                })
+            }
+            stored = data.variables[0].value
+            return { ...notebookFixture, ...data }
+        })
+        logic.actions.setVariables([{ name: 'country', type: 'string', value: 'DE' }], 'country')
+        await waitForSaveRequests(1)
+        logic.actions.setVariables([{ name: 'country', type: 'string', value: 'US' }], 'country')
+        commitFirst()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(stored).toBe('US')
+        expect(logic.values.syncStatus).toBe('synced')
     })
 
     it('a rejected widget edit does not start a run', async () => {
         await expectLogic(logic).toFinishAllListeners()
         updateSpy.mockRejectedValueOnce(new Error('Save failed'))
-        const rerun = jest.spyOn(stalenessLogic.actions, 'runForWidgetVariables')
+        const runs = recordCellRuns()
         logic.actions.setVariables([{ name: 'country', type: 'string', value: 'DE' }], 'country')
         await expectLogic(logic).toFinishAllListeners()
-        expect(rerun).not.toHaveBeenCalled()
+        expect(runs).toEqual([])
     })
 
     it('reads the saved variables off the notebook', async () => {
