@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 import re
 import sys
+import json
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import click
 from hogli.manifest import REPO_ROOT
@@ -45,15 +46,31 @@ FUNNEL_STEP = (
     "Set SANDBOX_API_URL and SANDBOX_MCP_URL: connect Tailscale and re-run, "
     "or pass --funnel-host <machine>.<tailnet>.ts.net when the Funnel runs on another machine."
 )
-RESTART_HINT = (
-    "Restart to pick these up: re-activate flox (this shell still holds the old .env values), "
-    "then run `hogli stop && hogli up -d`."
-)
+RESTART_TEXT = "Restart to pick these up: re-activate flox (this shell still holds the old .env values), then run:"
+RESTART_COMMAND = "hogli stop && hogli up -d"
+OUTPUT_WIDTH = 100
+VALUES_WIDTH = 60
+REASON_INDENT = " " * 11
 
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 
 Action = Literal["add", "update", "disable", "keep", "manual"]
 NO_CHANGE_ACTIONS: tuple[Action, ...] = ("keep", "manual")
+ACTION_STYLES: dict[Action, dict[str, Any]] = {
+    "add": {"fg": "green"},
+    "update": {"fg": "yellow"},
+    "disable": {"fg": "red"},
+    "manual": {"fg": "magenta"},
+    "keep": {"dim": True},
+}
+SUMMARY_LABELS: dict[Action, str] = {
+    "add": "to add",
+    "update": "to update",
+    "disable": "to disable",
+    "manual": "to fill in by hand",
+    "keep": "unchanged",
+}
 
 
 @dataclass(frozen=True)
@@ -87,6 +104,31 @@ class Plan:
         return tuple(row for row in self.rows if row.action not in NO_CHANGE_ACTIONS)
 
 
+@dataclass(frozen=True)
+class Check:
+    label: str
+    topic: str
+    step: str | None
+
+    @property
+    def ok(self) -> bool:
+        return self.step is None
+
+
+@dataclass(frozen=True)
+class Write:
+    file: str
+    backup: str | None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    remaining: Mapping[str, str]
+    checks: tuple[Check, ...]
+    writes: tuple[Write, ...]
+    dry_run: bool
+
+
 def _validate_funnel_host(_context: click.Context, _param: click.Parameter, value: str | None) -> str | None:
     if value is None:
         return None
@@ -111,38 +153,54 @@ def _validate_funnel_host(_context: click.Context, _param: click.Parameter, valu
     callback=_validate_funnel_host,
     help="Tailscale Funnel host, for when the Funnel runs on another machine such as your laptop.",
 )
+@click.option("--verbose", is_flag=True, help="Also list the keys that stay unchanged.")
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help=(
+        "Print the plan, checks and manual steps as JSON, with secrets masked. Never prompts or opens a "
+        "browser; pass --yes to apply. Usage errors exit 2 with no JSON."
+    ),
+)
 def tasks_setup(
-    dry_run: bool, yes: bool, force: bool, non_interactive: bool, refresh_token: bool, funnel_host: str | None
+    dry_run: bool,
+    yes: bool,
+    force: bool,
+    non_interactive: bool,
+    refresh_token: bool,
+    funnel_host: str | None,
+    verbose: bool,
+    as_json: bool,
 ) -> None:
     root = Path(REPO_ROOT)
     texts = {name: env_file.read(root / name) for name in (ENV, ENV_LOCAL)}
-    plan = build_plan(texts, env_file.read(root / ENV_EXAMPLE), os.environ, funnel_host, refresh_token, non_interactive)
-    _print_plan(plan)
+    unattended = non_interactive or as_json
+    plan = build_plan(texts, env_file.read(root / ENV_EXAMPLE), os.environ, funnel_host, refresh_token, unattended)
+    if not as_json:
+        _print_plan(plan, verbose=verbose)
 
     remaining = dict(plan.remaining)
     if dry_run:
-        _print_remaining(remaining)
-        click.echo("[DRY-RUN] Nothing changed.")
+        _render(plan, Outcome(remaining, (), (), dry_run=True), as_json=as_json)
         return
-    wrote = False
-    if not plan.changes:
-        click.echo("Nothing to change.")
-    else:
-        _confirm(plan.changes, interactive=not non_interactive and _terminal(), yes=yes, force=force)
+    writes: tuple[Write, ...] = ()
+    if plan.changes:
+        _confirm(plan.changes, interactive=not unattended and _terminal(), yes=yes, force=force)
         assign, disable = _edits(plan.changes)
         mint_row = next((row for row in plan.changes if row.key == TOKEN_KEY and row.new is None), None)
         if mint_row is not None:
             token = _mint_token(remaining)
             if token is not None:
                 assign[mint_row.file][TOKEN_KEY] = token
-        wrote = _apply(root, texts, assign, disable)
+        writes = _apply(root, texts, assign, disable, on_write=_ignore_write if as_json else _print_write)
 
     final = {name: env_file.values(env_file.read(root / name)) for name in (ENV, ENV_LOCAL)}
-    for topic, step in _checks(final, plan.funnel_dns, plan.verified_token).items():
-        remaining.setdefault(topic, step)
-    _print_remaining(remaining)
-    if wrote:
-        click.echo(RESTART_HINT)
+    checks = _checks(final, plan.funnel_dns, plan.verified_token)
+    for check in checks:
+        if check.step is not None:
+            remaining.setdefault(check.topic, check.step)
+    _render(plan, Outcome(remaining, checks, writes, dry_run=False), as_json=as_json)
     if non_interactive and remaining:
         raise SystemExit(1)
 
@@ -344,18 +402,65 @@ def _token_problem(token: str) -> str | None:
     return None
 
 
-def _print_plan(plan: Plan) -> None:
-    click.echo("Plan for local Tasks runs on Modal:")
-    for row in plan.rows:
-        values = _show(row.key, row.current, "unset")
-        if row.action not in NO_CHANGE_ACTIONS:
-            values = f"{values} -> {_show(row.key, row.new, _placeholder(row))}"
-        force = "  [needs --force]" if row.needs_force else ""
-        click.echo(f"  {row.action:<8} {row.key:<30} {row.file:<11} {values}  ({row.reason}){force}")
+def _echo(text: str = "", *, err: bool = False) -> None:
+    click.echo(text, err=err, color=False if os.environ.get("NO_COLOR") else None)
+
+
+def _print_plan(plan: Plan, *, verbose: bool) -> None:
+    _echo(click.style("Plan for local Tasks runs on Modal", bold=True))
+    manual = [row for row in plan.rows if row.action == "manual"]
+    kept = [row for row in plan.rows if row.action == "keep"]
+    for row in [*plan.changes, *manual, *(kept if verbose else [])]:
+        _print_row(row)
+    if kept and not verbose:
+        _echo(click.style(f"  {len(kept)} unchanged (--verbose to show)", dim=True))
+    _echo()
+    _echo(_summary(plan.rows))
+    if not plan.changes:
+        _echo(click.style("Nothing to change.", fg="green"))
+
+
+def _print_row(row: Row) -> None:
+    action = click.style(f"{row.action:<8}", **ACTION_STYLES[row.action])
+    key = click.style(f"{row.key:<29}", bold=True)
+    _echo(f"  {action} {key}{_values(row)}")
+    force = " · " + click.style("needs --force", fg="yellow") if row.needs_force else ""
+    _echo(click.style(f"{REASON_INDENT}{row.file} · {row.reason}", dim=True) + force)
+
+
+def _values(row: Row) -> str:
+    current = _CONTROL_RE.sub("?", _show(row.key, row.current, "unset"))
+    if row.action in NO_CHANGE_ACTIONS:
+        return _fit(current, VALUES_WIDTH)
+    new = _CONTROL_RE.sub("?", _show(row.key, row.new, _placeholder(row)))
+    budget = VALUES_WIDTH - len(" → ")
+    current_width = min(len(current), max(budget - len(new), budget // 2))
+    return f"{_fit(current, current_width)} → {_fit(new, budget - current_width)}"
+
+
+def _fit(text: str, width: int) -> str:
+    if len(text) <= width:
+        return text
+    head = (width - 1) // 2
+    return f"{text[:head]}…{text[len(text) - (width - 1 - head) :]}"
+
+
+def _counts(rows: tuple[Row, ...]) -> dict[Action, int]:
+    return {action: sum(1 for row in rows if row.action == action) for action in SUMMARY_LABELS}
+
+
+def _summary(rows: tuple[Row, ...]) -> str:
+    return " · ".join(f"{count} {SUMMARY_LABELS[action]}" for action, count in _counts(rows).items() if count)
 
 
 def _placeholder(row: Row) -> str:
     return "commented out" if row.action == "disable" else "new token"
+
+
+def _mask(key: str, value: str | None) -> str | None:
+    if not value:
+        return value
+    return _show(key, value, "")
 
 
 def _show(key: str, value: str | None, missing: str) -> str:
@@ -378,7 +483,10 @@ def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: b
         return
     if not interactive:
         if not yes:
-            raise click.UsageError("There is no terminal to confirm in. Re-run with --yes to apply this plan.")
+            raise click.UsageError(
+                "Nothing can confirm this plan here (no terminal, or --json/--non-interactive). "
+                "Re-run with --yes to apply it."
+            )
         raise click.UsageError(
             f"This would replace values you set yourself ({overwrites}). Re-run with --force to replace them."
         )
@@ -401,7 +509,7 @@ def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[st
 
 
 def _mint_token(remaining: dict[str, str]) -> str | None:
-    click.echo("Approve the gateway dev token in your browser.")
+    _echo(click.style("Approve the gateway dev token in your browser.", fg="cyan"), err=True)
     try:
         minted = gateway.mint_token(posthog_auth.DEFAULT_HOST, cap_usd=None, ttl_seconds=TOKEN_TTL_SECONDS)
     except (posthog_auth.AuthError, click.ClickException) as error:
@@ -414,8 +522,13 @@ def _mint_token(remaining: dict[str, str]) -> str | None:
 
 
 def _apply(
-    root: Path, texts: Mapping[str, str], assign: Mapping[str, dict[str, str]], disable: Mapping[str, set[str]]
-) -> bool:
+    root: Path,
+    texts: Mapping[str, str],
+    assign: Mapping[str, dict[str, str]],
+    disable: Mapping[str, set[str]],
+    *,
+    on_write: Callable[[Write], None],
+) -> tuple[Write, ...]:
     updates = {
         name: env_file.edit(
             texts[name], assign=assign[name], disable=disable[name], disable_marker=DISABLE_MARKER, header=HEADER
@@ -424,14 +537,16 @@ def _apply(
         if assign[name] or disable[name]
     }
     stamp = _today()
+    writes: list[Write] = []
     for name, updated in updates.items():
         path = root / name
         backup = root / f"{name}.bak-tasks-setup-{stamp}"
-        if path.exists() and not backup.exists():
+        backed_up = path.exists() and not backup.exists()
+        if backed_up:
             shutil.copy2(path, backup)
-            click.echo(f"Backed up {name} to {backup.name}.")
         env_file.write(path, updated)
-        click.echo(f"Updated {name}.")
+        writes.append(Write(name, backup.name if backed_up else None))
+        on_write(writes[-1])
 
         written = env_file.values(env_file.read(path))
         for key, value in assign[name].items():
@@ -439,7 +554,7 @@ def _apply(
             assert all(entry == value for entry in written[key])
         for key in disable[name]:
             assert key not in written
-    return bool(updates)
+    return tuple(writes)
 
 
 def _today() -> str:
@@ -455,33 +570,79 @@ def _token_step(problem: str) -> str:
 
 def _checks(
     final: Mapping[str, Mapping[str, list[str]]], funnel_dns: str | None, verified_token: str | None
-) -> dict[str, str]:
-    click.echo("Checks:")
-    failed: dict[str, str] = {}
+) -> tuple[Check, ...]:
     modal_ok = all(_effective(final, key) for key in MODAL_KEYS)
-    _report(modal_ok, "Modal token present")
-    if not modal_ok:
-        failed["modal"] = MODAL_STEP
-
     token = _effective(final, TOKEN_KEY)
     token_problem = None if token is not None and token == verified_token else _token_refresh_reason(token, False)
-    _report(token_problem is None, "gateway dev token live" + (f" ({token_problem})" if token_problem else ""))
-    if token_problem is not None:
-        failed["token"] = _token_step(token_problem)
-
-    _report(funnel_dns is not None, f"Tailscale Funnel host: {funnel_dns}" if funnel_dns else "Tailscale available")
-    if funnel_dns is None:
-        failed["funnel"] = FUNNEL_STEP
-    return failed
-
-
-def _report(ok: bool, label: str) -> None:
-    click.echo(f"  {'✓' if ok else '✗'} {label}")
+    token_label = "Gateway dev token live" + (f" ({token_problem})" if token_problem else "")
+    funnel_label = f"Tailscale Funnel host: {funnel_dns}" if funnel_dns else "Tailscale available"
+    return (
+        Check("Modal token present", "modal", None if modal_ok else MODAL_STEP),
+        Check(token_label, "token", None if token_problem is None else _token_step(token_problem)),
+        Check(funnel_label, "funnel", None if funnel_dns else FUNNEL_STEP),
+    )
 
 
-def _print_remaining(remaining: Mapping[str, str]) -> None:
-    if not remaining:
+def _render(plan: Plan, outcome: Outcome, *, as_json: bool) -> None:
+    if as_json:
+        _echo(json.dumps(_json_report(plan, outcome), indent=2))
         return
-    click.echo("Remaining manual steps:")
-    for step in remaining.values():
-        click.echo(f"  - {step}")
+    _print_outcome(outcome)
+
+
+def _print_write(write: Write) -> None:
+    if write.backup is not None:
+        _print_done(f"Backed up {write.file} to {write.backup}")
+    _print_done(f"Updated {write.file}")
+
+
+def _ignore_write(_write: Write) -> None:
+    return None
+
+
+def _print_outcome(outcome: Outcome) -> None:
+    if outcome.checks:
+        _echo()
+        _echo(click.style("Checks", bold=True))
+    for check in outcome.checks:
+        mark = click.style("✓", fg="green") if check.ok else click.style("✗", fg="red")
+        _echo(f"  {mark} {check.label}")
+    if outcome.remaining:
+        _echo()
+        _echo(click.style("Needs you:", fg="yellow", bold=True))
+    for step in outcome.remaining.values():
+        _echo(click.wrap_text(step, width=OUTPUT_WIDTH, initial_indent="  • ", subsequent_indent="    "))
+    if outcome.writes:
+        _echo()
+        _echo(RESTART_TEXT)
+        _echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
+    if outcome.dry_run:
+        _echo()
+        _echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
+
+
+def _print_done(text: str) -> None:
+    _echo(f"  {click.style('✓', fg='green')} {click.style(text, dim=True)}")
+
+
+def _json_report(plan: Plan, outcome: Outcome) -> dict[str, Any]:
+    return {
+        "dry_run": outcome.dry_run,
+        "plan": [
+            {
+                "key": row.key,
+                "file": row.file,
+                "action": row.action,
+                "current": _mask(row.key, row.current),
+                "new": _mask(row.key, row.new),
+                "reason": row.reason,
+                "needs_force": row.needs_force,
+            }
+            for row in plan.rows
+        ],
+        "summary": _counts(plan.rows),
+        "writes": [{"file": write.file, "backup": write.backup} for write in outcome.writes],
+        "checks": [{"label": check.label, "ok": check.ok} for check in outcome.checks],
+        "remaining": [{"topic": topic, "step": step} for topic, step in outcome.remaining.items()],
+        "restart": RESTART_COMMAND if outcome.writes else None,
+    }
