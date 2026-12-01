@@ -29,11 +29,6 @@ class FigureSourceKind(LabeledStrEnum):
     RESEARCH = "research", "Agent's research"
 
 
-class HighlightLabel(LabeledStrEnum):
-    RISK = "risk", "Risk"
-    OPPORTUNITY = "opportunity", "Opportunity"
-
-
 class HighlightsStatus(LabeledStrEnum):
     COMPUTING = "computing", "Computing"
     READY = "ready", "Ready"
@@ -45,24 +40,6 @@ class HighlightPriority(LabeledStrEnum):
     P2 = "P2", "P2"
     P3 = "P3", "P3"
     P4 = "P4", "P4"
-
-
-class HighlightUnit(LabeledStrEnum):
-    EVENTS = "events", "Events"
-    PEOPLE = "people", "People"
-    NUMBER = "number", "Number"
-
-
-class HighlightMetricReason(LabeledStrEnum):
-    ROUTINE = "routine", "You open this often"
-    DASHBOARD = "dashboard", "On a dashboard you open often"
-    KEY_METRIC = "key_metric", "Project key metric"
-    POPULAR = "popular", "Opened often in this project"
-    WATCHED = "watched", "You get updates on this"
-    BUILT = "built", "You created or edited this"
-    EXPERIMENT = "experiment", "An experiment you run"
-    AGENT = "agent", "Your agents query this"
-    EVALUATION = "evaluation", "An evaluation you created"
 
 
 class HighlightPinStatus(LabeledStrEnum):
@@ -77,7 +54,54 @@ class PulseSlotStatus(LabeledStrEnum):
     ERROR = "error", "Could not load"
 
 
-class HighlightInterval(LabeledStrEnum):
-    DAY = "day", "Day"
-    WEEK = "week", "Week"
-    MONTH = "month", "Month"
+class SeasonalActionKind(LabeledStrEnum):
+    ASK_AI = "ask_ai", "Do it with PostHog AI"
+    OPEN_PAGE = "open_page", "Open a page in PostHog"
+    OPEN_URL = "open_url", "Open a PostHog guide in a new tab"
+
+
+class SeasonalItemRule(LabeledStrEnum):
+    ALWAYS = "always", "Everyone"
+    ERROR_ALERTS = "error_alerts", "Uses error tracking; done when new issues alert"
+    METRIC_ALERT = "metric_alert", "Has a key trends insight; done when one of them has an alert"
+    SCOUT = "scout", "Can set up the Inbox with AI on; done when the Inbox is watching"
+    ROLLING_OUT_FLAGS = "rolling_out_flags", "Created a flag that is only partly rolled out; the person ticks it"
+    RUNNING_EXPERIMENTS = "running_experiments", "Has a running experiment of their own"
+    CHAT_CONNECTOR = "chat_connector", "Everyone; done when the Claude app is connected"
+
+
+class SeasonalItemIcon(LabeledStrEnum):
+    BELL = "bell", "Bell"
+    BUG = "bug", "Bug"
+    CHECK = "check", "Check"
+    FLAG = "flag", "Flag"
+    GRAPH = "graph", "Graph"
+    LAPTOP = "laptop", "Laptop"
+    MESSAGE = "message", "Message"
+    NOTIFICATION = "notification", "Notification"
+    PLUG = "plug", "Plug"
+    PULSE = "pulse", "Pulse"
+    ROCKET = "rocket", "Rocket"
+    SERVER = "server", "Server"
+    SPARKLES = "sparkles", "Sparkles"
+    TOGGLE = "toggle", "Toggle"
+    WARNING = "warning", "Warning"
+
+
+class HogAccessory(LabeledStrEnum):
+    BERET = "beret", "Beret"
+    CAP = "cap", "Cap"
+    CHEF = "chef", "Chef hat"
+    COWBOY = "cowboy", "Cowboy hat"
+    EYEPATCH = "eyepatch", "Eyepatch"
+    FLAG = "flag", "Flag"
+    GLASSES = "glasses", "Glasses"
+    GRADUATION = "graduation", "Graduation cap"
+    PARROT = "parrot", "Parrot"
+    PARTY = "party", "Party hat"
+    PINEAPPLE = "pineapple", "Pineapple"
+    SUNGLASSES = "sunglasses", "Sunglasses"
+    TOPHAT = "tophat", "Top hat"
+    XMAS_ANTLERS = "xmas-antlers", "Christmas antlers"
+    XMAS_HAT = "xmas-hat", "Christmas hat"
+    XMAS_SCARF = "xmas-scarf", "Christmas scarf"

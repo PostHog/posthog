@@ -30,8 +30,8 @@ All SQL lives in `core/jobs_db.py`; the polling/retry/recovery engine is `core/b
   Every status write is a single-statement dual write (`build_status_dual_write_sql`): insert the status row, then mirror `latest_state`, `latest_attempt` and `state_changed_at` onto the batch row.
   Migration `0006_sourcebatch_latest_state` added those columns plus the partial indexes `sb_claimable_idx`, `sb_run_gate_idx` and `sb_schema_busy_idx`; `0008_sourcebatch_superseded` added `superseded` and `sb_failed_changed_idx`.
   Migrations live in `products/warehouse_sources_queue/backend/migrations/`.
-  The `DISTINCT ON` view `v_latest_source_batch_status` still exists (created in `0001_initial`), but no query path reads it any more: the claim query and every sweep run off the denormalized columns, and per-batch latest-status lookups use a lateral `LIMIT 1` probe (`latest_status_lateral`).
-  The view is only useful for ad-hoc SQL when debugging by hand.
+  The claim query and every sweep run off the denormalized columns, and per-batch latest-status lookups use a lateral `LIMIT 1` probe (`latest_status_lateral`).
+  Migration `0014_drop_latest_status_view` dropped the `DISTINCT ON` view `v_latest_source_batch_status` that `0001_initial` created, because nothing read it.
 - **Group leases** for cross-pod coordination: a row in `sourcegrouplease` keyed by `(team_id, schema_id)`, with a 300s TTL (`LEASE_TTL_SECONDS`).
   A lease is claimed via a conditional upsert inside the claim query, renewed by the consumer heartbeat, and reclaimable by any pod once it expires.
   This replaced the original session-level `pg_try_advisory_lock(namespace, hashtext(team_id:schema_id))` design: advisory-lock ownership is tied to a live server session, so it could be orphaned indefinitely on SIGKILL, pgbouncer session lingering, or node loss, wedging the whole loader fleet.
@@ -117,6 +117,37 @@ The `core/jobs_db.py` docstrings on `_state_claim_candidates_sql`, `_claim_windo
 Never create a new index directly on the partitioned parent in one shot: a plain `CREATE INDEX` there recurses into every partition under a lock that blocks the claim path for the length of the build, and `CREATE INDEX CONCURRENTLY` is not supported on a partitioned parent.
 The required pattern, established with `0008_sourcebatch_superseded` (read it as the reference implementation): create the parent index with `ON ONLY` (metadata only, invalid), build a matching index on each partition with `CREATE INDEX CONCURRENTLY`, then `ALTER INDEX ... ATTACH PARTITION` each one; attaching the last partition flips the parent index valid.
 The migration must be `atomic = False` and re-runnable (a cancelled `CONCURRENTLY` build leaves an invalid index that must be dropped and rebuilt).
+The same pattern applies to `sourcebatchstatus`.
+New partitions need no extra step: when the partition-management workflow creates a partition, Postgres gives it a copy of each parent index.
+
+### Tailing `sourcebatchstatus`
+
+Migration `0015_sourcebatchstatus_created_at_brin_idx` adds the BRIN index `sbs_created_at_brin_idx` on `sourcebatchstatus (created_at)`, so a reader can tail new status rows (the warehouse sources admin app's live view).
+Status rows arrive in about `created_at` order, so each block range covers a narrow time span, and the index is a few pages per daily partition.
+Most inserts go to the last block range, which is not summarized yet, so they do not change the index.
+An insert into a summarized range changes the index only when its `created_at` falls outside the summary of that range.
+The index uses the default `pages_per_range` (128) and `autosummarize = on`.
+Without `autosummarize`, block ranges written after the last vacuum stay unsummarized, and a BRIN scan reads all of them.
+A tail query must bound `created_at` on both sides:
+
+```sql
+SELECT id, batch_id, job_state, attempt, created_at
+FROM sourcebatchstatus
+WHERE created_at > %(cursor)s - interval '30 seconds'
+  AND created_at <= now()
+ORDER BY created_at
+```
+
+Without the upper bound, the plan also keeps the DEFAULT partition and every pre-created future partition, because those hold the range above the last daily partition.
+With it, a poller that keeps up reads one partition, or two partitions when the overlap crosses midnight UTC.
+The plan keeps every partition from the cursor to `now()`, so a stale cursor reads more partitions. A cursor older than the oldest daily partition also keeps the DEFAULT partition.
+Take the next cursor from the last row that the query returns, not from `now()`, so a row that commits late is read again inside the overlap.
+`TestTailQueryPlan` in `tests/test_sourcebatchstatus_brin_index.py` pins this plan shape.
+
+The tail is best effort, because not every status row is dated at its insert time.
+A shutdown marker (`MARK_SHUTDOWN_INTERRUPTIONS_SQL` in `core/jobs_db.py`) gets the start time of its attempt as `created_at`, which can be minutes before the insert.
+A poller whose cursor is already past that time does not see the marker.
+A reader that must show the current state of a batch reads `latest_state` on `sourcebatch`, and uses the tail only to find which batches changed.
 
 ### What we left out
 

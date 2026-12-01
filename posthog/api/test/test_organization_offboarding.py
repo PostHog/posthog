@@ -323,7 +323,7 @@ class TestOrganizationOffboarding(APIBaseTest):
             ("mcp_agent_grant", "Linear", support.name, server.url),
         }
 
-    def test_self_leave_skips_resource_review_and_preserves_links_in_all_projects(self) -> None:
+    def test_self_leave_lists_only_mcp_connections_and_preserves_links_in_all_projects(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -336,11 +336,14 @@ class TestOrganizationOffboarding(APIBaseTest):
         hidden = Dashboard.objects.create(team=hidden_team, created_by=self.departing)
         for dashboard in (visible, hidden):
             SharingConfiguration.objects.create(team=dashboard.team, dashboard=dashboard, enabled=True)
-        assert len(self.client.get(self.url + "offboarding_preview/").json()) == 2
+        MCPServerInstallation.objects.create(
+            team=self.team, user=self.departing, scope="shared", display_name="Notion", url="https://n.example.com/mcp"
+        )
+        assert len(self.client.get(self.url + "offboarding_preview/").json()) == 3
         self.client.force_login(self.departing)
         response = self.client.get(self.url + "offboarding_preview/")
         assert response.status_code == 200
-        assert response.json() == []
+        assert [(item["kind"], item["name"]) for item in response.json()] == [("mcp_shared_connection", "Notion")]
         assert self.client.delete(self.url).status_code == 204
         assert SharingConfiguration.objects.filter(dashboard__in=[visible, hidden], enabled=True).count() == 2
 

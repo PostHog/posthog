@@ -3,7 +3,7 @@ import json
 import uuid
 import threading
 from contextlib import nullcontext
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,16 +19,22 @@ from celery.exceptions import Retry
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
-from posthog.models import OAuthAccessToken, Team
-from posthog.models.instance_setting import override_instance_config
+from posthog.models import OAuthAccessToken, Team, User
 from posthog.models.integration import Integration
+from posthog.models.user_integration import UserIntegration
+from posthog.redis import get_client
+from posthog.slack.block_actions import block_action_handler_for
+from posthog.slack.channel_messages import ChannelMessage, dispatch_channel_message
 from posthog.temporal.common.posthog_client import is_expected_activity_failure
 
 from products.signals.backend.models import SignalReport
-from products.stamphog.backend.facade.api import check_approval_gates
+from products.stamphog.backend.facade.api import broadcast_request_to_dto, check_approval_gates
 from products.stamphog.backend.facade.contracts import ApprovalGateCheck, StamphogGitHubError
 from products.stamphog.backend.facade.enums import (
     AudienceReason,
+    BroadcastRequestDeliveryKind,
+    BroadcastRequestSource,
+    BroadcastRequestStatus,
     ChannelResolutionSource,
     DigestRunStatus,
     ReviewMode,
@@ -38,8 +44,11 @@ from products.stamphog.backend.facade.enums import (
 )
 from products.stamphog.backend.facade.finished_review_hooks import FinishedReviewRun
 from products.stamphog.backend.facade.review_evidence import ReviewEvidence, ReviewEvidenceProvider, ReviewEvidenceState
+from products.stamphog.backend.facade.review_requests import request_review
 from products.stamphog.backend.logic import approval_gates, gateway_tokens
 from products.stamphog.backend.logic.attestation_checks import PendingCheck
+from products.stamphog.backend.logic.broadcast_links import poster_budget_key
+from products.stamphog.backend.logic.broadcast_requests import BroadcastRequestAsk
 from products.stamphog.backend.logic.channel_resolution import (
     RoutingContext,
     build_routing_context,
@@ -50,9 +59,25 @@ from products.stamphog.backend.logic.github_client import STICKY_COMMENT_MARKER,
 from products.stamphog.backend.logic.policy_files import checked_repo_policy_yaml
 from products.stamphog.backend.logic.slack_digest import _THREAD_LEAD
 from products.stamphog.backend.logic.workflow_proofs import RunOrder, seen_on_head
-from products.stamphog.backend.models import DigestRun, PullRequest, PullRequestAudience, ReviewRun, StamphogRepoConfig
+from products.stamphog.backend.models import (
+    BroadcastRequest,
+    BroadcastRequestDelivery,
+    BroadcastRequestParticipant,
+    DigestRun,
+    PullRequest,
+    PullRequestAudience,
+    ReviewRun,
+    StamphogProjectSettings,
+    StamphogRepoConfig,
+)
+from products.stamphog.backend.tasks.broadcast_requests import (
+    refresh_broadcast_request,
+    refresh_broadcast_requests_for_pull_request,
+)
 from products.stamphog.backend.tasks.digest import send_daily_digests
 from products.stamphog.backend.tasks.tasks import (
+    _BROADCAST_REVISITS_PER_HEAD,
+    BROADCAST_REVISIT_OUTPUT_KEY,
     pending_attestation_checks,
     process_inbox_pr_review,
     request_manual_review,
@@ -636,6 +661,15 @@ _LIFTING_FOLDER_FILE = "---\nstamphog:\n  size_gate:\n    max_lines: 1500\n---\n
             None,
             id="size-lifted-by-a-folder-file",
         ),
+        pytest.param(
+            [_big_api_file("gen/big.py", 1300)],
+            None,
+            False,
+            False,
+            "not_final:no_failing_gate",
+            None,
+            id="size-skips-a-generated-file",
+        ),
         pytest.param(_pr_files(), None, False, False, "not_final:no_failing_gate", None, id="clean"),
     ],
 )
@@ -662,6 +696,7 @@ def test_a_final_gate_verdict_is_posted_without_a_sandbox_review(
     stamphog_chain.recorder.repo_files[(REPO, "src/AGENT_APPROVALS.md")] = _LIFTING_FOLDER_FILE
     stamphog_chain.recorder.repo_symlinks[(REPO, "sym/AGENT_APPROVALS.md")] = "../../shared/policy.md"
     stamphog_chain.recorder.policy_files[".stamphog/policy.yml"] = _MIGRATION_RISK_POLICY
+    stamphog_chain.recorder.repo_files[(REPO, ".gitattributes")] = "gen/** linguist-generated\n"
 
     engine_failure = EnginePregateError("the engine pre-check exited with code 1") if engine_breaks else None
     with (
@@ -1629,6 +1664,24 @@ def test_default_branch_steering_is_injected_into_sandbox(team, stamphog_chain: 
     assert injected[f"{STAMPHOG_SANDBOX_REPO_DIR}/.stamphog/steering.md"] == "Prefer squash merges.\n"
 
 
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_default_branch_gitattributes_is_injected_into_sandbox(team, stamphog_chain: StamphogChain) -> None:
+    # The sandbox, the pre-check and the attestation must read the same .gitattributes, or one of them
+    # could reach a size verdict the others do not.
+    _repo_config(team.id)
+    recorder = stamphog_chain.recorder
+    recorder.repo_files[(REPO, ".gitattributes")] = "gen/** linguist-generated\n"
+    author, head_sha = "devex-dev", "sha506a"
+    recorder.register_pr(REPO, 101, _pr_object(101, author, head_sha), _pr_files())
+
+    assert stamphog_chain.post_webhook(_opened_event(101, author, head_sha), delivery_id=str(uuid.uuid4())) == 202
+
+    run = ReviewRun.objects.for_team(team.id).latest("created_at")
+    assert run.output["policy_files"][".gitattributes"] == "gen/** linguist-generated\n"
+    injected = {path: payload.decode() for path, payload in stamphog_chain.sandbox_writes}
+    assert injected[f"{STAMPHOG_SANDBOX_REPO_DIR}/.gitattributes"] == "gen/** linguist-generated\n"
+
+
 @pytest.mark.parametrize(
     "prior_head,prior_verdict,prior_dismissed,expect_dismissed",
     [
@@ -2513,6 +2566,7 @@ def test_finished_external_review_reruns_only_a_waiting_verdict(
     # repo state must stay as it is, because a stray re-run can retract or replace a real verdict.
     repo_config = _repo_config(team.id)
     repo_config.enabled = enabled
+    repo_config.review_on_clean_external_review = silent
     repo_config.save()
     live_pr = _pr_object(123, "devex-dev", live_head) | {"state": "open", "author_association": "MEMBER"}
     stamphog_chain.recorder.register_pr(REPO, 123, live_pr, _pr_files())
@@ -2762,12 +2816,54 @@ def test_a_reported_check_reviews_a_bot_wait_again_only_with_the_admission_it_wa
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 @pytest.mark.parametrize(
+    "review_mode, switch_on, expected_triggers",
+    [
+        pytest.param(ReviewMode.ALL, True, ["reviewhog_clean"], id="switch-on"),
+        pytest.param(ReviewMode.LABEL, True, ["reviewhog_clean"], id="label-mode-without-label"),
+        pytest.param(ReviewMode.ALL, False, [], id="switch-off"),
+    ],
+)
+def test_a_reported_check_reviews_a_silent_wait_again_silently_while_the_switch_is_on(
+    team, stamphog_chain: StamphogChain, review_mode: ReviewMode, switch_on: bool, expected_triggers: list[str]
+) -> None:
+    repo_config = _repo_config(team.id)
+    repo_config.review_mode = review_mode
+    repo_config.review_on_clean_external_review = switch_on
+    repo_config.save()
+    head_sha = "sha130b"
+    live_pr = _pr_object(130, "devex-dev", head_sha) | {"state": "open", "author_association": "MEMBER"}
+    stamphog_chain.recorder.register_pr(REPO, 130, live_pr, _pr_files())
+    stamphog_chain.recorder.check_runs[(REPO, head_sha)] = [_check_run("success")]
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=130, author_login="devex-dev"
+    )
+    waiting = ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id,
+        pull_request=pull_request,
+        head_sha=head_sha,
+        status=GATED,
+        verdict=ReviewVerdict.WAIT,
+        output={"review_trigger": "reviewhog_clean"},
+        gate_result={"final_verdict": "WAIT", "classification": {"attestations": {"pending": [_CHECK]}}},
+    )
+
+    with patch("products.stamphog.backend.tasks.tasks.execute_stamphog_review_workflow"):
+        assert rereview_once_attestations_reported(waiting) is True
+
+    new_runs = list(
+        ReviewRun.objects.for_team(team.id).filter(pull_request=pull_request, created_at__gt=waiting.created_at)
+    )
+    assert [run.output.get("review_trigger") for run in new_runs] == expected_triggers
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+@pytest.mark.parametrize(
     "output, earlier_wakes, expected",
     [
         pytest.param({}, 0, True, id="a-report-can-wake-it"),
         pytest.param({}, 3, False, id="per-head-cap-reached"),
         pytest.param({"inbox_review": {"trigger": "inbox"}}, 0, False, id="inbox-run"),
-        pytest.param({"review_trigger": "reviewhog_clean"}, 0, False, id="silent-run"),
+        pytest.param({"review_trigger": "reviewhog_clean"}, 0, True, id="silent-run"),
     ],
 )
 def test_a_wait_polls_for_its_checks_only_while_a_report_can_wake_it(
@@ -3365,7 +3461,10 @@ def test_refused_verdict_strips_trigger_label(
     label_removals = [w for w in writes if w["kind"] == "remove_label"]
     assert label_removals == [{"kind": "remove_label", "repo": REPO, "number": 101, "label": "stamphog"}]
     (review,) = [w for w in writes if w["kind"] == "comment_review"]
-    assert "Add the `stamphog` label to request another review once you have addressed this." in review["body"]["body"]
+    assert (
+        "Ask for another review through the PostHog MCP or comment `@posthog stamp` once you have addressed this."
+        in review["body"]["body"]
+    )
 
     # Neither mode hands off to ReviewHog: this PR has a human author who reads the refusal, so a
     # second unrequested bot review is not stamphog's call to make. Only self-driving runs hand off
@@ -3901,9 +4000,9 @@ def test_post_verdict_stamps_digest_audience_only_at_approved_head(
         assert pull_request.summary_line == run.change_summary
 
 
-def _path_denied_engine_output(deny_categories: list[str]) -> str:
+def _path_denied_engine_output(deny_categories: list[str], verdict: str = "REFUSED") -> str:
     payload = {
-        "final_verdict": "REFUSED",
+        "final_verdict": verdict,
         "gates": [
             {"gate": "size", "passed": True, "message": "within ceiling"},
             {"gate": "deny-list", "passed": False, "message": "matches: infra_cicd"},
@@ -3915,25 +4014,71 @@ def _path_denied_engine_output(deny_categories: list[str]) -> str:
     return json.dumps(payload)
 
 
+_REFUSED_HEADLINE = "**Not approved — this change needs a human reviewer.**"
+
+
+def _size_refused_engine_output() -> str:
+    payload = {
+        "final_verdict": "REFUSED",
+        "gates": [{"gate": "size", "passed": False, "message": "over the ceiling"}],
+        "review_body": "Refused by stamphog.",
+    }
+    return json.dumps(payload)
+
+
 @pytest.mark.parametrize(
-    "engine_output, trigger, expect_hint",
+    "engine_output, trigger, expect_hint, expect_headline",
     [
-        pytest.param(_refused_engine_output(), "label", "Add the `stamphog` label", id="reviewer-refusal"),
+        pytest.param(
+            _refused_engine_output(),
+            "label",
+            "or comment `@posthog stamp` once you have",
+            _REFUSED_HEADLINE,
+            id="reviewer-refusal",
+        ),
         # A re-review of the same files refuses again, so the review must not invite one.
         pytest.param(
-            _path_denied_engine_output(["infra_cicd", "migrations"]), "label", "gives the same result", id="path-deny"
+            _path_denied_engine_output(["infra_cicd", "migrations"]),
+            "label",
+            "gives the same result",
+            _REFUSED_HEADLINE,
+            id="path-deny",
         ),
-        # The Migration risk check lifts this deny with the files unchanged.
+        # A rerun of the Migration risk check at the same head can lift this deny.
         pytest.param(
-            _path_denied_engine_output(["migrations"]), "label", "Add the `stamphog` label", id="migrations-only"
+            _path_denied_engine_output(["migrations"]),
+            "label",
+            "once the `Migration risk` check passes",
+            _REFUSED_HEADLINE,
+            id="migrations-only",
+        ),
+        pytest.param(
+            _size_refused_engine_output(),
+            "label",
+            "or comment `@posthog stamp` once you have",
+            _REFUSED_HEADLINE,
+            id="size-refusal",
+        ),
+        # A deny that a pending check can lift waits for that check and re-reviews when it reports.
+        pytest.param(
+            _path_denied_engine_output(["deps_toolchain"], verdict="WAIT"),
+            "label",
+            None,
+            "**Not approved yet — waiting on the conditions below.**",
+            id="pending-check-wait",
         ),
         # A label on an admitted bot's PR starts no review, so the review must not ask for one.
-        pytest.param(_refused_engine_output(), "bot_admission", None, id="admitted-bot"),
+        pytest.param(_refused_engine_output(), "bot_admission", None, _REFUSED_HEADLINE, id="admitted-bot"),
     ],
 )
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 def test_each_non_approval_posts_its_own_review(
-    team, stamphog_chain: StamphogChain, engine_output: str, trigger: str, expect_hint: str | None
+    team,
+    stamphog_chain: StamphogChain,
+    engine_output: str,
+    trigger: str,
+    expect_hint: str | None,
+    expect_headline: str,
 ) -> None:
     # Every verdict has to land in the Reviews section, the same list the approvals land in. A refusal
     # written into an edited issue comment notified nobody and sat in a different list from the
@@ -3974,10 +4119,12 @@ def test_each_non_approval_posts_its_own_review(
         # COMMENT, never REQUEST_CHANGES: declining to auto-approve must not block a human merging.
         assert review["body"]["event"] == "COMMENT"
         assert review["body"]["commit_id"] == head_sha
-        assert review["body"]["body"].startswith("**Not approved")
+        assert review["body"]["body"].startswith(expect_headline)
         # LABEL mode strips the trigger label, so the review has to say how to ask again.
         assert (expect_hint or "") in review["body"]["body"]
-        assert ("label" in review["body"]["body"]) is (expect_hint is not None)
+        # Both ways to ask, because a repo without the PostHog app cannot use the comment.
+        for route in ("PostHog MCP", "@posthog stamp"):
+            assert (route in review["body"]["body"]) is (expect_hint is not None)
     assert bool([w for w in writes if w["kind"] == "remove_label"]) is (expect_hint is not None)
 
 
@@ -4102,7 +4249,7 @@ def test_inbox_review_approves_a_selfdriving_draft_pr_end_to_end(team, stamphog_
     )
 
     with (
-        override_instance_config("GITHUB_APP_SLUG", "posthog-code"),
+        override_settings(GITHUB_APP_SLUG="posthog-code"),
         # An opted-in reviewer for the execution-time re-check (fail-closed when unregistered).
         patch(
             "products.stamphog.backend.facade.inbox_hooks._inbox_acting_reviewer_resolver",
@@ -4294,9 +4441,7 @@ def test_an_ineffective_revoke_is_logged(team, stamphog_chain: StamphogChain) ->
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
-def test_a_key_with_the_legacy_url_fails_before_the_mint(team, stamphog_chain: StamphogChain) -> None:
-    # An ai-gateway key next to the legacy route: the phs_ must not be posted to the Python host, so
-    # the run fails with a config message before any mint.
+def test_a_key_with_a_legacy_product_url_fails_before_the_mint(team, stamphog_chain: StamphogChain) -> None:
     _repo_config(team.id)
     event = _register_review(stamphog_chain, 126, "sha126a")
     mint = MagicMock()
@@ -4311,7 +4456,7 @@ def test_a_key_with_the_legacy_url_fails_before_the_mint(team, stamphog_chain: S
 
     run = ReviewRun.objects.for_team(team.id).latest("created_at")
     assert run.status == ReviewRunStatus.FAILED
-    assert "legacy stamphog route" in (run.error or "")
+    assert "AI_GATEWAY_URL" in (run.error or "")
     mint.assert_not_called()
     assert not stamphog_chain.sandbox_class.created_configs
 
@@ -4406,3 +4551,1059 @@ def test_a_sandbox_created_after_its_teardown_tears_itself_down(team, stamphog_c
 
     assert len(stamphog_chain.sandbox_class.created_configs) == 1
     assert stamphog_chain.sandbox_class.destroy_returned
+
+
+BROADCAST_CHANNEL = "C0BROADCAST"
+VERDICT_POSTED_AT = datetime(2026, 1, 5, tzinfo=UTC)
+
+
+def _escalated_engine_output() -> str:
+    return json.dumps(
+        {
+            "final_verdict": "ESCALATE",
+            "reviewer": {"reasoning": "A migration needs an owner's eyes.", "issues": ["drops a column"]},
+            "gates": [{"name": "size", "passed": True}],
+            "review_body": "Escalated by stamphog.",
+        }
+    )
+
+
+def _broadcast_repo_config(team_id: int, *, via_project: bool = False) -> StamphogRepoConfig:
+    repo_config = _repo_config(team_id)
+    if via_project:
+        StamphogProjectSettings.objects.for_team(team_id).create(
+            team_id=team_id,
+            broadcast_enabled=True,
+            broadcast_slack_channel_id=BROADCAST_CHANNEL,
+            broadcast_slack_channel_name="reviews",
+        )
+    else:
+        repo_config.broadcast_enabled = True
+        repo_config.broadcast_slack_channel_id = BROADCAST_CHANNEL
+        repo_config.broadcast_slack_channel_name = "reviews"
+        repo_config.save()
+    Integration.objects.create(team_id=team_id, kind="slack", config={}, sensitive_config={"access_token": "x"})
+    return repo_config
+
+
+def _ask_people(team_id: int, number: int, sandbox: Any, ask: BroadcastRequestAsk | None = None) -> BroadcastRequest:
+    ask = ask or BroadcastRequestAsk(
+        requested_by_user_id=None,
+        requested_via=BroadcastRequestSource.SLACK,
+        requester_slack_user_id="U0ASKER",
+        note="Touches billing.",
+    )
+    with patch.object(activities, "get_sandbox_class_for_backend", lambda backend: sandbox):
+        queued = request_manual_review(team_id, None, REPO, number, allow_broadcast=ask)
+    assert queued.broadcast_request is not None
+    return BroadcastRequest.objects.for_team(team_id).get(id=queued.broadcast_request.id)
+
+
+def _reactions(ts: str) -> set[str]:
+    return fakes.FakeSlackIntegration.reactions.get((BROADCAST_CHANNEL, ts), set())
+
+
+def _cards() -> list[dict]:
+    return [
+        m
+        for m in fakes.FakeSlackIntegration.posted_messages
+        if m["channel"] == BROADCAST_CHANNEL and not m["thread_ts"]
+    ]
+
+
+def _thread_replies() -> list[dict]:
+    return [m for m in fakes.FakeSlackIntegration.posted_messages if m["thread_ts"]]
+
+
+def _rendered(blocks: list[dict]) -> str:
+    return json.dumps(blocks, ensure_ascii=False)
+
+
+def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> BroadcastRequest:
+    refresh_broadcast_request(
+        team_id=request.team_id, broadcast_request_id=str(request.id), decided_head_sha=decided_head_sha
+    )
+    request.refresh_from_db()
+    return request
+
+
+@pytest.mark.parametrize(
+    "files, engine_output, reviewer_exit_code, permalinks_fail, expect_status, expect_reason",
+    [
+        pytest.param(
+            _pr_files(),
+            _refused_engine_output(),
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Flagged by auto-approval:*\\n• billing change",
+            id="refused",
+        ),
+        pytest.param(
+            _pr_files(),
+            _escalated_engine_output(),
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Flagged by auto-approval:*\\n• drops a column",
+            id="escalate",
+        ),
+        pytest.param(
+            [_big_api_file("lib/big.py", 1300)],
+            None,
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Needs a person:* it is too large for auto-approval.",
+            id="gated_size",
+        ),
+        pytest.param(
+            [_api_file("terraform/main.tf")],
+            None,
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Needs a person:* it changes infrastructure or CI (main.tf).",
+            id="gated_deny_list",
+        ),
+        pytest.param(
+            _pr_files(),
+            None,
+            1,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Needs a person:* auto-approval couldn't finish its review.",
+            id="failed",
+        ),
+        pytest.param(
+            _pr_files(),
+            fakes.approved_engine_output(),
+            0,
+            False,
+            BroadcastRequestStatus.STAMPHOG_APPROVED,
+            None,
+            id="approved",
+        ),
+        # A visible WAIT gets another review of the head, so nobody is asked yet.
+        pytest.param(_pr_files(), _waiting_engine_output(), 0, False, BroadcastRequestStatus.PENDING, None, id="wait"),
+        # The card is out once Slack takes it. A failed link lookup must not post it again on a retry.
+        pytest.param(
+            _pr_files(),
+            _refused_engine_output(),
+            0,
+            True,
+            BroadcastRequestStatus.OPEN,
+            "*Flagged by auto-approval:*\\n• billing change",
+            id="refused_without_a_link",
+        ),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_broadcast_request_posts_one_card_when_stamphog_does_not_approve(
+    team,
+    stamphog_chain: StamphogChain,
+    files: list[dict],
+    engine_output: str | None,
+    reviewer_exit_code: int,
+    permalinks_fail: bool,
+    expect_status: BroadcastRequestStatus,
+    expect_reason: str | None,
+) -> None:
+    _broadcast_repo_config(team.id)
+    fakes.FakeSlackIntegration.fail_permalinks = permalinks_fail
+    stamphog_chain.recorder.register_pr(
+        REPO, 170, _silent_review_pr(170, "sha170a", changed_files=len(files), additions=12, deletions=3), files
+    )
+    sandbox = fakes.make_fake_sandbox_class(engine_output or fakes.approved_engine_output())
+    sandbox.reviewer_exit_code = reviewer_exit_code
+
+    with patch("products.stamphog.backend.temporal.activities.summarize_refusal", return_value=FAST_REFUSAL_SUMMARY):
+        request = _ask_people(team.id, 170, sandbox)
+    # A second refresh of the same state, as a verdict retry or a repeated ask queues, posts nothing new.
+    request = _refresh(request)
+
+    assert request.status == expect_status
+    cards = _cards()
+    assert len(cards) == int(expect_reason is not None)
+    links = [delivery.url for delivery in broadcast_request_to_dto(team.id, request.id).deliveries]
+    if expect_reason is not None:
+        blocks = _rendered(cards[0]["blocks"])
+        assert expect_reason in blocks
+        # The refusal note speaks to the author, so a card for reviewers never shows it.
+        assert FAST_REFUSAL_SUMMARY not in blocks
+        assert "Touches billing." in blocks
+        assert "<@U0ASKER>" in blocks
+        assert "👀 *Review wanted:*" in blocks
+        assert "+12 −3" in blocks
+        assert [m["ts"] for m in fakes.FakeSlackIntegration.updated_messages] == [cards[0]["ts"]]
+        assert links == [None if permalinks_fail else fakes.slack_permalink(BROADCAST_CHANNEL, cards[0]["ts"])]
+    else:
+        assert fakes.FakeSlackIntegration.updated_messages == []
+        assert links == []
+
+
+ASKER_USER_ID = 9101
+
+
+def _earlier_request(
+    team_id: int,
+    pull_request: PullRequest,
+    *,
+    days_ago: float,
+    delivery: BroadcastRequestDelivery.State | None = BroadcastRequestDelivery.State.POSTED,
+    **identity: Any,
+) -> None:
+    request = BroadcastRequest.objects.for_team(team_id).create(
+        team_id=team_id,
+        pull_request=pull_request,
+        head_sha="sha-earlier",
+        status=BroadcastRequestStatus.CLOSED,
+        requested_via=BroadcastRequestSource.API,
+        **identity,
+    )
+    if delivery is not None:
+        posted = delivery == BroadcastRequestDelivery.State.POSTED
+        BroadcastRequestDelivery.objects.for_team(team_id).create(
+            team_id=team_id,
+            broadcast_request=request,
+            kind=BroadcastRequestDeliveryKind.SLACK_MESSAGE,
+            state=delivery,
+            channel_id=BROADCAST_CHANNEL,
+            message_ts="1700000000.000100" if posted else "",
+            posted_at=timezone.now() - timedelta(days=days_ago) if posted else None,
+        )
+
+
+@pytest.mark.parametrize(
+    "ask, expect_count, expect_line",
+    [
+        # The same account asked through the API, and the same login, in other letter case, asked on GitHub.
+        pytest.param(
+            BroadcastRequestAsk(
+                requested_by_user_id=ASKER_USER_ID,
+                requested_via=BroadcastRequestSource.GITHUB,
+                requester_github_login="Dev-Example",
+            ),
+            3,
+            "Asked by Dev-Example · 3rd this week",
+            id="from_github",
+        ),
+        # A Slack user with no PostHog account matches only their own Slack requests.
+        pytest.param(
+            BroadcastRequestAsk(
+                requested_by_user_id=None, requested_via=BroadcastRequestSource.SLACK, requester_slack_user_id="U0ASKER"
+            ),
+            2,
+            "Asked by <@U0ASKER> · 2nd this week",
+            id="from_slack",
+        ),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_card_counts_the_cards_its_requester_caused_this_week(
+    team, stamphog_chain: StamphogChain, ask: BroadcastRequestAsk, expect_count: int, expect_line: str
+) -> None:
+    repo_config = _broadcast_repo_config(team.id)
+    earlier = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=180, author_login="devex-dev"
+    )
+    everyone_of_theirs: dict[str, Any] = {
+        "requested_by_user_id": ASKER_USER_ID,
+        "requester_slack_user_id": "U0ASKER",
+        "requester_github_login": "dev-example",
+    }
+    _earlier_request(team.id, earlier, days_ago=1, requested_by_user_id=ASKER_USER_ID)
+    _earlier_request(team.id, earlier, days_ago=2, requester_github_login="dev-example")
+    _earlier_request(team.id, earlier, days_ago=3, requester_slack_user_id="U0ASKER")
+    _earlier_request(team.id, earlier, days_ago=8, **everyone_of_theirs)
+    _earlier_request(team.id, earlier, days_ago=1, delivery=None, **everyone_of_theirs)
+    _earlier_request(team.id, earlier, days_ago=1, delivery=BroadcastRequestDelivery.State.FAILED, **everyone_of_theirs)
+    _earlier_request(
+        team.id,
+        earlier,
+        days_ago=1,
+        requested_by_user_id=ASKER_USER_ID + 1,
+        requester_slack_user_id="U0OTHER",
+        requester_github_login="someone-else",
+    )
+    stamphog_chain.recorder.register_pr(REPO, 181, _silent_review_pr(181, "sha181a"), _pr_files())
+
+    request = _ask_people(team.id, 181, fakes.make_fake_sandbox_class(_refused_engine_output()), ask)
+
+    (card,) = _cards()
+    assert expect_line in _rendered(card["blocks"])
+    # The count is the one the card went out with, so a card the same person causes later leaves it alone.
+    _earlier_request(team.id, earlier, days_ago=0, **everyone_of_theirs)
+    _refresh(request)
+    assert expect_line in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
+    assert broadcast_request_to_dto(team.id, request.id).requester_card_count == expect_count
+
+
+@pytest.mark.parametrize("silent", [False, True], ids=["visible_refusal", "withheld_silent_refusal"])
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_verdict_reaches_a_waiting_request_only_once_github_shows_it(
+    team, stamphog_chain: StamphogChain, silent: bool
+) -> None:
+    repo_config = _broadcast_repo_config(team.id)
+    stamphog_chain.recorder.register_pr(REPO, 171, _silent_review_pr(171, "sha171a"), _pr_files())
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=171, author_login="devex-dev"
+    )
+    request = BroadcastRequest.objects.for_team(team.id).create(
+        team_id=team.id, pull_request=pull_request, head_sha="sha171a", requested_via=BroadcastRequestSource.API
+    )
+    output = {"reviewer_raw": _refused_engine_output()} | ({"review_trigger": "reviewhog_clean"} if silent else {})
+    run = ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id, pull_request=pull_request, head_sha="sha171a", status=ReviewRunStatus.REVIEWING, output=output
+    )
+
+    _run_activity(post_verdict, StamphogReviewInput(review_run_id=str(run.id), team_id=team.id))
+
+    run.refresh_from_db()
+    request.refresh_from_db()
+    assert (run.verdict, run.verdict_withheld) == (ReviewVerdict.REFUSED, silent)
+    assert request.status == (BroadcastRequestStatus.PENDING if silent else BroadcastRequestStatus.OPEN)
+    cards = _cards()
+    assert len(cards) == int(not silent)
+    if not silent:
+        assert "billing change" in _rendered(cards[0]["blocks"])
+
+    # No stamphog verdict follows a withheld one, so a later refresh asks people, and the card hides what the
+    # silent run found.
+    request = _refresh(request)
+    assert request.status == BroadcastRequestStatus.OPEN
+    (card,) = _cards()
+    assert ("billing change" in _rendered(card["blocks"])) is not silent
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_card_follows_the_pull_request_after_it_is_posted(team, stamphog_chain: StamphogChain) -> None:
+    _broadcast_repo_config(team.id)
+    recorder = stamphog_chain.recorder
+    recorder.register_pr(REPO, 172, _silent_review_pr(172, "sha172a"), _pr_files())
+    request = _ask_people(team.id, 172, fakes.make_fake_sandbox_class(_refused_engine_output()))
+    (card,) = _cards()
+    assert "Flagged by auto-approval" in _rendered(card["blocks"])
+    BroadcastRequestParticipant.objects.for_team(team.id).create(
+        team_id=team.id, broadcast_request=request, slack_user_id="U0LOOKER", display_name="Lou"
+    )
+
+    recorder.pr_reviews[(REPO, 172)] = [
+        {
+            "user": {"login": "maintainer", "type": "User"},
+            "author_association": "MEMBER",
+            "state": "APPROVED",
+            "commit_id": "sha172a",
+        }
+    ]
+    with patch("products.stamphog.backend.logic.broadcast_requests.ph_scoped_capture") as scoped_capture:
+        request = _refresh(request)
+    assert (request.status, request.approved_by_login) == (BroadcastRequestStatus.APPROVED, "maintainer")
+    (captured,) = scoped_capture.return_value.__enter__.return_value.call_args_list
+    assert captured.kwargs["event"] == "stamphog_broadcast_request_status_changed"
+    assert (
+        captured.kwargs["properties"]["stamphog_broadcast_request_old_status"],
+        captured.kwargs["properties"]["stamphog_broadcast_request_new_status"],
+    ) == ("open", "approved")
+    approved_card = fakes.FakeSlackIntegration.updated_messages[-1]
+    assert "✅ *Approved by maintainer:*" in _rendered(approved_card["blocks"])
+    # The work is done, so the reasons a person was needed would read as open work.
+    assert "Flagged by auto-approval" not in _rendered(approved_card["blocks"])
+    assert not any(block["type"] == "actions" for block in approved_card["blocks"])
+
+    # A push leaves a person's approval standing on GitHub. A delivery such as review_requested can refresh
+    # before the review path decided the new head, and then the request and the card wait for that decision.
+    recorder.register_pr(REPO, 172, _silent_review_pr(172, "sha172b"), _pr_files())
+    # The review path decided an older head, so its refresh must not read this head as decided either.
+    for decided_head_sha in ("", "sha172a"):
+        request = _refresh(request, decided_head_sha=decided_head_sha)
+        assert (request.status, request.head_sha) == (BroadcastRequestStatus.APPROVED, "sha172a")
+        assert _thread_replies() == []
+    request = _refresh(request, decided_head_sha="sha172b")
+    assert (request.status, request.head_sha, request.approved_by_login) == (
+        BroadcastRequestStatus.APPROVED,
+        "sha172b",
+        "maintainer",
+    )
+    assert _thread_replies() == []
+    # A dismissal withdraws the approval, which is also what GitHub does on a push when the repository
+    # dismisses stale reviews, so the card asks again.
+    recorder.pr_reviews[(REPO, 172)][0]["state"] = "DISMISSED"
+    request = _refresh(request)
+    assert (request.status, request.head_sha, request.approved_by_login) == (BroadcastRequestStatus.OPEN, "sha172b", "")
+    assert "👀 *Review wanted:*" in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
+
+    recorder.register_pr(REPO, 172, _silent_review_pr(172, "sha172b", state="closed", merged=True), _pr_files())
+    request = _refresh(request)
+    assert request.status == BroadcastRequestStatus.MERGED
+    assert "🟣 *Merged:*" in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
+    assert len(_cards()) == 1
+
+    # Slack answers an edit of a deleted card with message_not_found, which no retry can fix.
+    fakes.FakeSlackIntegration.posted_messages.clear()
+    assert _refresh(request).status == BroadcastRequestStatus.MERGED
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+@pytest.mark.parametrize(
+    "via_project, change",
+    [
+        pytest.param(False, {"broadcast_enabled": False, "broadcast_slack_channel_id": ""}, id="turned_off"),
+        pytest.param(False, {"broadcast_slack_channel_id": "C0OTHER"}, id="moved_to_another_channel"),
+        pytest.param(True, {"broadcast_enabled": False}, id="repository_left_the_project_channel"),
+        pytest.param(True, {"project_broadcast_enabled": False}, id="project_turned_off"),
+    ],
+)
+def test_a_card_stops_following_the_pull_request_once_broadcast_leaves_its_channel(
+    team, stamphog_chain: StamphogChain, via_project: bool, change: dict[str, Any]
+) -> None:
+    repo_config = _broadcast_repo_config(team.id, via_project=via_project)
+    recorder = stamphog_chain.recorder
+    recorder.register_pr(REPO, 173, _silent_review_pr(173, "sha173a"), _pr_files())
+    request = _ask_people(team.id, 173, fakes.make_fake_sandbox_class(_refused_engine_output()))
+    assert len(_cards()) == 1
+    if "project_broadcast_enabled" in change:
+        StamphogProjectSettings.objects.for_team(team.id).update(broadcast_enabled=change["project_broadcast_enabled"])
+    else:
+        StamphogRepoConfig.objects.for_team(team.id).filter(id=repo_config.id).update(**change)
+    fakes.FakeSlackIntegration.updated_messages.clear()
+
+    recorder.pr_reviews[(REPO, 173)] = [
+        {
+            "user": {"login": "maintainer", "type": "User"},
+            "author_association": "MEMBER",
+            "state": "APPROVED",
+            "commit_id": "sha173a",
+        }
+    ]
+    request = _refresh(request)
+
+    assert request.status == BroadcastRequestStatus.APPROVED
+    assert fakes.FakeSlackIntegration.updated_messages == []
+    assert len(_cards()) == 1
+
+
+@pytest.mark.parametrize(
+    "review_mode, expect_status, expect_cards",
+    [
+        pytest.param(ReviewMode.LABEL, BroadcastRequestStatus.OPEN, 1, id="push_nothing_reviews"),
+        # The review of the new head is queued but has not started. A refresh that ran before the run existed
+        # would read the head as unreviewed and post the card.
+        pytest.param(ReviewMode.ALL, BroadcastRequestStatus.PENDING, 0, id="push_stamphog_reviews"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_push_refreshes_a_broadcast_request_once_stamphog_decided_the_new_head(
+    team,
+    stamphog_chain: StamphogChain,
+    review_mode: ReviewMode,
+    expect_status: BroadcastRequestStatus,
+    expect_cards: int,
+) -> None:
+    repo_config = _broadcast_repo_config(team.id)
+    repo_config.review_mode = review_mode
+    repo_config.save()
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=176, author_login="devex-dev"
+    )
+    ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id, pull_request=pull_request, head_sha="sha176a", status=ReviewRunStatus.REVIEWING
+    )
+    request = BroadcastRequest.objects.for_team(team.id).create(
+        team_id=team.id, pull_request=pull_request, head_sha="sha176a", requested_via=BroadcastRequestSource.API
+    )
+    stamphog_chain.recorder.register_pr(REPO, 176, _silent_review_pr(176, "sha176b"), _pr_files())
+    stamphog_chain.recorder.policy_files[".stamphog/policy.yml"] = "version: 1\n"
+
+    with patch("products.stamphog.backend.tasks.tasks._start_review_workflow"):
+        stamphog_chain.post_webhook(_synchronize_event(176, "devex-dev", "sha176b"), delivery_id=str(uuid.uuid4()))
+
+    request.refresh_from_db()
+    assert (request.status, request.head_sha) == (expect_status, "sha176b")
+    assert len(_cards()) == expect_cards
+
+
+@pytest.mark.parametrize(
+    "approval_dismissed, github_review_state, expect_status, expect_cards",
+    [
+        # Retention kept the approval over a push that left the diff unchanged, so the new head has no run.
+        pytest.param(False, "APPROVED", BroadcastRequestStatus.STAMPHOG_APPROVED, 0, id="approval_retained"),
+        pytest.param(True, "DISMISSED", BroadcastRequestStatus.OPEN, 1, id="retained_approval_dismissed"),
+        # A maintainer dismissed the approval on GitHub, which the product DB does not see.
+        pytest.param(False, "DISMISSED", BroadcastRequestStatus.OPEN, 1, id="approval_dismissed_on_github"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_head_that_kept_stamphogs_approval_asks_nobody(
+    team,
+    stamphog_chain: StamphogChain,
+    approval_dismissed: bool,
+    github_review_state: str,
+    expect_status: BroadcastRequestStatus,
+    expect_cards: int,
+) -> None:
+    repo_config = _broadcast_repo_config(team.id)
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=177, author_login="devex-dev"
+    )
+    ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id,
+        pull_request=pull_request,
+        head_sha="sha177a",
+        status=ReviewRunStatus.COMPLETED,
+        verdict=ReviewVerdict.APPROVED,
+        verdict_posted_at=VERDICT_POSTED_AT,
+        posted_review_id=9,
+        approval_dismissed_at=VERDICT_POSTED_AT if approval_dismissed else None,
+        output={"retained_head_shas": ["sha177b"]},
+    )
+    request = BroadcastRequest.objects.for_team(team.id).create(
+        team_id=team.id, pull_request=pull_request, head_sha="sha177a", requested_via=BroadcastRequestSource.API
+    )
+    stamphog_chain.recorder.register_pr(REPO, 177, _silent_review_pr(177, "sha177b"), _pr_files())
+    stamphog_chain.recorder.pr_reviews[(REPO, 177)] = [
+        {"user": {"login": "stamphog[bot]", "type": "Bot"}, "state": github_review_state, "commit_id": "sha177a"}
+    ]
+
+    with override_settings(STAMPHOG_GITHUB_APP_SLUG="stamphog"):
+        request = _refresh(request, decided_head_sha="sha177b")
+
+    assert (request.status, request.head_sha) == (expect_status, "sha177b")
+    assert len(_cards()) == expect_cards
+
+
+@pytest.mark.parametrize(
+    "revisits_used, expect_status",
+    [
+        pytest.param(0, BroadcastRequestStatus.OPEN, id="reviewed_again"),
+        pytest.param(_BROADCAST_REVISITS_PER_HEAD, BroadcastRequestStatus.PENDING, id="revisits_used_up"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_asking_people_reviews_again_a_head_that_waits(
+    team, stamphog_chain: StamphogChain, revisits_used: int, expect_status: BroadcastRequestStatus
+) -> None:
+    repo_config = _broadcast_repo_config(team.id)
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=178, author_login="devex-dev"
+    )
+    for _ in range(max(revisits_used, 1)):
+        covering = ReviewRun.objects.for_team(team.id).create(
+            team_id=team.id,
+            pull_request=pull_request,
+            head_sha="sha178a",
+            status=ReviewRunStatus.COMPLETED,
+            verdict=ReviewVerdict.WAIT,
+            verdict_posted_at=VERDICT_POSTED_AT,
+            output={BROADCAST_REVISIT_OUTPUT_KEY: "earlier"} if revisits_used else {},
+        )
+    stamphog_chain.recorder.register_pr(REPO, 178, _silent_review_pr(178, "sha178a"), _pr_files())
+
+    request = _ask_people(team.id, 178, fakes.make_fake_sandbox_class(_refused_engine_output()))
+
+    assert request.status == expect_status
+    assert len(_cards()) == int(expect_status == BroadcastRequestStatus.OPEN)
+    newest = ReviewRun.objects.for_team(team.id).filter(pull_request=pull_request).order_by("-created_at").first()
+    assert (newest == covering) is bool(revisits_used)
+
+
+@pytest.mark.parametrize("slack_connected", [True, False], ids=["card_on_its_way", "no_slack_integration"])
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_asking_again_shows_no_weekly_count_of_the_first_requester(
+    team, stamphog_chain: StamphogChain, slack_connected: bool
+) -> None:
+    repo_config = _broadcast_repo_config(team.id)
+    if not slack_connected:
+        Integration.objects.filter(team_id=team.id, kind="slack").delete()
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=179, author_login="devex-dev"
+    )
+    ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id,
+        pull_request=pull_request,
+        head_sha="sha179a",
+        status=ReviewRunStatus.COMPLETED,
+        verdict=ReviewVerdict.REFUSED,
+        verdict_posted_at=VERDICT_POSTED_AT,
+    )
+    for days_ago in (1, 2, 3):
+        _earlier_request(team.id, pull_request, days_ago=days_ago, requested_by_user_id=ASKER_USER_ID)
+    BroadcastRequest.objects.for_team(team.id).create(
+        team_id=team.id,
+        pull_request=pull_request,
+        status=BroadcastRequestStatus.OPEN,
+        head_sha="sha179a",
+        requested_by_user_id=ASKER_USER_ID,
+        requested_via=BroadcastRequestSource.API,
+    )
+    stamphog_chain.recorder.register_pr(REPO, 179, _silent_review_pr(179, "sha179a"), _pr_files())
+
+    with (
+        patch("products.stamphog.backend.tasks.tasks._start_review_workflow"),
+        patch.object(refresh_broadcast_request, "delay"),
+    ):
+        result = request_review(
+            team.id,
+            user_id=ASKER_USER_ID + 1,
+            repository=REPO,
+            pr_number=179,
+            allow_broadcast=True,
+            requested_via=BroadcastRequestSource.GITHUB,
+            requester_github_login="second-asker",
+        )
+
+    assert result.broadcast_request is not None
+    assert result.broadcast_request.status == BroadcastRequestStatus.OPEN
+    assert (result.broadcast_request_created, result.broadcast_request_card_count) == (False, None)
+    assert result.broadcast_request_card_blocked is not slack_connected
+
+
+def _click(
+    card: dict, action_id: str, *, workspace: str = "T0CARD", user_workspace: str = "T0CARD", ts: str = ""
+) -> None:
+    (actions,) = [block for block in card["blocks"] if block["type"] == "actions"]
+    action = {"action_id": action_id, "value": actions["elements"][0]["value"]}
+    payload = {
+        "type": "block_actions",
+        "team": {"id": workspace},
+        "user": {"id": "U0LOOKER", "name": "lou", "team_id": user_workspace},
+        "channel": {"id": card["channel"]},
+        "message": {"ts": ts or card["ts"]},
+        "actions": [action],
+    }
+    handler = block_action_handler_for(action_id)
+    assert handler is not None
+    handler(payload, action)
+
+
+@pytest.mark.parametrize(
+    "click, looking",
+    [
+        pytest.param({}, True, id="workspace_member"),
+        # A person from another workspace in a Slack Connect channel sees the card, but the request is not theirs.
+        pytest.param({"user_workspace": "T0GUEST"}, False, id="slack_connect_guest"),
+        pytest.param({"workspace": "T0OTHER", "user_workspace": "T0OTHER"}, False, id="other_workspace"),
+        pytest.param({"ts": "9999.0001"}, False, id="copied_to_another_message"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_click_on_the_card_marks_who_is_looking(
+    team, stamphog_chain: StamphogChain, click: dict, looking: bool
+) -> None:
+    _broadcast_repo_config(team.id)
+    Integration.objects.filter(team_id=team.id, kind="slack").update(integration_id="T0CARD")
+    stamphog_chain.recorder.register_pr(REPO, 175, _silent_review_pr(175, "sha175a"), _pr_files())
+    request = _ask_people(team.id, 175, fakes.make_fake_sandbox_class(_refused_engine_output()))
+    (card,) = _cards()
+    updates_before = len(fakes.FakeSlackIntegration.updated_messages)
+
+    _click(card, "stamphog_broadcast.look", **click)
+
+    participants = BroadcastRequestParticipant.objects.for_team(team.id).filter(broadcast_request=request)
+    assert [(p.slack_user_id, p.looking) for p in participants] == ([("U0LOOKER", True)] if looking else [])
+    updates = fakes.FakeSlackIntegration.updated_messages[updates_before:]
+    assert len(updates) == int(looking)
+    assert _reactions(card["ts"]) == ({"eyes"} if looking else set())
+    if looking:
+        assert "<@U0LOOKER> is looking" in _rendered(updates[0]["blocks"])
+        _click(card, "stamphog_broadcast.stop_looking", **click)
+        assert [p.looking for p in participants.all()] == [False]
+        assert "is looking" not in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
+        assert _reactions(card["ts"]) == set()
+
+
+@pytest.mark.parametrize(
+    "github_linked, slack_link, directory_workspace, asked_by_author, expect, expect_absent",
+    [
+        pytest.param(True, "U0LINKED", None, False, "by <@U0LINKED>", "by devex-dev", id="linked_slack_account"),
+        pytest.param(True, None, "T0CARD", False, "by <@U0BYMAIL>", "by devex-dev", id="found_by_email"),
+        # Slack's email lookup also returns Slack Connect guests, whose email another workspace controls.
+        pytest.param(True, None, "T0GUEST", False, "by devex-dev", "U0BYMAIL", id="slack_connect_guest"),
+        pytest.param(False, "U0LINKED", None, False, "by devex-dev", "U0LINKED", id="github_not_connected"),
+        pytest.param(True, None, "T0CARD", True, "Asked by <@U0BYMAIL>", "· by <@U0BYMAIL>", id="author_asked"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_the_card_mentions_the_author_in_slack(
+    team,
+    user,
+    stamphog_chain: StamphogChain,
+    github_linked: bool,
+    slack_link: str | None,
+    directory_workspace: str | None,
+    asked_by_author: bool,
+    expect: str,
+    expect_absent: str,
+) -> None:
+    _broadcast_repo_config(team.id)
+    Integration.objects.filter(team_id=team.id, kind="slack").update(integration_id="T0CARD")
+    if github_linked:
+        UserIntegration.objects.create(
+            user=user, kind="github", integration_id="9001", config={"github_user": {"login": "DevEx-Dev"}}
+        )
+    if slack_link:
+        UserIntegration.objects.create(
+            user=user, kind="slack", integration_id=slack_link, config={"slack_team_id": "T0CARD"}
+        )
+    if directory_workspace:
+        fakes.FakeSlackIntegration.members_by_email[user.email] = {"id": "U0BYMAIL", "team_id": directory_workspace}
+    ask = (
+        BroadcastRequestAsk(requested_by_user_id=user.id, requested_via=BroadcastRequestSource.API)
+        if asked_by_author
+        else None
+    )
+    stamphog_chain.recorder.register_pr(REPO, 176, _silent_review_pr(176, "sha176a"), _pr_files())
+
+    _ask_people(team.id, 176, fakes.make_fake_sandbox_class(_refused_engine_output()), ask)
+
+    (card,) = _cards()
+    assert expect in _rendered(card["blocks"])
+    assert expect_absent not in _rendered(card["blocks"])
+
+
+LINK_WORKSPACE = "T0CARD"
+LINK_TS = "1700000100.000100"
+POSTER = "U0POSTER"
+
+
+def _link_channel(team_id: int, *, via_project: bool = False) -> StamphogRepoConfig:
+    repo_config = _broadcast_repo_config(team_id, via_project=via_project)
+    Integration.objects.filter(team_id=team_id, kind="slack").update(integration_id=LINK_WORKSPACE)
+    # Redis outlives the test transaction, and every link test posts as the same person.
+    get_client().delete(poster_budget_key(LINK_WORKSPACE, POSTER))
+    return repo_config
+
+
+def _post_link(text: str, *, user_ids: tuple[int, ...], channel: str = BROADCAST_CHANNEL) -> bool:
+    return dispatch_channel_message(
+        ChannelMessage(
+            slack_team_id=LINK_WORKSPACE,
+            channel_id=channel,
+            message_ts=LINK_TS,
+            slack_user_id=POSTER,
+            text=text,
+            poster_user_ids=lambda: user_ids,
+        )
+    )
+
+
+def _link_cards() -> list[dict]:
+    return [m for m in fakes.FakeSlackIntegration.posted_messages if m["text"].startswith("Review requested")]
+
+
+def _link_replies() -> list[str]:
+    return [m["text"] for m in fakes.FakeSlackIntegration.posted_messages if m not in _link_cards()]
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+@pytest.mark.parametrize(
+    "via_project", [pytest.param(False, id="repository_channel"), pytest.param(True, id="project_channel")]
+)
+def test_a_pull_request_link_in_the_broadcast_channel_asks_people_without_a_review(
+    team, user, stamphog_chain: StamphogChain, via_project: bool
+) -> None:
+    repo_config = _link_channel(team.id, via_project=via_project)
+    recorder = stamphog_chain.recorder
+    recorder.register_pr(REPO, 190, _silent_review_pr(190, "sha190a"), _pr_files())
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=190, author_login="devex-dev"
+    )
+    # A review that has not decided must not hold the card back, because nobody waits for it.
+    ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id, pull_request=pull_request, head_sha="sha190a", status=ReviewRunStatus.REVIEWING
+    )
+    text = f"Too big for Stamphog, can someone look? <https://github.com/{REPO}/pull/190>"
+
+    assert _post_link(text, user_ids=(user.id,))
+    # Slack delivers the post again when the first answer is slow.
+    assert _post_link(text, user_ids=(user.id,))
+
+    assert ReviewRun.objects.for_team(team.id).filter(pull_request=pull_request).count() == 1
+    request = BroadcastRequest.objects.for_team(team.id).get(pull_request=pull_request)
+    assert (request.status, request.requested_via, request.requested_by_user_id, request.note) == (
+        BroadcastRequestStatus.OPEN,
+        BroadcastRequestSource.SLACK_LINK,
+        user.id,
+        "",
+    )
+    (card,) = _link_cards()
+    assert (card["channel"], card["thread_ts"]) == (BROADCAST_CHANNEL, LINK_TS)
+    blocks = _rendered(card["blocks"])
+    assert f"Asked by <@{POSTER}>" in blocks
+    assert "Auto-approval is reviewing" not in blocks
+    assert "@posthog stamp --allow-broadcast" in blocks
+    (actions,) = [block for block in card["blocks"] if block["type"] == "actions"]
+    assert actions["elements"][0]["url"] == f"https://github.com/{REPO}/pull/190"
+    assert _link_replies() == []
+
+    # A push reaches the people looking in the thread of the post, and no review of the new head holds it.
+    BroadcastRequestParticipant.objects.for_team(team.id).create(
+        team_id=team.id, broadcast_request=request, slack_user_id="U0LOOKER", display_name="Lou"
+    )
+    recorder.register_pr(REPO, 190, _silent_review_pr(190, "sha190b"), _pr_files())
+    ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id, pull_request=pull_request, head_sha="sha190b", status=ReviewRunStatus.QUEUED
+    )
+    request = _refresh(request)
+    assert (request.status, request.head_sha) == (BroadcastRequestStatus.OPEN, "sha190b")
+    (ping,) = _link_replies()
+    assert ping == "<@U0LOOKER> new commits were pushed."
+    assert fakes.FakeSlackIntegration.posted_messages[-1]["thread_ts"] == LINK_TS
+    assert _reactions(card["ts"]) == _reactions(LINK_TS) == {"eyes"}
+
+    ReviewRun.objects.for_team(team.id).filter(head_sha="sha190b").update(
+        status=ReviewRunStatus.COMPLETED, verdict=ReviewVerdict.APPROVED, verdict_posted_at=VERDICT_POSTED_AT
+    )
+    recorder.pr_reviews[(REPO, 190)] = [
+        {"user": {"login": "stamphog[bot]", "type": "Bot"}, "state": "APPROVED", "commit_id": "sha190b"}
+    ]
+    with override_settings(STAMPHOG_GITHUB_APP_SLUG="stamphog"):
+        assert _refresh(request).status == BroadcastRequestStatus.STAMPHOG_APPROVED
+    assert fakes.FakeSlackIntegration.updated_messages[-1]["ts"] == card["ts"]
+    assert _reactions(card["ts"]) == _reactions(LINK_TS) == {"eyes", "white_check_mark"}
+    assert len(_link_cards()) == 1
+
+
+@pytest.mark.parametrize(
+    "case, expect_handled",
+    [
+        pytest.param("another_channel", False, id="not_a_broadcast_channel"),
+        pytest.param("no_link", False, id="no_pull_request_link"),
+        pytest.param("another_repository", False, id="repository_without_broadcast"),
+        pytest.param("broadcast_off", False, id="broadcast_turned_off"),
+        pytest.param("excluded_from_project", False, id="repository_out_of_the_project_channel"),
+        # The post is a request for people either way, so the agent does not answer it, but nobody hears why.
+        pytest.param("outsider", True, id="poster_outside_the_project"),
+        pytest.param("unresolved", True, id="poster_without_a_posthog_account"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_pull_request_link_that_nobody_may_ask_about_stays_silent(
+    team, user, stamphog_chain: StamphogChain, case: str, expect_handled: bool
+) -> None:
+    repo_config = _link_channel(team.id, via_project=case == "excluded_from_project")
+    if case in ("broadcast_off", "excluded_from_project"):
+        repo_config.broadcast_enabled = False
+        repo_config.save()
+    stamphog_chain.recorder.register_pr(REPO, 191, _silent_review_pr(191, "sha191a"), _pr_files())
+    outsider = User.objects.create(email="outsider@example.com", distinct_id="outsider-191")
+    user_ids = {"outsider": (outsider.id,), "unresolved": ()}.get(case, (user.id,))
+    repository = "acme/gadgets" if case == "another_repository" else REPO
+    text = "Can someone look?" if case == "no_link" else f"<https://github.com/{repository}/pull/191>"
+
+    handled = _post_link(text, user_ids=user_ids, channel="C0OTHER" if case == "another_channel" else BROADCAST_CHANNEL)
+
+    assert handled is expect_handled
+    assert not BroadcastRequest.objects.for_team(team.id).exists()
+    assert fakes.FakeSlackIntegration.posted_messages == []
+
+
+@pytest.mark.parametrize(
+    "case, expect_reply",
+    [
+        pytest.param(
+            "card_posted",
+            "Already asked here: <" + fakes.slack_permalink(BROADCAST_CHANNEL, "1700000000.000100") + ">",
+            id="active_request_with_a_card",
+        ),
+        pytest.param(
+            "waiting_for_stamphog",
+            "Someone already asked for reviews on this pull request.",
+            id="active_request_without_a_card",
+        ),
+        pytest.param("stamphog_approved", "This pull request is already auto-approved.", id="stamphog_approved"),
+        # A maintainer dismissed the approval on GitHub, which the product DB does not see.
+        pytest.param("stamphog_approval_dismissed", None, id="stamphog_approval_dismissed"),
+        pytest.param("person_approved", "Already approved by maintainer.", id="person_approved"),
+        # A silent review withheld its refusal, so the card goes out and shows nothing of it.
+        pytest.param("withheld_refusal", None, id="withheld_silent_refusal"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_pull_request_link_answers_in_its_thread_instead_of_a_second_card(
+    team, user, stamphog_chain: StamphogChain, case: str, expect_reply: str | None
+) -> None:
+    repo_config = _link_channel(team.id)
+    stamphog_chain.recorder.register_pr(REPO, 192, _silent_review_pr(192, "sha192a"), _pr_files())
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=192, author_login="devex-dev"
+    )
+    if case == "person_approved":
+        stamphog_chain.recorder.pr_reviews[(REPO, 192)] = [
+            {
+                "user": {"login": "maintainer", "type": "User"},
+                "author_association": "MEMBER",
+                "state": "APPROVED",
+                "commit_id": "sha192a",
+            }
+        ]
+    elif case in ("card_posted", "waiting_for_stamphog"):
+        posted = case == "card_posted"
+        request = BroadcastRequest.objects.for_team(team.id).create(
+            team_id=team.id,
+            pull_request=pull_request,
+            status=BroadcastRequestStatus.OPEN if posted else BroadcastRequestStatus.PENDING,
+            head_sha="sha192a",
+            requested_via=BroadcastRequestSource.SLACK,
+        )
+        if posted:
+            BroadcastRequestDelivery.objects.for_team(team.id).create(
+                team_id=team.id,
+                broadcast_request=request,
+                kind=BroadcastRequestDeliveryKind.SLACK_MESSAGE,
+                state=BroadcastRequestDelivery.State.POSTED,
+                channel_id=BROADCAST_CHANNEL,
+                message_ts="1700000000.000100",
+                permalink=fakes.slack_permalink(BROADCAST_CHANNEL, "1700000000.000100"),
+                posted_at=timezone.now(),
+            )
+    else:
+        approved = case in ("stamphog_approved", "stamphog_approval_dismissed")
+        if approved:
+            stamphog_chain.recorder.pr_reviews[(REPO, 192)] = [
+                {
+                    "user": {"login": "stamphog[bot]", "type": "Bot"},
+                    "state": "DISMISSED" if case == "stamphog_approval_dismissed" else "APPROVED",
+                    "commit_id": "sha192a",
+                }
+            ]
+        ReviewRun.objects.for_team(team.id).create(
+            team_id=team.id,
+            pull_request=pull_request,
+            head_sha="sha192a",
+            status=ReviewRunStatus.COMPLETED,
+            verdict=ReviewVerdict.APPROVED if approved else ReviewVerdict.REFUSED,
+            verdict_posted_at=VERDICT_POSTED_AT if approved else None,
+            output={} if approved else {"reviewer_raw": _refused_engine_output(), "review_trigger": "reviewhog_clean"},
+        )
+
+    with override_settings(STAMPHOG_GITHUB_APP_SLUG="stamphog"):
+        assert _post_link(f"<https://github.com/{REPO}/pull/192>", user_ids=(user.id,))
+
+    replies = _link_replies()
+    if expect_reply is None:
+        assert replies == []
+        (card,) = _link_cards()
+        assert card["thread_ts"] == LINK_TS
+        assert "billing change" not in _rendered(card["blocks"])
+    else:
+        assert replies == [expect_reply]
+        assert _link_cards() == []
+        assert fakes.FakeSlackIntegration.posted_messages[0]["thread_ts"] == LINK_TS
+    pull_request_reads = [path for path, _ in stamphog_chain.recorder.request_priorities if "/pulls/192" in path]
+    assert (pull_request_reads == []) is (case in ("card_posted", "waiting_for_stamphog"))
+    assert BroadcastRequest.objects.for_team(team.id).filter(
+        requested_via=BroadcastRequestSource.SLACK_LINK
+    ).exists() is (expect_reply is None)
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_every_pull_request_link_in_a_post_gets_its_own_answer(team, user, stamphog_chain: StamphogChain) -> None:
+    _link_channel(team.id)
+    recorder = stamphog_chain.recorder
+    recorder.register_pr(REPO, 193, _silent_review_pr(193, "sha193a"), _pr_files())
+    recorder.register_pr(REPO, 194, _silent_review_pr(194, "sha194a"), _pr_files())
+    recorder.pr_reviews[(REPO, 194)] = [
+        {
+            "user": {"login": "maintainer", "type": "User"},
+            "author_association": "MEMBER",
+            "state": "APPROVED",
+            "commit_id": "sha194a",
+        }
+    ]
+    first = f"https://github.com/{REPO}/pull/193"
+    text = f"Two for review: <{first}> and <https://github.com/{REPO}/pull/194>, and <{first}> again"
+
+    assert _post_link(text, user_ids=(user.id,))
+
+    (card,) = _link_cards()
+    assert card["thread_ts"] == LINK_TS
+    assert "pull/193" in _rendered(card["blocks"])
+    assert _link_replies() == [f"{REPO}#194: Already approved by maintainer."]
+    assert list(BroadcastRequest.objects.for_team(team.id).values_list("pull_request__pr_number", flat=True)) == [193]
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_post_with_several_pull_requests_shows_the_check_mark_once_every_one_is_approved(
+    team, user, stamphog_chain: StamphogChain
+) -> None:
+    _link_channel(team.id)
+    recorder = stamphog_chain.recorder
+    for number in (196, 197):
+        recorder.register_pr(REPO, number, _silent_review_pr(number, f"sha{number}a"), _pr_files())
+    assert _post_link(
+        f"Two for review: <https://github.com/{REPO}/pull/196> <https://github.com/{REPO}/pull/197>",
+        user_ids=(user.id,),
+    )
+    first, second = (
+        BroadcastRequest.objects.for_team(team.id).get(pull_request__pr_number=number) for number in (196, 197)
+    )
+    first_card, second_card = _link_cards()
+
+    def _approve(number: int) -> None:
+        recorder.pr_reviews[(REPO, number)] = [
+            {
+                "user": {"login": "maintainer", "type": "User"},
+                "author_association": "MEMBER",
+                "state": "APPROVED",
+                "commit_id": f"sha{number}a",
+            }
+        ]
+
+    BroadcastRequestParticipant.objects.for_team(team.id).create(
+        team_id=team.id, broadcast_request=second, slack_user_id="U0LOOKER", display_name="Lou"
+    )
+    _approve(196)
+    assert _refresh(first).status == BroadcastRequestStatus.APPROVED
+    assert _reactions(first_card["ts"]) == {"white_check_mark"}
+    assert _reactions(LINK_TS) == {"eyes"}
+
+    _approve(197)
+    assert _refresh(second).status == BroadcastRequestStatus.APPROVED
+    assert _reactions(second_card["ts"]) == _reactions(LINK_TS) == {"eyes", "white_check_mark"}
+
+
+@pytest.mark.parametrize(
+    "installation_id, expected",
+    [
+        # The PostHog App's review delivery names no stamphog installation, so every project holding the pull request
+        # hears about it.
+        pytest.param("", {"own", "other_project"}, id="posthog_app_review"),
+        pytest.param(INSTALLATION_ID, {"own"}, id="stamphog_app_pull_request"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_a_github_delivery_refreshes_every_active_broadcast_request_of_its_pull_request(
+    team, installation_id: str, expected: set[str]
+) -> None:
+    other_team = Team.objects.create(organization=team.organization, name="Other project")
+    other_config = _repo_config(other_team.id)
+    other_config.installation_id = "3003"
+    other_config.save()
+    own_config = _repo_config(team.id)
+
+    def _request(repo_config: StamphogRepoConfig, pr_number: int, status: BroadcastRequestStatus) -> tuple[int, str]:
+        pull_request, _ = PullRequest.objects.for_team(repo_config.team_id).get_or_create(
+            team_id=repo_config.team_id, repo_config=repo_config, pr_number=pr_number
+        )
+        request = BroadcastRequest.objects.for_team(repo_config.team_id).create(
+            team_id=repo_config.team_id,
+            pull_request=pull_request,
+            status=status,
+            head_sha="sha173a",
+            requested_via=BroadcastRequestSource.API,
+        )
+        return repo_config.team_id, str(request.id)
+
+    labels = {
+        _request(own_config, 173, BroadcastRequestStatus.APPROVED): "own",
+        _request(own_config, 173, BroadcastRequestStatus.MERGED): "own_final",
+        _request(own_config, 174, BroadcastRequestStatus.OPEN): "own_other_pull_request",
+        _request(other_config, 173, BroadcastRequestStatus.PENDING): "other_project",
+    }
+
+    with patch.object(refresh_broadcast_request, "delay") as refresh_delay:
+        refresh_broadcast_requests_for_pull_request(repository=REPO, pr_number=173, installation_id=installation_id)
+
+    queued = [labels[(c.kwargs["team_id"], c.kwargs["broadcast_request_id"])] for c in refresh_delay.call_args_list]
+    assert sorted(queued) == sorted(expected)

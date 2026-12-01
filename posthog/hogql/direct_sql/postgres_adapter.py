@@ -169,6 +169,7 @@ class PostgresAdapter:
                 from products.warehouse_sources.backend.facade.source_management import (
                     POSTGRES_HOST_CHECK_SOURCE_TYPE,
                     HostNotAllowedError,
+                    SSHTunnelConnectError,
                     TemporaryHostResolutionError,
                     _get_sslmode,
                     libpq_tls_kwargs,
@@ -284,6 +285,7 @@ class PostgresAdapter:
         except (
             psycopg.Error,
             BaseSSHTunnelForwarderError,
+            SSHTunnelConnectError,
             ExposedHogQLError,
             HostNotAllowedError,
             TemporaryHostResolutionError,

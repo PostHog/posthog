@@ -13,6 +13,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
+import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -53,8 +54,10 @@ function scoutRun(overrides: Partial<SignalScoutRunSummary> = {}): SignalScoutRu
         completed_at: null,
         task_id: 'task-scout',
         summary: '',
+        summary_lead: '',
         emitted_count: 0,
         emitted_finding_ids: [],
+        sent_message_count: 0,
         emitted_report_ids: [],
         edited_report_ids: [],
         ...overrides,
@@ -387,6 +390,22 @@ describe('inboxSceneLogic routing', () => {
             router.actions.push(firstPath)
             router.actions.push(urls.inbox('scouts'))
             expect(logic.values.scoutsInAutomate).toBe(inAutomate)
+        })
+
+        it.each([
+            { opened: 'from the Home pane', pane: 'home', homeTabs: false, hidesTabs: true },
+            { opened: 'from the Products pane', pane: 'products', homeTabs: false, hidesTabs: false },
+            { opened: 'from the Home pane with home inbox tabs on', pane: 'home', homeTabs: true, hidesTabs: false },
+        ] as const)('drops the inbox tabs only when opened $opened', ({ pane, homeTabs, hidesTabs }) => {
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.TODAY_HOME_PANE]: true,
+                [FEATURE_FLAGS.TODAY_HOME_INBOX_TABS]: homeTabs,
+            })
+            mountLogic()
+            router.actions.push(urls.inbox('reports'))
+            todayShellLogic.actions.pickPane(pane)
+            expect(logic.values.homePaneHidesTabs).toBe(hidesTabs)
         })
 
         it.each([

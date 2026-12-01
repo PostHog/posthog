@@ -18,9 +18,11 @@ import {
     HogFunctionType,
     MessageOptOutRecord,
     MinimalLogEntry,
+    isEmailQueue,
 } from '../../../types'
 import { HogExecutorExecuteAsyncOptions } from '../../hog-executor-async.service'
 import { isLiquidRenderTimeout } from '../../hog-inputs.service'
+import { getEmailQueuePriority } from '../../messaging/email-priority'
 import { EmailSkipReason, EmailStatusService } from '../../messaging/email-status.service'
 import { EmailValidationService } from '../../messaging/email-validation.service'
 import { FrequencyCapCheck, RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
@@ -31,7 +33,7 @@ import { loadMissingPersonProperties, personPropertiesInTemplates } from '../hog
 import { isClickTrackingEnabled, isSensitiveMessage } from '../hogflow-sensitivity'
 import { actionIdForLogging, aiTaskLogToken, findContinueAction } from '../hogflow-utils'
 import { observeMissingVariableReferences } from '../hogflow-variable-usage'
-import { QueuedSend } from '../transactional-email'
+import { QueuedSend, withSendCategory } from '../transactional-email'
 import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './action.interface'
 
 const restoreSavedEmailGuards = (
@@ -221,15 +223,29 @@ export class HogFunctionHandler implements ActionHandler {
 
     async execute({
         invocation,
-        action,
+        action: step,
         result,
         hogExecutorOptions,
+        emailSentEarlierInDequeue,
     }: ActionHandlerOptions<Action>): Promise<ActionHandlerResult> {
+        const action = withSendCategory(step, invocation.state.send)
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
         const awaiting = invocation.state.currentAction?.awaitingResume
         // Resume before anything else: the dispatch already ran and was billed.
         if (awaiting) {
             return this.resumeAwaitedStep(invocation, action, result, awaiting)
+        }
+
+        if (
+            emailSentEarlierInDequeue &&
+            isEmailQueue(invocation.queue) &&
+            !invocation.state.currentAction?.hogFunctionState &&
+            (action.type === 'function_email' ||
+                (await this.hogFlowFunctionsService.templateSendsEmail(action.config.template_id)))
+        ) {
+            result.invocation.queuePriority = getEmailQueuePriority(action.config as HogFunctionType['metadata'])
+            result.invocation.state.currentAction!.routingOnlyReschedule = true
+            return { scheduledAt: DateTime.now() }
         }
 
         // Inputs are rendered once, on fresh entry into the action (continuations reuse the

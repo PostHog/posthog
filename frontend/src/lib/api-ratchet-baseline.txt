@@ -27,7 +27,6 @@ batchExportRuns projects/{}/batch_exports/{}/runs
 batchExports projects/{}/batch_exports
 cohorts projects/{}/cohorts
 cohortsAddPersonsToStatic projects/{}/cohorts/{}/add_persons_to_static_cohort
-cohortsCalculationHistory projects/{}/cohorts/{}/calculation_history
 cohortsDetail projects/{}/cohorts/{}
 cohortsDetailPersons projects/{}/cohorts/{}/persons
 cohortsRemovePersonFromStatic projects/{}/cohorts/{}/remove_person_from_static_cohort
@@ -195,14 +194,11 @@ notebooks projects/{}/notebooks
 organizationFeatureFlagKeys organizations/{}/feature_flags/keys
 organizationFeatureFlags organizations/{}/feature_flags/{}
 organizationMember organizations/{}/members/{}
-organizationMemberScopedApiKeys organizations/{}/members/{}/scoped_api_keys
 organizationMembers organizations/{}/members
 person projects/{}/persons/{}
 personActivity projects/{}/persons/activity
 personActivity projects/{}/persons/{}/activity
 persons projects/{}/persons
-productTour projects/{}/product_tours/{}
-productTours projects/{}/product_tours
 projectSecretApiKey projects/{}/project_secret_api_keys/{}
 projectSecretApiKeys projects/{}/project_secret_api_keys
 propertyDefinitionDetail projects/{}/property_definitions/{}

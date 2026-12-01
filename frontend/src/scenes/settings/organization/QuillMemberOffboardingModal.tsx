@@ -26,8 +26,6 @@ import {
 import { TZLabel } from 'lib/components/TZLabel'
 import { QuillSettingCheckbox } from 'scenes/settings/environment/QuillSettingCheckbox'
 
-import { membersLogic } from '~/models/membersLogic'
-
 import { memberOffboardingLogic } from './memberOffboardingLogic'
 import { QuillMemberOffboardingMcpSection } from './QuillMemberOffboardingMcpSection'
 import { QuillMemberOffboardingResourceSection } from './QuillMemberOffboardingResourceSection'
@@ -54,9 +52,11 @@ export function QuillMemberOffboardingModal({
         mcpConnections,
         acknowledged,
         acknowledgementLabel,
+        removeDisabledReason,
+        scopedApiKeys,
+        scopedApiKeysLoading,
     } = useValues(memberOffboardingLogic)
     const { close, loadResources, remove, setAcknowledged } = useActions(memberOffboardingLogic)
-    const { scopedApiKeys, scopedApiKeysLoading } = useValues(membersLogic)
 
     return (
         <Dialog
@@ -85,7 +85,8 @@ export function QuillMemberOffboardingModal({
                                 <ItemContent>
                                     <ItemDescription>
                                         Couldn't load shared resources and subscriptions. You can still remove the
-                                        member. Their public links and subscriptions will stay unchanged.
+                                        member. Their public links and subscriptions will stay unchanged. Their MCP
+                                        connections will still be disconnected.
                                     </ItemDescription>
                                 </ItemContent>
                                 <ItemActions>
@@ -113,38 +114,51 @@ export function QuillMemberOffboardingModal({
                                     />
                                 )}
                                 {mcpConnections.length > 0 && (
-                                    <QuillMemberOffboardingMcpSection resources={mcpConnections} />
+                                    <QuillMemberOffboardingMcpSection resources={mcpConnections} isSelf={isSelf} />
                                 )}
                             </div>
                         ) : null}
                         <QuillMemberOffboardingTransferModal />
-                        {!scopedApiKeysLoading && !!scopedApiKeys?.keys.length && (
+                        {!scopedApiKeysLoading && (!scopedApiKeys || scopedApiKeys.keys.length > 0) && (
                             <section className="flex flex-col gap-2">
                                 <Heading size="sm" render={<h3 className="m-0" />}>
                                     Personal API keys
                                 </Heading>
-                                <Text size="xs" render={<p className="m-0 text-warning-foreground" />}>
-                                    These keys will lose access to this organization and stop working immediately. Check
-                                    any services that depend on them before continuing.
-                                </Text>
-                                <Table>
-                                    <TableHeader>
-                                        <TableRow>
-                                            <TableHead>Name</TableHead>
-                                            <TableHead>Last used</TableHead>
-                                        </TableRow>
-                                    </TableHeader>
-                                    <TableBody>
-                                        {scopedApiKeys.keys.map((key, index) => (
-                                            <TableRow key={index}>
-                                                <TableCell>{key.name}</TableCell>
-                                                <TableCell>
-                                                    {key.last_used_at ? <TZLabel time={key.last_used_at} /> : 'Never'}
-                                                </TableCell>
-                                            </TableRow>
-                                        ))}
-                                    </TableBody>
-                                </Table>
+                                {scopedApiKeys ? (
+                                    <>
+                                        <Text size="xs" render={<p className="m-0 text-warning-foreground" />}>
+                                            These keys will lose access to this organization and stop working
+                                            immediately. Check any services that depend on them before continuing.
+                                        </Text>
+                                        <Table>
+                                            <TableHeader>
+                                                <TableRow>
+                                                    <TableHead>Name</TableHead>
+                                                    <TableHead>Last used</TableHead>
+                                                </TableRow>
+                                            </TableHeader>
+                                            <TableBody>
+                                                {scopedApiKeys.keys.map((key, index) => (
+                                                    <TableRow key={index}>
+                                                        <TableCell>{key.name}</TableCell>
+                                                        <TableCell>
+                                                            {key.last_used_at ? (
+                                                                <TZLabel time={key.last_used_at} />
+                                                            ) : (
+                                                                'Never'
+                                                            )}
+                                                        </TableCell>
+                                                    </TableRow>
+                                                ))}
+                                            </TableBody>
+                                        </Table>
+                                    </>
+                                ) : (
+                                    <Text size="xs" render={<p className="m-0 text-warning-foreground" />}>
+                                        Couldn't load this member's personal API keys. Any keys they have will lose
+                                        access to this organization and stop working.
+                                    </Text>
+                                )}
                             </section>
                         )}
                         {acknowledgementLabel && (
@@ -165,13 +179,7 @@ export function QuillMemberOffboardingModal({
                     <Button
                         variant="destructive"
                         loading={removedLoading}
-                        disabledReason={
-                            disabledReason ||
-                            (acknowledgementLabel && !acknowledged
-                                ? 'Confirm you understand what will stop working'
-                                : undefined) ||
-                            (resourcesLoading ? 'Checking shared resources and subscriptions…' : undefined)
-                        }
+                        disabledReason={disabledReason || removeDisabledReason}
                         onClick={remove}
                         data-attr="confirm-org-member-offboarding"
                     >
