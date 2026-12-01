@@ -1290,7 +1290,7 @@ Note: Automox publishes six separate Scalar specs at /api/docs/specs/\*.json (co
 
 ## Autumn — gaps
 
-Today (13): `BalanceLedger`, `Balances`, `Coupons`, `Customers`, `Entities`, `Events`, `FeatureGrants`, `Features`, `Invoices`, `Licenses`, `Plans`, `Purchases`, `Subscriptions`
+Today (15): `BalanceLedger`, `Balances`, `Coupons`, `Customers`, `Entities`, `Events`, `FeatureGrants`, `Features`, `Invoices`, `LicenseAssignments`, `Licenses`, `Plans`, `Purchases`, `ReferralPrograms`, `Subscriptions`
 
 Diffed against: <https://docs.useautumn.com/llms.txt>
 
@@ -1304,8 +1304,8 @@ Re-audited 2026-11-19 against: <https://docs.useautumn.com/llms.txt>
 - [x] `Balances (POST /v1/balances.list)` — one row per grant of feature balance across customers, live or expired, for usage and credit analysis (high)
 - [x] `Purchases (POST /v1/purchases.list)` — one-off plan purchases across customers, live or expired (medium)
 - [x] `Balance ledger (POST /v1/balances.list_ledger)` — history of balance changes per customer and feature, with reason and before and after values; needs a customer and feature per request (medium)
-- [ ] `License assignments (POST /v1/licenses.list_assignments)` — which entities hold each license seat; needs a customer per request (low)
-- [ ] `Referral programs (POST /v1/referral_programs.list)` — configured referral programs, a small lookup table (low)
+- [x] `License assignments (POST /v1/licenses.list_assignments)` — which entities hold each license seat; needs a customer per request (low)
+- [x] `Referral programs (POST /v1/referral_programs.list)` — configured referral programs, a small lookup table (low)
 
 Note (2026-11-19): Compared every list endpoint in the llms.txt index with the 9 tables. subscriptions.list, purchases.list and balances.list are new and not in the earlier audit, and are the main gaps. Each page's OpenAPI block gives the POST path. All of these use the same cursor style as the existing list endpoints. Excluded webhooks, invoice templates, single gets, platform org and user routes, and mutations.
 
@@ -4481,7 +4481,7 @@ Ticked above with substitutions, because four of the audited paths were verified
 
 ## DataForSEO — **thin**
 
-Today (15): `backlinks`, `backlinks_anchors`, `backlinks_history`, `backlinks_referring_domains`, `backlinks_summary`, `backlinks_timeseries_summary`, `categories`, `competitors_domain`, `domain_rank_overview`, `historical_rank_overview`, `historical_search_volume`, `locations_and_languages`, `ranked_keywords`, `relevant_pages`, `serp_organic`
+Today (21): `backlinks`, `backlinks_anchors`, `backlinks_domain_pages`, `backlinks_domain_pages_summary`, `backlinks_history`, `backlinks_referring_domains`, `backlinks_summary`, `backlinks_timeseries_summary`, `categories`, `competitors_domain`, `domain_rank_overview`, `historical_rank_overview`, `historical_search_volume`, `keyword_ideas`, `keyword_suggestions`, `locations_and_languages`, `ranked_keywords`, `related_keywords`, `relevant_pages`, `search_volume`, `serp_organic`
 
 Diffed against: <https://docs.dataforseo.com/v3/wp-sitemap-posts-page-1.xml>
 
@@ -4490,12 +4490,12 @@ Diffed against: <https://docs.dataforseo.com/v3/wp-sitemap-posts-page-1.xml>
 - [x] `GET /v3/dataforseo_labs/locations_and_languages and /v3/dataforseo_labs/categories` — lookup tables resolving the location_code, language_code and category codes stamped on every row we already sync (high). Both are free GET lookups, not POST tasks as first recorded.
 - [x] `POST /v3/dataforseo_labs/google/relevant_pages/live` — top organic landing pages per domain with traffic and keyword counts (high)
 - [x] `POST /v3/backlinks/history/live and /v3/backlinks/timeseries_summary/live` — backlink profile over time and new/lost link trend, versus the single current snapshot we sync (high)
-- [ ] `POST /v3/keywords_data/google_ads/search_volume/live` — search volume, CPC and competition per keyword — the base metric for any SEO model (medium)
+- [x] `POST /v3/keywords_data/google_ads/search_volume/live` — search volume, CPC and competition per keyword — the base metric for any SEO model (medium)
 - [x] `POST /v3/dataforseo_labs/google/historical_search_volume/live` — monthly search volume history for tracked keywords (medium). Keyword-scoped, not domain-scoped: it needs keywords configured on the source, and one request covers up to 700 of them.
 - [x] `POST /v3/backlinks/anchors/live` — anchor-text distribution for a target domain (medium)
-- [ ] `POST /v3/dataforseo_labs/google/domain_intersection/live and /page_intersection/live` — keyword-gap analysis against the competitors we already sync in competitors_domain (medium)
-- [ ] `POST /v3/dataforseo_labs/google/keyword_ideas/live, /keyword_suggestions/live, /related_keywords/live` — keyword expansion sets for opportunity sizing (medium)
-- [ ] `POST /v3/backlinks/domain_pages_summary/live and /domain_pages/live` — per-page backlink counts, the page-level breakdown of the domain summary (medium)
+- [ ] `POST /v3/dataforseo_labs/google/domain_intersection/live and /page_intersection/live` — keyword-gap analysis against the competitors we already sync in competitors_domain (medium). Skipped: domain_intersection needs a pair of domains (target1, target2) and page_intersection needs page URLs; the source config has neither, and pairing every configured target would multiply billed requests.
+- [x] `POST /v3/dataforseo_labs/google/keyword_ideas/live, /keyword_suggestions/live, /related_keywords/live` — keyword expansion sets for opportunity sizing (medium). Keyword-scoped: keyword_ideas takes the whole keyword list as one seed set, the other two fan out per keyword; related_keywords stops at depth 2.
+- [x] `POST /v3/backlinks/domain_pages_summary/live and /domain_pages/live` — per-page backlink counts, the page-level breakdown of the domain summary (medium)
 - [x] `POST /v3/serp/google/organic/live/advanced` — raw SERP snapshots per keyword, the source of rank tracking over time (medium). Keyword-scoped and billed per keyword per sync, so it covers the first results page only.
 
 Note: DataForSEO docs are a WordPress site with no OpenAPI, llms.txt or sitemap index; I enumerated all 691 endpoint doc pages from /v3/wp-sitemap-posts-page-1.xml and spot-verified the URL format on https://docs.dataforseo.com/v3/backlinks/backlinks/live/ (POST https://api.dataforseo.com/v3/backlinks/backlinks/live). The API spans SERP (157 pages), DataForSEO Labs (85), Keywords Data (69), AI Optimization (69), Business Data (58), Merchant (47), App Data (36), On-Page (33) and Backlinks (25); five synced tables is a small fraction. Whole families are absent: On-Page site audit, Business Data (Google Business Profile reviews), Merchant, App Data, Content Analysis and Domain Analytics technologies.
@@ -4793,7 +4793,7 @@ Diffed against: <https://api-engineering.nyc3.cdn.digitaloceanspaces.com/spec-ci
 - [x] `/v2/actions (and /v2/droplets/{droplet_id}/actions)` — account-wide action history: creates, resizes, power cycles with status and timing — the state-transition log for infrastructure (high)
 - [x] `/v2/apps/{app_id}/deployments (+ /v2/apps/{app_id}/events)` — App Platform deployment history and phase transitions; apps are synced but not their deploy activity (medium) — added as `app_deployments` and `app_events`
 - [x] `/v2/kubernetes/clusters/{cluster_id}/node_pools` — node pool sizing per cluster, needed to explain Kubernetes cost and capacity (medium) — added as `kubernetes_node_pools`
-- [ ] `/v2/tags/{tag_id}/resources` — resolves tags (already synced as names) to the resources they are applied to (medium) — not buildable: the spec exposes only POST and DELETE on this path, so tag membership cannot be read back. `/v2/tags` carries per-resource-type counts and a `last_tagged_uri`, which is the closest available data and is already synced.
+- [ ] `/v2/tags/{tag_id}/resources` — resolves tags (already synced as names) to the resources they are applied to (medium) — not buildable: the spec exposes only POST and DELETE on this path, so tag membership cannot be read back. `/v2/tags` carries per-resource-type counts and a `last_tagged_uri`, which is the closest available data and is already synced. Skipped: the API has no read operation on this path.
 - [x] `/v2/domains/{domain_name}/records` — DNS records under the domains already synced (medium) — added as `domain_records`
 - [x] `/v2/databases/{database_cluster_uuid}/backups and /v2/databases/{database_cluster_uuid}/events` — backup inventory and cluster event history for managed databases (medium) — added as `database_backups` and `database_events`
 - [x] `/v2/uptime/checks (+ /checks/{check_id}/state)` — uptime check inventory and current state for availability reporting (low) — added as `uptime_checks` and `uptime_check_states`
@@ -6443,7 +6443,7 @@ Note (2026-11-19): Parsed the live Swagger 2.0 document and compared every colle
 
 ## Gerrit — gaps
 
-Today (8): `accounts`, `change_comments`, `change_files`, `changes`, `group_members`, `groups`, `project_branches`, `projects`
+Today (12): `accounts`, `change_comments`, `change_files`, `change_reviewers`, `changes`, `group_members`, `groups`, `project_branches`, `project_labels`, `project_submit_requirements`, `project_tags`, `projects`
 
 Diffed against: <https://gerrit-review.googlesource.com/Documentation/rest-api-changes.html>
 
@@ -6451,10 +6451,10 @@ Diffed against: <https://gerrit-review.googlesource.com/Documentation/rest-api-c
 - [x] `groups/{group-id}/members` — join table resolving accounts to the groups we already sync (high)
 - [x] `changes/{change-id}/revisions/{revision-id}/files` — per-file insertions/deletions for code churn and review-size analysis (high)
 - [x] `projects/{project-name}/branches` — lookup resolving the branch string carried on every change (medium)
-- [ ] `changes/{change-id}/reviewers` — explicit reviewer and CC list per change, including reviewers who never voted (medium)
-- [ ] `projects/{project-name}/labels` — label definitions that resolve the label names appearing in change votes (medium)
-- [ ] `projects/{project-name}/tags` — release tags per project for cut-to-ship analysis (medium)
-- [ ] `projects/{project-name}/submit_requirements` — submit requirement definitions behind change submittability (low)
+- [x] `changes/{change-id}/reviewers` — explicit reviewer and CC list per change, including reviewers who never voted (medium) — added as `change_reviewers`, from the `reviewers` map that the change listing returns with the LABELS option, so no request per change is needed
+- [x] `projects/{project-name}/labels` — label definitions that resolve the label names appearing in change votes (medium) — added as `project_labels`
+- [x] `projects/{project-name}/tags` — release tags per project for cut-to-ship analysis (medium) — added as `project_tags`
+- [x] `projects/{project-name}/submit_requirements` — submit requirement definitions behind change submittability (low) — added as `project_submit_requirements`
 - [ ] `groups/{group-id}/groups` — included subgroups, needed to expand nested group membership (low)
 - [ ] `groups/{group-id}/log.audit` — membership change history over time (low)
 

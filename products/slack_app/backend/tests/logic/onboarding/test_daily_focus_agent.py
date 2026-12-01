@@ -152,6 +152,32 @@ def test_the_agent_answer_keeps_only_what_is_new_to_the_person() -> None:
     ]
 
 
+def test_a_labeled_mention_in_the_agent_answer_renders_as_a_live_mention() -> None:
+    # The Slack MCP shows people as `<@U…|name>`, and the agent copies that form into its answer.
+    output = DailyFocusAgentOutput(
+        intro="👋 Hi <@U0ANA|Ana Smith>.",
+        summary=[_item("<@U0ANA|Ana Smith> asked you about the pricing page", kind="for_you")],
+        suggestions=[
+            AgentSuggestion(
+                offer="Want me to answer <@U0BEN|ben>?",
+                request="Answer it.",
+                source_permalink=LINK,
+                source_author_id="U0BEN",
+                resolved=False,
+                has_reaction=False,
+            )
+        ],
+    )
+
+    shown = all_block_text(
+        work_focus_blocks(MagicMock(id=1), to_work_focus(output, SLACK_USER_ID, workspace_host=HOST), SLACK_USER_ID)
+    )
+
+    assert "<@U0ANA> asked you about the pricing page" in shown
+    assert "Hi <@U0ANA>." in shown and "Want me to answer <@U0BEN>?" in shown
+    assert "&lt;@" not in shown and "|Ana Smith" not in shown
+
+
 @pytest.mark.parametrize("agent", [True, False], ids=["agent DM", "pipeline DM"])
 def test_only_the_agent_dm_shows_its_summary_in_two_sections(agent: bool) -> None:
     def item(text: str, section: Literal["for_you", "news"]) -> WorkFocusSummaryItem:

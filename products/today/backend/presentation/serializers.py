@@ -5,19 +5,28 @@ from typing import Any
 from rest_framework import serializers
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
+from products.highlights.backend.facade.contracts import (
+    HighlightExperimentResult,
+    HighlightMetric,
+    HighlightMover,
+    HighlightValueFormat,
+)
+from products.highlights.backend.facade.enums import (
+    HighlightInterval,
+    HighlightLabel,
+    HighlightMetricReason,
+    HighlightUnit,
+)
+
 from ..facade.contracts import (
     CodeFile,
     FigureMark,
     FigureQuote,
     HiddenPulseNumber,
     HiddenPulseNumbers,
-    HighlightExperimentResult,
     HighlightItem,
-    HighlightMetric,
-    HighlightMover,
     HighlightPin,
     Highlights,
-    HighlightValueFormat,
     ImpactNumber,
     ImpactWorking,
     KeyClause,
@@ -40,13 +49,9 @@ from ..facade.enums import (
     CitedSource,
     FigureSourceKind,
     FigureText,
-    HighlightInterval,
-    HighlightLabel,
-    HighlightMetricReason,
     HighlightPinStatus,
     HighlightPriority,
     HighlightsStatus,
-    HighlightUnit,
     HogAccessory,
     ImpactNumberKey,
     KeyClauseRole,
@@ -566,12 +571,22 @@ class HighlightsSerializer(DataclassSerializer):
 class SeasonalActionSerializer(DataclassSerializer):
     kind = serializers.ChoiceField(
         choices=SeasonalActionKind.choices,
-        help_text="What the item's button does. ask_ai starts PostHog AI with the prompt.",
+        help_text="What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog.",
     )
     prompt = serializers.CharField(
         allow_null=True,
         required=False,
         help_text="For ask_ai, the prompt PostHog AI starts with. Null for other actions.",
+    )
+    path = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_page, the path inside the project to open, such as /error_tracking. Null for other actions.",
+    )
+    button_text = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_page, the button text. Null for other actions.",
     )
 
     class Meta:
