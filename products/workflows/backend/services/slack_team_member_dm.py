@@ -145,7 +145,9 @@ def _post(slack: SlackIntegration, team: Team, slack_user_id: str, text: str) ->
         )
     except SlackApiError as exc:
         code = _slack_error_code(exc)
-        if not _is_rate_limited(exc) and (code is None or code in _UNCONFIRMED_SEND_ERRORS):
+        if not _is_rate_limited(exc) and (
+            getattr(exc.response, "status_code", None) != 200 or code is None or code in _UNCONFIRMED_SEND_ERRORS
+        ):
             logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, error=code)
             raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
         logger.warning("slack_dm_team_member_failed", team_id=team.id, error=code)

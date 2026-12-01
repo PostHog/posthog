@@ -397,6 +397,13 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 422,
                 1,
             ),
+            (
+                "gateway_page_the_sdk_cannot_parse_so_retry_stays_unknown",
+                _slack_error("Received a response in a non-JSON format: <html>Bad Gateway</html>", status_code=502),
+                "did not confirm",
+                422,
+                1,
+            ),
         ]
     )
     def test_failed_send_then_retry(
