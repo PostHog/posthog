@@ -509,17 +509,21 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
                 }
                 const globals = { ...previewGlobals, now: new Date() }
                 try {
+                    const render = (value: string | undefined, plainText: boolean): string =>
+                        LiquidRenderer.renderKeepingUnresolved(value ?? '', globals, undefined, plainText)
                     return {
-                        subject: LiquidRenderer.renderPlainText(template.content.email?.subject ?? '', globals),
-                        html: LiquidRenderer.render(template.content.email?.html ?? '', globals),
-                        text: LiquidRenderer.renderPlainText(template.content.email?.text ?? '', globals),
+                        subject: render(template.content.email?.subject, true),
+                        html: render(template.content.email?.html, false),
+                        text: render(template.content.email?.text, true),
                     }
-                } catch {
+                } catch (error) {
                     return {
                         subject: '',
                         html: '',
                         text: '',
-                        error: 'Could not preview this template. Check its Liquid expressions.',
+                        error: /limit/i.test(error instanceof Error ? error.message : '')
+                            ? 'This template is too large to preview. Use a test send to check it.'
+                            : 'Could not preview this template. Check its Liquid expressions.',
                     }
                 }
             },

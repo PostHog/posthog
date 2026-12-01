@@ -25,7 +25,7 @@ import {
 
 import { WorkflowLogicProps, workflowLogic } from '../../../workflowLogic'
 import { hogFlowEditorLogic } from '../../hogFlowEditorLogic'
-import { withOwnSenderTestRecipient, withSandboxRecipient } from '../../steps/email/emailStepVariants'
+import { isLiteralEmail, withOwnSenderTestRecipient, withSandboxRecipient } from '../../steps/email/emailStepVariants'
 import { reportEmailTest } from '../../steps/email/emailTestReport'
 import { HogflowTestResult } from '../../steps/types'
 import { createExampleEvent } from '../../testEventFactory'
@@ -573,13 +573,15 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                     has_variable_overrides: Object.keys(parseTestVariables(testInvocation.variables)).length > 0,
                 }
                 if (values.sandboxTestMembers && !testRecipient) {
+                    posthog.capture('workflow step test blocked', { ...properties, reason: 'missing_recipient' })
                     throw new Error('A test from the PostHog test sender needs a verified member as its recipient')
                 }
                 if (
                     action?.type === 'function_email' &&
                     !testInvocation.mock_async_functions &&
-                    !isEmail(testRecipient ?? '')
+                    !isLiteralEmail(testRecipient)
                 ) {
+                    posthog.capture('workflow step test blocked', { ...properties, reason: 'invalid_recipient' })
                     throw new Error('A test from your own sender needs a valid recipient email address')
                 }
                 try {
@@ -648,6 +650,7 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
             actions.submitTestInvocation()
         },
         loadSamplePersonByDistinctId: async ({ distinctId }) => {
+            hogFlowEditorTestLogic(props).actions.resetAccumulatedVariables()
             // Store the selected distinctId so we can reload it later
             actions.setSelectedPersonDistinctId(distinctId)
             try {

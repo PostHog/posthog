@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+
 import { LemonBanner, LemonLabel, Spinner } from '@posthog/lemon-ui'
 
 import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
@@ -9,6 +11,7 @@ export function MessageTemplateTestPreview({
     email: { subject: string; html: string; text: string; error?: string }
     loading: boolean
 }): JSX.Element {
+    const inertHtml = useMemo(() => (email.html ? withInertLinks(email.html) : ''), [email.html])
     if (loading) {
         return <Spinner />
     }
@@ -21,7 +24,7 @@ export function MessageTemplateTestPreview({
             <div className="font-semibold break-words">{email.subject}</div>
             {email.html ? (
                 <iframe
-                    srcDoc={withInertLinks(email.html)}
+                    srcDoc={inertHtml}
                     sandbox=""
                     title="Test email preview"
                     className="w-full h-64 border rounded"

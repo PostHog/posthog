@@ -180,9 +180,26 @@ describe('messageTemplateTestSendLogic', () => {
         logic.actions.setVariables('{"team":"A"}')
         logic.actions.setVariables('{"team":"AB"}')
 
-        expect(logic.values.previewEmail.subject).toBe('Hi ')
+        expect(logic.values.previewEmail.subject).toBe('Hi {{variables.team}}')
         await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
         expect(logic.values.previewEmail.subject).toBe('Hi AB')
+    })
+
+    it('shows the source of a variable that does not resolve instead of a blank', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi {{variables.task_outpt.summary}}')
+        logic.actions.setVariables('{"task_output":{"summary":"A sample result"}}')
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail.subject).toBe('Hi {{variables.task_outpt.summary}}')
+    })
+
+    it('says a template that exceeds the render limit is too large instead of calling it invalid', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', '{% for i in (1..9999999) %}x{% endfor %}')
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail.error).toContain('too large')
     })
 
     it.each(['', '   '])('treats cleared variables %j as no overrides', (variables) => {

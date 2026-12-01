@@ -611,9 +611,15 @@ describe('hogFlowEditorNotificationTestLogic', () => {
         })
 
         it.each([
-            ['a real test without a recipient sends nothing', false, 0],
-            ['a mocked test without a recipient still runs', true, 1],
-        ])('%s', async (_, mocked, expectedRequests) => {
+            ['a real test without a recipient sends nothing', false, '', 0],
+            [
+                'a real test to an address with template syntax sends nothing',
+                false,
+                '{{variables.recipient}}@example.com',
+                0,
+            ],
+            ['a mocked test without a recipient still runs', true, '', 1],
+        ])('%s', async (_, mocked, override, expectedRequests) => {
             let requests = 0
             useMocks({
                 post: {
@@ -631,6 +637,9 @@ describe('hogFlowEditorNotificationTestLogic', () => {
                 variables: '{"recipient":"other@example.com"}',
                 mock_async_functions: mocked,
             })
+            if (override) {
+                logic.actions.setEmailAddressOverride(override)
+            }
             logic.actions.setSelectedNodeId('email')
 
             logic.actions.submitTestInvocation()
@@ -638,6 +647,17 @@ describe('hogFlowEditorNotificationTestLogic', () => {
 
             expect(requests).toBe(expectedRequests)
         })
+    })
+
+    it('drops step results carried from an earlier sample when another person is chosen', async () => {
+        const stepTests = hogFlowEditorTestLogic({ id: 'test-workflow-id' })
+        stepTests.actions.setTestResult({ status: 'success', nextActionId: null, variables: { carried: true } })
+        expect(stepTests.values.accumulatedVariables).toEqual({ carried: true })
+
+        logic.actions.loadSamplePersonByDistinctId({ distinctId: 'another-person' })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(stepTests.values.accumulatedVariables).toEqual({})
     })
 
     describe('sandbox step test', () => {

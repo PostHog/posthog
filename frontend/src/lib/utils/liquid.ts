@@ -301,10 +301,6 @@ export class LiquidRenderer {
         return this.liquid.parseAndRenderSync(this.decode(template), context)
     }
 
-    public static renderPlainText(template: string, context: Record<string, any>): string {
-        return this.plainTextLiquid.parseAndRenderSync(this.decode(template), context)
-    }
-
     /**
      * Takes the expression as it appears in the template, so it decodes the editor's escaping first.
      */

@@ -1,3 +1,5 @@
+import { isEmail } from 'lib/utils/url'
+
 import type { IntegrationType } from '~/types'
 
 import {
@@ -79,6 +81,10 @@ export function withSandboxRecipient(workflow: HogFlow, actionId: string | null,
     }
     const withRecipient = withSandboxEmail(tested, { to: { ...tested.config.inputs.email.value.to, email } })
     return { ...workflow, actions: workflow.actions.map((action) => (action === tested ? withRecipient : action)) }
+}
+
+export function isLiteralEmail(value: string | null | undefined): value is string {
+    return typeof value === 'string' && isEmail(value) && !/[{}%]/.test(value)
 }
 
 export function withOwnSenderTestRecipient(
