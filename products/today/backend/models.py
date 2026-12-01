@@ -59,6 +59,7 @@ class TodaySeasonalProgress(ProductTeamModel):
                 fields=["team_id", "user_id", "campaign"], name="today_seasonal_progress_unique_user"
             ),
         ]
+        indexes = [models.Index(fields=["user_id"], name="today_seasonal_progress_user")]
 
     def __str__(self) -> str:
         return f"{self.user_id} {self.campaign}"

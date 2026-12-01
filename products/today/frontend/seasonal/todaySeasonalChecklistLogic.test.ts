@@ -49,6 +49,7 @@ const checklist: SeasonalChecklistApi = {
 
 describe('todaySeasonalChecklistLogic', () => {
     beforeEach(() => {
+        jest.clearAllMocks()
         initKeaTests()
         sessionStorage.clear()
     })
@@ -163,7 +164,11 @@ describe('todaySeasonalChecklistLogic', () => {
         logic.unmount()
     })
 
-    it('shows the checklist again when Undo finishes after the checklist came back', async () => {
+    it.each([
+        ['shows the checklist again when the save succeeds', 200, false],
+        ['keeps the checklist hidden when the save fails', 500, true],
+    ])('Undo after the checklist came back %s', async (_name, saveStatus, hidden) => {
+        let dismissSaved = false
         let releaseSaves: () => void = () => {}
         const savesReleased = new Promise<void>((resolve) => {
             releaseSaves = resolve
@@ -174,7 +179,9 @@ describe('todaySeasonalChecklistLogic', () => {
                     const body = (await request.json()) as { dismissed: boolean }
                     if (!body.dismissed) {
                         await savesReleased
+                        return [saveStatus, body]
                     }
+                    dismissSaved = true
                     return [200, body]
                 },
             },
@@ -182,6 +189,7 @@ describe('todaySeasonalChecklistLogic', () => {
         const first = todaySeasonalChecklistLogic({ checklist })
         first.mount()
         first.actions.dismissChecklist()
+        await waitFor(() => expect(dismissSaved).toBe(true))
         const undo = (toast as unknown as jest.Mock).mock.calls.at(-1)[0].action.onClick
         first.unmount()
 
@@ -191,7 +199,10 @@ describe('todaySeasonalChecklistLogic', () => {
         const hiddenWhileSaving = again.values.dismissed
         releaseSaves()
 
-        await waitFor(() => expect(again.values.dismissed).toBe(false))
+        if (hidden) {
+            await waitFor(() => expect(toast.error).toHaveBeenCalled())
+        }
+        await waitFor(() => expect(again.values.dismissed).toBe(hidden))
         expect(hiddenWhileSaving).toBe(true)
         again.unmount()
     })

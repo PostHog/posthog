@@ -229,7 +229,7 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
         listeners(({ values, props, cache }) => {
             const capture = (event: string, properties?: Record<string, unknown>): void =>
                 captureChecklistEvent(event, props, values, properties)
-            const send = (teamId: string, progress: SeasonalProgress): Promise<void> => {
+            const send = (teamId: string, progress: SeasonalProgress): Promise<boolean> => {
                 cache.latest = progress
                 cache.saving = (cache.saving ?? Promise.resolve()).then(async () => {
                     const latest: SeasonalProgress = cache.latest
@@ -240,17 +240,19 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                             dismissed: latest.dismissed,
                         })
                         cache.saved = latest
+                        return true
                     } catch {
                         cache.latest = cache.saved
                         todaySeasonalChecklistLogic
                             .findMounted(props)
                             ?.actions.progressSynced(cache.saved.completedKeys, cache.saved.dismissed)
                         toast.error({ title: "Couldn't save your checklist. Try again." })
+                        return false
                     }
                 })
                 return cache.saving
             }
-            const saveProgress = (): Promise<void> =>
+            const saveProgress = (): Promise<boolean> =>
                 send(String(values.currentTeamId), { completedKeys: values.completedKeys, dismissed: values.dismissed })
             return {
                 openChecklist: () => capture(EVENTS.opened),
@@ -302,7 +304,10 @@ export const todaySeasonalChecklistLogic: LogicWrapper<todaySeasonalChecklistLog
                                     mounted.actions.restoreChecklist()
                                     return
                                 }
-                                void send(teamId, { completedKeys, dismissed: false }).then(() => {
+                                void send(teamId, { completedKeys, dismissed: false }).then((saved) => {
+                                    if (!saved) {
+                                        return
+                                    }
                                     todaySeasonalChecklistLogic
                                         .findMounted(props)
                                         ?.actions.progressSynced(completedKeys, false)
