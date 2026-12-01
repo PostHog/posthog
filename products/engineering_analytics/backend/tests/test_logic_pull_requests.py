@@ -37,6 +37,7 @@ from products.engineering_analytics.backend.tests._logic_helpers import (
     _PR_LIST,
     _RUN_QUERY,
     _ago,
+    _ago_offset_with_duration,
     _dt,
     _EndpointsWarehouseMixin,
     _header,
@@ -617,6 +618,35 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         )
         [item] = api.list_pull_requests(team=self.team).items
         assert item.ci == CIStatusRollup(runs=3, passing=0, failing=0, pending=0, inconclusive=3)
+
+    def test_push_wall_time_spans_only_runs_that_did_ci_work(self) -> None:
+        early_skip_start, early_skip_end = _ago_offset_with_duration(6, 0, 3)
+        ci_start, ci_end = _ago_offset_with_duration(5, 0, 600)
+        label_start, label_end = _ago_offset_with_duration(3, 0, 30)
+        review_start, review_end = _ago_offset_with_duration(3, 60, 2)
+        skipped_start, skipped_end = _ago_offset_with_duration(1, 0, 2)
+        self._create_table(
+            "github_pull_requests",
+            PULL_REQUESTS_COLUMNS,
+            [_pr_row(81, "alice", "open", 0, _ago(6), head_sha="sha81b")],
+        )
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(9409, "E2E", "sha81a", "completed", "skipped", early_skip_start, early_skip_end, pr_number=81),
+                _run_row(9410, "CI", "sha81a", "completed", "success", ci_start, ci_end, pr_number=81),
+                _run_row(9412, "CI", "sha81a", "completed", "skipped", label_start, label_end, pr_number=81),
+                _run_row(9413, "Review", "sha81a", "completed", "skipped", review_start, review_end, pr_number=81),
+                _run_row(9414, "CI", "sha81b", "completed", "skipped", skipped_start, skipped_end, pr_number=81),
+            ],
+        )
+        [item] = api.list_pull_requests(team=self.team).items
+        assert item.pushes == 2
+        assert [(p.head_sha, p.started_at, p.wall_seconds) for p in item.push_history] == [
+            ("sha81a", _dt(early_skip_start), 600),
+            ("sha81b", _dt(skipped_start), None),
+        ]
 
     def test_pr_cost_aggregates_billable_jobs_across_runs(self) -> None:
         self._create_table(

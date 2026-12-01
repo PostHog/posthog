@@ -68,7 +68,6 @@ from products.replay_vision.backend.tests.helpers import create_experiment
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
 from products.workflows.backend.facade.blast_radius import INCOMPLETE_AUDIENCE_CONDITION
-from products.workflows.backend.facade.enums import HogFlowOriginProduct
 from products.workflows.backend.facade.transactional_emails import create_code_email_workflow
 from products.workflows.backend.facade.writes import update_workflow
 from products.workflows.backend.models.hog_flow.hog_flow import SUPPORTED_ACTION_TYPES, HogFlow
@@ -9714,33 +9713,10 @@ class TestReplayVisionActionValidation(APIBaseTest):
         assert "session recordings" in response.json()["detail"], response.json()
         rerun.assert_not_called()
 
-    @parameterized.expand(
-        [
-            (f"{origin}_{'flag_on' if flag_on else 'flag_off'}", origin, flag_on)
-            for origin in ("code_key", "template")
-            for flag_on in (False, True)
-        ]
-    )
-    def test_a_rerun_replays_code_sends_only_while_the_code_send_flag_is_on(self, _name, origin, flag_on) -> None:
-        if origin == "code_key":
-            flow_id = create_code_email_workflow(team_id=self.team.id, key="welcome")
-        else:
-            flow_id = HogFlow.objects.create(
-                team=self.team,
-                name="Welcome template",
-                status="active",
-                trigger={"type": "event", "filters": {}},
-                actions=[_TRIGGER],
-                origin_product=HogFlowOriginProduct.TRANSACTIONAL_EMAILS,
-            ).id
+    def test_a_rerun_replays_code_sends(self) -> None:
+        flow_id = create_code_email_workflow(team_id=self.team.id, key="welcome")
 
-        with (
-            patch(
-                "products.workflows.backend.presentation.views.hog_flow.feature_enabled_or_false",
-                side_effect=lambda key, *args, **kwargs: flag_on and key == "workflows-email-from-code",
-            ),
-            patch("products.workflows.backend.presentation.views.hog_flow.rerun_hog_invocations") as rerun,
-        ):
+        with patch("products.workflows.backend.presentation.views.hog_flow.rerun_hog_invocations") as rerun:
             rerun.return_value = MagicMock(status_code=200, json=lambda: {"queued_count": 1, "skipped_count": 0})
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}/rerun/",
@@ -9749,7 +9725,7 @@ class TestReplayVisionActionValidation(APIBaseTest):
             )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert rerun.call_args.kwargs["payload"]["replay_code_sends"] is flag_on
+        assert rerun.call_args.kwargs["payload"]["replay_code_sends"] is True
 
     def test_a_variables_only_edit_is_checked_against_the_staged_draft_too(self) -> None:
         self._enable_access_control()
@@ -10269,19 +10245,18 @@ class TestAddToStaticCohortActionValidation(APIBaseTest):
         }
 
     def _save(self, trigger: dict = _TRIGGER, status_: str = "draft", **extra: Any):
-        with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=True):
-            return self.client.post(
-                f"/api/projects/{self.team.id}/hog_flows",
-                {
-                    "name": "Onboarding",
-                    "status": status_,
-                    "actions": [trigger, self._step(self.cohort.id)],
-                    "edges": [],
-                },
-                format="json",
-                HTTP_X_POSTHOG_CLIENT="mcp",
-                **extra,
-            )
+        return self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {
+                "name": "Onboarding",
+                "status": status_,
+                "actions": [trigger, self._step(self.cohort.id)],
+                "edges": [],
+            },
+            format="json",
+            HTTP_X_POSTHOG_CLIENT="mcp",
+            **extra,
+        )
 
     def _restrict_cohort(self, *, resource_level: str | None, object_level: str | None) -> None:
         self.organization.available_product_features = [
@@ -10341,12 +10316,11 @@ class TestAddToStaticCohortActionValidation(APIBaseTest):
         )
         self._restrict_cohort(resource_level=None, object_level="viewer")
 
-        with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=True):
-            response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
-                {"name": "Renamed", "actions": [_TRIGGER, self._step(self.cohort.id)]},
-                format="json",
-            )
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+            {"name": "Renamed", "actions": [_TRIGGER, self._step(self.cohort.id)]},
+            format="json",
+        )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
 
@@ -10370,24 +10344,22 @@ class TestAddToStaticCohortActionValidation(APIBaseTest):
         )
         self._restrict_cohort(resource_level=None, object_level="viewer")
 
-        with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=True):
-            response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
-                {"actions": [_TRIGGER, self._step(self.cohort.id)]},
-                format="json",
-            )
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+            {"actions": [_TRIGGER, self._step(self.cohort.id)]},
+            format="json",
+        )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
-    def test_a_lenient_draft_save_checks_the_cohort_while_the_flag_is_off(self) -> None:
+    def test_a_lenient_draft_save_checks_the_cohort(self) -> None:
         self._restrict_cohort(resource_level=None, object_level="viewer")
 
-        with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=False):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/hog_flows",
-                {"name": "Onboarding", "actions": [_TRIGGER, self._step(self.cohort.id)], "edges": []},
-                format="json",
-            )
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Onboarding", "actions": [_TRIGGER, self._step(self.cohort.id)], "edges": []},
+            format="json",
+        )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
@@ -10415,13 +10387,12 @@ class TestOptOutOfMessagesActionValidation(APIBaseTest):
         }
 
     def _request(self, method: str, path: str, data: dict, strict: bool = True):
-        with patch("products.workflows.backend.presentation.views.hog_flow.gated_template_enabled", return_value=True):
-            return getattr(self.client, method)(
-                f"/api/projects/{self.team.id}/hog_flows{path}",
-                data,
-                format="json",
-                headers={"X-PostHog-Client": "mcp"} if strict else None,
-            )
+        return getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/hog_flows{path}",
+            data,
+            format="json",
+            headers={"X-PostHog-Client": "mcp"} if strict else None,
+        )
 
     def _category(self, category_type: str = "marketing") -> UUID:
         category_id = create_message_category_for_test(team_id=self.team.id, key="updates", name="Updates")
