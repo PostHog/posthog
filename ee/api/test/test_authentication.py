@@ -4,6 +4,7 @@ import json
 import uuid
 import smtplib
 import datetime
+from collections.abc import Callable
 from contextlib import nullcontext
 from hashlib import sha256
 from types import SimpleNamespace
@@ -329,18 +330,31 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(social_auth.uid, f"{self.config.oidc_issuer_url}:example-user")
         self.assertEqual(social_auth.extra_data, {})
 
-    @parameterized.expand([("identical", ""), ("trailing_space", " ")])
-    def test_a_replayed_authorization_code_is_rejected(self, _name: str, padding: str) -> None:
+    @parameterized.expand(
+        [
+            ("identical_legacy", False, str),
+            ("trailing_space_legacy", False, lambda code: f"{code} "),
+            ("case_legacy", False, str.upper),
+            ("whitespace_punctuation_and_unicode_legacy", False, lambda code: code.replace("Ab-C_", "Ａb\tC.")),
+            ("case_with_issuer", True, str.upper),
+        ]
+    )
+    def test_a_replayed_authorization_code_is_rejected(
+        self, _name: str, issuer_supported: bool, replay_code: Callable[[str], str]
+    ) -> None:
         self.user.email = "member@example.com"
         self.user.save()
         self.client.logout()
 
-        code = uuid.uuid4().hex
-        first = self._complete_oidc_login("member@example.com", code=code)
+        code = f"Ab-C_{uuid.uuid4().hex}"
+        first = self._complete_oidc_login("member@example.com", code=code, issuer_supported=issuer_supported)
         self.assertEqual(first.status_code, 302)
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
 
-        replayed = self._complete_oidc_login("member@example.com", code=f"{code}{padding}")
+        self.client = APIClient()
+        replayed = self._complete_oidc_login(
+            "member@example.com", code=replay_code(code), issuer_supported=issuer_supported
+        )
         self.assertEqual(replayed.status_code, 302)
         query = parse_qs(urlparse(replayed["Location"]).query)
         self.assertEqual(query["error_code"], ["social_login_failure"])
