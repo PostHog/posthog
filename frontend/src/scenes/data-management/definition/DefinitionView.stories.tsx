@@ -94,6 +94,25 @@ function insightsListMock(insights: Record<string, unknown>[]): Record<string, u
     return { count: insights.length, next: null, previous: null, results: insights }
 }
 
+// The events the story's property was sent with, most recently seen first.
+const MOCK_TOP_EVENTS = [
+    {
+        ...MOCK_EVENT_DEFINITION,
+        id: '11',
+        name: 'subscription_upgraded',
+        tags: ['billing'],
+        last_seen_at: '2026-04-29T21:00:00Z',
+    },
+    { ...MOCK_EVENT_DEFINITION, id: '12', name: 'checkout_started', tags: [], last_seen_at: '2026-04-28T14:00:00Z' },
+    {
+        ...MOCK_EVENT_DEFINITION,
+        id: '13',
+        name: 'plan_viewed',
+        tags: ['pricing'],
+        last_seen_at: '2026-03-02T09:00:00Z',
+    },
+]
+
 function propertyUsageDecorator(
     queryUsage: number,
     insights: Record<string, unknown>[]
@@ -102,6 +121,12 @@ function propertyUsageDecorator(
         get: {
             '/api/projects/:project_id/property_definitions/:id/': MOCK_PROPERTY_DEFINITION,
             '/api/projects/:project_id/insights/': insightsListMock(insights),
+            '/api/projects/:project_id/event_definitions/': {
+                count: MOCK_TOP_EVENTS.length,
+                next: null,
+                previous: null,
+                results: MOCK_TOP_EVENTS,
+            },
         },
         post: {
             '/api/projects/:project_id/property_definitions/usage_metrics/': {

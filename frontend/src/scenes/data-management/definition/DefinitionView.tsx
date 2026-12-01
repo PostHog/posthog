@@ -51,10 +51,12 @@ import {
     EventDefinition,
     FilterLogicalOperator,
     PropertyDefinition,
+    PropertyDefinitionType,
     PropertyDefinitionVerificationStatus,
 } from '~/types'
 
 import { getEventDefinitionIcon, getPropertyDefinitionIcon } from '../events/DefinitionHeader'
+import { PropertyDefinitionTopEvents } from './PropertyDefinitionTopEvents'
 import { DefinitionUsageSection } from './usage/DefinitionUsageSection'
 import { PropertyDefinitionUsage } from './usage/PropertyDefinitionUsage'
 import { propertyUsageEntry } from './usage/propertyUsageEntry'
@@ -511,6 +513,17 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
             <SceneDivider />
 
             {usageEntry && <PropertyDefinitionUsage entry={usageEntry} />}
+
+            {isProperty &&
+                showUsageSection &&
+                !isVirtual &&
+                definition.id !== 'new' &&
+                (definition as PropertyDefinition).type === PropertyDefinitionType.Event && (
+                    <>
+                        <PropertyDefinitionTopEvents propertyName={definition.name} />
+                        <SceneDivider />
+                    </>
+                )}
 
             {isEvent && definition.id !== 'new' && (
                 <>
