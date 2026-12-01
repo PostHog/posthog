@@ -259,20 +259,21 @@ def get_pricing_policies() -> list[PricingPolicy]:
     rows = data.get("policies")
     if not isinstance(rows, list):
         raise AIGatewayInternalError("pricing policies response had no policies")
-    policies = []
-    for row in rows:
-        if not isinstance(row, dict):
-            raise AIGatewayInternalError("pricing policies response had a policy that was not an object")
-        product, kind, rate_bps = row.get("product"), row.get("kind"), row.get("rate_bps")
-        if not isinstance(product, str) or not product:
-            raise AIGatewayInternalError("pricing policies response had a policy with no product")
-        if not isinstance(kind, str) or not kind:
-            raise AIGatewayInternalError(f"pricing policies response had no kind for {product}")
-        # bool is an int subclass, and a true rate would read as 1 basis point.
-        if rate_bps is not None and (isinstance(rate_bps, bool) or not isinstance(rate_bps, int)):
-            raise AIGatewayInternalError(f"pricing policies response had an invalid rate_bps for {product}")
-        policies.append(PricingPolicy(product=product, kind=kind, rate_bps=rate_bps))
-    return policies
+    return [_pricing_policy(row) for row in rows]
+
+
+def _pricing_policy(row: Any) -> PricingPolicy:
+    if not isinstance(row, dict):
+        raise AIGatewayInternalError("pricing policies response had a policy that was not an object")
+    product, kind, rate_bps = row.get("product"), row.get("kind"), row.get("rate_bps")
+    if not isinstance(product, str) or not product:
+        raise AIGatewayInternalError("pricing policies response had a policy with no product")
+    if not isinstance(kind, str) or not kind:
+        raise AIGatewayInternalError(f"pricing policies response had no kind for {product}")
+    # bool is an int subclass, and a true rate would read as 1 basis point.
+    if rate_bps is not None and (isinstance(rate_bps, bool) or not isinstance(rate_bps, int)):
+        raise AIGatewayInternalError(f"pricing policies response had an invalid rate_bps for {product}")
+    return PricingPolicy(product=product, kind=kind, rate_bps=rate_bps)
 
 
 @dataclasses.dataclass(frozen=True)

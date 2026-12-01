@@ -299,6 +299,22 @@ def _period_days(period: str, today: date) -> WalletDays:
     return WalletDays(start=today - timedelta(days=29), end=tomorrow)
 
 
+def _period_filter(request: HttpRequest) -> tuple[Filters, str | None]:
+    """The period filter and its period, which is None when the request names one the filter does not offer."""
+    form = WalletPeriodForm(request.GET if "period" in request.GET else None)
+    filters = Filters(
+        form=form,
+        groups=(FieldGroup(title="Period", field_names=("period",)),),
+        submit_label="Show period",
+        compact=True,
+    )
+    if not form.is_bound:
+        return filters, LAST_30_DAYS
+    if not form.is_valid():
+        return filters, None
+    return filters, form.cleaned_data["period"] or LAST_30_DAYS
+
+
 def _usd(amount: Decimal) -> str:
     sign = "-" if amount < 0 else ""
     if 0 < abs(amount) < Decimal("0.01"):
@@ -336,18 +352,9 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                     ),
                 )
             )
-        form = WalletPeriodForm(request.GET if "period" in request.GET else None)
-        filters = Filters(
-            form=form,
-            groups=(FieldGroup(title="Period", field_names=("period",)),),
-            submit_label="Show period",
-            compact=True,
-        )
-        period = LAST_30_DAYS
-        if form.is_bound:
-            if not form.is_valid():
-                return Page(blocks=(filters,))
-            period = form.cleaned_data["period"] or LAST_30_DAYS
+        filters, period = _period_filter(request)
+        if period is None:
+            return Page(blocks=(filters,))
         days = _period_days(period, datetime.now(UTC).date())
         organization_url = RECORD_TYPES["organization"].url(organization)
         try:
@@ -432,18 +439,9 @@ class AIGatewayProductsTool(ConsoleTool):
                     ),
                 )
             )
-        form = WalletPeriodForm(request.GET if "period" in request.GET else None)
-        filters = Filters(
-            form=form,
-            groups=(FieldGroup(title="Period", field_names=("period",)),),
-            submit_label="Show period",
-            compact=True,
-        )
-        period = LAST_30_DAYS
-        if form.is_bound:
-            if not form.is_valid():
-                return Page(blocks=(filters,))
-            period = form.cleaned_data["period"] or LAST_30_DAYS
+        filters, period = _period_filter(request)
+        if period is None:
+            return Page(blocks=(filters,))
         days = _period_days(period, datetime.now(UTC).date())
         try:
             products = api.product_usage(days.start, days.end)
