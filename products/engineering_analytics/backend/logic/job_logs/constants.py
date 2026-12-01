@@ -3,7 +3,5 @@
 # module has no dependencies so that the read path does not import the OTel SDK.
 CI_LOGS_SERVICE_NAME = "github-ci-logs"
 
-# A pytest ``FAILED <nodeid>`` line, with the node id as group 1. The log thinning and the ci_failures
-# view share it, so they agree on which lines are failures. ClickHouse's re2 reads ``\S`` as ASCII only,
-# so Python must compile it with ``re.ASCII``.
+# The ci_failures view runs this in ClickHouse, whose re2 reads ``\S`` as ASCII only: compile with ``re.ASCII``.
 PYTEST_FAILED_TEST_PATTERN = r"FAILED (\S+::\S+)"
