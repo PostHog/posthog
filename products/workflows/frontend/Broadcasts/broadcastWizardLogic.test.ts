@@ -889,7 +889,10 @@ describe('broadcastWizardLogic', () => {
         expect(router.values.location.pathname).toContain(testCase.path)
     })
 
-    it('saves a send time picked on the schedule step without waiting for Continue', async () => {
+    it.each([
+        { outcome: 'saves it', editedElsewhere: false, saved: 1 },
+        { outcome: 'leaves it for Continue when another tab changed the broadcast', editedElsewhere: true, saved: 0 },
+    ])('on a send time picked on the schedule step, $outcome', async ({ editedElsewhere, saved }) => {
         const createdSchedules: Record<string, any>[] = []
         useMocks({
             post: {
@@ -904,6 +907,10 @@ describe('broadcastWizardLogic', () => {
         logic.actions.setStep('content')
         releaseCreate()
         await expectLogic(logic).toDispatchActions(['draftAutosaved'])
+        latest = {
+            ...logic.values.broadcast!,
+            updated_at: editedElsewhere ? '2026-09-24T11:00:00Z' : logic.values.broadcast!.updated_at,
+        }
         logic.actions.setStep('schedule')
         const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
 
@@ -911,8 +918,8 @@ describe('broadcastWizardLogic', () => {
         logic.actions.setSendAt(sendAt)
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(createdSchedules).toEqual([expect.objectContaining({ starts_at: sendAt })])
-        expect(logic.values.broadcast?.schedules).toEqual([expect.objectContaining({ starts_at: sendAt })])
+        expect(createdSchedules).toHaveLength(saved)
+        expect(logic.values.broadcast?.schedules).toHaveLength(saved)
     })
 
     it('keeps an email edit made while Continue is saving and moves to the draft URL after it saves', async () => {

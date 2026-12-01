@@ -2893,9 +2893,14 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
         setRecurringRepeating: () => actions.autosaveSchedule(),
         setScheduleTimezone: () => actions.autosaveSchedule(),
         autosaveSchedule: async (_, breakpoint) => {
+            // Read before the wait, so moving to another step within it still saves the pick.
+            const pickedOnScheduleStep = values.currentStep === 'schedule'
             await breakpoint(1000)
+            // Switching to Send now deletes the saved schedule, so that waits for Continue.
             if (
-                values.currentStep !== 'schedule' ||
+                !pickedOnScheduleStep ||
+                values.scheduleMode === 'now' ||
+                values.launching ||
                 values.broadcast?.status !== 'draft' ||
                 !values.currentProjectId ||
                 cache.handedOffToWorkflowEditor
@@ -2906,7 +2911,14 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             try {
                 // Inside the queued save, so a Continue queued behind it sees this schedule and doesn't create a second.
                 await getSaveQueue(cache, values).run(async () => {
-                    actions.draftAutosaved(await saveDraftSchedule(projectId, values.broadcast!, values))
+                    const loaded = values.broadcast!
+                    // Schedule writes skip the flow's edit check, so a broadcast launched or edited in another tab is
+                    // left for Continue to report.
+                    const latest = await hogFlowsRetrieve(projectId, loaded.id)
+                    if (values.launching || latest.status !== 'draft' || latest.updated_at !== loaded.updated_at) {
+                        return
+                    }
+                    actions.draftAutosaved(await saveDraftSchedule(projectId, loaded, values))
                 })
             } catch {
                 // Continue saves the schedule again and reports a lasting failure.
