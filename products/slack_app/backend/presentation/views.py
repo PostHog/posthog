@@ -451,7 +451,7 @@ class SlackAppChannelSettingsSerializer(serializers.Serializer):
     untagged_question_mode = serializers.ChoiceField(
         choices=SlackChannelQuestionMode.choices,
         allow_null=True,
-        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A person who turned untagged answers off is never answered.",
+        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.",
     )
     updated_by_name = serializers.CharField(
         allow_null=True,
@@ -487,7 +487,7 @@ class SlackAppChannelSettingsUpdateSerializer(serializers.Serializer):
     untagged_question_mode = serializers.ChoiceField(
         choices=SlackChannelQuestionMode.choices,
         allow_null=True,
-        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A person who turned untagged answers off is never answered.",
+        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.",
     )
 
 

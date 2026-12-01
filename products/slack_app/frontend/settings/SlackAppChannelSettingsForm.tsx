@@ -116,7 +116,7 @@ export function SlackAppChannelSettingsForm({
             </LemonField.Pure>
             <LemonField.Pure
                 label="Questions without a tag"
-                help="What PostHog does with a question in this channel that doesn't tag it, when it can answer it. People who turned these answers off for themselves don't get one."
+                help="What PostHog does with a question in this channel that doesn't tag it, when it can answer it. Answer automatically applies only to people who haven't picked their own setting."
             >
                 <LemonSelect
                     fullWidth
