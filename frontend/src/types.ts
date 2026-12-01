@@ -4918,6 +4918,7 @@ export interface Experiment {
     saved_metrics: any[]
     parameters: {
         custom_exposure_filter?: FilterType
+        minimum_detectable_effect?: number
         variant_screenshot_media_ids?: Record<string, string[]>
         variant_notes?: Record<string, string>
         /** Present when the experiment was created from an LLM prompt via /create_from_prompt/. */
