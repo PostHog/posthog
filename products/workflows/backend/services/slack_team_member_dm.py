@@ -5,6 +5,7 @@ goes to an active member of the project's organization who can access the projec
 controls therefore cannot point the PostHog bot at an arbitrary person in the Slack workspace.
 """
 
+import re
 import uuid
 import hashlib
 
@@ -59,6 +60,7 @@ class _SendRefused(Exception):
 
 
 _UNCONFIRMED_SEND_ERRORS = frozenset({"fatal_error", "internal_error", "service_unavailable"})
+_SLACK_ERROR_CODE = re.compile(r"[a-z0-9_]+")
 
 
 def send_team_member_slack_dm(
@@ -98,6 +100,15 @@ def send_team_member_slack_dm(
     client.set(key, f"{_SENT_PREFIX}{slack_user_id}", ex=_SENT_TTL_SECONDS)
     return TeamMemberSlackDmResult(
         outcome=TeamMemberSlackDmOutcome.SENT, detail="The message was sent.", slack_user_id=slack_user_id
+    )
+
+
+def _may_have_posted(exc: SlackApiError, code: str | None) -> bool:
+    return (
+        getattr(exc.response, "status_code", None) != 200
+        or code is None
+        or not _SLACK_ERROR_CODE.fullmatch(code)
+        or code in _UNCONFIRMED_SEND_ERRORS
     )
 
 
@@ -145,9 +156,7 @@ def _post(slack: SlackIntegration, team: Team, slack_user_id: str, text: str) ->
         )
     except SlackApiError as exc:
         code = _slack_error_code(exc)
-        if not _is_rate_limited(exc) and (
-            getattr(exc.response, "status_code", None) != 200 or code is None or code in _UNCONFIRMED_SEND_ERRORS
-        ):
+        if not _is_rate_limited(exc) and _may_have_posted(exc, code):
             logger.warning("slack_dm_team_member_outcome_unknown", team_id=team.id, error=code)
             raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
         logger.warning("slack_dm_team_member_failed", team_id=team.id, error=code)
