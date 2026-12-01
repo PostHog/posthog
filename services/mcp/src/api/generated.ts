@@ -372,7 +372,7 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
        *
@@ -418,7 +418,7 @@ export namespace Schemas {
     }
 
     export interface AEOModifierEngineCount {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers from this engine whose searches used the modifier. */
       answers: number;
@@ -659,7 +659,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineCheck {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone.
        *
@@ -802,7 +802,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -871,7 +871,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -944,7 +944,7 @@ export namespace Schemas {
     export interface AEOPromptDailyEngineStats {
       /** Day, in the project's timezone. */
       date: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks on this engine that day, failed ones included. */
       checks: number;
@@ -962,7 +962,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineDomainShare {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** One of the most cited domains across all engines in the window. */
       domain: string;
@@ -973,7 +973,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineSentiment {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Answers in the last 30 days whose brand sentences read positive. */
       positive: number;
@@ -996,7 +996,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly mention_rate: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Checks of the prompt on this engine, failed ones included. */
       checks: number;
@@ -1125,14 +1125,14 @@ export namespace Schemas {
          * @nullable
          */
       avg_position: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
     }
 
     export interface AEOPromptSetEngineTopicCounts {
       /** Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'. */
       readonly mention_rate: number;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'openai-no-search' answers from training data alone, without web search. */
       engine: string;
       /** Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'. */
       topic: string;
@@ -1366,6 +1366,29 @@ export namespace Schemas {
       is_target: boolean;
     }
 
+    export interface AEORankedTopicBrand {
+      /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+      topic: string;
+      /** The brand's registrable domain, matching a row in 'brands'. */
+      domain: string;
+      /** Answered checks in the current window for this topic: the denominator of 'visibility'. */
+      answers: number;
+      /** Of those, the answers that named the brand or cited its domain. */
+      answers_mentioning: number;
+      /**
+         * Share (0-1) of the topic's answers that named the brand or cited its domain.
+         * @nullable
+         */
+      visibility: number | null;
+      /** Answers whose text names the brand: the base of 'average_place'. */
+      answers_placed: number;
+      /**
+         * Average mention order of the brand in the answers whose text names it, counting only the ranked brands: 1 means it was named before every other ranked brand. Lower is better. Null when no answer names it in its text.
+         * @nullable
+         */
+      average_place: number | null;
+    }
+
     export interface AEOPromptSetRankings {
       /** The project's brand and up to 10 competitors, most visible first. Competitors are the ones confirmed in the brand catalog, matched by name and aliases. Until any are confirmed, they are the competitors setup suggested, and without those the brands behind the domains the engines cite most, leaving out the project's own brand on any domain and a fixed list of review sites, forums and social networks, and a common-word domain name can over-count. */
       brands: AEORankedBrand[];
@@ -1375,6 +1398,8 @@ export namespace Schemas {
       top_domains: AEORankedDomain[];
       /** The 20 pages the engines cited most in the window, most cited first. */
       top_pages: AEORankedPage[];
+      /** Visibility and mention order per topic and ranked brand in the current window: a cell for every topic with answers and every brand in 'brands'. Topics are ordered by name, with the prompts that have no topic last. */
+      topic_brands: AEORankedTopicBrand[];
       /** Length of each window in days. */
       days: number;
       /** First day of the current window, in the project's timezone. */
@@ -1442,6 +1467,69 @@ export namespace Schemas {
       target_rank: number | null;
       /** The project's tracked keywords that appear in the search, alphabetical. */
       keywords: string[];
+    }
+
+    export interface AEOTopicBrandPrompt {
+      /** ID of the tracked prompt. */
+      prompt_id: string;
+      /** The prompt's current text. */
+      prompt: string;
+      /** Answered checks of the prompt in the window, under this topic. */
+      answers: number;
+      /** Answers that named the project's brand or cited its site. */
+      target_answers_mentioning: number;
+      /**
+         * Share (0-1) of the answers that named the project's brand or cited its site.
+         * @nullable
+         */
+      target_visibility: number | null;
+      /**
+         * The project's average mention order. Average mention order of the brand in the answers whose text names it, counting only the ranked brands: 1 means it was named before every other ranked brand. Lower is better. Null when no answer names it in its text.
+         * @nullable
+         */
+      target_average_place: number | null;
+      /** Answers that named the compared brand or cited its domain. */
+      brand_answers_mentioning: number;
+      /**
+         * Share (0-1) of the answers that named the compared brand or cited its domain.
+         * @nullable
+         */
+      brand_visibility: number | null;
+      /**
+         * The compared brand's average mention order. Average mention order of the brand in the answers whose text names it, counting only the ranked brands: 1 means it was named before every other ranked brand. Lower is better. Null when no answer names it in its text.
+         * @nullable
+         */
+      brand_average_place: number | null;
+    }
+
+    export interface AEOPromptSetTopicBrandPrompts {
+      /** Every prompt with answers under the topic, the ones naming the compared brand most first. */
+      prompts: AEOTopicBrandPrompt[];
+      /** Length of the window in days. */
+      days: number;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+       *
+       * * `all` - All
+       * * `branded` - Branded
+       * * `non_branded` - Non-branded */
+      branded: BrandedSegmentEnum;
+      /**
+         * The answer engine every count covers, as requested. Null when every engine counts.
+         * @nullable
+         */
+      engine: string | null;
+      /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+      topic: string;
+      /** The compared brand's registrable domain, as requested. */
+      domain: string;
+      /** The compared brand's name, as in the rankings. */
+      name: string;
+      /** Whether the compared brand is the project's own, so both sides are the same. */
+      is_target: boolean;
     }
 
     export interface AEOPromptStats {
@@ -36672,11 +36760,8 @@ export namespace Schemas {
     }
 
     export interface CustomerioSegment {
-      /**
-         * The segment's id.
-         * @maxLength 200
-         */
-      id: string;
+      /** The segment's id. */
+      id: string | number;
       /** The segment's name. */
       name: string;
       /** The segment's type: `dynamic`, or `static` for a hand-made list. */
@@ -36687,7 +36772,7 @@ export namespace Schemas {
 
     export interface CustomerioSenderIdentity {
       /** The sender identity's id, which templates name in `from_identity_id`. */
-      id: string;
+      id: string | number;
       /** The address the sender sends from. */
       email: string;
       /** The sender's display name. */
@@ -90942,6 +91027,20 @@ export namespace Schemas {
       results: TicketMessage[];
     }
 
+    export interface TicketTag {
+      /** Tag name, as it appears on tickets. */
+      name: string;
+    }
+
+    export interface PaginatedTicketTagList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: TicketTag[];
+    }
+
     /**
      * * `widget` - widget
      * * `email` - email
@@ -110911,8 +111010,8 @@ export namespace Schemas {
     export interface QueryBatchQuery {
       /** What to run. */
       target: QueryBatchTarget;
-      /** The panel's time range. Relative expressions keep the cache key the same across reloads. */
-      time: QueryBatchTime;
+      /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
+      time?: QueryBatchTime | null;
       /**
          * SQL variable values by variable ID, as `/query` takes in `variables_override`.
          * @nullable
@@ -121083,6 +121182,35 @@ export namespace Schemas {
       task_id: string;
     }
 
+    export interface SlackScoutChat {
+      /** Id of the Slack data warehouse source the scout reads. */
+      source_id: string;
+      /**
+         * Ids of the channels the scout reads, at most 20. Every channel must already have synced its message table.
+         * @minItems 1
+         * @maxItems 20
+         * @items.maxLength 64
+         */
+      channel_ids: string[];
+      /**
+         * What the person typed in the form's 'What to look for' field, if anything.
+         * @maxLength 4000
+         */
+      steer?: string;
+      /**
+         * The scout name the person typed in the form, if any.
+         * @maxLength 200
+         */
+      display_name?: string;
+      /**
+         * The schedule picked in the form, as a five-field cron expression. Null for the daily default.
+         * @maxLength 100
+         * @nullable
+         * @pattern ^[0-9*\/,\- ]+$
+         */
+      run_cron_schedule?: string | null;
+    }
+
     export interface ScoutChatTaskCreate {
       /** Which scout chat to start: `author_scout` (guided scout authoring), `fleet_overview` (health of the scout fleet), or `recent_signals` (walk through recently emitted signals). The prompt template is owned server-side.
        *
@@ -121100,6 +121228,8 @@ export namespace Schemas {
          * @maxLength 2000
          */
       user_prompt?: string;
+      /** Optional Slack source and channels from the Slack channel scout form. The chat then samples recent messages in those channels, drafts the scout with the user, and creates it with the Slack source as owner. `author_scout` only, and not together with `suggestion_id` or `user_prompt`. */
+      slack_channels?: SlackScoutChat;
     }
 
     /**
@@ -126766,10 +126896,20 @@ export namespace Schemas {
          */
       channel_ids: string[];
       /**
-         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints.
+         * What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.
          * @maxLength 4000
          */
       steer?: string;
+      /**
+         * Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.
+         * @maxLength 20000
+         */
+      instructions?: string;
+      /**
+         * Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.
+         * @maxLength 1000
+         */
+      description?: string;
       /**
          * Optional five-field cron expression evaluated in the project timezone, e.g. '0 9 * * 1-5'. Occurrences must be at least 30 minutes apart. Omit for the daily default.
          * @maxLength 100
@@ -144197,6 +144337,66 @@ export namespace Schemas {
       NonBranded: 'non_branded',
     } as const;
 
+    export type AeoPromptsTopicBrandPromptsParams = {
+    /**
+     * Registrable domain of a brand in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string;
+    /**
+     * The topic whose prompts to list, as in the rankings' 'topic_brands'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    brand_topic: string;
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsTopicBrandPromptsBranded;
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.
+     * @maxLength 200
+     * @nullable
+     */
+    topic?: string | null;
+    };
+
+    export type AeoPromptsTopicBrandPromptsBranded = typeof AeoPromptsTopicBrandPromptsBranded[keyof typeof AeoPromptsTopicBrandPromptsBranded];
+
+
+    export const AeoPromptsTopicBrandPromptsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
     export type AiObservabilityErrorsListParams = {
     /**
      * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
@@ -147292,6 +147492,22 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string;
     };
 
     export type ConversationsViewsListParams = {
