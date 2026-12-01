@@ -128,7 +128,7 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
         "closing_question_with_options": OfflineScorer(
             kind="boolean", version=UUID("01a18a1a-ac25-7edf-9a85-3e9265372f13")
         ),
-        "code_changes_section": OfflineScorer(kind="boolean", version=UUID("01a18a1a-b405-7552-b711-2669347f62e4")),
+        "code_changes_section": OfflineScorer(kind="boolean", version=UUID("01a2335c-3973-71fc-ab95-a4d37d37fcf4")),
         "experiment_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d2cb-7a93-9c7d-5edf3058f983")),
         "flag_url_in_report": OfflineScorer(kind="boolean", version=UUID("01a22e2b-d973-7c22-ba9d-76a48908076a")),
         "low_traffic_note": OfflineScorer(kind="boolean", version=UUID("01a22e2b-e1db-7f25-bb6c-2890a926a16f")),

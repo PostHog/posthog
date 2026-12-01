@@ -73,6 +73,8 @@ CREATE_TOOL = "experiment-create"
 QUESTION_TOOL = "AskUserQuestion"
 FILE_EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
 ACTIVATION_EVENTS = frozenset({"signed_up", "uploaded_file"})
+_NOT_A_CODE_CHANGE_RE = re.compile(r"(?:^|/)\.claude/|\.tsbuildinfo$")
+_REPO_PATH_RE = re.compile(r"[\w.@+-]+(?:/[\w.@+-]+)*")
 
 # Same shape as the cli_mcp URL pattern: stop at whitespace and the delimiters that wrap a link in
 # Markdown, JSON or TOON, and at a backslash, because tool results arrive JSON-escaped.
@@ -235,9 +237,15 @@ def opening(output: dict[str, Any] | None) -> Opening:
 
 
 def changed_files(output: dict[str, Any] | None, parser: LogParser | None) -> list[str]:
-    from_sandbox = (output or {}).get("files_changed")
-    if isinstance(from_sandbox, list) and (files := [f for f in from_sandbox if isinstance(f, str) and f]):
-        return files
+    from_harness = (output or {}).get("files_changed")
+    if isinstance(from_harness, list):
+        files = [
+            f
+            for f in dict.fromkeys(from_harness)
+            if isinstance(f, str) and _REPO_PATH_RE.fullmatch(f) and not _NOT_A_CODE_CHANGE_RE.search(f)
+        ]
+        if files:
+            return files
     if parser is None:
         return []
     files = []
@@ -245,7 +253,7 @@ def changed_files(output: dict[str, Any] | None, parser: LogParser | None) -> li
         if call.is_error or call.name not in FILE_EDIT_TOOLS:
             continue
         path = call.input.get("file_path") or call.input.get("notebook_path")
-        if isinstance(path, str) and path and path not in files:
+        if isinstance(path, str) and path and path not in files and not _NOT_A_CODE_CHANGE_RE.search(path):
             files.append(path)
     return files
 
@@ -559,7 +567,10 @@ You are reviewing the message an agent wrote after it set up a PostHog experimen
 
 {_REPORT_CONTEXT}
 
-The agent changed these files: {{{{output.files}}}}
+The agent changed these files, one per line:
+<files>
+{{{{output.files}}}}
+</files>
 
 Answer `yes` only if all of these hold:
 1. The message has a separate section for the code changes, with its own heading or label, rather than mentioning them inside another section.
@@ -582,7 +593,7 @@ Answer `no` if any of these fails.
         prepared = super()._prepare(output, expected)
         if isinstance(prepared, BraintrustScore):
             return prepared
-        prepared["output"]["files"] = ", ".join(files)
+        prepared["output"]["files"] = "\n".join(f.replace("<", "").replace(">", "") for f in files)
         return prepared
 
 
