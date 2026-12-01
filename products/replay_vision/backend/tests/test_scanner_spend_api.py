@@ -496,8 +496,12 @@ class TestScannerSpend(_VisionAPITestCase):
         ReplayScanner.objects.filter(pk=free.pk).update(free_only=True)
         self._succeeded_observation(capped, "capped-spend")
 
-        resp = self.client.get(self.scanners_url)
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
+        ) as recent_recordings_probe:
+            resp = self.client.get(self.scanners_url)
         self.assertEqual(resp.status_code, 200, resp.json())
+        recent_recordings_probe.assert_not_called()
         by_name = {row["name"]: row for row in resp.json()["results"]}
         self.assertIs(by_name["capped"]["limit_reached"], True)
         self.assertIs(by_name["uncapped"]["limit_reached"], False)
@@ -509,27 +513,6 @@ class TestScannerSpend(_VisionAPITestCase):
         )
         # Replay is off for the test team, which outranks every scanner's own status.
         self.assertEqual({row["status"] for row in by_name.values()}, {"replay_off"})
-
-        # A member who can't read recordings learns nothing about the project's replay setting from a scanner.
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
-        ]
-        self.organization.save()
-        recordings_denied = AccessControl.objects.create(
-            team=self.team, resource="session_recording", resource_id=None, access_level="none"
-        )
-        denied = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
-        self.assertNotIn("replay_off", {row["status"] for row in denied.values()})
-        recordings_denied.delete()
-
-        # Nor does a key whose scopes stop short of recordings, even though its owner can read them.
-        key = generate_random_token_personal()
-        PersonalAPIKey.objects.create(
-            label="scanner-read-only", user=self.user, secure_value=hash_key_value(key), scopes=["replay_scanner:read"]
-        )
-        scoped = self.client.get(self.scanners_url, HTTP_AUTHORIZATION=f"Bearer {key}")
-        self.assertEqual(scoped.status_code, 200, scoped.json())
-        self.assertNotIn("replay_off", {row["status"] for row in scoped.json()["results"]})
 
         self.team.session_recording_opt_in = True
         self.team.save()
@@ -544,13 +527,14 @@ class TestScannerSpend(_VisionAPITestCase):
 
     @parameterized.expand(
         [
-            ("never matched", False, False, "never_matched"),
-            ("matched before the last change", True, False, "no_matches_since_change"),
-            ("an old-version backfill still running after the edit", True, True, "no_matches_since_change"),
+            ("never matched", False, None, "never_matched"),
+            ("matched before the last change", True, None, "no_matches_since_change"),
+            ("an old-version backfill still running after the edit", True, 1, "no_matches_since_change"),
+            ("a non-integer snapshot version after the edit", True, "2.0", "no_matches_since_change"),
         ]
     )
     def test_a_scanner_that_matched_nothing_for_a_day_reports_no_matches(
-        self, _name: str, matched_before: bool, old_version_after_edit: bool, reason: str
+        self, _name: str, matched_before: bool, version_after_edit: int | str | None, reason: str
     ) -> None:
         self.team.session_recording_opt_in = True
         self.team.save()
@@ -559,8 +543,11 @@ class TestScannerSpend(_VisionAPITestCase):
         edited = timezone.now() - timedelta(days=2)
         if matched_before:
             self._succeeded_observation(scanner, "before-edit", created_at=edited - timedelta(hours=1))
-        if old_version_after_edit:
-            self._succeeded_observation(scanner, "old-backfill", created_at=edited + timedelta(hours=1))
+        if version_after_edit is not None:
+            after_edit = self._succeeded_observation(scanner, "old-backfill", created_at=edited + timedelta(hours=1))
+            ReplayObservation.objects.filter(pk=after_edit.pk).update(
+                scanner_snapshot={**after_edit.scanner_snapshot, "scanner_version": version_after_edit}
+            )
         self._succeeded_observation(quiet, "after-edit", created_at=edited + timedelta(hours=1))
         # Every observation so far snapshots version 1, so the edit to version 2 leaves the quiet scanner unmatched.
         ReplayScanner.all_origins.filter(pk=scanner.pk).update(scanner_version=2)
@@ -578,6 +565,54 @@ class TestScannerSpend(_VisionAPITestCase):
 
         self.assertEqual((by_name["quiet"]["status"], by_name["quiet"]["status_reason"]), ("no_matches", reason))
         self.assertEqual(by_name["matching"]["status"], "running")
+
+    @parameterized.expand(
+        [
+            (f"{state} for {caller}", opt_in, recent, status, caller)
+            for state, opt_in, recent, status in [
+                ("replay off", False, True, "replay_off"),
+                ("no recent recordings", True, False, "no_recordings"),
+                ("no matches", True, True, "no_matches"),
+            ]
+            for caller in ("member denied recordings", "key without the recordings scope")
+        ]
+    )
+    def test_a_caller_who_cannot_read_recordings_learns_nothing_about_them(
+        self, _name: str, opt_in: bool, recent: bool, status: str, caller: str
+    ) -> None:
+        self.team.session_recording_opt_in = opt_in
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        edited = timezone.now() - timedelta(days=2)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(
+            created_at=edited - timedelta(days=1), updated_at=edited, version_changed_at=edited
+        )
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            last_swept_at=timezone.now() - timedelta(hours=1)
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="scanner-read-only", user=self.user, secure_value=hash_key_value(key), scopes=["replay_scanner:read"]
+        )
+
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=recent
+        ):
+            self.assertEqual(self.client.get(self.scanners_url).json()["results"][0]["status"], status)
+            if caller == "member denied recordings":
+                AccessControl.objects.create(
+                    team=self.team, resource="session_recording", resource_id=None, access_level="none"
+                )
+                resp = self.client.get(self.scanners_url)
+            else:
+                # The key's owner can read recordings, so only the key's own scopes deny it.
+                resp = self.client.get(self.scanners_url, HTTP_AUTHORIZATION=f"Bearer {key}")
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["results"][0]["status"], "running")
 
     def test_limit_below_one_observation_reports_reached_before_any_spend(self) -> None:
         # `limit_reached` answers "can this scanner run again", not "has it spent its limit". A cap

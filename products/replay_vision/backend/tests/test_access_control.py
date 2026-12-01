@@ -305,6 +305,7 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         [
             ("paused", {"enabled": True}, SweepPauseReason.EXPERIMENT_NOT_RUNNING),
             ("off", {"enabled": False, "disabled_reason": ScannerDisabledReason.EXPERIMENT_DELETED}, ""),
+            ("running", {"enabled": True}, ""),
         ]
     )
     def test_experiment_targeting_hidden_from_a_viewer_without_experiment_access(
@@ -315,9 +316,16 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         experiment = create_experiment(self.team, "hidden-flag", created_by=self.user)
         targeting = {"experiment_id": experiment.id, "variant": "test"}
         scanner = self._create_scanner(name="targeted", experiment_targeting=targeting)
-        ReplayScanner.objects.filter(id=scanner.id).update(**state)
+        # Swept since an edit a day ago and matched after it, so only a viewer shown no observations would read `no_matches`.
+        ReplayObservation.objects.create(scanner=scanner, session_id="matched", scanner_snapshot=snapshot_for(scanner))
+        edited = timezone.now() - dt.timedelta(days=2)
+        ReplayScanner.objects.filter(id=scanner.id).update(
+            **state, created_at=edited - dt.timedelta(days=1), updated_at=edited, version_changed_at=edited
+        )
         ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            sweep_paused_until=timezone.now() + dt.timedelta(hours=1), sweep_pause_reason=pause_reason
+            last_swept_at=timezone.now() - dt.timedelta(minutes=5),
+            sweep_paused_until=timezone.now() + dt.timedelta(hours=1) if pause_reason else None,
+            sweep_pause_reason=pause_reason,
         )
         self._set_resource_default("replay_scanner", "viewer")
         self._set_resource_default("experiment", "none")
@@ -332,13 +340,19 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
             resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
             self.assertEqual(resp.status_code, 200, resp.json())
             self.assertIsNone(resp.json()["experiment_targeting"])
-            self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), (status, None))
+            self.assertEqual(
+                (resp.json()["status"], resp.json()["status_reason"], resp.json()["disabled_reason"]),
+                (status, None, None),
+            )
 
             # The creator, who can view the experiment, still sees it.
             self.client.force_login(self.user)
             resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
             self.assertEqual(resp.json()["experiment_targeting"], targeting)
-            self.assertEqual(resp.json()["status_reason"], pause_reason or state.get("disabled_reason"))
+            self.assertEqual(
+                (resp.json()["status"], resp.json()["status_reason"], resp.json()["disabled_reason"]),
+                (status, pause_reason or state.get("disabled_reason"), state.get("disabled_reason")),
+            )
 
     @parameterized.expand([("column",), ("config",)])
     def test_list_hides_only_the_experiments_the_viewer_cannot_access(self, location: str) -> None:

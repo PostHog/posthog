@@ -5,8 +5,8 @@ from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import Exists, IntegerField, OuterRef
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models import Case, Exists, IntegerField, OuterRef, Value, When
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
@@ -32,7 +32,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.consent import require_ai_consent
-from products.replay_vision.backend.models.replay_observation import ReplayObservation
+from products.replay_vision.backend.models.replay_observation import ReplayObservation, jsonb_typeof
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
@@ -409,10 +409,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. "
             "`quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters "
             "fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: "
-            "the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day of "
-            "sweeps found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so "
-            "it is checked less often. `running`: scanning normally. Only callers who can read session recordings "
-            "get `replay_off`, `no_recordings` or `no_matches`."
+            "the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more "
+            "after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. "
+            "`throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. "
+            "Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`."
         ),
     )
     status_reason = serializers.SerializerMethodField(
@@ -624,6 +624,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             can_scan = scanner.enabled and scanner.sampling_rate > 0
             can_read_recordings = self._can_read_recordings()
             presence = self._page_observation_presence(scanner).get(scanner.id) if can_read_recordings else None
+            # Both describe the project's recordings, so a viewer who can't read recordings learns neither.
+            replay_off = can_read_recordings and self.context["get_team"]().session_recording_opt_in is False
             statuses[scanner.id] = scanner_status(
                 ScannerStatusInputs(
                     enabled=scanner.enabled,
@@ -640,10 +642,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     last_swept_at=sweep_state.last_swept_at,
                     throttle_factor=self.get_sweep_throttle_factor(scanner),
                     updated_at=scanner.updated_at,
-                    # Both describe the project's recordings, so a viewer who can't read recordings learns neither.
-                    replay_off=can_read_recordings and self.context["get_team"]().session_recording_opt_in is False,
+                    replay_off=replay_off,
                     has_recent_recordings=self._team_has_recent_recordings()
-                    if can_scan and can_read_recordings
+                    if can_scan and can_read_recordings and not replay_off
                     else None,
                     quota_exhausted=self._org_quota_state().exhausted if can_scan else False,
                     observed_current_version=presence.since_current_version if presence else None,
@@ -692,6 +693,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 if s.enabled
                 and s.sampling_rate > 0
                 and no_matches_possible(s.updated_at, s.sweep_state.last_swept_at, now)
+                # Its observations are filtered out below for this viewer, so any answer would read as matching nothing.
+                and self._can_view_scanner_experiment(s)
             ]
             presence = {}
             if ids:
@@ -707,11 +710,23 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                         # The snapshot version is checked too, because a backfill started before an edit keeps creating observations from the old version.
                         current=Exists(
                             observations.annotate(
-                                snapshot_version=Cast(
-                                    KeyTextTransform("scanner_version", "scanner_snapshot"), IntegerField()
-                                )
-                            ).filter(
-                                # A null `version_changed_at` falls back to creation, so an older scanner that ever matched never reads as matching nothing.
+                                snapshot_version_type=jsonb_typeof(KeyTransform("scanner_version", "scanner_snapshot")),
+                            )
+                            .annotate(
+                                # A non-integer version would make the cast raise and fail the whole list.
+                                snapshot_version=Case(
+                                    When(
+                                        snapshot_version_type="number",
+                                        then=Cast(
+                                            KeyTextTransform("scanner_version", "scanner_snapshot"), IntegerField()
+                                        ),
+                                    ),
+                                    default=Value(None),
+                                    output_field=IntegerField(),
+                                ),
+                            )
+                            .filter(
+                                # Versions only increase, so this bound limits the rows read and the version check alone decides the answer.
                                 created_at__gte=Coalesce(OuterRef("version_changed_at"), OuterRef("created_at")),
                                 snapshot_version=OuterRef("scanner_version"),
                             )
@@ -1324,6 +1339,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             ScannerStatusReason.EXPERIMENT_DELETED,
         ):
             data["status_reason"] = None
+        if experiment_hidden and data.get("disabled_reason") == ScannerDisabledReason.EXPERIMENT_DELETED:
+            data["disabled_reason"] = None
         return data
 
     @extend_schema_field(serializers.CharField(allow_null=True))
@@ -1348,6 +1365,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             return "An experiment"
         return f"An experiment, {len(variants)} variant{'s' if len(variants) != 1 else ''}"
 
+    def _can_view_scanner_experiment(self, scanner: ReplayScanner) -> bool:
+        experiment_id = experiment_id_of(scanner)
+        return experiment_id is None or self._can_view_targeted_experiment({"experiment_id": experiment_id})
+
     def _can_view_scope(self, scope: dict[str, Any]) -> bool:
         if scope.get("kind") != ExperimentScope.kind:
             return True
@@ -1361,9 +1382,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         if get_team is None:  # no request context (e.g. internal serialization); don't over-redact
             return True
         page_access = self._page_experiment_access(get_team().id)
-        if experiment_id in page_access:
-            return page_access[experiment_id]
-        return is_experiment_accessible(self.user_access_control, get_team().id, experiment_id)
+        if experiment_id not in page_access:
+            page_access[experiment_id] = is_experiment_accessible(
+                self.user_access_control, get_team().id, experiment_id
+            )
+        return page_access[experiment_id]
 
     def _page_experiment_access(self, team_id: int) -> dict[int, bool]:
         """Whether the caller may view each experiment the list page targets, checked in one query.

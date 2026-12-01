@@ -3,6 +3,7 @@ from dataclasses import replace
 
 from parameterized import parameterized
 
+from products.replay_vision.backend.models.replay_scanner import ScannerDisabledReason, SweepPauseReason
 from products.replay_vision.backend.scanner_status import (
     ScannerStatus,
     ScannerStatusInputs,
@@ -158,3 +159,13 @@ class TestScannerStatus:
         self, _name: str, overrides: dict, status: ScannerStatus, reason: ScannerStatusReason | None
     ) -> None:
         assert scanner_status(replace(HEALTHY, **overrides), NOW) == ScannerStatusResult(status=status, reason=reason)
+
+    def test_every_stored_reason_reaches_the_status(self) -> None:
+        reported = {
+            reason: scanner_status(replace(HEALTHY, enabled=False, disabled_reason=reason), NOW).reason
+            for reason in ScannerDisabledReason.values
+        } | {
+            reason: scanner_status(replace(HEALTHY, sweep_interval=None, sweep_pause_reason=reason), NOW).reason
+            for reason in SweepPauseReason.values
+        }
+        assert {reason: reason for reason in reported} == reported
