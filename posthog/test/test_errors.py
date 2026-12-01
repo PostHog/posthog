@@ -18,6 +18,7 @@ from posthog.errors import (
     CHQueryErrorBadGet,
     CHQueryErrorCannotParseBool,
     CHQueryErrorCannotParseUuid,
+    CHQueryErrorInvalidBase64Decode,
     CHQueryErrorInvalidJoinOnExpression,
     CHQueryErrorMalformedCsvRow,
     CHQueryErrorNotImplemented,
@@ -33,6 +34,7 @@ from posthog.errors import (
     error_code_from_type,
     internal_ch_error_user_message,
     look_up_clickhouse_error_code_meta,
+    sanitize_clickhouse_query_error,
     wrap_clickhouse_query_error,
 )
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseUDFTimeOut
@@ -484,6 +486,68 @@ class TestWrapClickhouseQueryError:
 
     @parameterized.expand(
         [
+            (
+                "native_client",
+                ServerException(
+                    "DB::Exception: Invalid base64Decode value (private-token-value), cannot be decoded: "
+                    "while executing 'FUNCTION base64Decode(private-property) -> base64Decode(private-property) "
+                    "String : 3'. Stack trace: private-stack-frame",
+                    code=117,
+                    nested=ServerException("private nested detail", code=1000),
+                ),
+            ),
+            (
+                "http_client",
+                _http_client_error(
+                    117,
+                    "Invalid base64Decode value (private-token-value), cannot be decoded: "
+                    "while executing 'FUNCTION base64Decode(private-property)'",
+                    "INCORRECT_DATA",
+                ),
+            ),
+        ]
+    )
+    def test_invalid_base64_decode_is_a_user_error_without_the_value(self, _name: str, raw: Exception) -> None:
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, CHQueryErrorInvalidBase64Decode)
+        assert wrapped.message == (
+            "A value passed to `base64Decode` isn't valid base64. Check that it has `=` padding and only base64 "
+            "characters. For URL-safe base64, replace `-` with `+` and `_` with `/` first. To get an empty string "
+            "for invalid values instead, use `tryBase64Decode`."
+        )
+        assert "private" not in wrapped.message
+        assert wrapped.code == 117
+        assert wrapped.code_name == "invalid_base64_decode"
+        assert wrapped.nested is None
+        assert classify_query_error(raw) == QueryErrorCategory.USER_ERROR
+        assert classify_query_error(wrapped) == QueryErrorCategory.USER_ERROR
+
+    @parameterized.expand(
+        [
+            (
+                "function_name_in_query_context",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION base64Decode(private-property)'",
+            ),
+            (
+                "phrase_in_a_query_literal",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION concat('DB::Exception: Invalid base64Decode value (', private-property)'",
+            ),
+        ]
+    )
+    def test_incorrect_data_that_is_not_a_base64_failure_stays_internal(self, _name: str, message: str) -> None:
+        raw = ServerException(message, code=117)
+
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, InternalCHQueryError)
+        assert not isinstance(wrapped, ExposedCHQueryError)
+        assert classify_query_error(raw) == QueryErrorCategory.ERROR
+
+    @parameterized.expand(
+        [
             # NETWORK_ERROR (210) is a genuine server-side fault and must not be exposed.
             (210, "NETWORK_ERROR"),
             # SYNTAX_ERROR (62) stays internal: HogQL validates syntax first, so a raw CH syntax error
@@ -719,3 +783,37 @@ class TestWrapClickhouseQueryError:
     def test_http_client_errors_without_a_code_pass_through(self, _name: str, raw: Exception) -> None:
         assert wrap_clickhouse_query_error(raw) is raw
         assert classify_query_error(raw) == QueryErrorCategory.ERROR
+
+    @parameterized.expand(
+        [
+            ("native_server_error", ServerException("Query failed near secret-id", code=62), 62),
+            (
+                "http_database_error",
+                _http_client_error(394, "Query failed near secret-id", "QUERY_WAS_CANCELLED"),
+                394,
+            ),
+            (
+                "http_stream_failure",
+                HttpClientStreamFailureError(
+                    f"Stream failure: Code: 159. DB::Exception: Timeout near secret-id (for url {HTTP_CLIENT_URL})"
+                ),
+                159,
+            ),
+            (
+                "http_without_code",
+                HttpClientDatabaseError(f"HTTP driver failed near secret-id (for url {HTTP_CLIENT_URL})"),
+                None,
+            ),
+            ("generic_exception", RuntimeError("secret-id"), None),
+        ]
+    )
+    def test_sanitize_clickhouse_query_error_strips_details_and_preserves_code(
+        self, _name: str, raw: Exception, expected_code: int | None
+    ) -> None:
+        sanitized = sanitize_clickhouse_query_error(raw)
+
+        assert type(sanitized) is InternalCHQueryError
+        assert sanitized.code == expected_code
+        assert sanitized.message == "ClickHouse query failed. Retry the operation."
+        assert "secret-id" not in str(sanitized)
+        assert HTTP_CLIENT_URL not in str(sanitized)

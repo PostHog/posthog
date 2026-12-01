@@ -393,17 +393,19 @@ describe('inboxSceneLogic routing', () => {
         })
 
         it.each([
-            { opened: 'from the Home pane', pane: 'home', homePane: true },
-            { opened: 'from the Products pane', pane: 'products', homePane: false },
-        ] as const)('drops the inbox tabs only when opened $opened', ({ pane, homePane }) => {
+            { opened: 'from the Home pane', pane: 'home', homeTabs: false, hidesTabs: true },
+            { opened: 'from the Products pane', pane: 'products', homeTabs: false, hidesTabs: false },
+            { opened: 'from the Home pane with home inbox tabs on', pane: 'home', homeTabs: true, hidesTabs: false },
+        ] as const)('drops the inbox tabs only when opened $opened', ({ pane, homeTabs, hidesTabs }) => {
             featureFlagLogic.actions.setFeatureFlags([], {
                 [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
                 [FEATURE_FLAGS.TODAY_HOME_PANE]: true,
+                [FEATURE_FLAGS.TODAY_HOME_INBOX_TABS]: homeTabs,
             })
             mountLogic()
             router.actions.push(urls.inbox('reports'))
             todayShellLogic.actions.pickPane(pane)
-            expect(logic.values.todayHomePane).toBe(homePane)
+            expect(logic.values.homePaneHidesTabs).toBe(hidesTabs)
         })
 
         it.each([

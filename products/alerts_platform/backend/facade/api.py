@@ -73,6 +73,7 @@ from products.alerts_platform.backend.logic import (
     destination_sends,
     legacy_history_copy,
     legacy_row_switch_off,
+    platform_alert_events,
     platform_lifecycle,
     platform_reads,
     platform_writes,
@@ -324,6 +325,12 @@ def search_held_configurations(
     match comes back, so the source can apply its own read gates before it pages. Runtime state stays
     out: read it for the page with `runtime_by_public_id`."""
     return platform_reads.search_held_configurations(team_ids=team_ids, source_kind=source_kind.value, query=query)
+
+
+def check_kinds() -> tuple[str, ...]:
+    """The history `kind` values that are checks. Follow-ups and control-plane changes share the history
+    table, and a kind added later stays out of the checks until a reader opts in."""
+    return platform_alert_events.CHECK_KINDS
 
 
 def held_configuration_ids(*, team_id: int, source_kind: SourceKind) -> list[UUID]:

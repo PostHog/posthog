@@ -41,7 +41,11 @@ export type PanelSpec<Config, Type extends string = string> = {
      * draft, is still there when a person scrolls back. Each such panel stays in memory, so leave it out for charts.
      */
     keepMounted?(panel: ContentPanel<Config>): boolean
+    /** Filters the panel saves for itself, so `validateDashboard` checks each against its kind. `path` is under `config`. */
+    savedFilters?(config: Config): SavedPanelFilter[]
 }
+
+export type SavedPanelFilter = { path: string; type: string; config?: unknown; value: unknown }
 
 /**
  * A panel type in a list of mixed types, made by `definePanelSpec`. It takes saved panels and checks each config
@@ -58,10 +62,11 @@ export type PanelTypeSpec<Type extends string = string> = {
     movable(panel: SavedPanel): boolean
     duplicable(panel: SavedPanel): boolean
     keepMounted(panel: SavedPanel): boolean
+    savedFilters(config: SavedPanel['config']): SavedPanelFilter[]
 }
 
 export function definePanelSpec<Config, const Type extends string>(spec: PanelSpec<Config, Type>): PanelTypeSpec<Type> {
-    const { configSchema, sizeFor, showOnInteractiveOnly, movable, duplicable, keepMounted } = spec
+    const { configSchema, sizeFor, showOnInteractiveOnly, movable, duplicable, keepMounted, savedFilters } = spec
     const checkParsed = (check: ((panel: ContentPanel<Config>) => boolean) | undefined, panel: SavedPanel): boolean => {
         const config = parseOnce(configSchema, panel.config)
         return !!check && config.success && check({ ...panel, config: config.data })
@@ -90,6 +95,10 @@ export function definePanelSpec<Config, const Type extends string>(spec: PanelSp
         keepMounted: (panel) => checkParsed(keepMounted, panel),
         movable: (panel) => unlessRefused(movable, panel),
         duplicable: (panel) => unlessRefused(duplicable, panel),
+        savedFilters: (config) => {
+            const parsed = parseOnce(configSchema, config)
+            return savedFilters && parsed.success ? savedFilters(parsed.data) : []
+        },
     }
 }
 

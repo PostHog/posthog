@@ -78,6 +78,8 @@ from products.signals.backend.scout_harness.team_limits import (
     max_enabled_scouts_for_team,
     parse_background_lanes,
     resolve_max_enabled_scouts,
+    resolve_sync_seed_inputs,
+    withheld_skills_for_team,
 )
 from products.signals.backend.temporal.agentic.scout_coordinator import (
     COORDINATOR_INTERVAL_MINUTES,
@@ -113,6 +115,7 @@ from products.tasks.backend.models import Task, TaskRun
 
 _PAYLOAD_PATH = "products.signals.backend.scout_harness.team_limits.posthoganalytics.get_feature_flag_payload"
 _IS_CLOUD_PATH = "products.signals.backend.scout_harness.team_limits.is_cloud"
+_DREAMING = "signals-scout-dreaming"
 
 # A dispatch instant deliberately off the tick grid, so a stamp that reaches the wall clock is
 # distinguishable from one that snapped to a slot.
@@ -2704,10 +2707,56 @@ def test_resolve_max_runs_per_day(team_configs, default_cfg, expected):
             {"withheld_skills": ["signals-scout-error-tracking"]},
             {"signals-scout-error-tracking"},
         ),
+        # team 7 buckets: 75 for dreaming, 17 for error tracking
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 76}}, set()),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 75}}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 0}}, {_DREAMING}),
+        (
+            {},
+            {
+                "withheld_skills": [_DREAMING, "signals-scout-error-tracking"],
+                "withheld_release_rollout": {"signals-scout-error-tracking": 18},
+            },
+            {_DREAMING},
+        ),
+        # a team's own list beats the rollout in both directions
+        ({7: {"withheld_skills": [_DREAMING]}}, {"withheld_release_rollout": {_DREAMING: 100}}, {_DREAMING}),
+        (
+            {7: {"withheld_skills": [_DREAMING]}},
+            {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 100}},
+            {_DREAMING},
+        ),
+        ({7: {"withheld_skills": []}}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {}}, set()),
+        # malformed rollout reads as 0
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": "nope"}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": [_DREAMING]}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: "100"}}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 99.9}}, {_DREAMING}),
+        ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {_DREAMING: 500}}, {_DREAMING}),
     ],
 )
 def test_resolve_withheld_skills(team_configs, default_cfg, expected):
     assert _resolve_withheld_skills(7, team_configs, default_cfg) == expected
+
+
+@pytest.mark.flag_off
+def test_withheld_release_rollout_widens_monotonically_on_the_request_path():
+    team_ids = range(1, 401)
+    released: dict[int, set[int]] = {}
+    for percent in (0, 5, 25, 100):
+        payload = {
+            "default_team_config": {
+                "withheld_skills": [_DREAMING],
+                "withheld_release_rollout": {_DREAMING: percent},
+            }
+        }
+        with patch(_PAYLOAD_PATH, return_value=payload):
+            released[percent] = {t for t in team_ids if _DREAMING not in withheld_skills_for_team(t)}
+            for team_id in (1, 2, 3):
+                assert resolve_sync_seed_inputs(team_id)[1] == withheld_skills_for_team(team_id)
+
+    assert released[0] == set()
+    assert set() < released[5] < released[25] < released[100] == set(team_ids)
 
 
 @pytest.mark.parametrize(

@@ -125,7 +125,7 @@ def is_schema_discovery_call(call: ToolCall) -> bool:
     The MCP instructions make catalog lookups mandatory and route them through
     ``execute-sql`` against ``system.information_schema.*``: table and column
     discovery (``sections/schema-discovery.md``), the metric catalog
-    (``sections/metric-discovery.md``), and join validation
+    (``products/data_catalog/mcp/instructions/metric-discovery.md``), and join validation
     (``sections/catalog-trust-discovery.md``). Those calls land in the same
     ``execute-sql`` call list as the query that answers the user, so a scorer
     that grades SQL usage must drop them first, otherwise it grades the
