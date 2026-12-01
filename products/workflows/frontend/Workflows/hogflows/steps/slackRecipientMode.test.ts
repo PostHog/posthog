@@ -1,30 +1,52 @@
-import { switchSlackRecipientMode } from './slackRecipientMode'
+import { switchSlackStep } from './slackRecipientMode'
 
-const CHANNEL_INPUTS = {
-    slack_workspace: { value: 7 },
-    channel: { value: 'C123' },
-    blocks: { value: [] },
-    text: { value: 'Ticket needs you' },
+const channelStep = {
+    id: 'slack_1',
+    config: {
+        template_id: 'template-slack',
+        inputs: {
+            slack_workspace: { value: 7 },
+            channel: { value: 'C123' },
+            blocks: { value: [] },
+            text: { value: 'Ticket needs you' },
+        },
+    },
+    output_variable: { key: 'slack_ts', result_path: 'body.ts' },
 }
 
-describe('switchSlackRecipientMode', () => {
+describe('switchSlackStep', () => {
     it('a channel step switched to a team member keeps only its workspace and message', () => {
-        expect(switchSlackRecipientMode(CHANNEL_INPUTS, 'team_member')).toEqual({
-            template_id: 'template-posthog-slack-dm-team-member',
-            inputs: { slack_workspace: { value: 7 }, text: { value: 'Ticket needs you' } },
+        expect(switchSlackStep(channelStep, 'team_member')).toEqual({
+            id: 'slack_1',
+            config: {
+                template_id: 'template-posthog-slack-dm-team-member',
+                inputs: { slack_workspace: { value: 7 }, text: { value: 'Ticket needs you' } },
+            },
+            output_variable: null,
         })
     })
 
     it('a team member step switched to a channel keeps its workspace and message but not its recipient', () => {
-        const teamMemberInputs = {
-            slack_workspace: { value: 7 },
-            recipient: { value: 'ada@example.com' },
-            text: { value: 'Edited' },
+        const teamMemberStep = {
+            id: 'slack_1',
+            config: {
+                template_id: 'template-posthog-slack-dm-team-member',
+                inputs: {
+                    slack_workspace: { value: 7 },
+                    recipient: { value: 'ada@example.com' },
+                    text: { value: 'Edited' },
+                },
+            },
+            output_variable: { key: 'dm_outcome', result_path: 'outcome' },
         }
 
-        expect(switchSlackRecipientMode(teamMemberInputs, 'channel')).toEqual({
-            template_id: 'template-slack',
-            inputs: { slack_workspace: { value: 7 }, text: { value: 'Edited' } },
+        expect(switchSlackStep(teamMemberStep, 'channel')).toEqual({
+            id: 'slack_1',
+            config: {
+                template_id: 'template-slack',
+                inputs: { slack_workspace: { value: 7 }, text: { value: 'Edited' } },
+            },
+            output_variable: null,
         })
     })
 })

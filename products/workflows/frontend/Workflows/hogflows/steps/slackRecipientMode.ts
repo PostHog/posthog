@@ -25,10 +25,17 @@ export function slackRecipientMode(templateId: string | undefined): SlackRecipie
 
 export type SlackStepInputs = Record<string, CyclotronJobInputType>
 
-export function switchSlackRecipientMode(
-    inputs: SlackStepInputs | undefined,
-    mode: SlackRecipientMode
-): { template_id: string; inputs: SlackStepInputs } {
+type SlackStep = {
+    config: { template_id: string; inputs?: SlackStepInputs }
+    output_variable?: unknown
+}
+
+export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipientMode): T {
+    const inputs = step.config.inputs
     const kept = SHARED_INPUT_KEYS.filter((key) => inputs?.[key]).map((key) => [key, inputs![key]])
-    return { template_id: TEMPLATE_ID_BY_MODE[mode], inputs: Object.fromEntries(kept) }
+    return {
+        ...step,
+        config: { ...step.config, template_id: TEMPLATE_ID_BY_MODE[mode], inputs: Object.fromEntries(kept) },
+        output_variable: null,
+    }
 }
