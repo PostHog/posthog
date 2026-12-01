@@ -1,7 +1,7 @@
 import json
 from collections.abc import Collection, Mapping
 from datetime import datetime
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -211,11 +211,15 @@ def _never_reached_the_cdp_api(error: requests.ConnectionError) -> bool:
     return isinstance(cause, MaxRetryError) and isinstance(cause.reason, NewConnectionError)
 
 
-def _batch_dispatch_queued_nothing(error: Exception) -> bool:
+def _fail_batch_dispatch(error: Exception, claim: ScheduledRun) -> NoReturn:
     # A 5xx can follow the enqueue, so only a rejection or a connect timeout proves no resolver runs.
     if isinstance(error, requests.HTTPError):
-        return error.response is not None and error.response.status_code < 500
-    return isinstance(error, requests.ConnectTimeout)
+        queued_nothing = error.response is not None and error.response.status_code < 500
+    else:
+        queued_nothing = isinstance(error, requests.ConnectTimeout)
+    if queued_nothing:
+        _return_to_due([claim])
+    raise error
 
 
 def _return_to_due(chunk: list[ScheduledRun]) -> None:
@@ -233,6 +237,11 @@ def _return_to_due(chunk: list[ScheduledRun]) -> None:
                 schedule_id=run.schedule_id,
                 claimed_run_at=run.claimed_run_at,
             )
+
+
+def _require_scheduled_runs_key() -> None:
+    if not WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE.enabled():
+        raise ImproperlyConfigured("Set WORKFLOWS_CANCEL_JWT_SECRET on the web tier to send scheduled runs")
 
 
 def _scheduled_run(schedule: HogFlowSchedule, hog_flow: HogFlow, claimed_run_at: datetime | None) -> ScheduledRun:
@@ -307,10 +316,9 @@ def process_due_schedules() -> ProcessedSchedules:
                         "variables": claim.variables,
                         "filters": (hog_flow.trigger or {}).get("filters", {}),
                     }
-                elif WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE.enabled():
-                    scheduled_run = claim
                 else:
-                    raise ImproperlyConfigured("Set WORKFLOWS_CANCEL_JWT_SECRET on the web tier to send scheduled runs")
+                    _require_scheduled_runs_key()
+                    scheduled_run = claim
 
             if scheduled_run:
                 dispatch.add(scheduled_run)
@@ -334,9 +342,7 @@ def process_due_schedules() -> ProcessedSchedules:
                             # Keep the job and its recorded cap: a failed dispatch may still have queued the resolver.
                             dispatch_error = e
                 if dispatch_error is not None:
-                    if _batch_dispatch_queued_nothing(dispatch_error):
-                        _return_to_due([claim])
-                    raise dispatch_error
+                    _fail_batch_dispatch(dispatch_error, claim)
                 if still_active:
                     processed.append(str(schedule_id))
         except Exception:
