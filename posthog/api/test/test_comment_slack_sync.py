@@ -18,7 +18,7 @@ from slack_sdk.errors import SlackApiError
 
 from posthog.api.comments import _slack_thread_url
 from posthog.helpers.slack_thread_mirror import _discussion_card_blocks
-from posthog.models import Team
+from posthog.models import Organization, OrganizationMembership, Team
 from posthog.models.comment import Comment, CommentSlackThread
 from posthog.models.comment.comment import OBSERVATION_COMMENT_SCOPES
 from posthog.models.integration import Integration
@@ -40,7 +40,7 @@ from posthog.tasks.comment_slack_sync import (
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.canvas.backend.facade import testing as canvas_testing
-from products.conversations.backend.models import Ticket
+from products.conversations.backend.models import TeamConversationsSlackConfig, Ticket
 from products.conversations.backend.models.constants import Channel, Status
 
 
@@ -692,6 +692,8 @@ class TestSlackThreadSerialization(APIBaseTest):
             "channel_id": "C1",
             "channel_name": "team-support",
             "url": "https://app.slack.com/archives/C1/p17001",
+            # Sent from PostHog rather than linked, so there's nothing to unlink.
+            "can_unlink": False,
         }
 
     @patch("posthog.api.comments.posthoganalytics.feature_enabled", return_value=True)
@@ -846,6 +848,7 @@ class TestLinkSlackThread(APIBaseTest):
             "channel_id": CHANNEL,
             "channel_name": "support-escalations",
             "url": f"https://app.slack.com/archives/{CHANNEL}/p1767225636295669",
+            "can_unlink": True,
         }
         assert body["item_context"]["slack_import_state"] == "pending"
         mirror = CommentSlackThread.objects.for_team(self.team.id).get()
@@ -965,8 +968,11 @@ class TestLinkSlackThread(APIBaseTest):
         assert not CommentSlackThread.objects.for_team(self.team.id).exists()
 
     # Linking it would post internal discussion replies to the customer. A ticket in another project of
-    # the org and a deleted one still own their thread.
-    @parameterized.expand([("this_project",), ("another_project_in_the_org",), ("deleted_ticket",)])
+    # the org, one in another organization whose support bot is on the same Slack workspace, and a deleted
+    # one still own their thread.
+    @parameterized.expand(
+        [("this_project",), ("another_project_in_the_org",), ("another_org_on_the_workspace",), ("deleted_ticket",)]
+    )
     @patch("posthog.tasks.comment_slack_sync.import_linked_slack_thread.delay")
     @patch("posthog.api.comments.resolve_slack_user")
     @patch("posthog.api.comments.posthoganalytics.feature_enabled", return_value=True)
@@ -976,11 +982,12 @@ class TestLinkSlackThread(APIBaseTest):
     ):
         mock_profile.return_value = self.slack_profile
         self._mock_slack(mock_slack, _thread_page(ROOT_MESSAGE))
-        owner = (
-            Team.objects.create(organization=self.organization, name="Support project")
-            if case == "another_project_in_the_org"
-            else self.team
-        )
+        owner = self.team
+        if case == "another_project_in_the_org":
+            owner = Team.objects.create(organization=self.organization, name="Support project")
+        elif case == "another_org_on_the_workspace":
+            owner = Team.objects.create(organization=Organization.objects.create(name="Other org"), name="Support")
+            TeamConversationsSlackConfig.objects.create(team=owner, slack_team_id="T123")
         ticket = Ticket.objects.create_with_number(
             team=owner,
             channel_source=Channel.SLACK,
@@ -1107,26 +1114,55 @@ class TestLinkSlackThread(APIBaseTest):
         context = Comment.objects.get(id=root_id).item_context or {}
         assert (context.get("from_slack"), context.get("slack_import_state")) == (True, "pending")
 
-    # Unlinking removes everyone's replies, including ones written in PostHog, so it's the linker's call.
+    def _listed_root(self, root_id: str) -> dict:
+        listed = self.client.get(
+            f"/api/projects/{self.team.id}/comments/", {"scope": "Ticket", "item_id": str(self.ticket.id)}
+        ).json()["results"]
+        return next(comment for comment in listed if comment["id"] == root_id)
+
+    # Unlinking removes everyone's replies, including ones written in PostHog, so it's the linker's call, with
+    # an organization admin as the override for a link whose author has moved on.
     @patch("posthog.tasks.comment_slack_sync.import_linked_slack_thread.delay")
     @patch("posthog.api.comments.resolve_slack_user")
     @patch("posthog.api.comments.posthoganalytics.feature_enabled", return_value=True)
     @patch("posthog.api.comments.SlackIntegration")
-    def test_only_the_person_who_linked_a_thread_can_unlink_it(self, mock_slack, _flag, mock_profile, _import):
+    def test_only_the_linker_or_an_organization_admin_can_unlink_a_thread(
+        self, mock_slack, _flag, mock_profile, _import
+    ):
+        mock_profile.return_value = self.slack_profile
+        self._mock_slack(mock_slack, _thread_page(ROOT_MESSAGE))
+        linked = self._link().json()
+        mock_slack.reset_mock()
+
+        def try_to_unlink(email: str, level: OrganizationMembership.Level) -> tuple[bool, int]:
+            self.client.force_login(User.objects.create_and_join(self.organization, email, "password", level=level))
+            can_unlink = self._listed_root(linked["id"])["slack_thread"]["can_unlink"]
+            res = self.client.post(f"/api/projects/{self.team.id}/comments/{linked['id']}/unlink_slack_thread/")
+            return can_unlink, res.status_code
+
+        assert linked["slack_thread"]["can_unlink"] is True
+        assert try_to_unlink("teammate@example.com", OrganizationMembership.Level.MEMBER) == (False, 403)
+        assert try_to_unlink("admin@example.com", OrganizationMembership.Level.ADMIN) == (True, 204)
+        mock_slack.assert_not_called()
+
+    # Its task never ran (the queue refused it, or its worker died), and the discussion would otherwise say
+    # its replies are on their way forever.
+    @patch("posthog.tasks.comment_slack_sync.import_linked_slack_thread.delay")
+    @patch("posthog.api.comments.resolve_slack_user")
+    @patch("posthog.api.comments.posthoganalytics.feature_enabled", return_value=True)
+    @patch("posthog.api.comments.SlackIntegration")
+    def test_an_import_still_pending_half_an_hour_after_the_link_reads_as_failed(
+        self, mock_slack, _flag, mock_profile, _import
+    ):
         mock_profile.return_value = self.slack_profile
         self._mock_slack(mock_slack, _thread_page(ROOT_MESSAGE))
         root_id = self._link().json()["id"]
-        unlink_url = f"/api/projects/{self.team.id}/comments/{root_id}/unlink_slack_thread/"
-        mock_slack.reset_mock()
 
-        self.client.force_login(User.objects.create_and_join(self.organization, "teammate@example.com", "password"))
-        refused = self.client.post(unlink_url)
-        self.client.force_login(self.user)
-        unlinked = self.client.post(unlink_url)
+        fresh = self._listed_root(root_id)["item_context"]["slack_import_state"]
+        CommentSlackThread.objects.for_team(self.team.id).update(created_at=timezone.now() - timedelta(minutes=31))
+        stale = self._listed_root(root_id)["item_context"]["slack_import_state"]
 
-        assert (refused.status_code, unlinked.status_code) == (status.HTTP_403_FORBIDDEN, status.HTTP_204_NO_CONTENT)
-        assert "Only the person who linked this Slack thread can unlink it" in str(refused.json())
-        mock_slack.assert_not_called()
+        assert (fresh, stale) == ("pending", "failed")
 
     # Agents call these through the MCP server with OAuth tokens, and a custom action the scope check
     # doesn't know resolves to no scope, which refuses every scoped token.
@@ -1408,6 +1444,15 @@ class TestImportLinkedSlackThread(APIBaseTest):
 
         assert not Comment.objects.filter(source_comment=self.root).exists()
         mock_slack.return_value.client.chat_postMessage.assert_not_called()
+
+    @patch("posthog.tasks.comment_slack_sync.SlackIntegration")
+    def test_a_later_page_of_a_thread_unlinked_meanwhile_makes_no_slack_call(self, mock_slack):
+        # Each page's run looks the link up first, so an unlink costs at most the page already being read.
+        CommentSlackThread.objects.unscoped().filter(id=self.mirror.id).delete()
+
+        import_linked_slack_thread(str(self.mirror.id), cursor="next-page", seen=200)
+
+        mock_slack.assert_not_called()
 
     def test_a_slack_message_both_paths_reach_is_saved_once(self):
         # The live ingest and the history import each check before saving, and both can pass that check
