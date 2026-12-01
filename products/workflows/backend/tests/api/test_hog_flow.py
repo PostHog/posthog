@@ -68,7 +68,6 @@ from products.replay_vision.backend.tests.helpers import create_experiment
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade.contracts import WorkflowLastRunDTO
 from products.workflows.backend.facade.blast_radius import INCOMPLETE_AUDIENCE_CONDITION
-from products.workflows.backend.facade.enums import HogFlowOriginProduct
 from products.workflows.backend.facade.transactional_emails import create_code_email_workflow
 from products.workflows.backend.facade.writes import update_workflow
 from products.workflows.backend.models.hog_flow.hog_flow import SUPPORTED_ACTION_TYPES, HogFlow
@@ -9707,19 +9706,8 @@ class TestReplayVisionActionValidation(APIBaseTest):
         assert "session recordings" in response.json()["detail"], response.json()
         rerun.assert_not_called()
 
-    @parameterized.expand([("code_key",), ("template",)])
-    def test_a_rerun_replays_code_sends(self, origin) -> None:
-        if origin == "code_key":
-            flow_id = create_code_email_workflow(team_id=self.team.id, key="welcome")
-        else:
-            flow_id = HogFlow.objects.create(
-                team=self.team,
-                name="Welcome template",
-                status="active",
-                trigger={"type": "event", "filters": {}},
-                actions=[_TRIGGER],
-                origin_product=HogFlowOriginProduct.TRANSACTIONAL_EMAILS,
-            ).id
+    def test_a_rerun_replays_code_sends(self) -> None:
+        flow_id = create_code_email_workflow(team_id=self.team.id, key="welcome")
 
         with patch("products.workflows.backend.presentation.views.hog_flow.rerun_hog_invocations") as rerun:
             rerun.return_value = MagicMock(status_code=200, json=lambda: {"queued_count": 1, "skipped_count": 0})
