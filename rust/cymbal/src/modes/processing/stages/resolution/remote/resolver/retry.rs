@@ -257,7 +257,6 @@ async fn wait_for_terminal_or_acceptance(
                 return Ok((outcome, permit));
             }
             _ = &mut sleep => {
-                session.cancel();
                 return Err((RemoteCallError::Deadline(deadline), permit));
             }
         }
