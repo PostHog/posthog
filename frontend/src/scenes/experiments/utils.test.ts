@@ -26,7 +26,8 @@ import {
     PropertyOperator,
 } from '~/types'
 
-import { getNiceTickValues } from './MetricsView/shared/utils'
+import { getNiceTickValues } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+
 import {
     type ExperimentSavedMetric,
     FUNNEL_DATA_WAREHOUSE_COMPLETION_REASON,
