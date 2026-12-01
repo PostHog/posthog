@@ -1246,6 +1246,21 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
 
         assert image_exporter._read_site_style(page, failed_stylesheets) == expected
 
+    def test_render_stops_checking_new_origins_once_dns_budget_is_spent(self) -> None:
+        clock = iter(range(0, 1000, 6))
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.is_render_request_allowed", return_value=True
+            ) as check,
+            patch("products.exports.backend.tasks.image_exporter.time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            is_allowed = image_exporter._render_request_checker()
+            results = [is_allowed(f"https://{i}.slow.example.com/") for i in range(4)]
+
+        assert results == [True, True, False, False]
+        assert check.call_count == 2
+        assert is_allowed("https://0.slow.example.com/again")
+
     @parameterized.expand(
         [
             ("internal_address", "http://169.254.169.254/latest/meta-data/", "goto", True),

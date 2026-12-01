@@ -605,18 +605,31 @@ def _save_debug_screenshot(take_screenshot: Callable[[str], object], image_path:
         pass
 
 
+_RENDER_MAX_ORIGINS = 100
+_RENDER_ORIGIN_CHECK_BUDGET_SECONDS = 10.0
+
+
 def _render_request_checker() -> Callable[[str], bool]:
     """A check per render that resolves each origin once, because a page can send hundreds of requests to one host."""
     verdicts: dict[tuple[str, str], bool] = {}
+    check_seconds_left = _RENDER_ORIGIN_CHECK_BUDGET_SECONDS
 
     def is_allowed(url: str) -> bool:
+        nonlocal check_seconds_left
         try:
             parsed = urlparse(url)
         except ValueError:
             return False
         key = (parsed.scheme, parsed.netloc)
         if key not in verdicts:
+            # Each check can block Playwright's only dispatch thread on a DNS lookup, so a page that
+            # asks for many slow hosts would stall the render past every timeout. Past the budget,
+            # new origins are refused instead.
+            if len(verdicts) >= _RENDER_MAX_ORIGINS or check_seconds_left <= 0:
+                return False
+            started_at = time.monotonic()
             verdicts[key] = is_render_request_allowed(url)
+            check_seconds_left -= time.monotonic() - started_at
         return verdicts[key]
 
     return is_allowed
