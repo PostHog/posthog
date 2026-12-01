@@ -26,12 +26,14 @@ _FIELDS = (
 )
 
 # The share lock makes a batch wait for a scanner write in flight and read what it committed, so the copy cannot overwrite a newer value with an older one.
+# Locked in primary-key order, the order a copied scanner update locks in, so the two cannot deadlock.
 _COPY_BATCH = """
     INSERT INTO replay_vision_replayscannersweepstate (scanner_id, team_id, {columns})
     SELECT scanner.id, COALESCE(team.parent_team_id, team.id), {scanner_columns}
     FROM replay_vision_replayscanner AS scanner
     JOIN posthog_team AS team ON team.id = scanner.team_id
     WHERE scanner.id = ANY(%s)
+    ORDER BY scanner.id
     FOR SHARE OF scanner
     ON CONFLICT (scanner_id) DO UPDATE SET team_id = EXCLUDED.team_id, {assignments}
 """.format(
