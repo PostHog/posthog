@@ -201,19 +201,30 @@ def _log_record_leaf_error(node: dict[str, Any]) -> str | None:
     operator = node.get("operator")
     if operator is not None and operator not in LOG_RECORD_OPERATORS:
         return f"Operator '{operator}' is not supported on log records."
-    return _log_record_value_error(node.get("key"), operator, node.get("value"))
+    key = node.get("key")
+    if not isinstance(key, str) or not key.strip():
+        # An empty key never resolves to a record value, so the filter would never match.
+        return "Log record filters need a property key."
+    return _log_record_value_error(key, operator, node.get("value"))
 
 
 def _log_record_value_error(key: Any, operator: Any, value: Any) -> str | None:
     if operator not in ("is_set", "is_not_set") and (value is None or value == []):
         # The matcher never matches a missing value, and an empty list matches every record.
         return f"Filter on '{key}' needs a value."
+    if operator not in ("is_set", "is_not_set") and _has_blank_value(value):
+        return f"Filter on '{key}' needs a non-empty value."
     if operator in _COMPARISON_OPERATORS and isinstance(value, list) and len(value) > 1:
         # The matcher stringifies a list, so [100, 200] parses as 100.
         return f"Operator '{operator}' takes a single value."
     if operator in _PATTERN_OPERATORS:
         return _log_record_pattern_error(key, operator, value)
     return None
+
+
+def _has_blank_value(value: Any) -> bool:
+    values = value if isinstance(value, list) else [value]
+    return any(isinstance(v, str) and not v.strip() for v in values)
 
 
 def _log_record_pattern_error(key: Any, operator: str, value: Any) -> str | None:
