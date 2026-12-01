@@ -31,7 +31,8 @@ const SPECIAL_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "ftp"];
 const START_OR_SEPARATOR: &str = r"^|[^A-Za-z0-9_]|%[0-9A-Fa-f]{2}";
 const BEARER_TOKEN: &str = r"(?i:bearer(?:\s|%20|\+)+[A-Za-z0-9\-._~+/%]+=*)";
 const POSTHOG_SECRET_KEY_NOT_PHC: &str = r"ph[sxarhe]_[A-Za-z0-9]+";
-const GITHUB_TOKEN: &str = r"gh[pousr]_[A-Za-z0-9_.\-]+|github_pat_[A-Za-z0-9_]+";
+const GITHUB_TOKEN: &str =
+    r"ghs_[A-Za-z0-9]+_[A-Za-z0-9_.\-]+|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+";
 const ANTHROPIC_KEY: &str = r"sk-ant-[A-Za-z0-9_-]+";
 const OPENAI_KEY: &str = r"sk-[A-Za-z0-9_-]{16,}";
 const SLACK_TOKEN: &str = r"xox[bpa]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+";
@@ -66,51 +67,66 @@ pub fn scrub_url_for_logs(input: &str) -> String {
         .into_owned()
 }
 
-fn strip_user_info(input: &str) -> Cow<'_, str> {
-    let authority_start = authority_start(input);
-    let rest = &input[authority_start..];
-    let Some(end) = user_info_end(rest).map(|end| authority_start + end) else {
-        return Cow::Borrowed(input);
-    };
-    let kept = match end_of_credential_value_around(input, end) {
-        Some(value_end) => format!("{REDACTED}{}", &input[value_end..]),
-        None => input[end..].to_owned(),
-    };
-    Cow::Owned(format!("{}{kept}", &input[..authority_start]))
+enum UserInfo {
+    Absent,
+    EndsAt(usize),
+    Unclear(usize),
 }
 
-fn end_of_credential_value_around(url: &str, position: usize) -> Option<usize> {
-    let query_start = url.find('?')? + 1;
-    let mut pair_start = query_start;
-    for pair in url[query_start..].split('&') {
+fn strip_user_info(input: &str) -> Cow<'_, str> {
+    let (scheme, rest) = input.split_at(authority_start(input));
+    match find_user_info(rest) {
+        UserInfo::Absent => Cow::Borrowed(input),
+        UserInfo::EndsAt(end) => Cow::Owned(format!("{scheme}{}", &rest[end..])),
+        UserInfo::Unclear(end)
+            if rest[..end].contains('#') || sits_in_credential_value(rest, end) =>
+        {
+            Cow::Owned(format!("{scheme}{REDACTED}"))
+        }
+        UserInfo::Unclear(end) => Cow::Owned(format!("{scheme}{}", &rest[end..])),
+    }
+}
+
+fn find_user_info(rest: &str) -> UserInfo {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if let Some(at) = authority.rfind('@') {
+        return UserInfo::EndsAt(at + 1);
+    }
+    let search_end = if !is_valid_host_port(authority) {
+        rest.len()
+    } else if has_port(authority) && rest[authority_end..].starts_with(['?', '#']) {
+        first_segment_end(rest, authority_end)
+    } else {
+        return UserInfo::Absent;
+    };
+    let searched = &rest[..search_end];
+    let query_or_fragment = searched.find(['?', '#']).unwrap_or(searched.len());
+    if let Some(at) = searched[..query_or_fragment].rfind('@') {
+        return UserInfo::EndsAt(at + 1);
+    }
+    match searched.rfind('@') {
+        Some(at) => UserInfo::Unclear(at + 1),
+        None => UserInfo::Absent,
+    }
+}
+
+fn sits_in_credential_value(url: &str, position: usize) -> bool {
+    let Some(question) = url.find('?') else {
+        return false;
+    };
+    let mut pair_start = question + 1;
+    for pair in url[pair_start..].split('&') {
         let pair_end = pair_start + pair.len();
         if let Some((name, _)) = pair.split_once('=') {
             let value_start = pair_start + name.len() + 1;
             if value_start < position && position <= pair_end && is_credential_param(name) {
-                return Some(pair_end);
+                return true;
             }
         }
         pair_start = pair_end + 1;
     }
-    None
-}
-
-fn user_info_end(rest: &str) -> Option<usize> {
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let after = |at: usize| at + 1;
-
-    if let Some(at) = authority.rfind('@') {
-        return Some(after(at));
-    }
-    if !is_valid_host_port(authority) {
-        return rest.rfind('@').map(after);
-    }
-    if has_port(authority) {
-        let first_segment_end = first_segment_end(rest, authority_end);
-        return rest[..first_segment_end].rfind('@').map(after);
-    }
-    None
+    false
 }
 
 fn first_segment_end(rest: &str, authority_end: usize) -> usize {
@@ -259,9 +275,9 @@ mod tests {
                 "https://example.com/x".into(),
             ),
             (
-                "hash in password",
+                "hash in password redacts everything after the scheme",
                 "https://alice:pa#ss@example.com/x".into(),
-                "https://example.com/x".into(),
+                "https://[REDACTED]".into(),
             ),
             (
                 "slash in password",
@@ -274,9 +290,9 @@ mod tests {
                 "https://example.com/".into(),
             ),
             (
-                "digits then hash in password",
+                "digits then hash in password redacts everything after the scheme",
                 "redis://default:1234#x@cache.example.com:6379".into(),
-                "redis://cache.example.com:6379".into(),
+                "redis://[REDACTED]".into(),
             ),
             (
                 "at sign in a later path segment keeps the host and port",
@@ -284,14 +300,29 @@ mod tests {
                 "https://example.com:8443/users/a@example.org".into(),
             ),
             (
-                "at sign in a credential value after a port leaves no part of it",
-                "https://example.com:8443?token=left@right&page=2".into(),
-                "https://[REDACTED]&page=2".into(),
+                "at sign in a credential value after a port redacts everything after the scheme",
+                "https://example.com:8443?token=left@right&password=second".into(),
+                "https://[REDACTED]".into(),
             ),
             (
-                "at sign in a credential value after a slash in the password leaves no part of it",
+                "at sign in a fragment after a port redacts everything after the scheme",
+                "https://example.com:8443#note@fragment-text".into(),
+                "https://[REDACTED]".into(),
+            ),
+            (
+                "at sign in a fragment after a path keeps the host and drops the fragment",
+                "https://example.com:8443/#note@fragment-text".into(),
+                "https://example.com:8443/".into(),
+            ),
+            (
+                "at sign in the first path segment after a port keeps the host",
+                "https://example.com:8443/users@example.org/members".into(),
+                "https://example.com:8443/users@example.org/members".into(),
+            ),
+            (
+                "at sign in a credential value after a slash in the password",
                 "postgres://alice:pa/ss@db.example.com/app?token=left@right".into(),
-                "postgres://[REDACTED]".into(),
+                "postgres://db.example.com/app?token=[REDACTED]".into(),
             ),
             (
                 "special scheme with one slash",
@@ -407,6 +438,11 @@ mod tests {
                 "stateless github installation token",
                 "https://example.com/repos/ghs_12345_eyJhbGciOi.eyJzdWIiOi.c2ln-bmF0_dXJl/x".into(),
                 "https://example.com/repos/[REDACTED]/x".into(),
+            ),
+            (
+                "classic github token keeps the file extension after it",
+                "https://example.com/ghp_Example123.json".into(),
+                "https://example.com/[REDACTED].json".into(),
             ),
             (
                 "slack app token",
