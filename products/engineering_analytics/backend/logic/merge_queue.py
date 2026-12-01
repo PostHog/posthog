@@ -6,8 +6,11 @@ its runs are associated with that throwaway PR, not the one being landed.
 
 Two branch shapes are recognized, and both name the source PR:
 
-- Trunk: ``trunk-merge/pr-<number>/<uuid>``, with a ``-bisection`` suffix on a bisection probe.
+- Trunk: ``trunk-merge/pr-<number>/<uuid>``.
 - GitHub's native queue: ``gh-readonly-queue/<base-branch>/pr-<number>-<sha>``.
+
+Each gate branch is one attempt. A Trunk bisection probe (``trunk-merge/pr-<number>/<new uuid>-bisection``)
+is an attempt of its own, because its branch shares no id with the batch it re-tests (SPEC §6).
 
 Contributors control branch names, so the shape alone is not proof. Anyone can open a PR from a
 branch named ``trunk-merge/pr-123/anything``. Every use that drops or re-keys a row therefore also
@@ -46,7 +49,7 @@ GATE_RUN_LOOKBACK = timedelta(days=7)
 
 @frozen
 class GateAttempt:
-    """One merge-queue attempt for a pull request, with bisection probes folded into their parent."""
+    """One merge-queue attempt for a pull request: one gate branch."""
 
     attempt: str
     started_at: datetime
@@ -109,12 +112,6 @@ def merge_queue_branch_expr(branch_column: str, *, queue_actor_column: str) -> s
     return f"{source_pr_number_expr(branch_column, queue_actor_column=queue_actor_column)} > 0"
 
 
-def gate_attempt_expr(branch_column: str) -> str:
-    """HogQL: the gate branch without Trunk's ``-bisection`` suffix, so a bisection probe groups with
-    the attempt it investigates."""
-    return f"replaceRegexpOne({branch_column}, '-bisection$', '')"
-
-
 def gate_run_failed_expr(run_alias: str, *, has_failed_job: str) -> str:
     """HogQL predicate: the gate run failed, so the queue removed its pull request.
 
@@ -163,7 +160,7 @@ def gate_attempts_sql(
     return f"""
         SELECT
             r.pr_number AS pr_number,
-            {gate_attempt_expr("r.head_branch")} AS attempt,
+            r.head_branch AS attempt,
             min(r.run_started_at) AS started_at,
             max(r.updated_at) AS completed_at,
             countIf((r.status != 'completed' AND NOT r.stopped_reporting) OR r.updated_at IS NULL) AS unfinished,

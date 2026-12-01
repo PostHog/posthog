@@ -191,7 +191,9 @@ Change a decision only in a separate PR with a written reason.
   - A gate branch has the Trunk shape (`trunk-merge/pr-<n>/<id>`) or the GitHub queue shape, and the queue's bot pushed it.
   - The `pull_requests` builder drops gate pull requests, because they carry no diff and never merge.
   - A failure on a gate branch that never reached the default branch classifies as `blocking_merge_queue`.
-  - Every gate metric reads one per-PR attempt rollup, which folds bisection probes into their parent attempt.
+  - Every gate metric reads one per-PR attempt rollup, with one attempt per gate branch.
+  - A Trunk bisection probe (`trunk-merge/pr-<n>/<id>-bisection`) re-tests part of a failed batch. It is an attempt of its own, because Trunk removes the pull request from the queue when its probe fails, and its branch shares no id with the failed batch.
+  - A failed batch on the pull request's own gate branch and its failed probe count as two kickouts for one removal, so `kickout_count` stays an upper bound.
 - Cost uses a billed clock, because Depot bills from the first step and not from `started_at`.
   - `billed_elapsed` is `duration_seconds` minus `provisioning_seconds`, clamped at zero.
   - `duration_seconds` stays the wall-clock time that GitHub reports. Only the cost columns read the billed clock.

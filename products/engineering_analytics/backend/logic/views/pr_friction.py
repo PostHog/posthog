@@ -19,11 +19,7 @@ from posthog.hogql.database.models import (
 )
 
 from products.engineering_analytics.backend.logic.delivery_scope import CI_LOOKBACK
-from products.engineering_analytics.backend.logic.merge_queue import (
-    GATE_RUN_LOOKBACK,
-    gate_attempt_expr,
-    gate_run_failed_expr,
-)
+from products.engineering_analytics.backend.logic.merge_queue import GATE_RUN_LOOKBACK, gate_run_failed_expr
 from products.engineering_analytics.backend.logic.pr_timeline import MASTER_FAILURE_PROXIMITY
 from products.engineering_analytics.backend.logic.queries._workflow_filters import DECISIVE_FAILURE_CONCLUSIONS_SQL
 from products.engineering_analytics.backend.logic.sources import resolve_job_source_tables
@@ -285,7 +281,7 @@ workflows AS (
         max(is_merge_queue AND run_started_at >= now() - INTERVAL {gate_days} DAY AND run_started_at <= e0 AND gate_run_failed) AS gate_failed
     FROM (
         SELECT *,
-            if(is_merge_queue, {gate_attempt_expr("head_branch")}, head_sha) AS key,
+            if(is_merge_queue, head_branch, head_sha) AS key,
             if(is_merge_queue, '', workflow_name) AS wf_key
         FROM runs_explained
     )

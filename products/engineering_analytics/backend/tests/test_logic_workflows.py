@@ -509,7 +509,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         self, _name: str, failed_attempt_conclusion: str, failed_attempt_job_conclusion: str, failed_gate_share: float
     ) -> None:
         gate_80_job = partial(
-            _job_row, run_id=9700, started=_ago(4), completed=_ago(4), head_branch="trunk-merge/pr-80/aaaa"
+            _job_row, run_id=9701, started=_ago(4), completed=_ago(4), head_branch="trunk-merge/pr-80/eeee-bisection"
         )
         self._create_table(
             "github_workflow_jobs",
@@ -541,18 +541,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             "github_workflow_runs",
             WORKFLOW_RUNS_COLUMNS,
             [
-                # PR 80: a failed attempt, its bisection probe (same attempt), then a green attempt.
-                _run_row(
-                    9700,
-                    "CI",
-                    "g80a",
-                    "completed",
-                    failed_attempt_conclusion,
-                    _ago(4),
-                    _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa",
-                    actor="trunk-io[bot]",
-                ),
+                # PR 80: a failed bisection probe, then a green attempt.
                 _run_row(
                     9701,
                     "CI",
@@ -561,7 +550,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                     failed_attempt_conclusion,
                     _ago(4),
                     _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa-bisection",
+                    head_branch="trunk-merge/pr-80/eeee-bisection",
                     actor="trunk-io[bot]",
                 ),
                 _run_row(
@@ -604,7 +593,7 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         overview = api.get_repo_overview(team=self.team, include_series=False)
         assert overview.merge_queue_merged_pr_count == 2
         assert overview.merge_queue_merged_pr_count_prev == 0
-        # PR 80 took two attempts because its bisection probe folds into the failed one.
+        # PR 80 took two attempts, because a bisection probe is an attempt of its own.
         assert overview.merge_queue_avg_attempts_per_merge == pytest.approx(1.5)
         assert overview.merge_queue_multi_attempt_merge_share == pytest.approx(0.5)
         assert overview.merge_queue_failed_gate_merge_share == pytest.approx(failed_gate_share)
