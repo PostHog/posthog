@@ -192,6 +192,9 @@ class WebAnalyticsQueryRunner(AnalyticsQueryRunner[WAR], ABC):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        # The legacy web_pre_aggregated_* tables are being dropped, so neither a project's stored modifier nor a
+        # query's own value may route a read to them.
+        self.modifiers.useWebAnalyticsPreAggregatedTables = False
         # Runs again after dashboard filters are applied, which can add or remove a session filter.
         if not hasattr(self, "_session_filter_global_join_requested"):
             self._session_filter_global_join_requested = self.modifiers.sessionFilterGlobalJoin

@@ -30,6 +30,7 @@ from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from pydantic import JsonValue
 
 from posthog.caching.insight_result import InsightResult
+from posthog.constants import UserType
 from posthog.helpers.full_text_search import to_search_results
 from posthog.models.user import User
 from posthog.models.user_home_settings import UserHomeSettings
@@ -1192,6 +1193,7 @@ def _to_template_creator(user: User | None) -> contracts.DashboardTemplateCreato
     if user is None:
         return None
     return contracts.DashboardTemplateCreator(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,
