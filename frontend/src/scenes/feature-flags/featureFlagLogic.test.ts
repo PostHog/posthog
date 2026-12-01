@@ -1460,10 +1460,54 @@ describe('featureFlagLogic', () => {
             expect(capturesOf('feature flag save conflict reloaded')).toEqual([
                 [
                     'feature flag save conflict reloaded',
-                    { kept_parts: ['filters.multivariate+payloads'], replaced_parts: ['filters.groups'] },
+                    {
+                        kept_parts: ['filters.multivariate+payloads'],
+                        replaced_parts: ['filters.groups'],
+                        config_changed: false,
+                    },
                 ],
             ])
         })
+
+        // A v1 edit cannot go onto a flag rewritten into another config version, so replacing the form
+        // would drop the edits and leave the page reading clean, with nothing to say they are gone.
+        it.each([
+            [
+                'the conflict reload',
+                async () => void (await conflictOnSave()).button?.action(),
+                () => lemonToast.warning,
+            ],
+            [
+                'a PostHog AI change',
+                async () => logic.actions.refreshFeatureFlagAfterAgentChange(),
+                () => lemonToast.info,
+            ],
+        ])(
+            'keeps unsaved edits on screen when %s finds the flag in another config version',
+            async (_, trigger, notice) => {
+                await editOnFlagPage('Edited name')
+                useMocks({
+                    get: {
+                        [FLAG_URL]: () => [
+                            200,
+                            {
+                                ...MOCK_FEATURE_FLAG,
+                                version: 5,
+                                filters: { version: 2, return_type: 'boolean', default_value: false, rules: [] },
+                            },
+                        ],
+                    },
+                })
+
+                await expectLogic(logic, trigger)
+                    .toDispatchActions(['refreshFeatureFlagSuccess'])
+                    .toFinishAllListeners()
+
+                expect(logic.values).toMatchObject({ isFormDirty: true, featureFlag: partial({ name: 'Edited name' }) })
+                expect(v1Filters(logic.values.featureFlag).groups).toBeTruthy()
+                expect(notice()).toHaveBeenCalledTimes(1)
+            }
+        )
 
         it('closes the reload failure notice when the flag page unmounts', async () => {
             await editOnFlagPage('Edited name')
@@ -1511,7 +1555,10 @@ describe('featureFlagLogic', () => {
                 featureFlag: partial({ name: 'Edited name', description: 'From another tab', version: 3 }),
             })
             expect(capturesOf('feature flag save conflict reloaded')).toEqual([
-                ['feature flag save conflict reloaded', { kept_parts: ['name'], replaced_parts: [] }],
+                [
+                    'feature flag save conflict reloaded',
+                    { kept_parts: ['name'], replaced_parts: [], config_changed: false },
+                ],
             ])
 
             // The retry carries the newer row version and the other tab's description, so the server

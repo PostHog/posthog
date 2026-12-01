@@ -4939,23 +4939,15 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             }
             const baseline = values.originalFeatureFlag
             let rebase: FlagEditsRebase | null = null
+            const configChanged = !isV1FeatureFlagConfig(featureFlagRefresh.filters)
             // A clean form has no edits to keep, so it takes the whole refresh. Folding only some
             // fields would pair the current `version` with older values for the rest, which a later
             // full save sends back without tripping the server's stale-write check.
             // A row in another config version never has form edits to keep, so it always takes the whole refresh.
-            if (
-                !baseline ||
-                !isV1FeatureFlagConfig(values.featureFlag.filters) ||
-                !isV1FeatureFlagConfig(featureFlagRefresh.filters) ||
-                !values.isFormDirty
-            ) {
+            if (!baseline || !isV1FeatureFlagConfig(values.featureFlag.filters) || !values.isFormDirty) {
                 actions.setFeatureFlag(featureFlagRefresh)
                 actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
-            } else if (!afterAgentChange) {
-                rebase = rebaseEditsOntoServerFlag(values.featureFlag, baseline, featureFlagRefresh)
-                actions.setFeatureFlag(withCohortAnnotationsFrom(rebase.flag, featureFlagRefresh))
-                actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
-            } else {
+            } else if (afterAgentChange) {
                 // Keep the loaded `version` after an agent change. The server runs its stale-write
                 // check only when the submitted version is behind the stored row, and that check is
                 // what stops these unsaved edits from overwriting the fields the agent rewrote.
@@ -4967,7 +4959,6 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 const persisted = {
                     ...(isEditedLocally('active') ? {} : { active: featureFlagRefresh.active }),
                     ...(isEditedLocally('archived') ? {} : { archived: featureFlagRefresh.archived }),
-                    ...(afterAgentChange ? {} : { version: featureFlagRefresh.version }),
                 }
                 // A list-cached flag can carry cohort markers from before a cohort was deleted or restored.
                 actions.setFeatureFlag(
@@ -4976,27 +4967,37 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 actions.setOriginalFeatureFlag(
                     withCohortAnnotationsFrom({ ...baseline, ...persisted }, featureFlagRefresh)
                 )
-                if (afterAgentChange) {
-                    lemonToast.info(
-                        'PostHog AI changed this flag. The page kept your unsaved edits, so it does not show the saved version.',
-                        {
-                            // This notice is the only signal that the page and the server disagree,
-                            // so it waits to be acted on instead of closing on the container's timer.
-                            autoClose: false,
-                            toastId: agentChangeToastId(props.id),
-                            button: {
-                                label: 'Discard edits and reload',
-                                action: () => actions.loadFeatureFlag(),
-                                dataAttr: 'feature-flag-agent-change-reload',
-                            },
-                        }
-                    )
-                }
+                lemonToast.info(
+                    'PostHog AI changed this flag. The page kept your unsaved edits, so it does not show the saved version.',
+                    {
+                        // This notice is the only signal that the page and the server disagree,
+                        // so it waits to be acted on instead of closing on the container's timer.
+                        autoClose: false,
+                        toastId: agentChangeToastId(props.id),
+                        button: {
+                            label: 'Discard edits and reload',
+                            action: () => actions.loadFeatureFlag(),
+                            dataAttr: 'feature-flag-agent-change-reload',
+                        },
+                    }
+                )
+            } else if (configChanged) {
+                // v1 edits cannot be put onto a flag in another config version. Leave the form and its
+                // stale `version` alone, so the edits stay on screen and the leave guard still holds them.
+                lemonToast.warning(
+                    "This flag now uses a condition format this editor can't change, so your edits can't be saved. Copy anything you need, then reload the page.",
+                    { autoClose: false }
+                )
+            } else {
+                rebase = rebaseEditsOntoServerFlag(values.featureFlag, baseline, featureFlagRefresh)
+                actions.setFeatureFlag(withCohortAnnotationsFrom(rebase.flag, featureFlagRefresh))
+                actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlagRefresh))
             }
             if (payload?.afterConflict) {
                 posthog.capture('feature flag save conflict reloaded', {
                     kept_parts: rebase?.keptParts ?? [],
                     replaced_parts: rebase?.replacedParts ?? [],
+                    config_changed: configChanged,
                 })
             }
             if (rebase?.replacedParts.length) {
@@ -5004,7 +5005,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     'Loaded the latest version and kept your other edits. Settings that also changed there now show the newer values, so make those edits again before you save.',
                     { autoClose: false }
                 )
-            } else if (payload?.afterConflict) {
+            } else if (rebase && payload?.afterConflict) {
                 lemonToast.info(
                     'Loaded the latest version and kept your edits on top of it. Check the flag, then save again.'
                 )
