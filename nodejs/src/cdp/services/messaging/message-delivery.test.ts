@@ -131,12 +131,7 @@ describe('MessageDelivery', () => {
         messageId: string,
         outcome: SesSendOutcome,
         mode: DeliveryMode = 'enforce'
-    ): Promise<DeliveryResult> => {
-        const once = delivery(mode)
-        const result = await once.deliverOnce(await attemptFor(messageId), provider(outcome).call)
-        await once.drain()
-        return result
-    }
+    ): Promise<DeliveryResult> => delivery(mode).deliverOnce(await attemptFor(messageId), provider(outcome).call)
 
     const holdRowLock = async (messageId: string): Promise<PoolClient> => {
         const holder = await pool.connect()
@@ -517,9 +512,10 @@ describe('MessageDelivery', () => {
         const counted = await countOf({ mode, result: label })
 
         try {
-            const failingSettle = delivery(mode, { pool: firstSettleFails.pool })
-            const result = await failingSettle.deliverOnce(await attemptFor(messageId), provider(ACCEPTED).call)
-            await failingSettle.drain()
+            const result = await delivery(mode, { pool: firstSettleFails.pool }).deliverOnce(
+                await attemptFor(messageId),
+                provider(ACCEPTED).call
+            )
             expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
         } finally {
             await firstSettleFails.pool.end()
@@ -707,23 +703,37 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-message-1' })
         })
 
-        it('returns the send before its settle finishes, and settles the row in the background', async () => {
+        it('skips its settle while the worker stops, so the acknowledgment never waits on it', async () => {
             const messageId = uuidv7()
-            const settleHeld = instrumentedPool({}, 2)
-            const shadow = delivery('shadow', { pool: settleHeld.pool })
+            const skippedBefore = await countOf({ mode: 'shadow', would: 'send', result: 'settle_skipped' })
+            const ses = provider(ACCEPTED)
+
+            const result = await delivery('shadow', { stopping: () => true }).deliverOnce(
+                await attemptFor(messageId),
+                ses.call
+            )
+
+            expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+            expect(ses.sent).toHaveLength(1)
+            expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
+            expect(await countOf({ mode: 'shadow', would: 'send', result: 'settle_skipped' })).toBe(skippedBefore + 1)
+        })
+
+        it('sends without a settle when its claim never reached the database', async () => {
+            const claimRefused = instrumentedPool({ 1: 'refuse' })
+            const ses = provider(ACCEPTED)
 
             try {
-                const result = await shadow.deliverOnce(await attemptFor(messageId), provider(ACCEPTED).call)
-
+                const result = await delivery('shadow', { pool: claimRefused.pool }).deliverOnce(
+                    await attemptFor(uuidv7()),
+                    ses.call
+                )
                 expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
-                expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
-                settleHeld.open()
-                await shadow.drain()
+                expect(claimRefused.stats.requested).toBe(1)
             } finally {
-                settleHeld.open()
-                await settleHeld.pool.end()
+                await claimRefused.pool.end()
             }
-            expect(await rowOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-message-1' })
+            expect(ses.sent).toHaveLength(1)
         })
 
         it('counts a send enforcement would stop and sends it anyway', async () => {
@@ -753,12 +763,13 @@ describe('MessageDelivery', () => {
                 const call = throws ? () => Promise.reject(new Error('socket hang up')) : ses.call
 
                 try {
-                    const lostReply = delivery('shadow', { pool: claimReplyLost.pool, maxNotAttemptedRetries })
-                    const result = lostReply.deliverOnce(await attemptFor(messageId), call)
+                    const result = delivery('shadow', {
+                        pool: claimReplyLost.pool,
+                        maxNotAttemptedRetries,
+                    }).deliverOnce(await attemptFor(messageId), call)
                     await (throws
                         ? expect(result).rejects.toThrow('socket hang up')
                         : expect(result).resolves.toEqual({ kind: 'attempted', outcome: ACCEPTED }))
-                    await lostReply.drain()
                 } finally {
                     await claimReplyLost.pool.end()
                 }
