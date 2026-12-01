@@ -126,9 +126,10 @@ def _paginated_resource(
     }
     client = _client_config(api_key)
     if cfg.pagination == "next_url":
-        # The next link comes from the response body; pin it to the API host so it can't carry the
-        # bearer token anywhere else.
+        # The next link comes from the response body; pin it (and any redirect) to the API host so it
+        # can't carry the bearer token anywhere else.
         client["allowed_hosts"] = []
+        client["allow_redirects"] = False
     config: RESTAPIConfig = {
         "client": client,
         "resources": [
