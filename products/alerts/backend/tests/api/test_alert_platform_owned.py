@@ -54,6 +54,7 @@ from products.alerts.backend.judge import (
     LLM_DETECTOR_UNAVAILABLE_MESSAGE,
     EarlierFlag,
 )
+from products.alerts.backend.legacy_row_delete import delete_rows
 from products.alerts.backend.llm_detector_limits import count_enabled_llm_alerts
 from products.alerts.backend.models.alert import (
     AlertCheck,
@@ -746,15 +747,17 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("list", "list", None, False),
-            ("retrieve", "retrieve", None, False),
-            ("shared_with_an_alert_the_insight_stack_owns", "list", None, True),
-            ("threshold_insight_hidden", "list", "threshold", False),
-            ("alert_moved_to_a_hidden_insight", "list", "alert", False),
+            ("list", "list", None, False, False),
+            ("retrieve", "retrieve", None, False, False),
+            ("list_after_its_row_is_deleted", "list", None, False, True),
+            ("retrieve_after_its_row_is_deleted", "retrieve", None, False, True),
+            ("shared_with_an_alert_the_insight_stack_owns", "list", None, True, False),
+            ("threshold_insight_hidden", "list", "threshold", False, False),
+            ("alert_moved_to_a_hidden_insight", "list", "alert", False, False),
         ]
     )
     def test_the_thresholds_endpoint_shows_a_moved_alert_from_its_copy(
-        self, _name: str, action: str, hidden: str | None, shared_with_row_alert: bool
+        self, _name: str, action: str, hidden: str | None, shared_with_row_alert: bool, row_deleted: bool
     ) -> None:
         assert self.alert.threshold is not None
         threshold_insight_id = self.alert.insight_id
@@ -793,6 +796,8 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
             AccessControl.objects.create(
                 resource="insight", resource_id=hidden_insight_id, team=self.team, access_level="none"
             )
+        if row_deleted:
+            delete_rows(self.team.id, [self.alert.id], apply=True)
         url = f"/api/projects/{self.team.id}/insights/{threshold_insight_id}/thresholds/"
 
         response = self.client.get(url if action != "retrieve" else f"{url}{self.alert.id}/")
@@ -810,7 +815,7 @@ class TestPlatformOwnedInsightAlert(ClickhouseTestMixin, APIBaseTest):
             for threshold in thresholds
             for alert in threshold["alerts"]
         ) == (expected if hidden is None else [])
-        if action == "retrieve":
+        if action == "retrieve" and not row_deleted:
             by_row_id = self.client.get(f"{url}{self.alert.threshold_id}/")
             assert by_row_id.status_code == status.HTTP_200_OK, by_row_id.json()
             assert by_row_id.json()["id"] == str(self.alert.id)
