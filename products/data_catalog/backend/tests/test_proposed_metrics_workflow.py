@@ -1,4 +1,5 @@
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,6 +16,7 @@ from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest
 from temporalio.client import Client, ScheduleDescription, ScheduleState, ScheduleUpdate, ScheduleUpdateInput
 from temporalio.common import SearchAttributeKey, SearchAttributePair, TypedSearchAttributes
 from temporalio.exceptions import ApplicationError
+from temporalio.runtime import MetricBuffer, Runtime, TelemetryConfig
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
@@ -38,6 +40,8 @@ from products.data_catalog.backend.temporal.proposed_metrics.types import (
 )
 from products.data_catalog.backend.temporal.proposed_metrics.workflows import (
     _TEAM_CONCURRENCY,
+    RUN_FINISHED_METRIC,
+    TEAMS_METRIC,
     DataCatalogProposedMetricsExpiryWorkflow,
     DataCatalogProposedMetricsWorkflow,
     error_label,
@@ -73,9 +77,29 @@ class _Capture:
         return self.events
 
 
+def _counted(sdk_metrics: MetricBuffer) -> dict[tuple[str, ...], int]:
+    counted: Counter[tuple[str, ...]] = Counter()
+    for update in sdk_metrics.retrieve_updates():
+        if update.metric.name in (RUN_FINISHED_METRIC, TEAMS_METRIC):
+            labels = (update.attributes.get(key) for key in ("started_by", "took_teams", "outcome"))
+            counted[(update.metric.name, *(str(label) for label in labels if label is not None))] += int(update.value)
+    return dict(counted)
+
+
+@pytest.fixture(scope="module")
+def sdk_metrics() -> MetricBuffer:
+    return MetricBuffer(1000)
+
+
+@pytest.fixture(scope="module")
+def runtime(sdk_metrics: MetricBuffer) -> Runtime:
+    return Runtime(telemetry=TelemetryConfig(metrics=sdk_metrics))
+
+
 @pytest_asyncio.fixture
-async def environment() -> AsyncIterator[WorkflowEnvironment]:
-    async with await WorkflowEnvironment.start_time_skipping() as env:
+async def environment(runtime: Runtime, sdk_metrics: MetricBuffer) -> AsyncIterator[WorkflowEnvironment]:
+    async with await WorkflowEnvironment.start_time_skipping(runtime=runtime) as env:
+        sdk_metrics.retrieve_updates()
         yield env
 
 
@@ -92,10 +116,11 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
 
 
 @pytest.mark.parametrize(
-    "team_ids,ran,expected,reported",
+    "team_ids,cleanup_fails,ran,expected,reported,counted",
     [
         (
             None,
+            False,
             [1, 2, 3],
             {
                 "teams": 3,
@@ -104,6 +129,7 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "skipped": 1,
                 "failed": 1,
                 "draft_failures": 3,
+                "expired": 5,
             },
             {
                 "started_by": "schedule",
@@ -115,11 +141,48 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "draft_failures": 3,
                 "failed_error_types": {"ServerException": 1},
             },
+            {
+                (RUN_FINISHED_METRIC, "schedule", "True"): 1,
+                (TEAMS_METRIC, "schedule", "suggested"): 1,
+                (TEAMS_METRIC, "schedule", "skipped"): 1,
+                (TEAMS_METRIC, "schedule", "failed"): 1,
+            },
+        ),
+        (
+            None,
+            True,
+            [1, 2, 3],
+            {
+                "teams": 3,
+                "not_eligible": 0,
+                "suggested": 1,
+                "skipped": 1,
+                "failed": 1,
+                "draft_failures": 3,
+                "expired": 0,
+            },
+            {
+                "started_by": "schedule",
+                "teams_requested": 3,
+                "teams_eligible": 3,
+                "teams_suggested": 1,
+                "teams_skipped": 1,
+                "teams_failed": 1,
+                "draft_failures": 3,
+                "failed_error_types": {"ServerException": 1},
+            },
+            {
+                (RUN_FINISHED_METRIC, "schedule", "True"): 1,
+                (TEAMS_METRIC, "schedule", "suggested"): 1,
+                (TEAMS_METRIC, "schedule", "skipped"): 1,
+                (TEAMS_METRIC, "schedule", "failed"): 1,
+            },
         ),
         # Team 7 is not on the compute list, so a start that names it does not run it. Team 2 is named twice and runs
-        # once.
+        # once. A manual run does not clean up.
         (
             [2, 7, 2],
+            False,
             [2],
             {
                 "teams": 2,
@@ -128,6 +191,7 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "skipped": 0,
                 "failed": 0,
                 "draft_failures": 3,
+                "expired": 0,
             },
             {
                 "started_by": "manual",
@@ -139,6 +203,12 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "draft_failures": 3,
                 "failed_error_types": {},
             },
+            {
+                (RUN_FINISHED_METRIC, "manual", "True"): 1,
+                (TEAMS_METRIC, "manual", "suggested"): 1,
+                (TEAMS_METRIC, "manual", "skipped"): 0,
+                (TEAMS_METRIC, "manual", "failed"): 0,
+            },
         ),
     ],
 )
@@ -146,14 +216,24 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
 async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eligible_teams_run(
     scheduled_environment: WorkflowEnvironment,
     team_ids: list[int] | None,
+    cleanup_fails: bool,
     ran: list[int],
     expected: dict[str, int],
     reported: dict[str, Any],
+    counted: dict[tuple[str, ...], int],
+    sdk_metrics: MetricBuffer,
 ) -> None:
     windows: set[tuple[datetime, datetime]] = set()
     teams_run: list[int] = []
-    manual: set[bool] = set()
+    cutoffs: list[datetime] = []
     capture = _Capture()
+
+    @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
+    async def delete_expired(input: DeleteExpiredInput) -> int:
+        cutoffs.append(input.renewed_before)
+        if cleanup_fails:
+            raise ApplicationError("Postgres refused the delete.", non_retryable=True)
+        return 5
 
     @activity.defn(name="data-catalog-proposed-metrics-list-teams")
     async def list_teams() -> list[int]:
@@ -163,7 +243,6 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     async def suggest(input: SuggestTeamInput) -> SuggestionRun:
         windows.add((input.window_start, input.window_end))
         teams_run.append(input.team_id)
-        manual.add(input.manual)
         if input.team_id == 1:
             raise ApplicationError("ClickHouse refused the query.", type="ServerException", non_retryable=True)
         if input.team_id == 3:
@@ -175,7 +254,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
             scheduled_environment.client,
             task_queue=QUEUE,
             workflows=[DataCatalogProposedMetricsWorkflow],
-            activities=[list_teams, suggest, report_proposed_metrics_run],
+            activities=[delete_expired, list_teams, suggest, report_proposed_metrics_run],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
             result = await scheduled_environment.client.execute_workflow(
@@ -188,14 +267,17 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
                 search_attributes=_SCHEDULED if team_ids is None else TypedSearchAttributes.empty,
             )
 
-    assert (result, sorted(teams_run), manual) == (expected, ran, {team_ids is not None})
+    assert (result, sorted(teams_run)) == (expected, ran)
     # Every team of one run reads the same window.
     [(start, end)] = windows
     assert end - start == timedelta(days=ProposedMetricsInput().lookback_days)
+    assert len(cutoffs) == (1 if team_ids is None else 0)
+    assert all(timedelta(days=30) <= end - cutoff < timedelta(days=30, minutes=1) for cutoff in cutoffs)
     # The error message can hold the team's SQL, so only the error type reaches the event.
     assert capture.reported() == [
         {"event": RUN_FINISHED_EVENT, "region": "EU", "$process_person_profile": False, **reported}
     ]
+    assert _counted(sdk_metrics) == counted
 
 
 @pytest.mark.parametrize(
@@ -244,9 +326,13 @@ async def test_the_expiry_run_deletes_the_rows_that_no_run_renewed_within_the_li
 
 @pytest.mark.asyncio
 async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_the_capture_fails(
-    scheduled_environment: WorkflowEnvironment,
+    scheduled_environment: WorkflowEnvironment, sdk_metrics: MetricBuffer
 ) -> None:
     capture = _Capture(error=RuntimeError("The capture queue is full."))
+
+    @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
+    async def delete_expired(input: DeleteExpiredInput) -> int:
+        return 0
 
     @activity.defn(name="data-catalog-proposed-metrics-list-teams")
     async def list_teams() -> list[int]:
@@ -257,7 +343,7 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
             scheduled_environment.client,
             task_queue=QUEUE,
             workflows=[DataCatalogProposedMetricsWorkflow],
-            activities=[list_teams, report_proposed_metrics_run],
+            activities=[delete_expired, list_teams, report_proposed_metrics_run],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
             result = await scheduled_environment.client.execute_workflow(
@@ -276,6 +362,7 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
         "skipped": 0,
         "failed": 0,
         "draft_failures": 0,
+        "expired": 0,
     }
     assert capture.reported() == [
         {
@@ -292,6 +379,13 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
             "failed_error_types": {},
         }
     ]
+    # A scheduled run that took no team alerts through this counter, also when the event is lost.
+    assert _counted(sdk_metrics) == {
+        (RUN_FINISHED_METRIC, "schedule", "False"): 1,
+        (TEAMS_METRIC, "schedule", "suggested"): 0,
+        (TEAMS_METRIC, "schedule", "skipped"): 0,
+        (TEAMS_METRIC, "schedule", "failed"): 0,
+    }
 
 
 @pytest.mark.asyncio
@@ -400,6 +494,10 @@ async def test_an_unreadable_compute_list_fails_the_run_instead_of_taking_no_tea
 async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
     environment: WorkflowEnvironment, teams: int, peak: int
 ) -> None:
+    @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
+    async def delete_expired(input: DeleteExpiredInput) -> int:
+        return 0
+
     @activity.defn(name="data-catalog-proposed-metrics-list-teams")
     async def list_teams() -> list[int]:
         return list(range(1, teams + 1))
@@ -413,7 +511,7 @@ async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
             environment.client,
             task_queue=QUEUE,
             workflows=[DataCatalogProposedMetricsWorkflow],
-            activities=[list_teams, suggest, report_proposed_metrics_run],
+            activities=[delete_expired, list_teams, suggest, report_proposed_metrics_run],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
             handle = await environment.client.start_workflow(
