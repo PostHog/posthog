@@ -32,10 +32,10 @@ import type {
     ExperimentHealthFindingApi,
 } from 'products/experiments/frontend/generated/api.schemas'
 import type { ExperimentHealthFinding } from 'products/experiments/frontend/health/experimentHealthFindingEvents'
+import type { ExperimentSavedMetric } from 'products/experiments/frontend/utils'
 
 import { ExperimentWarning, experimentLogic } from './experimentLogic'
 import { experimentMetricsLogic } from './experimentMetricsLogic'
-import type { ExperimentSavedMetric } from './utils'
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: {
