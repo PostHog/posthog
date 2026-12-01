@@ -1,3 +1,5 @@
+import { createContext, useContext } from 'react'
+
 import { IconWarning } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
@@ -14,6 +16,10 @@ import type { NotebookAppBlockApi } from '../generated/api.schemas'
 import { NotebookAppInput } from './NotebookAppInput'
 import { appCellMarkdown } from './notebookAppLayout'
 import { NotebookAppTableBlock } from './NotebookAppTableInput'
+
+export const NotebookAppOutputControlsContext = createContext<
+    ((cell: NotebookBlockNode) => JSX.Element | undefined) | null
+>(null)
 
 export function NotebookAppBlock({
     block,
@@ -36,6 +42,7 @@ export function NotebookAppBlock({
     onCellOutput?: (nodeId: string, markdown: string) => void
     renderOutput?: (cell: NotebookBlockNode) => JSX.Element | undefined
 }): JSX.Element {
+    const renderOutputControls = useContext(NotebookAppOutputControlsContext)
     if (block.kind === 'divider') {
         return <hr aria-label={block.title || undefined} />
     }
@@ -120,6 +127,7 @@ export function NotebookAppBlock({
                     </div>
                 </div>
             )}
+            {block.display !== 'source' && renderOutputControls?.(cell)}
             {block.display === 'source' || block.display === 'both' ? (
                 <pre className="p-3 rounded bg-surface-secondary overflow-auto text-xs">
                     <code>{source}</code>
