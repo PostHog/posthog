@@ -7,6 +7,7 @@ from products.warehouse_sources.sources.sdk import (
     Endpoint,
     EndpointResource,
     JSONResponseCursorPaginator,
+    JSONResponsePaginator,
     OffsetPaginator,
     Resource,
     RESTAPIConfig,
@@ -30,6 +31,8 @@ class FirecrawlResumeConfig:
     cursor: str | None = None
     # Offset for the offset-paginated endpoints (monitors, monitor_checks).
     offset: int | None = None
+    # agent_runs next-page URL, as returned in the response body.
+    next_url: str | None = None
     # Legacy monitor_checks fan-out bookmark. Retained (with a default) so state saved by the old
     # transport still deserializes; the framework fan-out now checkpoints into `fanout_state`.
     monitor_id: str | None = None
@@ -107,6 +110,8 @@ def _paginated_resource(
     elif cfg.pagination == "offset":
         # No top-level total; termination is a short/empty page (OffsetPaginator default).
         paginator = OffsetPaginator(limit=PAGE_SIZE, total_path=None)
+    elif cfg.pagination == "next_url":
+        paginator = JSONResponsePaginator(next_url_path="next")
     else:
         paginator = SinglePagePaginator()
 
@@ -119,8 +124,13 @@ def _paginated_resource(
         # - fail the sync loudly instead of silently replacing warehouse data with zero rows.
         "data_selector_required": True,
     }
+    client = _client_config(api_key)
+    if cfg.pagination == "next_url":
+        # The next link comes from the response body; pin it to the API host so it can't carry the
+        # bearer token anywhere else.
+        client["allowed_hosts"] = []
     config: RESTAPIConfig = {
-        "client": _client_config(api_key),
+        "client": client,
         "resources": [
             {
                 "name": endpoint,
@@ -139,6 +149,8 @@ def _paginated_resource(
                 initial_paginator_state = {"cursor": resume.cursor}
             elif cfg.pagination == "offset" and resume.offset is not None:
                 initial_paginator_state = {"offset": resume.offset}
+            elif cfg.pagination == "next_url" and resume.next_url is not None:
+                initial_paginator_state = {"next_url": resume.next_url}
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         # Persist only when a next page remains; save AFTER the page is yielded so a crash re-yields
@@ -149,6 +161,8 @@ def _paginated_resource(
             manager.save_state(FirecrawlResumeConfig(cursor=state["cursor"]))
         elif cfg.pagination == "offset" and state.get("offset") is not None:
             manager.save_state(FirecrawlResumeConfig(offset=int(state["offset"])))
+        elif cfg.pagination == "next_url" and state.get("next_url") is not None:
+            manager.save_state(FirecrawlResumeConfig(next_url=state["next_url"]))
 
     return rest_api_resource(
         config,

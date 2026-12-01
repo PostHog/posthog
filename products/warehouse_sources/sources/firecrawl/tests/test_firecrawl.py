@@ -79,6 +79,71 @@ class TestOffsetPagination:
         assert result.params("offset") == ["200"]
 
 
+class TestNextUrlPagination:
+    _NEXT = "https://api.firecrawl.dev/v2/agent?before=1700000000000"
+
+    def test_follows_next_url_until_absent(self) -> None:
+        later = "https://api.firecrawl.dev/v2/agent?before=1690000000000"
+        result = _driver().run(
+            "agent_runs",
+            [
+                _response("agents", [{"id": "run-3"}], extra={"success": True, "next": self._NEXT}),
+                _response("agents", [{"id": "run-2"}], extra={"success": True, "next": later}),
+                _response("agents", [{"id": "run-1"}], extra={"success": True}),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["run-3", "run-2", "run-1"]
+        assert result.paths == ["/v2/agent", "/v2/agent", "/v2/agent"]
+        # Page size is fixed by Firecrawl, so no limit is sent; the next URL carries the `before` cursor.
+        assert result.params("limit") == [None, None, None]
+        assert result.params("before") == [None, "1700000000000", "1690000000000"]
+        assert result.saved_states == [
+            FirecrawlResumeConfig(next_url=self._NEXT),
+            FirecrawlResumeConfig(next_url=later),
+        ]
+
+    def test_resumes_from_saved_next_url(self) -> None:
+        result = _driver().run(
+            "agent_runs",
+            [_response("agents", [{"id": "run-1"}], extra={"success": True})],
+            resume_state=FirecrawlResumeConfig(next_url=self._NEXT),
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["run-1"]
+        assert result.params("before") == ["1700000000000"]
+        assert len(result.requests) == 1
+
+    @parameterized.expand(
+        [
+            ("next_link", "next", 1),
+            ("resume_state", "resume", 0),
+        ]
+    )
+    def test_rejects_off_host_url(self, _name: str, origin: str, expected_requests: int) -> None:
+        # The bearer token rides on every page, so a next link that points away from the API host must
+        # fail the sync instead of sending the token there.
+        off_host = "https://attacker.example.com/v2/agent?before=1"
+        if origin == "next":
+            result = _driver().run(
+                "agent_runs",
+                [_response("agents", [{"id": "run-2"}], extra={"next": off_host}), _response("agents", [])],
+            )
+        else:
+            result = _driver().run(
+                "agent_runs",
+                [_response("agents", [])],
+                resume_state=FirecrawlResumeConfig(next_url=off_host),
+            )
+
+        assert isinstance(result.raised, ValueError)
+        assert "disallowed host" in str(result.raised)
+        # Only requests to the API host were sent: the off-host URL itself was never fetched.
+        assert len(result.requests) == expected_requests
+
+
 class TestUnpaginated:
     @parameterized.expand(
         [
@@ -169,6 +234,7 @@ class TestSourceResponseShape:
             ("token_usage_historical", ["startDate"], None, None),
             ("active_crawls", ["id"], None, None),
             ("monitors", ["id"], "createdAt", "week"),
+            ("agent_runs", ["id"], "createdAt", "week"),
             ("monitor_checks", ["id"], "createdAt", "week"),
         ]
     )
@@ -185,6 +251,7 @@ class TestSourceResponseShape:
             "credit_usage_historical": "periods",
             "token_usage_historical": "periods",
             "active_crawls": "crawls",
+            "agent_runs": "agents",
         }.get(endpoint, "data")
         result = _driver().run(endpoint, [_response(selector, [])])
         response = result.response

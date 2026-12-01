@@ -5,7 +5,7 @@ from products.warehouse_sources.sources.sdk import IncrementalField
 
 FIRECRAWL_BASE_URL = "https://api.firecrawl.dev"
 
-PaginationMode = Literal["cursor", "offset", "none"]
+PaginationMode = Literal["cursor", "offset", "next_url", "none"]
 PartitionFormat = Literal["month", "week", "day", "hour"]
 
 
@@ -71,6 +71,16 @@ FIRECRAWL_ENDPOINTS: dict[str, FirecrawlEndpointConfig] = {
         path="/v2/monitor",
         data_selector="data",
         pagination="offset",
+        primary_keys=["id"],
+        partition_key="createdAt",
+    ),
+    # Agent run history, newest first in fixed pages of 20. The body carries an absolute `next` URL
+    # (a `before` timestamp); there is no lower-bound filter, so full refresh only.
+    "agent_runs": FirecrawlEndpointConfig(
+        name="agent_runs",
+        path="/v2/agent",
+        data_selector="agents",
+        pagination="next_url",
         primary_keys=["id"],
         partition_key="createdAt",
     ),

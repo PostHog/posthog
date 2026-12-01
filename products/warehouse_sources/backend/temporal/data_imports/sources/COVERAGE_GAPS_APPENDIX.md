@@ -5816,7 +5816,7 @@ Note: Firecrawl's v2 API is action-oriented: nearly every endpoint is a POST job
 
 Re-audited 2026-11-19 against: <https://docs.firecrawl.dev/api-reference/v2-openapi.json>
 
-- [ ] `Agent runs (GET /agent)` — history of agent runs with target hint and origin, for usage analysis (medium)
+- [x] `Agent runs (GET /agent)` — history of agent runs with target hint and origin, for usage analysis (medium)
 
 Note (2026-11-19): Parsed the v2 OpenAPI spec. GET /agent lists runs most recent first with a before cursor. The other unsynced GETs are per-job fetches, current balance snapshots, queue status and policy config, which were excluded.
 
