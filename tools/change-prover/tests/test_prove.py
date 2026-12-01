@@ -97,10 +97,13 @@ def catalog_trees(head_catalog: str = "^1.3.1", head_version: str = "1.3.1") -> 
     return {WORKFLOW_SHA: {**base, ISSUER: ISSUER_TEXT, ".nvmrc": b"24\n"}, MERGE_BASE: base, HEAD: head}
 
 
-def booted(update: dict, head_boot: bytes = BOOT) -> dict:
-    """``update`` with a boot document ahead of each lockfile, and ``head_boot`` at the head."""
+def booted(update: dict[str, dict[str, bytes]], head_boot: bytes = BOOT) -> dict[str, dict[str, bytes]]:
     return {
-        sha: {**tree, "pnpm-lock.yaml": (head_boot if sha == HEAD else BOOT) + tree["pnpm-lock.yaml"]}
+        sha: {
+            **tree,
+            "package.json": json.dumps({**json.loads(tree["package.json"]), "packageManager": "pnpm@12.23.0"}).encode(),
+            "pnpm-lock.yaml": (head_boot if sha == HEAD else BOOT) + tree["pnpm-lock.yaml"],
+        }
         for sha, tree in update.items()
     }
 
@@ -220,36 +223,40 @@ INSTALL = ["pnpm", "install", *REPLAY_FLAGS, "--no-frozen-lockfile"]
 
 
 @pytest.mark.parametrize(
-    ("update", "replayed", "files", "replay"),
+    ("update", "replayed", "files", "replay", "pnpm_version"),
     [
         (
             trees(),
             lockfile("left-pad", "^1.3.1", "1.3.1", deprecated=True),
             ["package.json", "pnpm-lock.yaml"],
             INSTALL,
+            "11.28.5",
         ),
         (
             trees(head_range="^1.3.0"),
             lockfile("left-pad", "^1.3.0", "1.3.1"),
             ["pnpm-lock.yaml"],
             ["pnpm", "update", "--no-save", "left-pad@1.3.1", *REPLAY_FLAGS],
+            "11.28.5",
         ),
         (
             catalog_trees(),
             lockfile("left-pad", "catalog:", "1.3.1", catalog="^1.3.1"),
             ["pnpm-lock.yaml", "pnpm-workspace.yaml"],
             INSTALL,
+            "11.28.5",
         ),
         (
             booted(trees()),
             BOOT + lockfile("left-pad", "^1.3.1", "1.3.1"),
             ["package.json", "pnpm-lock.yaml"],
             INSTALL,
+            "12.23.0",
         ),
     ],
 )
 def test_an_eligible_update_is_attested_after_a_frozen_replay_of_renovates_command(
-    tmp_path: Path, update: dict, replayed: bytes, files: list[str], replay: list[str]
+    tmp_path: Path, update: dict, replayed: bytes, files: list[str], replay: list[str], pnpm_version: str
 ) -> None:
     pnpm = FakePnpm(replayed)
     git = FakeGit({**update, WORKFLOW_SHA: {**update[WORKFLOW_SHA], PROVER: b"the prover"}})
@@ -267,7 +274,7 @@ def test_an_eligible_update_is_attested_after_a_frozen_replay_of_renovates_comma
     )
     worktree = tmp_path / "merge-base"
     assert pnpm.commands == [
-        (["npm", "install", "--global", "--no-audit", "--no-fund", "pnpm@11.28.5"], worktree),
+        (["npm", "install", "--global", "--no-audit", "--no-fund", f"pnpm@{pnpm_version}"], worktree),
         ([*replay, "--config.minimumReleaseAge=10201"], worktree),
     ]
     assert (worktree / "package.json").read_bytes() == update[HEAD]["package.json"]
