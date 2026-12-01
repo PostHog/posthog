@@ -3101,6 +3101,7 @@ name = "common-log-redaction"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "url",
 ]
 
 [[package]]

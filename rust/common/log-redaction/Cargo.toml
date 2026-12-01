@@ -8,3 +8,4 @@ workspace = true
 
 [dependencies]
 regex = { workspace = true }
+url = { workspace = true }

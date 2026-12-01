@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
+use url::Url;
 
 const REDACTED: &str = "[REDACTED]";
 
@@ -43,7 +44,7 @@ const UNDERSCORE: &str = "(?:_|%5[Ff])";
 const HYPHEN: &str = "(?:-|%2[Dd])";
 
 static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[_.-](?:secret|token|password|passwd|signature|credential|api_?key)$")
+    Regex::new(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$")
         .expect("the credential name suffix pattern is valid")
 });
 
@@ -84,7 +85,7 @@ fn body(chars: &str) -> String {
 }
 
 pub fn scrub_url_for_logs(input: &str) -> String {
-    let text = strip_user_info(input);
+    let text = clear_parsed_user_info(strip_user_info(input));
     let without_fragment = text.split('#').next().unwrap_or_default();
     let with_params_redacted = match without_fragment.split_once('?') {
         Some((head, query)) => format!("{head}?{}", redact_credential_params(query)),
@@ -130,6 +131,21 @@ fn sits_in_credential_value(before_at: &str) -> bool {
     param
         .split_once('=')
         .is_some_and(|(name, _)| is_credential_name(name))
+}
+
+// The URL parser removes tabs and newlines before it reads the scheme, so `ht\tps://user:pw@host`
+// still carries user info that the text scan above cannot see.
+fn clear_parsed_user_info(text: Cow<'_, str>) -> Cow<'_, str> {
+    let Ok(mut url) = Url::parse(&text) else {
+        return text;
+    };
+    if url.username().is_empty() && url.password().is_none() {
+        return text;
+    }
+    if url.set_username("").is_err() || url.set_password(None).is_err() {
+        return text;
+    }
+    Cow::Owned(url.into())
 }
 
 fn authority_start(text: &str) -> Option<(usize, bool)> {
@@ -185,7 +201,7 @@ fn redact_credential_params(query: &str) -> String {
 }
 
 fn is_credential_name(raw_name: &str) -> bool {
-    let name = unquote_plus(raw_name).to_lowercase();
+    let name = unquote_plus(&raw_name.replace(['\t', '\n', '\r'], "")).to_lowercase();
     CREDENTIAL_QUERY_PARAMS.contains(&name.as_str()) || CREDENTIAL_NAME_SUFFIX.is_match(&name)
 }
 
@@ -242,6 +258,8 @@ mod tests {
             ("hash_in_password", "redis://:pa#ss@example.com/0".into(), "redis://example.com/0".into()),
             ("empty_port_before_delimiter", "redis://:?fake@example.com/0".into(), "redis://example.com/0".into()),
             ("file_path_at_kept", "file:///build@cache/report.log".into(), "file:///build@cache/report.log".into()),
+            ("tab_in_scheme_user_info", "ht\ttps://user:pw@example.com/a".into(), "https://example.com/a".into()),
+            ("control_chars_in_param_name", "https://example.com/?to\tken=a&b=1".into(), "https://example.com/?to\tken=[REDACTED]&b=1".into()),
             ("mailto_kept", "mailto:someone@example.com".into(), "mailto:someone@example.com".into()),
             ("at_in_path_kept", "https://example.com/users/@me".into(), "https://example.com/users/@me".into()),
             ("fragment_dropped", "https://example.com/a?b=1#access_token=abc".into(), "https://example.com/a?b=1".into()),
@@ -250,7 +268,7 @@ mod tests {
             ("personal_api_key", "https://example.com/?personal_api_key=abc".into(), "https://example.com/?personal_api_key=[REDACTED]".into()),
             ("oauth_tokens", "https://example.com/cb?Access_Token=a&refresh_token=b&ID_TOKEN=c".into(), "https://example.com/cb?Access_Token=[REDACTED]&refresh_token=[REDACTED]&ID_TOKEN=[REDACTED]".into()),
             ("secrets_and_passwords", "https://example.com/?client_secret=a&Secret=b&password=c&PASSWD=d".into(), "https://example.com/?client_secret=[REDACTED]&Secret=[REDACTED]&password=[REDACTED]&PASSWD=[REDACTED]".into()),
-            ("credential_name_suffixes", "https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&event=$feature_flag_called".into(), "https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&event=$feature_flag_called".into()),
+            ("credential_name_suffixes", "https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&x-api-key=d&event=$feature_flag_called".into(), "https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&x-api-key=[REDACTED]&event=$feature_flag_called".into()),
             ("code_and_signature", "https://example.com/cb?Code=a&state=s&signature=b".into(), "https://example.com/cb?Code=[REDACTED]&state=s&signature=[REDACTED]".into()),
             ("s3_presigned", "https://bucket.example.com/k?X-Amz-Credential=a%2Fb&X-Amz-Expires=60&X-Amz-Security-Token=t&X-Amz-Signature=s".into(), "https://bucket.example.com/k?X-Amz-Credential=[REDACTED]&X-Amz-Expires=60&X-Amz-Security-Token=[REDACTED]&X-Amz-Signature=[REDACTED]".into()),
             ("encoded_param_name", "https://example.com/?api%5Fkey=abc".into(), "https://example.com/?api%5Fkey=[REDACTED]".into()),
