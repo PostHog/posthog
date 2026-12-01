@@ -104,7 +104,11 @@ class RepositoryCacheStateSerializer(serializers.Serializer):
 class RepositorySearchResponseSerializer(serializers.Serializer):
     results = RepositorySearchHitSerializer(many=True, help_text="Path matches, then README excerpts.")
     repositories = RepositoryCacheStateSerializer(
-        many=True, help_text="Cache state for each repository that was searched."
+        many=True,
+        help_text=(
+            "Cache state for each repository that was searched. "
+            "Empty when no repository is selected for business knowledge, so there is nothing to search."
+        ),
     )
 
 

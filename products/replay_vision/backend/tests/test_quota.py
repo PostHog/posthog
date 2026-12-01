@@ -1070,7 +1070,7 @@ class TestObserveQuotaEnforcement(_VisionQuotaTestCase):
     ) -> None:
         mock_sync_connect.return_value = MagicMock()
         mock_async_to_sync.return_value = MagicMock()
-        with patch("products.replay_vision.backend.scan_trigger.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1):
+        with patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1):
             self._make_observation(status=ObservationStatus.RUNNING)
 
             resp = self.client.post(self.observe_url, data={"session_id": "sess-capped"}, format="json")

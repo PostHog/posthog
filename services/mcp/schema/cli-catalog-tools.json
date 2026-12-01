@@ -7995,7 +7995,10 @@
             "textInclude": []
         },
         "input": {
-            "aliases": {},
+            "aliases": {
+                "id": ["document_id"],
+                "around_ordinal": ["ordinal"]
+            },
             "casts": {},
             "validators": []
         }
