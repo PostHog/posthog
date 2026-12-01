@@ -1185,6 +1185,31 @@ class TestEventDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
 
         assert [row["name"] for page in pages for row in page.json()["results"]] == expected
 
+    def test_least_queried_pages_reach_queried_events_when_the_count_is_capped(self) -> None:
+        for name in ("a", "b", "c", "d"):
+            EventDefinition.objects.create(team=self.team, name=name)
+        for name, count in (("b", 5), ("c", 1)):
+            create_app_metric2(
+                team_id=self.team.pk,
+                app_source=EVENT_USAGE_APP_SOURCE,
+                instance_id=f"event:{name}",
+                metric_name="viewed",
+                count=count,
+            )
+        url = f"/api/projects/{self.team.pk}/event_definitions/"
+
+        with (
+            patch.object(definition_search, "PROJECT_SCAN_MAX_DEFINITIONS", 2),
+            patch("posthog.api.event_definition.LARGE_PROJECT_COUNT_CAP", 3),
+        ):
+            pages = [
+                self.client.get(url, {"ordering": "query_usage", "limit": 2, "offset": offset}).json()
+                for offset in (0, 2)
+            ]
+
+        assert pages[0]["count_is_capped"] is True
+        assert [row["name"] for page in pages for row in page["results"]] == ["a", "d", "c", "b"]
+
 
 class TestEventDefinitionExcludeStale(APIBaseTest):
     """Stale filter tests need real wall-clock times so the Postgres NOW() comparison

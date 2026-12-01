@@ -797,6 +797,44 @@ class EventDefinitionViewSet(
                     for row_id, name in cursor.fetchall()
                 ]
         plan = plan_usage_page(ordering, used, total, params["offset"], params["limit"])
+        # NOT EXISTS over unnest() runs as a hash anti-join. `NOT (name = ANY(...))` compares every row against
+        # the whole array, which is much slower on large projects.
+        unused_conditions = (
+            conditions
+            + " AND NOT EXISTS (SELECT 1 FROM unnest(%(query_usage_names)s::text[]) AS used_event(name)"
+            + " WHERE used_event.name = posthog_eventdefinition.name)"
+        )
+
+        unused_rows: list[EventDefinition] = []
+        if plan.unused_limit:
+            # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through params)
+            unused_rows = list(
+                manager.raw(
+                    create_event_definitions_sql(
+                        event_type,
+                        is_enterprise=EE_AVAILABLE,
+                        conditions=unused_conditions,
+                        order_expressions=[("name", "ASC")],
+                    ),
+                    params={**params, "limit": plan.unused_limit, "offset": plan.unused_offset},
+                )
+            )
+        if total is None and plan.unused_first and len(unused_rows) < plan.unused_limit:
+            # A capped count doesn't say where the definitions without queries end. A page that runs out of them
+            # shows the end, and the rest of the list comes from the definitions with queries.
+            offset = params["offset"]
+            if unused_rows or not offset:
+                unused_total = offset + len(unused_rows)
+            else:
+                with connections[read_db_alias()].cursor() as cursor:
+                    cursor.execute(
+                        "SELECT count(*) FROM (SELECT 1 "
+                        + _event_definitions_source_sql(event_type, EE_AVAILABLE, unused_conditions)
+                        + " LIMIT %(offset)s) AS unused_before_page",
+                        params,
+                    )
+                    unused_total = cursor.fetchone()[0]
+            plan = plan_usage_page(ordering, used, unused_total + len(used), offset, params["limit"])
 
         used_rows: list[EventDefinition] = []
         if plan.used:
@@ -817,28 +855,6 @@ class EventDefinitionViewSet(
             )
             by_id = {definition.id: definition for definition in fetched}
             used_rows = [by_id[row.id] for row in plan.used if row.id in by_id]
-
-        unused_rows: list[EventDefinition] = []
-        if plan.unused_limit:
-            # NOT EXISTS over unnest() runs as a hash anti-join. `NOT (name = ANY(...))` compares every row against
-            # the whole array, which is much slower on large projects.
-            unused_conditions = (
-                conditions
-                + " AND NOT EXISTS (SELECT 1 FROM unnest(%(query_usage_names)s::text[]) AS used_event(name)"
-                + " WHERE used_event.name = posthog_eventdefinition.name)"
-            )
-            # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through params)
-            unused_rows = list(
-                manager.raw(
-                    create_event_definitions_sql(
-                        event_type,
-                        is_enterprise=EE_AVAILABLE,
-                        conditions=unused_conditions,
-                        order_expressions=[("name", "ASC")],
-                    ),
-                    params={**params, "limit": plan.unused_limit, "offset": plan.unused_offset},
-                )
-            )
         return unused_rows + used_rows if plan.unused_first else used_rows + unused_rows
 
     def filter_queryset(self, queryset: Any) -> Any:
@@ -962,8 +978,7 @@ class EventDefinitionViewSet(
                     f"Projects with more than {NAME_ORDER_MIN_DEFINITIONS} event definitions default to `name`, "
                     "unless the request sets `search`, `exclude_stale`, `only_stale`, `verified`, `names`, `tags` or "
                     "`event_type=event_posthog`. `-query_usage` and `query_usage` sort by query usage in the last "
-                    "30 days, most or least queried first, and replace every other key. Least queried first never "
-                    "reaches queried events on a project whose `count_is_capped` is true."
+                    "30 days, most or least queried first, and replace every other key."
                 ),
             ),
             OpenApiParameter(

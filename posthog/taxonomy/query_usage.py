@@ -134,8 +134,8 @@ def plan_usage_page(
     them have no queries. Ties sort by name and then id, so each row has one stable position across pages.
 
     `total` is None when the list stopped counting at a cap. The database page then ends where the rows end. Sorted
-    least queried first, the definitions with queries come after every definition without, which a capped list never
-    reaches, so its pages hold only definitions without queries.
+    least queried first, the caller plans the page again with a total once a page runs out of definitions without
+    queries.
     """
     unused_total = None if total is None else max(0, total - len(used))
     if ordering == QueryUsageOrdering.MOST_QUERIED:
