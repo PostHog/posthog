@@ -38,6 +38,7 @@ from products.product_analytics.backend.facade.contracts import (
     SavedInsightDefinition,
     SavedTrendsInsight,
     ViewableInsight,
+    ViewableInsightQuery,
 )
 from products.product_analytics.backend.models.insight import Insight
 from products.product_analytics.backend.models.insight_explanation import InsightExplanation
@@ -85,7 +86,7 @@ def create_insight_variable(
     name: str,
     type: str,
     code_name: str | None = None,
-    default_value: Any = None,
+    default_value: JsonValue = None,
     is_multi: bool = False,
 ) -> InsightVariableDefinition:
     """Add a saved query variable to the team. Runs in the caller's transaction."""
@@ -506,15 +507,19 @@ def viewable_insights(*, team: Team, user: User, insight_ids: Collection[int]) -
     ]
 
 
-def viewable_saved_queries(*, team: Team, user: User, short_ids: Collection[str]) -> dict[str, dict[str, Any]]:
-    """The stored queries of this team's live insights among ``short_ids`` that the user may view, by short ID."""
+def viewable_saved_queries(*, team: Team, user: User, short_ids: Collection[str]) -> list[ViewableInsightQuery]:
+    """The stored queries of this team's live insights among ``short_ids`` that the user may view."""
     if not short_ids:
-        return {}
+        return []
     access_control = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
     insights = access_control.filter_queryset_by_access_level(
         Insight.objects.filter(team_id=team.id, short_id__in=short_ids, deleted=False), resource="insight"
     )
-    return {short_id: query for short_id, query in insights.values_list("short_id", "query") if query}
+    return [
+        ViewableInsightQuery(short_id=short_id, query=query)
+        for short_id, query in insights.values_list("short_id", "query")
+        if isinstance(query, dict) and query
+    ]
 
 
 def save_saved_insight_query(
