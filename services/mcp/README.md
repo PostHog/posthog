@@ -341,7 +341,7 @@ With the `mcp-served-skills-list` flag on, `learn` serves only the product skill
 The file is generated from the `metadata.audience` in each product skill's header: run `hogli lint:skills -- --fix` to rewrite it. A context-mill skill sets `audience` in its `config.yaml` in `PostHog/context-mill`, and that build writes it into the header.
 A skill that neither one names does not appear in search and does not load by name.
 A skill with `audience: scout` is served only to a run that PostHog starts. A person's own key does not get it.
-The `hog` CLI applies the same rule to both sets, with no flag. It cannot evaluate feature flags, so it does not apply a skill's flag.
+The `hog` CLI applies the same rule to both sets, with no flag. It cannot evaluate feature flags, so it leaves out a skill behind one, as it leaves out a tool behind one.
 An entry with a `feature_flag` is served only to a caller who has that flag on, the same rule as a tool's `feature_flag`.
 An entry with `consumers` is served only to those PostHog-run agents, matched on the `x-posthog-mcp-consumer` header.
 Project skills are read directly from the request-authenticated project and are not cached by the MCP server.

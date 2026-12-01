@@ -27,11 +27,7 @@ from posthog.token_bucket import Budget
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.presentation.views import message_templates
-from products.messaging.backend.presentation.views.message_templates import (
-    EMAIL_BATCH_FLAG,
-    EMAIL_FROM_CODE_FLAG,
-    TRANSACTIONAL_EMAIL_API_FLAG,
-)
+from products.messaging.backend.presentation.views.message_templates import EMAIL_BATCH_FLAG
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.transactional_email import (
     BATCH_SANDBOX_SENDER_WARNING,
@@ -686,22 +682,15 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("batch_flag_off", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("batch_flag_off_any_type", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "*/*"),
-            (
-                "batch_flag_off_any_application_type",
-                "template",
-                {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG},
-                "application/*",
-            ),
-            ("template_flag_off", "template", {EMAIL_BATCH_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("code_flag_off", "code", {EMAIL_BATCH_FLAG, TRANSACTIONAL_EMAIL_API_FLAG}, "application/json"),
+            ("template", "application/json"),
+            ("template_any_type", "*/*"),
+            ("template_any_application_type", "application/*"),
+            ("code", "application/json"),
         ]
     )
-    def test_is_hidden_while_a_flag_it_needs_is_off(
-        self, mock_post, flag, _capture, _name, form, enabled_flags, content_type
-    ):
-        flag.side_effect = lambda key, *_args, **_kwargs: key in enabled_flags
+    def test_is_hidden_while_the_batch_flag_is_off(self, mock_post, flag, _capture, name, content_type):
+        flag.side_effect = lambda key, *_args, **_kwargs: key != EMAIL_BATCH_FLAG
+        form = "code" if name == "code" else "template"
         body = json.dumps({**self._email(form), "recipients": self._recipients(2)})
 
         with self._enforce_rate_limits(), _send_floor(1):
