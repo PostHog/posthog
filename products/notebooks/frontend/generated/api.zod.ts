@@ -1805,10 +1805,16 @@ export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextMax = 20000
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableDefault = ``
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableMax = 80
 
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableMax = 80
+
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemInputKindDefault = `auto`
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsItemMax = 80
 
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsMax = 9
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnMax = 256
 
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsItemMax = 1000
 
@@ -1935,20 +1941,30 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableMax)
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemVariableDefault)
                         .describe('Notebook variable controlled by an input.'),
+                    end_variable: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemEndVariableDefault)
+                        .describe('End date variable for a date range.'),
                     input_kind: zod
-                        .enum(['auto', 'select', 'slider', 'table'])
+                        .enum(['auto', 'select', 'query_select', 'date_range', 'slider', 'table'])
                         .describe(
-                            '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                            '\* `auto` - Automatic\n\* `select` - Dropdown\n\* `query_select` - Query dropdown\n\* `date_range` - Date range\n\* `slider` - Slider\n\* `table` - Editable table'
                         )
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemInputKindDefault)
                         .describe(
-                            'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `slider` - Slider\n\* `table` - Editable table'
+                            'Control used for an input.\n\n\* `auto` - Automatic\n\* `select` - Dropdown\n\* `query_select` - Query dropdown\n\* `date_range` - Date range\n\* `slider` - Slider\n\* `table` - Editable table'
                         ),
                     table_columns: zod
                         .array(zod.string().max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsItemMax))
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTableColumnsMax)
                         .optional()
                         .describe('Additional list variables displayed alongside the first column of a table input.'),
+                    option_column: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnMax)
+                        .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionColumnDefault)
+                        .describe('Column supplying choices for a query dropdown.'),
                     options: zod
                         .array(zod.string().max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsItemMax))
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsMax)
