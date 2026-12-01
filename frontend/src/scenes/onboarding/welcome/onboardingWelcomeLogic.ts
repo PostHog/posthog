@@ -26,7 +26,6 @@ export interface WelcomeProduct {
 
 export type WelcomeSelection = 'ai' | ProductKey
 
-/** The arms of the `oauth-connect-setup-step` experiment, which runs at OAuth consent. */
 export type SetupStepArm = 'control' | 'test'
 
 // pinned: analytics property values, the oauth-connect-setup-step experiment reads them
