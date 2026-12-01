@@ -133,14 +133,6 @@ describe('recording cleanup (integration)', () => {
         )
         await postgres.query(
             PostgresUse.COMMON_WRITE,
-            `INSERT INTO replay_vision_replayobservationanchorsimilarity
-                 (observation_id, team_id, anchor_version, similarities)
-             VALUES ($1, $2, 1, '{}'::jsonb)`,
-            [targetObservationId, teamId],
-            'fixtureAnchorSimilarity'
-        )
-        await postgres.query(
-            PostgresUse.COMMON_WRITE,
             `INSERT INTO replay_vision_replayobservationrank
                  (observation_id, team_id, scanner_id, created_at, anchor_version, contrast, category, person_key,
                   experiment_id)
@@ -214,7 +206,6 @@ describe('recording cleanup (integration)', () => {
             'replay_vision_replayobservationmedia',
             'replay_vision_replayobservationfeeddismissal',
             'replay_vision_replayobservationfeedimpression',
-            'replay_vision_replayobservationanchorsimilarity',
             'replay_vision_replayobservationrank',
             'replay_vision_replayhighlightfeedentry',
         ]) {

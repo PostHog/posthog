@@ -26,6 +26,7 @@ from products.alerts_platform.backend.facade.api import (
     subscriber_user_ids_by_public_id,
 )
 from products.alerts_platform.backend.facade.contracts import PlatformAlertConfigurationView, SourceKind
+from products.alerts_platform.backend.facade.testing import set_source_config
 from products.product_analytics.backend.facade.models import Insight
 
 from .max_tools import CreateAlertAction, UpdateAlertAction, UpsertAlertTool
@@ -54,16 +55,24 @@ class TestUpsertAlertTool(BaseTest):
         return UpsertAlertTool(team=self.team, user=self.user, config=config)
 
     async def _create_insight(
-        self, name: str = "Test Insight", team: Team | None = None, query_kind: str = "TrendsQuery"
+        self,
+        name: str = "Test Insight",
+        team: Team | None = None,
+        query_kind: str = "TrendsQuery",
+        events: tuple[str, ...] = ("$pageview",),
+        formula: str | None = None,
+        excludes_incomplete_periods: bool = False,
     ) -> Insight:
+        source: dict = {"kind": query_kind, "series": [{"kind": "EventsNode", "event": event} for event in events]}
+        if formula is not None:
+            source["trendsFilter"] = {"formula": formula}
+        if excludes_incomplete_periods:
+            source["dateRange"] = {"excludeIncompletePeriods": True}
         return await sync_to_async(Insight.objects.create)(
             team=team or self.team,
             name=name,
             created_by=self.user,
-            query={
-                "kind": "InsightVizNode",
-                "source": {"kind": query_kind, "series": [{"kind": "EventsNode", "event": "$pageview"}]},
-            },
+            query={"kind": "InsightVizNode", "source": source},
         )
 
     async def _create_alert(
@@ -313,7 +322,7 @@ class TestUpsertAlertTool(BaseTest):
     @pytest.mark.django_db
     @pytest.mark.asyncio
     async def test_create_alert_with_option(self, _name, extra_kwargs, check):
-        insight = await self._create_insight()
+        insight = await self._create_insight(events=("$pageview", "$pageleave"))
         tool = self._setup_tool()
 
         action_kwargs = {
@@ -453,6 +462,100 @@ class TestUpsertAlertTool(BaseTest):
 
         assert "threshold" in content.lower()
         assert artifact["error"] == "validation_failed"
+
+    @parameterized.expand([("create",), ("edit",), ("native_edit",)])
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_refuses_a_series_index_past_the_formula_results(self, path):
+        insight = await self._create_insight(events=("$pageview", "$pageleave"), formula="A+B")
+        tool = self._setup_tool()
+
+        with mock.patch(
+            "products.alerts.backend.platform_ownership.posthoganalytics.feature_enabled",
+            return_value=path == "native_edit",
+        ):
+            if path == "create":
+                alert_id = None
+                content, artifact = await tool._arun_impl(
+                    action=CreateAlertAction(
+                        name="Second formula",
+                        condition_type=AlertConditionType.ABSOLUTE_VALUE,
+                        insight_id=insight.id,
+                        lower_threshold=1.0,
+                        series_index=1,
+                    )
+                )
+            else:
+                if path == "edit":
+                    alert_id = str((await self._create_alert(insight)).id)
+                else:
+                    created_content, created = await tool._arun_impl(
+                        action=CreateAlertAction(
+                            name="First formula",
+                            condition_type=AlertConditionType.ABSOLUTE_VALUE,
+                            insight_id=insight.id,
+                            lower_threshold=1.0,
+                        )
+                    )
+                    assert "created successfully" in created_content, created_content
+                    alert_id = created["alert_id"]
+                content, artifact = await tool._arun_impl(action=UpdateAlertAction(alert_id=alert_id, series_index=1))
+
+            assert artifact == {"error": "validation_failed"}, content
+            assert "series_index 1 is out of range (query has 1 series)" in content
+            if alert_id is None:
+                assert not await AlertConfiguration.objects.filter(team=self.team).aexists()
+            else:
+                stored = await tool._resolve_alert(alert_id)
+                assert stored is not None
+                assert (stored.config or {})["series_index"] == 0
+
+    @parameterized.expand([("edit",), ("native_edit",)])
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_an_edit_clears_a_stored_ongoing_flag_the_insight_no_longer_allows(self, path):
+        insight = await self._create_insight(excludes_incomplete_periods=True)
+        tool = self._setup_tool()
+        ongoing_config = {"type": "TrendsAlertConfig", "series_index": 0, "check_ongoing_interval": True}
+
+        with mock.patch(
+            "products.alerts.backend.platform_ownership.posthoganalytics.feature_enabled",
+            return_value=path == "native_edit",
+        ):
+            if path == "edit":
+                alert = await self._create_alert(insight, lower_threshold=None, upper_threshold=100.0)
+                alert_id = str(alert.id)
+                await AlertConfiguration.objects.filter(id=alert.id).aupdate(config=ongoing_config)
+            else:
+                created_content, created = await tool._arun_impl(
+                    action=CreateAlertAction(
+                        name="Complete days only",
+                        condition_type=AlertConditionType.ABSOLUTE_VALUE,
+                        insight_id=insight.id,
+                        upper_threshold=100.0,
+                    )
+                )
+                assert "created successfully" in created_content, created_content
+                alert_id = created["alert_id"]
+
+                def _store_the_flag() -> None:
+                    with team_scope(self.team.id):
+                        copy = get_configuration(
+                            team_id=self.team.id,
+                            source_kinds=[SourceKind.INSIGHT.value],
+                            configuration_id=UUID(alert_id),
+                        )
+                        assert copy is not None
+                        set_source_config(UUID(alert_id), {**copy.source_config, "config": ongoing_config})
+
+                await sync_to_async(_store_the_flag)()
+
+            content, _ = await tool._arun_impl(action=UpdateAlertAction(alert_id=alert_id, name="Renamed"))
+
+            assert "updated successfully" in content, content
+            stored = await tool._resolve_alert(alert_id)
+            assert stored is not None
+            assert (stored.name, (stored.config or {}).get("check_ongoing_interval")) == ("Renamed", False)
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -766,7 +869,11 @@ class TestUpsertAlertTool(BaseTest):
             ),
             (
                 "change_threshold_type",
-                {"lower_threshold": 100.0, "threshold_type": InsightThresholdType.ABSOLUTE},
+                {
+                    "condition_type": AlertConditionType.RELATIVE_DECREASE,
+                    "lower_threshold": 100.0,
+                    "threshold_type": InsightThresholdType.ABSOLUTE,
+                },
                 {"threshold_type": InsightThresholdType.PERCENTAGE, "lower_threshold": 0.5},
                 lambda a, t: (
                     t.configuration["type"] == InsightThresholdType.PERCENTAGE
