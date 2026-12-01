@@ -404,14 +404,48 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayFilter(value -> value > 1, [1, 2])", 'filter(ARRAY[1, 2], "value" -> ("value" > 1))'),
         ("arrayFold((state, value) -> state + value, [1, 2], 0)", "reduce(ARRAY[1, 2], 0,"),
         ("arrayReverseSort(value -> value, [1, 2])", "reverse(transform(array_sort("),
-        ("arrayElement([1, 2], 1)", "element_at(ARRAY[1, 2], 1)"),
+        (
+            "arrayElement([1, 2], 1)",
+            "element_at(transform(ARRAY[ROW(ARRAY[1, 2], 1)], __hogql_array_read -> "
+            "IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > cardinality(__hogql_array_read[1]) "
+            "OR __hogql_array_read[2] < -cardinality(__hogql_array_read[1])), TINYINT '0', "
+            "element_at(__hogql_array_read[1], __hogql_array_read[2]))), 1)",
+        ),
         (
             "arrayElement([1, 2], length(user_id) - 1)",
-            'element_at(ARRAY[1, 2], NULLIF((length("users"."user_id") - 1), 0))',
+            'ROW(ARRAY[1, 2], (length("users"."user_id") - 1))], __hogql_array_read -> '
+            "IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] = 0 OR ",
         ),
-        ("[1, 2][length(user_id) % 3]", 'element_at(ARRAY[1, 2], NULLIF(MOD(length("users"."user_id"), 3), 0))'),
-        ("[1, 2][-1]", "element_at(ARRAY[1, 2], -1)"),
-        ("arrayElement([1, 2], 0)", "element_at(ARRAY[1, 2], 0)"),
+        (
+            "[1, 2][-1]",
+            "ROW(ARRAY[1, 2], -1)], __hogql_array_read -> IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > ",
+        ),
+        (
+            "arrayElement([1, 2], 0)",
+            "ROW(ARRAY[1, 2], 0)], __hogql_array_read -> IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > ",
+        ),
+        ("['a'][3]", "cardinality(__hogql_array_read[1])), '', element_at("),
+        ("[1.5, 2.5][3]", "cardinality(__hogql_array_read[1])), REAL '0', element_at("),
+        ("[assumeNotNull(toDecimal(id, 2))][3]", "cardinality(__hogql_array_read[1])), DECIMAL '0', element_at("),
+        ("[empty(user_id)][3]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
+        ("[created_at][3]", "cardinality(__hogql_array_read[1])), TIMESTAMP '1970-01-01 00:00:00', element_at("),
+        ("[[1]][3]", "cardinality(__hogql_array_read[1])), ARRAY[], element_at("),
+        ("[1, NULL][3]", "element_at(ARRAY[1, NULL], 3)"),
+        ("[properties][3]", 'element_at(ARRAY["users"."properties"], 3)'),
+        ("[uuid][3]", 'element_at(ARRAY["users"."uuid"], 3)'),
+        ("[now() - created_at][3]", 'element_at(ARRAY[(now() - "users"."created_at")], 3)'),
+        ("groupArray(empty(user_id))[1]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
+        ("[toDate(created_at)][3]", "cardinality(__hogql_array_read[1])), DATE '1970-01-01', element_at("),
+        ("[length(user_id) + 1][3]", "cardinality(__hogql_array_read[1])), TINYINT '0', element_at("),
+        ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
+        ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
+        ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
+        ("groupArray(greatest(now() - created_at, now() - created_at))[1]", "SELECT element_at(array_agg(greatest("),
+        ("[assumeNotNull(empty(user_id))][1]", 'SELECT element_at(ARRAY[("users"."user_id" IS NULL'),
+        ("[assumeNotNull(isValidJSON(user_id))][1]", "SELECT element_at(ARRAY[(TRY(json_parse("),
+        ("[greatest(empty(user_id), empty(user_id))][1]", "SELECT element_at(ARRAY[greatest("),
+        ("[arrayMin([empty(user_id)])][1]", "SELECT element_at(ARRAY[array_min("),
+        ("arrayMap(s -> empty(s), [user_id])[1]", 'SELECT element_at(transform(ARRAY["users"."user_id"], "s" ->'),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
         ("right(user_id, 2)", 'substr("users"."user_id", -(2))'),
@@ -1145,6 +1179,11 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         # nullIf can always return NULL, so sumOrDefault must not invent a 0.
         ("SELECT sumOrDefault(nullIf(true, 1)) FROM users", "NULL)", ", 0)"),
         ("SELECT minOrDefault([empty(user_id)]) FROM users WHERE false", "ARRAY[])", "NULL)"),
+        (
+            "SELECT [q.d][2] FROM (SELECT now() - created_at AS d FROM users) AS q",
+            'SELECT element_at(ARRAY["q"."d"], 2)',
+            "__hogql_array_read",
+        ),
         # A window's OVER (ORDER BY ...) can't see output aliases, so the alias still expands there.
         (
             "SELECT toStartOfMonth(users.created_at) AS month, count() AS users, sum(count()) OVER (ORDER BY month) AS running FROM users GROUP BY month ORDER BY month",
@@ -3375,7 +3414,6 @@ def test_prints_all_median_aggregate_combinators(name: str, window: str) -> None
         ("JSONHas(properties, user_id)", 'json_format(CAST(CAST("users"."user_id" AS VARCHAR) AS JSON))'),
         ("JSONExtractString(properties)", 'json_extract_scalar("users"."properties",'),
         ("created_at + 2", "date_add('second', CAST(2 AS BIGINT)"),
-        ("['a'][3]", "element_at(ARRAY['a'], 3)"),
         ("divideDecimal(toDecimal(1, 10), toDecimal(100, 10))", "1) / element_at(transform(ARRAY[100],"),
         (
             "divideDecimal(toDecimal(1, 10), toDecimal(100, 10), 4)",
@@ -3822,6 +3860,41 @@ def test_column_restricted_table_reads_only_its_allowed_columns() -> None:
     ],
 )
 def test_curated_array_field_over_a_text_column_compares_as_text(structure: str, query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_warehouse_prices(structure), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
+    "structure, query, expected",
+    [
+        (
+            "`id` String, `tiers` Array(String)",
+            "SELECT groupArray(tiers)[1] FROM prices",
+            "cardinality(__hogql_array_read[1])), ARRAY[], element_at(",
+        ),
+        (
+            "`id` String, `tiers` Nullable(String)",
+            "SELECT groupArray(tiers)[1] FROM prices",
+            "cardinality(__hogql_array_read[1])), '', element_at(",
+        ),
+        *(
+            (structure, "SELECT tiers[1] FROM prices", 'SELECT element_at("prices"."tiers", 1)')
+            for structure in (
+                "`id` String, `tiers` Array(Tuple(a Int64, b String))",
+                "`id` String, `tiers` Array(Array(Int64))",
+                "`id` String, `tiers` Array(UUID)",
+            )
+        ),
+        (
+            "`id` String, `tiers` Array(String)",
+            "SELECT arrayMap(i -> tiers[i], [1]) FROM prices",
+            'IF("prices"."tiers" IS NOT NULL AND ("i" = 0 OR "i" > cardinality("prices"."tiers") '
+            'OR "i" < -cardinality("prices"."tiers")), \'\', element_at("prices"."tiers", "i"))',
+        ),
+    ],
+)
+def test_warehouse_array_read_defaults_to_the_stored_item_type(structure: str, query: str, expected: str) -> None:
     sql, _ = prepare_and_print_ast(parse_select(query), _context_with_warehouse_prices(structure), "trino")
 
     assert expected in sql
