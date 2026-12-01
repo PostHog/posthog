@@ -1,5 +1,7 @@
+from typing import Any
+
 from django.conf import settings
-from django.core.management.base import BaseCommand, CommandError
+from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from posthog.integrations import IntegrationKind
 from posthog.integrations.mirror.reconcile import DEFAULT_SETTLE_SECONDS, reconcile_integrations_kind
@@ -11,7 +13,7 @@ class Command(BaseCommand):
         "The work runs in a Celery task on the integrations queue, because only the worker can sign the requests."
     )
 
-    def add_arguments(self, parser):
+    def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("--kind", required=True, choices=sorted(kind.value for kind in IntegrationKind))
         parser.add_argument(
             "--repair",
@@ -30,7 +32,7 @@ class Command(BaseCommand):
             help="How long to wait before the second read that confirms each mismatch.",
         )
 
-    def handle(self, *args, **options):
+    def handle(self, *args: Any, **options: Any) -> None:
         if options["force"] and not options["repair"]:
             raise CommandError("--force needs --repair")
         if options["settle_seconds"] < 0:
