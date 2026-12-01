@@ -3882,7 +3882,7 @@
               },
               "last_checked_at": {
                   "chain": null,
-                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the platform keeps its check times in its check history rather than on the alert.",
                   "fields": null,
                   "hogql_value": "last_checked_at",
                   "id": null,
@@ -3934,6 +3934,61 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "json"
+              },
+              "firing_started_at": {
+                  "chain": null,
+                  "description": "When the current firing began; for a grouped alert, the earliest start among its firing groups. Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when the alert is not firing, and for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "firing_started_at",
+                  "id": null,
+                  "name": "firing_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "check_status": {
+                  "chain": null,
+                  "description": "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "check_status",
+                  "id": null,
+                  "name": "check_status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector_type": {
+                  "chain": null,
+                  "description": "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL.",
+                  "fields": null,
+                  "hogql_value": "detector_type",
+                  "id": null,
+                  "name": "detector_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "investigation_agent_enabled": {
+                  "chain": null,
+                  "description": "Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+                  "fields": null,
+                  "hogql_value": "investigation_agent_enabled",
+                  "id": null,
+                  "name": "investigation_agent_enabled",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
               }
           },
           "id": "system.alerts",
@@ -21334,7 +21389,7 @@
               },
               "last_checked_at": {
                   "chain": null,
-                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+                  "description": "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the platform keeps its check times in its check history rather than on the alert.",
                   "fields": null,
                   "hogql_value": "last_checked_at",
                   "id": null,
@@ -21386,6 +21441,61 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "json"
+              },
+              "firing_started_at": {
+                  "chain": null,
+                  "description": "When the current firing began; for a grouped alert, the earliest start among its firing groups. Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when the alert is not firing, and for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "firing_started_at",
+                  "id": null,
+                  "name": "firing_started_at",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "datetime"
+              },
+              "check_status": {
+                  "chain": null,
+                  "description": "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "check_status",
+                  "id": null,
+                  "name": "check_status",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "consecutive_failures": {
+                  "chain": null,
+                  "description": "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts platform does not evaluate.",
+                  "fields": null,
+                  "hogql_value": "consecutive_failures",
+                  "id": null,
+                  "name": "consecutive_failures",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
+              "detector_type": {
+                  "chain": null,
+                  "description": "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL.",
+                  "fields": null,
+                  "hogql_value": "detector_type",
+                  "id": null,
+                  "name": "detector_type",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
+              },
+              "investigation_agent_enabled": {
+                  "chain": null,
+                  "description": "Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+                  "fields": null,
+                  "hogql_value": "investigation_agent_enabled",
+                  "id": null,
+                  "name": "investigation_agent_enabled",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "boolean"
               }
           },
           "id": "system.alerts",

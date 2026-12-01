@@ -469,12 +469,13 @@ def _platform_instances_table(
             ),
             "state": StringDatabaseField(name="state", description="Platform state of this group."),
             "last_notified_at": DateTimeDatabaseField(name="last_notified_at", nullable=True),
+            "firing_started_at": DateTimeDatabaseField(name="firing_started_at", nullable=True),
         },
     )
 
 
 # The columns that read the instances. A query that reads none of them skips the instance read.
-_RUNTIME_COLUMNS = frozenset({"state", "last_notified_at"})
+_RUNTIME_COLUMNS = frozenset({"state", "last_notified_at", "firing_started_at"})
 
 
 def _without_runtime_reads(
@@ -518,6 +519,8 @@ insight_alert_rows: _InsightReadGatedTable = _InsightReadGatedTable(
         "calculation_interval": StringDatabaseField(name="calculation_interval"),
         "condition": StringJSONDatabaseField(name="condition"),
         "config": StringJSONDatabaseField(name="config"),
+        "detector_config": StringJSONDatabaseField(name="detector_config", nullable=True),
+        "investigation_agent_enabled": BooleanDatabaseField(name="investigation_agent_enabled"),
         "created_at": DateTimeDatabaseField(name="created_at"),
         "last_notified_at": DateTimeDatabaseField(name="last_notified_at"),
         "last_checked_at": DateTimeDatabaseField(name="last_checked_at"),
@@ -547,14 +550,20 @@ platform_insight_alert_instances: PostgresTable = _platform_instances_table(
 
 
 # `calculation_interval` maps each platform interval to the insight cadence it stands for. Keep the mapping in sync
-# with `RECURRENCE` in products/alerts/backend/platform_insight_alert.py.
+# with `RECURRENCE` in products/alerts/backend/platform_insight_alert.py, and the detector and investigation reads in
+# sync with `_row_settings` there.
 def _insight_alerts_select() -> ast.SelectQuery | ast.SelectSetQuery:
     return parse_select(
         """
         SELECT
             toString(id) AS id, name, insight_id, enabled, state, calculation_interval, condition, config,
             created_at, last_notified_at, last_checked_at, next_check_at, snoozed_until, skip_weekend,
-            schedule_restriction
+            schedule_restriction,
+            NULL AS firing_started_at,
+            NULL AS check_status,
+            NULL AS consecutive_failures,
+            coalesce(nullIf(JSONExtractString(detector_config, 'type'), ''), 'threshold') AS detector_type,
+            investigation_agent_enabled
         FROM system._insight_alert_rows
         UNION ALL
         SELECT
@@ -585,14 +594,20 @@ def _insight_alerts_select() -> ast.SelectQuery | ast.SelectSetQuery:
             c.next_check_at AS next_check_at,
             c.snooze_until AS snoozed_until,
             JSONExtractBool(c.source_config, 'skip_weekend') AS skip_weekend,
-            c.schedule_restriction AS schedule_restriction
+            c.schedule_restriction AS schedule_restriction,
+            i.firing_started_at AS firing_started_at,
+            c.check_status AS check_status,
+            c.consecutive_failures AS consecutive_failures,
+            coalesce(nullIf(JSONExtractString(c.source_config, 'condition', 'detector', 'type'), ''), 'threshold') AS detector_type,
+            JSONExtractBool(c.source_config, 'investigation_agent_enabled') AS investigation_agent_enabled
         FROM system._platform_insight_alerts AS c
         LEFT JOIN (
             SELECT
                 configuration_id,
                 max(state = 'firing') AS any_firing,
                 any(state) AS any_state,
-                max(last_notified_at) AS last_notified_at
+                max(last_notified_at) AS last_notified_at,
+                minIf(firing_started_at, state = 'firing') AS firing_started_at
             FROM system._platform_insight_alert_instances
             GROUP BY configuration_id
         ) AS i ON i.configuration_id = c.id
@@ -651,7 +666,11 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
         ),
         "last_checked_at": DateTimeDatabaseField(
             name="last_checked_at",
-            description="When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+            nullable=True,
+            description=(
+                "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the "
+                "platform keeps its check times in its check history rather than on the alert."
+            ),
         ),
         "next_check_at": DateTimeDatabaseField(
             name="next_check_at", description="When the alert is next scheduled to be evaluated."
@@ -664,6 +683,42 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
         ),
         "schedule_restriction": StringJSONDatabaseField(
             name="schedule_restriction", description="JSON restricting which days/hours the alert may fire."
+        ),
+        "firing_started_at": DateTimeDatabaseField(
+            name="firing_started_at",
+            nullable=True,
+            description=(
+                "When the current firing began; for a grouped alert, the earliest start among its firing groups. "
+                "Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when "
+                "the alert is not firing, and for an alert the alerts platform does not evaluate."
+            ),
+        ),
+        "check_status": StringDatabaseField(
+            name="check_status",
+            nullable=True,
+            description=(
+                "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts "
+                "platform does not evaluate."
+            ),
+        ),
+        "consecutive_failures": IntegerDatabaseField(
+            name="consecutive_failures",
+            nullable=True,
+            description=(
+                "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts "
+                "platform does not evaluate."
+            ),
+        ),
+        "detector_type": StringDatabaseField(
+            name="detector_type",
+            description=(
+                "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's "
+                "type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL."
+            ),
+        ),
+        "investigation_agent_enabled": BooleanDatabaseField(
+            name="investigation_agent_enabled",
+            description="Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
         ),
     },
 )
