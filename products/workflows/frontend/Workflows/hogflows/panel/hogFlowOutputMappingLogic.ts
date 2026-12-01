@@ -51,7 +51,7 @@ export const AI_TASK_BUILT_IN_RESULTS = [
 ]
 const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => result.result_path))
 // The final message is text, so a saved path into it, such as `final_message.dates`, never reads a value.
-const READS_INTO_FINAL_MESSAGE = /^final_message[.[]/
+const READS_INTO_FINAL_MESSAGE = /^(final_message|\[["']final_message["']\])[.[]/
 const CANONICAL_FIELD = /^output\.([A-Za-z_][A-Za-z0-9_]*)$/
 // The tasks API refuses any other agent field name, and more than MAX_AGENT_FIELDS fields.
 const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
@@ -75,9 +75,12 @@ function isFieldInUse(field: string, rows: OutputMapping[], exceptIndex: number)
 // One key per row: the agent returns a field named after the variable it fills. A saved `final_message.<x>`
 // row asks the agent for its key instead; every other saved row stays as it is.
 function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
-    const keys = new Set(mappings.filter((m) => !READS_INTO_FINAL_MESSAGE.test(m.result_path)).map((m) => m.key))
+    // A spread row writes `<key>_<property>` variables, never `<key>` itself.
+    const keys = new Set(
+        mappings.filter((m) => !READS_INTO_FINAL_MESSAGE.test(m.result_path) && !m.spread).map((m) => m.key)
+    )
     const fields = new Set(mappings.flatMap((m) => CANONICAL_FIELD.exec(m.result_path)?.slice(1, 2) ?? []))
-    const rows = mappings.flatMap((mapping, index) => {
+    const rows = mappings.flatMap((mapping) => {
         if (!READS_INTO_FINAL_MESSAGE.test(mapping.result_path)) {
             return [mapping]
         }
@@ -88,7 +91,7 @@ function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMap
         if (
             !AGENT_FIELD_NAME.test(mapping.key) ||
             RESERVED_AGENT_FIELD_NAMES.has(mapping.key) ||
-            isFieldInUse(mapping.key, mappings, index) ||
+            fields.has(mapping.key) ||
             fields.size >= MAX_AGENT_FIELDS
         ) {
             return [mapping]
@@ -150,7 +153,7 @@ function isRefusedKey(
         (!!row.key && !!variables?.some((variable) => variable.key === name)) ||
         otherStepsKeys.has(name) ||
         isSharedKey(row, index, rows, otherStepsKeys) ||
-        isFieldInUse(name, rows, index) ||
+        (!BUILT_IN_RESULT_PATHS.has(row.result_path) && isFieldInUse(name, rows, index)) ||
         (!BUILT_IN_RESULT_PATHS.has(row.result_path) && RESERVED_AGENT_FIELD_NAMES.has(name))
     )
 }

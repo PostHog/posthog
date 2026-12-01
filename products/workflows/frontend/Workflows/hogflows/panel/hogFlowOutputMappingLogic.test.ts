@@ -575,20 +575,24 @@ describe('hogFlowOutputMappingLogic', () => {
                 wfLogic.values.workflow.actions.find((a) => a.id === 'ai-step')?.output_variable
 
             it.each([
-                ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating', spread: true }],
-                // A row reading into an agent field named like the built-in's key does not tie the built-in down.
-                ['a built-in result', 'final_message', { key: 'rating', result_path: 'final_message', spread: true }],
-            ])('renames the key of %s together with its variable', async (_case, path, renamed) => {
+                ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating', spread: true }, []],
+                // Agent fields other rows read do not tie down a built-in, whose path never changes.
+                [
+                    'a built-in result',
+                    'final_message',
+                    { key: 'rating', result_path: 'final_message', spread: true },
+                    [
+                        { key: 'report', result_path: 'output.score' },
+                        { key: 'score_detail', result_path: 'output.score.detail' },
+                        { key: 'other', result_path: 'output.rating' },
+                    ],
+                ],
+            ])('renames the key of %s together with its variable', async (_case, path, renamed, extraRows) => {
                 await openAiTask(
                     [
                         { key: 'score', result_path: path, spread: true },
                         { key: 'links', result_path: 'pr_urls' },
-                        ...(path === 'final_message'
-                            ? [
-                                  { key: 'report', result_path: 'output.score' },
-                                  { key: 'score_detail', result_path: 'output.score.detail' },
-                              ]
-                            : []),
+                        ...extraRows,
                     ],
                     [{ key: 'score', label: 'score', type: 'number', default: '', description: '1-5' }]
                 )
@@ -654,6 +658,29 @@ describe('hogFlowOutputMappingLogic', () => {
                 expect(savedRows()).toEqual([{ key: 'task', result_path: '' }])
             })
 
+            it('converts final message rows only up to the 20 fields the tasks API accepts', async () => {
+                const requested = Array.from({ length: 19 }, (_, i) => ({
+                    key: `field_${i}`,
+                    result_path: `output.field_${i}`,
+                }))
+                const rows = [
+                    ...requested,
+                    { key: 'first', result_path: 'final_message.first' },
+                    { key: 'second', result_path: 'final_message.second' },
+                    { key: 'final_message', result_path: 'final_message' },
+                    { key: 'pr_urls', result_path: 'pr_urls' },
+                ]
+                await openAiTask(
+                    rows,
+                    rows.map((row) => ({ key: row.key, label: row.key, type: 'string', default: '' }))
+                )
+
+                expect(savedRows().slice(19, 21)).toEqual([
+                    { key: 'first', result_path: 'output.first' },
+                    { key: 'second', result_path: 'final_message.second' },
+                ])
+            })
+
             it('turns final message rows into key rows and adds the built-in results when an AI task step opens', async () => {
                 const variable = (key: string): Record<string, string> => ({
                     key,
@@ -668,6 +695,8 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'report', result_path: 'output.details' },
                     { key: 'report_score', result_path: 'output.details.score' },
                     { key: 'details', result_path: 'final_message.details' },
+                    { key: 'deep', result_path: 'output.meta.score' },
+                    { key: 'headline', result_path: 'output.head', spread: true },
                     { key: 'task_final_message', result_path: 'final_message' },
                 ]
                 await openAiTask(
@@ -676,17 +705,29 @@ describe('hogFlowOutputMappingLogic', () => {
                         { key: 'report_dates', result_path: 'final_message.date_range' },
                         { key: 'period', result_path: 'final_message["period"]' },
                         { key: 'grade', result_path: 'final_message.grade' },
+                        { key: 'notes', result_path: '["final_message"].notes' },
+                        { key: 'meta', result_path: 'final_message.meta' },
+                        { key: 'headline', result_path: 'final_message.headline' },
                         ...untouched,
                     ],
-                    ['pr_urls', 'pr_urls_2', 'report_dates', 'period', ...untouched.map((row) => row.key)].map(
-                        variable
-                    ),
+                    [
+                        'pr_urls',
+                        'pr_urls_2',
+                        'report_dates',
+                        'period',
+                        'notes',
+                        'meta',
+                        ...untouched.map((row) => row.key),
+                    ].map(variable),
                     [aiTask('first-task', [{ key: 'pr_urls', result_path: 'pr_urls' }])]
                 )
 
                 expect(savedRows()).toEqual([
                     { key: 'report_dates', result_path: 'output.report_dates' },
                     { key: 'period', result_path: 'output.period' },
+                    { key: 'notes', result_path: 'output.notes' },
+                    { key: 'meta', result_path: 'output.meta' },
+                    { key: 'headline', result_path: 'output.headline' },
                     ...untouched,
                     { key: 'pr_urls_3', result_path: 'pr_urls' },
                 ])
