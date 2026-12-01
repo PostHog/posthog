@@ -1,16 +1,24 @@
 import { Editor } from "@tiptap/core";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { getEditorExtensions } from "./extensions";
 import { tiptapJsonToEditorContent } from "./markdownDoc";
 import { insertPastedMarkdown } from "./markdownPaste";
 
+const editors: Editor[] = [];
+
+afterEach(() => {
+  for (const editor of editors.splice(0)) editor.destroy();
+});
+
 function makeEditor(): Editor {
   const element = document.createElement("div");
   document.body.appendChild(element);
-  return new Editor({
+  const editor = new Editor({
     element,
     extensions: getEditorExtensions({ sessionId: "session-1" }),
   });
+  editors.push(editor);
+  return editor;
 }
 
 function markdown(editor: Editor): string {

@@ -10,11 +10,6 @@ from django.contrib.postgres.fields import ArrayField
 from django.db import models
 from django.db.models import Q
 
-# This import prevents a circular import during Django app loading.
-# The import chain: apps.py -> tasks -> async_migrations/definition.py -> models.utils
-# triggers models/__init__.py which imports batch_exports.models. Without this import,
-# ModelActivityMixin is loaded before Django apps are ready, causing AppRegistryNotReady.
-from posthog.clickhouse.client import sync_execute  # noqa: F401
 from posthog.helpers.encrypted_fields import EncryptedJSONField
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin

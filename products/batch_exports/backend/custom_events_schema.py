@@ -111,9 +111,21 @@ def prepare_serialized_export_query(
 
 
 def serialize_batch_export_query(
-    query: ast.SelectQuery, context: HogQLContext, *, for_native_table: bool = False
+    query: ast.SelectQuery,
+    context: HogQLContext,
+    *,
+    for_native_table: bool = False,
+    stored_aliases: list[str] | None = None,
 ) -> "BatchExportSchema":
-    """Compile a HogQL query into stable ClickHouse expressions and aliases."""
+    """Compile a HogQL query into stable ClickHouse expressions and aliases.
+
+    With `stored_aliases`, the fields keep those aliases, one for each select item, and no alias comes from the query.
+    A recompile needs this: the stored query text has no alias for an item that had a hidden alias, such as the
+    `toTimeZone` that HogQL wraps around `timestamp`, and an alias built from such an expression fails, because the
+    expression contains query parameters.
+    """
+    if stored_aliases is not None and len(stored_aliases) != len(query.select):
+        raise ValueError(f"Expected {len(query.select)} stored aliases, got {len(stored_aliases)}")
     if for_native_table or context.uses_new_events_schema():
         hogql = print_prepared_ast(query, context=context, dialect="hogql")
         query = prepare_serialized_export_query(
@@ -133,12 +145,15 @@ def serialize_batch_export_query(
         stack = []
         hogql = print_prepared_ast(query, context=context, dialect="hogql")
     fields: list[BatchExportField] = []
-    for field in query.select:
-        if isinstance(field, ast.Alias):
-            expression = print_prepared_ast(field.expr, context=context, dialect="clickhouse", stack=stack)
+    for index, field in enumerate(query.select):
+        expression = print_prepared_ast(
+            field.expr if isinstance(field, ast.Alias) else field, context=context, dialect="clickhouse", stack=stack
+        )
+        if stored_aliases is not None:
+            alias = stored_aliases[index]
+        elif isinstance(field, ast.Alias):
             alias = escape_clickhouse_identifier(field.alias)
         else:
-            expression = print_prepared_ast(field, context=context, dialect="clickhouse", stack=stack)
             # String constants get parameterized by the ClickHouse printer (e.g., 'hello' becomes
             # %(hogql_val_0)s), which escape_clickhouse_identifier rejects. Use the raw value instead.
             alias = escape_clickhouse_identifier(
@@ -211,7 +226,10 @@ def recompile_stored_schema(
     )
     try:
         compiled = serialize_batch_export_query(
-            typing.cast(ast.SelectQuery, parse_select(hogql_query)), context, for_native_table=True
+            typing.cast(ast.SelectQuery, parse_select(hogql_query)),
+            context,
+            for_native_table=True,
+            stored_aliases=[field["alias"] for field in schema["fields"]],
         )
     except ExposedHogQLError as e:
         # The stored query passed the checks of the legacy tables when it was saved, but the native table can reject
@@ -219,11 +237,7 @@ def recompile_stored_schema(
         raise UnsupportedHogQLQueryError(
             f"This export's query can't read the new events table: {e}. Change the query and save the export again."
         )
-    fields: list[BatchExportField] = [
-        {"expression": compiled_field["expression"], "alias": stored_field["alias"]}
-        for stored_field, compiled_field in zip(schema["fields"], compiled["fields"], strict=True)
-    ]
-    return fields, compiled["values"]
+    return compiled["fields"], compiled["values"]
 
 
 def parse_events_hogql_query(

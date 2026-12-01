@@ -7,9 +7,15 @@ import { LemonTableLoader } from 'lib/lemon-ui/LemonTable/LemonTableLoader'
 
 import { ExperimentStatsMethod } from '~/types'
 
+import {
+    SVG_EDGE_MARGIN,
+    TICK_FONT_SIZE,
+    TICK_PANEL_HEIGHT,
+    VIEW_BOX_WIDTH,
+} from 'products/experiments/frontend/components/MetricsView/new/constants'
+import { getNiceTickValues } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+
 import { useSvgResizeObserver } from '../hooks/useSvgResizeObserver'
-import { getNiceTickValues } from '../shared/utils'
-import { SVG_EDGE_MARGIN, TICK_FONT_SIZE, TICK_PANEL_HEIGHT, VIEW_BOX_WIDTH } from './constants'
 import { TickLabels } from './TickLabels'
 import { useAxisScale } from './useAxisScale'
 

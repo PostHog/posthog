@@ -177,6 +177,44 @@ describe('credential redaction', () => {
         expect(redactCredentialsInText(input)).toBe(input)
     })
 
+    it('masks a credential in doubly escaped JSON in linear time', () => {
+        const fields = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`field_${i}`, `value ${i}`]))
+        const escape = (value: object): string => JSON.stringify(JSON.stringify(JSON.stringify(value)))
+
+        expect(redactCredentialsInText(escape({ ...fields, token: OTHER_SECRET }))).toBe(
+            escape({ ...fields, token: '[REDACTED]' })
+        )
+    })
+
+    it.each([
+        {
+            name: 'whitespace after quoted names that share a closing quote',
+            input: `"${'\\"'.repeat(50_000)}"${' '.repeat(50_000)}token=${OTHER_SECRET}`,
+            expected: `"${'\\"'.repeat(50_000)}"${' '.repeat(50_000)}token=[REDACTED]`,
+        },
+        {
+            name: 'nested credential containers',
+            input: `${'{"token":'.repeat(40_000)}0${'}'.repeat(40_000)}`,
+            expected: '{"token":[REDACTED]}',
+        },
+        {
+            name: 'chained credential containers',
+            input: `token:${'{token:'.repeat(32_000)}${OTHER_SECRET}${'}'.repeat(32_000)}`,
+            expected: 'token:[REDACTED]',
+        },
+        {
+            name: 'a URL after a long scheme-like run',
+            input: `${'a.'.repeat(160_000)} https://user:${OTHER_SECRET}@example.com`,
+            expected: `${'a.'.repeat(160_000)} https://user:[REDACTED]@example.com`,
+        },
+        { name: 'a 1MB run of quotes', input: "'".repeat(1_000_000), expected: "'".repeat(1_000_000) },
+        { name: 'repeated = values', input: '(key='.repeat(80_000), expected: '(key=[REDACTED]' },
+        { name: 'repeated : values', input: 'token: '.repeat(80_000), expected: 'token: [REDACTED] ' },
+    ])('masks $name in linear time', ({ input, expected }) => {
+        // Rescanning the rest of the text from every candidate takes 15 to 35 seconds here, past the test timeout.
+        expect(redactCredentialsInText(input)).toBe(expected)
+    })
+
     it.each([
         { name: 'a dictionary key', input: "assert {'key': 'beta-feature'} == {'key': 'beta-feature-2'}" },
         { name: 'an HTTP status code', input: 'Request failed with status code: 500' },
