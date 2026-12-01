@@ -10,6 +10,7 @@ from typing import cast
 from uuid import UUID
 
 from django.db import connection, transaction
+from django.db.backends.utils import CursorWrapper
 from django.utils import timezone
 
 from products.event_definitions.backend.facade.contracts import (
@@ -26,6 +27,20 @@ from products.event_definitions.backend.models import (
 )
 from products.event_definitions.backend.models.definition_metadata import DefinitionMetadata as MetadataRow
 
+# The ee definition tables stay in Postgres until a later migration drops them. No foreign key or Django
+# cascade reaches them any more, so a definition or team delete clears their rows itself until then.
+_RETAINED_EE_TABLES: dict[DefinitionKind, tuple[str, str]] = {
+    "event": ("ee_enterpriseeventdefinition", "eventdefinition_ptr_id"),
+    "property": ("ee_enterprisepropertydefinition", "propertydefinition_ptr_id"),
+}
+
+
+def _retained_ee_table(cursor: CursorWrapper, kind: DefinitionKind) -> tuple[str, str] | None:
+    """The retained ee table of this kind and its link column, or None once the table is gone."""
+    table, link_column = _RETAINED_EE_TABLES[kind]
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL", [table])
+    return (table, link_column) if cursor.fetchone()[0] else None
+
 
 @contextmanager
 def lock_definition_for_delete(kind: DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
@@ -34,12 +49,46 @@ def lock_definition_for_delete(kind: DefinitionKind, definition_id: UUID | str) 
     Django's cascade deletes the metadata row before the definition row: the reverse of the order in
     which `update_definition_metadata` locks them. Locking the definition row first makes the delete wait
     for a running write, and makes a write that starts later wait for the delete, so the two never deadlock.
+    It also deletes the definition's row in the retained ee table.
     """
     definition_table = _MODELS[kind].definition_model._meta.db_table
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(f"SELECT 1 FROM {definition_table} WHERE id = %s FOR UPDATE", [str(definition_id)])
+            if retained := _retained_ee_table(cursor, kind):
+                table, link_column = retained
+                cursor.execute(f"DELETE FROM {table} WHERE {link_column} = %s", [str(definition_id)])
         yield
+
+
+def delete_retained_ee_rows_for_teams(team_ids: Sequence[int], batch_size: int = 10000) -> None:
+    """Delete the rows of the teams' definitions in the retained ee tables, in batches.
+
+    It finds the rows through the definitions, so it runs before the team's definitions are deleted.
+    """
+    if not team_ids:
+        return
+    with connection.cursor() as cursor:
+        for kind, spec in _MODELS.items():
+            retained = _retained_ee_table(cursor, kind)
+            if retained is None:
+                continue
+            table, link_column = retained
+            definition_table = spec.definition_model._meta.db_table
+            while True:
+                cursor.execute(
+                    f"""
+                    DELETE FROM {table} WHERE ctid IN (
+                        SELECT retained.ctid FROM {table} retained
+                        JOIN {definition_table} definition ON definition.id = retained.{link_column}
+                        WHERE definition.team_id = ANY(%s)
+                        LIMIT %s
+                    )
+                    """,
+                    [list(team_ids), batch_size],
+                )
+                if cursor.rowcount < batch_size:
+                    break
 
 
 @dataclass(frozen=True)

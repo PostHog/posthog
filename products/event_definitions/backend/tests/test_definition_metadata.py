@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from threading import Event
 from typing import Any
+from uuid import uuid4
 
 from posthog.test.base import APIBaseTest, BaseTest, NonAtomicAPIBaseTest
 
@@ -16,7 +17,10 @@ from posthog.models import Team
 from posthog.test.waiting import wait_until
 
 from products.event_definitions.backend.facade.contracts import DefinitionMetadata, DefinitionMetadataChange
-from products.event_definitions.backend.logic.definition_metadata import update_definition_metadata
+from products.event_definitions.backend.logic.definition_metadata import (
+    delete_retained_ee_rows_for_teams,
+    update_definition_metadata,
+)
 from products.event_definitions.backend.models import (
     EventDefinition,
     EventDefinitionMetadata,
@@ -24,7 +28,7 @@ from products.event_definitions.backend.models import (
     PropertyDefinitionMetadata,
 )
 
-_KINDS = [
+_KINDS: list[tuple[str, Any, Any]] = [
     ("event", EventDefinition, EventDefinitionMetadata),
     ("property", PropertyDefinition, PropertyDefinitionMetadata),
 ]
@@ -175,6 +179,56 @@ class TestDefinitionDeleteAPI(APIBaseTest):
             for query in queries.captured_queries
             if query["sql"].lstrip().startswith(("INSERT", "UPDATE")) and metadata_model._meta.db_table in query["sql"]
         ] == []
+
+
+_RETAINED_TABLES = {
+    "event": ("ee_enterpriseeventdefinition", "eventdefinition_ptr_id"),
+    "property": ("ee_enterprisepropertydefinition", "propertydefinition_ptr_id"),
+}
+
+
+def _plant_retained_row(kind: str, definition_id: Any) -> None:
+    table, link_column = _RETAINED_TABLES[kind]
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"INSERT INTO {table} ({link_column}, description, updated_at, verified) VALUES (%s, 'old', now(), false)",
+            [definition_id],
+        )
+
+
+def _retained_ids(kind: str) -> set[str]:
+    table, link_column = _RETAINED_TABLES[kind]
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT {link_column}::text FROM {table}")
+        return {row[0] for row in cursor.fetchall()}
+
+
+class TestRetainedEnterpriseRowDeletes(APIBaseTest):
+    @parameterized.expand(_KINDS)
+    def test_deleting_a_definition_deletes_its_retained_row(self, kind, base_model, _metadata_model):
+        deleted = base_model.objects.create(team=self.team, name="signed_up")
+        kept = base_model.objects.create(team=self.team, name="logged_in")
+        _plant_retained_row(kind, deleted.pk)
+        _plant_retained_row(kind, kept.pk)
+
+        response = self.client.delete(f"/api/projects/{self.team.id}/{kind}_definitions/{deleted.pk}/")
+
+        assert response.status_code == 204
+        assert _retained_ids(kind) == {str(kept.pk)}
+
+    @parameterized.expand([(1,), (10000,)])
+    def test_a_team_purge_deletes_only_that_teams_retained_rows(self, batch_size: int):
+        other_team = Team.objects.create(organization=self.organization)
+        for kind, base_model, _metadata_model in _KINDS:
+            for team in (self.team, self.team, other_team):
+                _plant_retained_row(kind, base_model.objects.create(team=team, name=f"{team.pk}_{uuid4()}").pk)
+
+        delete_retained_ee_rows_for_teams([self.team.id], batch_size=batch_size)
+
+        for kind, base_model, _metadata_model in _KINDS:
+            assert _retained_ids(kind) == {
+                str(pk) for pk in base_model.objects.filter(team=other_team).values_list("pk", flat=True)
+            }
 
 
 class TestDefinitionDeleteWithConcurrentWrites(NonAtomicAPIBaseTest):

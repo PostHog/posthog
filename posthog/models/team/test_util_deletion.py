@@ -1,6 +1,7 @@
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.db import connection
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
@@ -241,6 +242,22 @@ class TestDeleteEventDefinitionsForTeams(BaseTest):
             _delete_event_definitions_for_teams([self.team.id], should_stop=lambda: next(stops), batch_size=2)
 
         assert EventDefinition.objects.filter(team_id=self.team.id).count() == 3
+
+    def test_misc_small_tables_step_deletes_the_retained_ee_rows(self, _sleep: MagicMock) -> None:
+        described = self._create_event_definitions(self.team)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO ee_enterpriseeventdefinition (eventdefinition_ptr_id, description, updated_at, verified) "
+                "VALUES (%s, 'old', now(), false)",
+                [described.id],
+            )
+
+            _delete_misc_small_tables_for_teams([self.team.id])
+
+            cursor.execute(
+                "SELECT count(*) FROM ee_enterpriseeventdefinition WHERE eventdefinition_ptr_id = %s", [described.id]
+            )
+            assert cursor.fetchone()[0] == 0
 
     def test_misc_small_tables_step_deletes_event_definitions(self, _sleep: MagicMock) -> None:
         self._create_event_definitions(self.team)

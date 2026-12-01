@@ -15,7 +15,10 @@ from posthog.models.utils import transaction_with_timeouts
 from products.ai_training.backend.facade.api import queue_training_deletion
 from products.dashboards.backend.facade.api import delete_widget_tiles_for_teams
 from products.error_tracking.backend.facade import api as error_tracking_facade
-from products.event_definitions.backend.facade.api import delete_event_properties_for_team
+from products.event_definitions.backend.facade.api import (
+    delete_event_properties_for_team,
+    delete_retained_ee_rows_for_teams,
+)
 from products.event_definitions.backend.models import EventDefinition
 from products.ui_customization.backend.facade.api import delete_fragments_for_teams
 
@@ -143,6 +146,8 @@ def _delete_misc_small_tables_for_teams(team_ids: list[int], should_stop: Callab
     # FeatureFlagHashKeyOverride references Person, so it must go before persons are deleted.
     _delete_hash_key_overrides_for_teams(team_ids)
     _delete_llm_evaluations_for_teams(team_ids)
+    # Before the definitions, which it finds the retained rows through
+    delete_retained_ee_rows_for_teams(team_ids)
     _delete_event_definitions_for_teams(team_ids, should_stop=should_stop)
     _delete_stack_frames_and_symbol_sets_for_teams(team_ids, should_stop=should_stop)
     _delete_retired_session_summaries_for_teams(team_ids)

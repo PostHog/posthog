@@ -114,8 +114,16 @@ def update_definition_metadata(
     )
 
 
+def delete_retained_ee_rows_for_teams(team_ids: Sequence[int]) -> None:
+    """Delete the teams' rows in the retained ee definition tables. Call it before the team's definitions are deleted."""
+    definition_metadata.delete_retained_ee_rows_for_teams(team_ids)
+
+
 @contextmanager
 def lock_definition_for_delete(kind: contracts.DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
-    """A transaction to delete one definition in, which locks its row in the order metadata writes need."""
+    """A transaction to delete one definition in, which locks its row in the order metadata writes need.
+
+    It also deletes the definition's row in the retained ee table.
+    """
     with definition_metadata.lock_definition_for_delete(kind, definition_id):
         yield
