@@ -1,10 +1,12 @@
 import os
+import sys
 import json
 import base64
 import hashlib
 import argparse
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -15,6 +17,7 @@ from posthog.egress.limiter.policies import Priority
 
 from ..backend.facade.contracts import MergeCheckReport
 from ..backend.logic.pull_requests import CompanionCheck, changed_files_for, decoded_text, head_texts, publication_check
+from ..backend.logic.releases import ship_state
 from ..backend.logic.server_commit import BaseEntry, BaseTree, ancestor_directories
 from ..backend.logic.writer_change import WriterChangeRefused, parse_writer_change
 from ..backend.settings import DEFAULT_DOCS_PATHS, DocsSource, docs_source_for
@@ -501,6 +504,34 @@ def recent_merges(github: GitHubReader, repository: str, count: int) -> list[dic
     ]
 
 
+def ship_states_command(arguments: argparse.Namespace) -> int:
+    github = environment_github()
+    now = datetime.now(UTC)
+    merges = recent_merges(github, arguments.repository, arguments.recent)
+    shipped_count = 0
+    shipped_with_release_count = 0
+    for merge in merges:
+        change = LandedChange(
+            repository=arguments.repository,
+            after=merge["commit_sha"],
+            pull_request_number=merge["pull_request_number"],
+        )
+        state = ship_state(github, change, now=now)
+        shipped_count += state.is_shipped
+        shipped_with_release_count += bool(state.releases)
+        row = {
+            "pull_request_number": change.pull_request_number,
+            "commit_sha": change.after,
+            "is_shipped": state.is_shipped,
+            "releases": [release.tag for release in state.releases],
+        }
+        sys.stdout.write(json.dumps(row) + "\n")
+        sys.stdout.flush()
+    summary = {"merges": len(merges), "shipped": shipped_count, "shipped_with_release": shipped_with_release_count}
+    sys.stdout.write(json.dumps(summary) + "\n")
+    return 0
+
+
 def recent_merge_count(value: str) -> int:
     count = int(value)
     if not 1 <= count <= MAX_RECENT_MERGES:
@@ -535,5 +566,16 @@ def main(argv: list[str] | None = None) -> int:
         "--writer-login", help="GitHub login whose docs pull requests block a verdict, such as app-slug[bot]"
     )
     replay.set_defaults(handler=replay_command)
+    ship_states = commands.add_parser(
+        "ship-states", help="print whether each recent merge has shipped, and in which releases"
+    )
+    ship_states.add_argument("--repository", required=True, help="owner/name of the merged repository")
+    ship_states.add_argument(
+        "--recent",
+        type=recent_merge_count,
+        required=True,
+        help="check the merged pull requests among the last N closed ones",
+    )
+    ship_states.set_defaults(handler=ship_states_command)
     arguments = parser.parse_args(argv)
     return arguments.handler(arguments)
