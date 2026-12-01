@@ -737,24 +737,6 @@ class SetPersonDistinctIdVersionFloorResponse(_message.Message):
     person: Person
     def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ...) -> None: ...
 
-class SetPersonVersionFloorRequest(_message.Message):
-    __slots__ = ("team_id", "person_id", "min_version")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
-    MIN_VERSION_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    person_id: int
-    min_version: int
-    def __init__(
-        self, team_id: _Optional[int] = ..., person_id: _Optional[int] = ..., min_version: _Optional[int] = ...
-    ) -> None: ...
-
-class SetPersonVersionFloorResponse(_message.Message):
-    __slots__ = ("updated",)
-    UPDATED_FIELD_NUMBER: _ClassVar[int]
-    updated: bool
-    def __init__(self, updated: bool = ...) -> None: ...
-
 class PersonVersionFloor(_message.Message):
     __slots__ = ("person_uuid", "min_version")
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]

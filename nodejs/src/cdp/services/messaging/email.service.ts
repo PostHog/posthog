@@ -322,7 +322,7 @@ function notSentError(outcome: SesSendOutcomeOf<'not_sent'>): Error {
             return new SESThrottleError(outcome.errorName, pickThrottleRetryDelayMs(), outcome.message)
         case 'before_deadline':
             return new EmailSendDeadlineError(outcome.cause)
-        case 'before_connect':
+        case 'never_reached_ses':
             return new SesNotReachedError(outcome.message)
     }
 }
@@ -565,6 +565,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
     ownershipCheckTimeoutMs?: number
 }
@@ -676,6 +677,7 @@ export class EmailService {
     private stillOwnsJob: JobOwnershipCheck = () => Promise.resolve(true)
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
         private sesConfig: EmailServiceConfig,
@@ -705,6 +707,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
     private textPart(params: CyclotronInvocationQueueParametersEmailType, teamId: number): string {
@@ -1014,7 +1017,7 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (error instanceof SESThrottleError) {
+            if (error instanceof SESThrottleError && !isTest) {
                 // Treat as a transient delivery delay — reschedule rather than fail
                 // the job. Our local bucket is the primary throttle; this path
                 // catches the cases where SES disagrees with our estimate.
@@ -1128,6 +1131,7 @@ export class EmailService {
                     status: success ? 'sent' : 'failed',
                     reason: success ? sentStatusReason(invocation, trackingEnabled) : failureReason,
                     sendingDomain,
+                    providerMessageId: messageId,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.globals.event),
                 })
             }
@@ -1275,10 +1279,11 @@ export class EmailService {
             // function. Checking here means callers can't bypass it by taking a different upstream
             // route. Suppressed addresses are removed from every list. A suppressed `to` is replaced by
             // the first deliverable cc address, and the send is skipped only when none is left.
+            const recipients = this.withoutMarketingCopies(invocation, params, addLog)
             const suppressionOptions: SuppressionCheckOptions = {
                 transactional: invocation.hogFunction?.metadata?.message_category_type === 'transactional',
             }
-            const suppression = await removeSuppressedRecipients(params, (email) =>
+            const suppression = await removeSuppressedRecipients(recipients, (email) =>
                 this.emailSuppressionService.isSuppressed(invocation.teamId, email, suppressionOptions)
             )
             if (suppression.skip) {
@@ -1303,12 +1308,12 @@ export class EmailService {
             }
             // Always send the lists the suppression check parsed, so delivery uses the addresses it checked.
             const deliverableParams = this.withUnsubscribeLink(invocation, {
-                ...params,
+                ...recipients,
                 to:
                     suppression.promotedTo ??
-                    (params.to?.email
-                        ? { ...params.to, email: quoteMailbox(unquoteMailbox(params.to.email)) }
-                        : params.to),
+                    (recipients.to?.email
+                        ? { ...recipients.to, email: quoteMailbox(unquoteMailbox(recipients.to.email)) }
+                        : recipients.to),
                 cc: suppression.cc,
                 bcc: suppression.bcc,
             })
@@ -1853,9 +1858,28 @@ export class EmailService {
         }
 
         const outcome = await this.sesTransport.send(
-            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams }
+            deadline
+                ? { email: sendEmailParams, files, deadline }
+                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
         )
         return messageIdOrSendError(outcome, from.email)
+    }
+
+    private withoutMarketingCopies(
+        invocation: CyclotronJobInvocationHogFunction,
+        params: CyclotronInvocationQueueParametersEmailType,
+        addLog: ReturnType<typeof createAddLogFunction>
+    ): CyclotronInvocationQueueParametersEmailType {
+        if (invocation.state?.send?.category?.type !== 'marketing') {
+            return params
+        }
+        if (params.cc?.trim() || params.bcc?.trim()) {
+            addLog(
+                'warn',
+                "Not sending this email's copies: a marketing email goes only to its recipient, with their own unsubscribe link."
+            )
+        }
+        return { ...params, cc: undefined, bcc: undefined }
     }
 
     private withUnsubscribeLink(

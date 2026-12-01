@@ -10,6 +10,7 @@ from posthog.hogql.database.lazy_join_tags import (
     DEFINITION_METADATA,
     DEFINITION_TAGS,
     ENDPOINT_CURRENT_VERSION,
+    REPLAY_SCANNER_SWEEP_STATE,
     TASK_LATEST_RUN,
     TICKET_ASSIGNMENT,
     TICKET_TAGS,
@@ -43,13 +44,15 @@ from posthog.hogql.database.schema.information_schema import information_schema_
 from posthog.hogql.database.schema.integrations import integrations
 from posthog.hogql.database.schema.tagged_items import TaggedItemsTable
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
-from posthog.hogql.errors import QueryError, ResolutionError
+from posthog.hogql.errors import ResolutionError
 from posthog.hogql.escape_sql import escape_clickhouse_string
+from posthog.hogql.functions.mapping import HOGQL_COMPARISON_MAPPING
+from posthog.hogql.helpers.timestamp_visitor import is_time_or_interval_constant
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property_access_types import RestrictedProperty
+from posthog.hogql.visitor import clone_expr
 
 from posthog.constants import AvailableFeature
-from posthog.ph_client import feature_enabled_or_false
 from posthog.scopes.catalog import APIScopeObject
 
 if TYPE_CHECKING:
@@ -665,6 +668,214 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
         ),
         "schedule_restriction": StringJSONDatabaseField(
             name="schedule_restriction", description="JSON restricting which days/hours the alert may fire."
+        ),
+    },
+)
+
+
+class _PlatformInsightAlertEventsTable(Table):
+    """The check history of the insight alerts in `system._platform_insight_alerts`, from the alerts platform's
+    ClickHouse table. That table carries the scope gate and the insight read gate, and the predicate keeps only
+    its alerts, so a reader without either gets no rows or an error rather than every check of the team."""
+
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        # `configuration_id` is the second column of the sort key, so the IN prunes the read.
+        return [parse_expr("configuration_id IN (SELECT id FROM system._platform_insight_alerts)")]
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "platform_alert_events"
+
+    def to_printed_hogql(self) -> str:
+        return "_platform_insight_alert_events"
+
+
+# The labels, the group's key and the source detail stay out, because they hold raw breakdown values. A hidden field
+# would not keep them out, because a query that names a hidden field still reads it.
+platform_insight_alert_events: _PlatformInsightAlertEventsTable = _PlatformInsightAlertEventsTable(
+    description="Internal table of the check history of insight alerts the alerts platform holds; not for direct querying, use `system.alert_checks`.",
+    fields={
+        "team_id": IntegerDatabaseField(name="team_id", nullable=False, hidden=True),
+        "configuration_id": UUIDDatabaseField(name="configuration_id", nullable=False),
+        "alert_id": UUIDDatabaseField(name="alert_id", nullable=False),
+        "evaluation_key": StringDatabaseField(name="evaluation_key", nullable=False),
+        "kind": StringDatabaseField(name="kind", nullable=False),
+        "previous_state": StringDatabaseField(name="previous_state", nullable=False),
+        "state": StringDatabaseField(name="state", nullable=False),
+        "episode_started_at": DateTimeDatabaseField(name="episode_started_at"),
+        "value": FloatDatabaseField(name="value"),
+        "query_duration_ms": IntegerDatabaseField(name="query_duration_ms"),
+        "error_message": StringDatabaseField(name="error_message", nullable=False),
+        "consecutive_failures": IntegerDatabaseField(name="consecutive_failures", nullable=False),
+        "muted_notification": StringDatabaseField(name="muted_notification", nullable=False),
+        "occurred_at": DateTimeDatabaseField(name="occurred_at", nullable=False),
+    },
+)
+
+# The history table has no unique key, so a retried insert can leave two copies of one check. The inner read keeps one
+# row per `(configuration_id, alert_id, evaluation_key)`, the key the platform's own reads deduplicate on. A row with
+# the nil `alert_id` belongs to the whole check rather than to a group, as `CONFIGURATION_ROW_ALERT_ID` defines it.
+_ALERT_CHECKS_SELECT = """
+    SELECT
+        toString(coalesce(c.legacy_configuration_id, c.id)) AS alert_id,
+        if(
+            JSONExtractString(c.grouping, 'mode') = 'single' OR e.alert_id = toUUID('00000000-0000-0000-0000-000000000000'),
+            NULL,
+            toString(e.alert_id)
+        ) AS group_id,
+        e.occurred_at AS checked_at,
+        e.previous_state AS previous_state,
+        e.state AS state,
+        e.episode_started_at AS episode_started_at,
+        e.value AS value,
+        e.error_message AS error_message,
+        e.consecutive_failures AS consecutive_failures,
+        e.muted_notification AS muted_notification,
+        e.query_duration_ms AS query_duration_ms
+    FROM (
+        SELECT
+            configuration_id, alert_id, occurred_at, previous_state, state, episode_started_at, value, error_message,
+            consecutive_failures, muted_notification, query_duration_ms
+        FROM system._platform_insight_alert_events
+        WHERE kind IN {check_kinds}
+        LIMIT 1 BY configuration_id, alert_id, evaluation_key
+    ) AS e
+    INNER JOIN system._platform_insight_alerts AS c ON c.id = e.configuration_id
+"""
+
+
+_RANGE_OPS = frozenset(
+    {ast.CompareOperationOp.Gt, ast.CompareOperationOp.GtEq, ast.CompareOperationOp.Lt, ast.CompareOperationOp.LtEq}
+)
+_FLIPPED_RANGE_OPS = {
+    ast.CompareOperationOp.Gt: ast.CompareOperationOp.Lt,
+    ast.CompareOperationOp.GtEq: ast.CompareOperationOp.LtEq,
+    ast.CompareOperationOp.Lt: ast.CompareOperationOp.Gt,
+    ast.CompareOperationOp.LtEq: ast.CompareOperationOp.GtEq,
+}
+
+
+def _conjuncts(expr: Optional[ast.Expr]) -> list[ast.Expr]:
+    if expr is None:
+        return []
+    if isinstance(expr, ast.And):
+        return [conjunct for inner in expr.exprs for conjunct in _conjuncts(inner)]
+    if isinstance(expr, ast.Call) and expr.name == "and":
+        return [conjunct for inner in expr.args for conjunct in _conjuncts(inner)]
+    return [expr]
+
+
+def _reads_table(table_type: Optional[ast.Type], table: LazyTable) -> bool:
+    while isinstance(table_type, ast.TableAliasType):
+        table_type = table_type.table_type
+    return isinstance(table_type, ast.LazyTableType) and table_type.table is table
+
+
+def _is_column_of(expr: ast.Expr, column: str, table_type: ast.Type) -> bool:
+    if not isinstance(expr, ast.Field | ast.Alias):
+        return False
+    field_type = expr.type
+    while isinstance(field_type, ast.FieldAliasType):
+        field_type = field_type.type
+    return isinstance(field_type, ast.FieldType) and field_type.name == column and field_type.table_type is table_type
+
+
+class _AlertChecksTable(ScopedLazyTable):
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        from products.alerts_platform.backend.facade.api import check_kinds  # noqa: PLC0415
+
+        rows = parse_select(_ALERT_CHECKS_SELECT, placeholders={"check_kinds": ast.Constant(value=list(check_kinds()))})
+        assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None
+        checks = rows.select_from.table
+        assert isinstance(checks, ast.SelectQuery) and checks.where is not None
+        checks.where = ast.And(exprs=[checks.where, *self._checked_at_bounds(node)])
+        return rows
+
+    def _checked_at_bounds(self, node: ast.SelectQuery) -> list[ast.Expr]:
+        """The constant bounds on `checked_at` in the query's top-level conjuncts, as bounds on `occurred_at`. The
+        outer filter cannot pass the deduplication, so without them every read covers the full retention window.
+        Two copies of one check share `occurred_at`, so a bound keeps or drops both and the deduplication is the same.
+        """
+        # The table to add does not say which alias it reads for, and each alias is resolved in turn. A field keeps
+        # the type of the alias it was resolved against, so a bound applies only when one alias of this table is
+        # left and the field is on that alias.
+        if node.type is None:
+            return []
+        unresolved = [table for table in node.type.tables.values() if _reads_table(table, self)]
+        if len(unresolved) != 1:
+            return []
+        bounds: list[ast.Expr] = []
+        for conjunct in _conjuncts(node.where) + _conjuncts(node.prewhere):
+            if isinstance(conjunct, ast.Call) and conjunct.name in HOGQL_COMPARISON_MAPPING and len(conjunct.args) == 2:
+                conjunct = ast.CompareOperation(
+                    op=HOGQL_COMPARISON_MAPPING[conjunct.name], left=conjunct.args[0], right=conjunct.args[1]
+                )
+            if not isinstance(conjunct, ast.CompareOperation) or conjunct.op not in _RANGE_OPS:
+                continue
+            for field, bound, op in (
+                (conjunct.left, conjunct.right, conjunct.op),
+                (conjunct.right, conjunct.left, _FLIPPED_RANGE_OPS[conjunct.op]),
+            ):
+                if _is_column_of(field, "checked_at", unresolved[0]) and is_time_or_interval_constant(bound):
+                    bounds.append(
+                        ast.CompareOperation(
+                            op=op, left=ast.Field(chain=["occurred_at"]), right=clone_expr(bound, clear_types=True)
+                        )
+                    )
+        return bounds
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "alert_checks"
+
+    def to_printed_hogql(self) -> str:
+        return "alert_checks"
+
+
+alert_checks: _AlertChecksTable = _AlertChecksTable(
+    access_scope="alert",
+    description=(
+        "Check history of insight alerts; one row per check, or one per group per check for an alert that groups "
+        "by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still "
+        "evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as "
+        "`checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks."
+    ),
+    fields={
+        "alert_id": StringDatabaseField(name="alert_id", description="Alert the check belongs to; joins to alerts.id."),
+        "group_id": StringDatabaseField(
+            name="group_id",
+            nullable=True,
+            description="Id of the breakdown group this row is for, in an alert that groups by breakdown; NULL for a row about the whole alert.",
+        ),
+        "checked_at": DateTimeDatabaseField(name="checked_at", description="When the check ran."),
+        "previous_state": StringDatabaseField(
+            name="previous_state",
+            description="State before the check: 'not_firing', 'firing', 'errored', 'snoozed' or 'broken'.",
+        ),
+        "state": StringDatabaseField(
+            name="state",
+            description="State after the check, with the same values as previous_state. The check changed the state when the two differ.",
+        ),
+        "episode_started_at": DateTimeDatabaseField(
+            name="episode_started_at",
+            nullable=True,
+            description="Start of the firing this check concerns; on the check that resolved it, the firing it ended. NULL for a check that concerns no firing.",
+        ),
+        "value": FloatDatabaseField(
+            name="value", nullable=True, description="Value the check compared against the condition."
+        ),
+        "error_message": StringDatabaseField(
+            name="error_message", description="Why the check failed; empty for a check that succeeded."
+        ),
+        "consecutive_failures": IntegerDatabaseField(
+            name="consecutive_failures", description="Failed checks in a row up to and including this one."
+        ),
+        "muted_notification": StringDatabaseField(
+            name="muted_notification",
+            description="Notification that a snooze or cooldown held back on this check; empty when none was held back.",
+        ),
+        "query_duration_ms": IntegerDatabaseField(
+            name="query_duration_ms", nullable=True, description="How long the insight query took, in milliseconds."
         ),
     },
 )
@@ -1923,6 +2134,91 @@ session_recordings: PostgresTable = PostgresTable(
     },
 )
 
+
+def _main_environment_id(context: HogQLContext) -> int:
+    """The team id that project-level rows are stored under: the parent's for a child environment, else the team's own."""
+    if context.team is not None:
+        return int(context.team.parent_team_id or context.team.pk)
+    from posthog.models.scoping.manager import resolve_effective_team_id  # noqa: PLC0415
+
+    assert context.team_id is not None
+    return resolve_effective_team_id(context.team_id)
+
+
+class _ReplayScannerScopedPostgresTable(PostgresTable, DANGEROUS_NoTeamIdCheckTable):
+    """The sweep-state row carries the project's main environment as `team_id`, not the scanner's own team.
+
+    The framework's auto-injected `team_id = X` guard is skipped, because it would drop the rows of scanners
+    in child environments; isolation instead flows from the predicate scoping through `system.replay_scanners`,
+    whose own team_id guard the framework re-applies to the inner reference.
+    """
+
+    predicates: list[Expr] = [parse_expr("scanner_id IN (SELECT id FROM system.replay_scanners)")]
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        table = super().to_printed_clickhouse(context)
+        if context.team_id is None:
+            return table
+        # The predicate above runs in ClickHouse, so without this the Postgres read fetches every project's rows.
+        return f"(SELECT * FROM {table} WHERE team_id = {_main_environment_id(context)})"
+
+    def creator_owned_object_ids(
+        self, user_access_control: "UserAccessControl", team_id: Optional[int], candidate_ids: Optional[frozenset[str]]
+    ) -> frozenset[str]:
+        from products.replay_vision.backend.facade.api import scanner_ids_created_by  # noqa: PLC0415
+
+        if team_id is None:
+            raise ValueError("system._replay_scanner_sweep_states needs a team to resolve scanner access")
+        return scanner_ids_created_by(team_id=team_id, user_id=user_access_control.user.pk, scanner_ids=candidate_ids)
+
+
+replay_scanner_sweep_states: _ReplayScannerScopedPostgresTable = _ReplayScannerScopedPostgresTable(
+    name="_replay_scanner_sweep_states",
+    postgres_table_name="replay_vision_replayscannersweepstate",
+    access_scope="replay_scanner",
+    # Child of scanner: object-level access control applies to the parent scanner.
+    access_control_id_field="scanner_id",
+    description="Internal table backing the sweep columns of `system.replay_scanners`; not for direct querying.",
+    fields={
+        "scanner_id": UUIDDatabaseField(
+            name="scanner_id", description="Scanner the row belongs to; joins to `system.replay_scanners.id`."
+        ),
+        "estimated_monthly_observations": IntegerDatabaseField(
+            name="estimated_monthly_observations",
+            nullable=True,
+            description="Last projection of observations per month (NULL before the first estimate).",
+        ),
+        "last_swept_at": DateTimeDatabaseField(
+            name="last_swept_at", nullable=True, description="When the scheduled sweep last ran (NULL before it has)."
+        ),
+    },
+)
+
+
+def replay_scanner_sweep_state_join(
+    join_to_add: LazyJoinToAdd, context: HogQLContext, node: ast.SelectQuery
+) -> ast.JoinExpr:
+    if not join_to_add.fields_accessed:
+        raise ResolutionError("No fields requested from `replay_scanners.sweep_state`")
+    fields: dict[str, list[str | int]] = {**join_to_add.fields_accessed, "scanner_id": ["scanner_id"]}
+    return ast.JoinExpr(
+        table=ast.SelectQuery(
+            select=[ast.Alias(alias=alias, expr=ast.Field(chain=chain)) for alias, chain in fields.items()],
+            select_from=ast.JoinExpr(table=ast.Field(chain=["system", "_replay_scanner_sweep_states"])),
+        ),
+        alias=join_to_add.to_table,
+        join_type="LEFT JOIN",
+        constraint=ast.JoinConstraint(
+            constraint_type="ON",
+            expr=ast.CompareOperation(
+                op=ast.CompareOperationOp.Eq,
+                left=ast.Field(chain=[join_to_add.from_table, "id"]),
+                right=ast.Field(chain=[join_to_add.to_table, "scanner_id"]),
+            ),
+        ),
+    )
+
+
 replay_scanners: PostgresTable = PostgresTable(
     name="replay_scanners",
     postgres_table_name="replay_vision_replayscanner",
@@ -1931,6 +2227,8 @@ replay_scanners: PostgresTable = PostgresTable(
     # Inline scanners are throwaway rows behind one-off scans; REST never lists them either.
     predicates=[parse_expr("origin = 'configured'")],
     description="Replay Vision scanners: standing LLM probes over session recordings; one row per saved scanner.",
+    # `SELECT *` returned these two columns while the scanner row held them.
+    asterisk_traversers=["estimated_monthly_observations", "last_swept_at"],
     fields={
         "id": UUIDDatabaseField(
             name="id",
@@ -1973,13 +2271,20 @@ replay_scanners: PostgresTable = PostgresTable(
             nullable=True,
             description="Per-period credit cap for this scanner (NULL when uncapped).",
         ),
-        "estimated_monthly_observations": IntegerDatabaseField(
-            name="estimated_monthly_observations",
-            nullable=True,
+        "sweep_state": LazyJoin(
+            from_field=["id"],
+            to_field=["scanner_id"],
+            join_table="system._replay_scanner_sweep_states",
+            resolver=REPLAY_SCANNER_SWEEP_STATE,
+            hidden=True,
+        ),
+        "estimated_monthly_observations": FieldTraverser(
+            chain=["sweep_state", "estimated_monthly_observations"],
             description="Last projection of observations per month (NULL before the first estimate).",
         ),
-        "last_swept_at": DateTimeDatabaseField(
-            name="last_swept_at", nullable=True, description="When the scheduled sweep last ran (NULL before it has)."
+        "last_swept_at": FieldTraverser(
+            chain=["sweep_state", "last_swept_at"],
+            description="When the scheduled sweep last ran (NULL before it has).",
         ),
         "created_by_id": IntegerDatabaseField(
             name="created_by_id", nullable=True, description="User who created the scanner (NULL when deleted)."
@@ -4776,9 +5081,6 @@ def _definition_tags_lazy_join(tagged_items_table: TaggedItemsTable) -> LazyJoin
     )
 
 
-DEFINITION_METADATA_FLAG = "hogql-definition-metadata"
-
-
 def _definition_metadata_columns(subject: str, *, with_owner: bool) -> dict[str, DatabaseField]:
     """The metadata columns as the definition tables show them."""
     columns: dict[str, DatabaseField] = {
@@ -4935,22 +5237,6 @@ def _definition_metadata_select(metadata_table: str, fields: Iterable[str]) -> a
     )
 
 
-def _definition_metadata_enabled(context: HogQLContext) -> bool:
-    # Evaluated only when a query reads the metadata columns, so other queries never pay for it.
-    team = context.team
-    if team is None:
-        return False
-    organization_id = str(team.organization_id)
-    return feature_enabled_or_false(
-        DEFINITION_METADATA_FLAG,
-        str(team.uuid),
-        groups={"organization": organization_id},
-        group_properties={"organization": {"id": organization_id}},
-        only_evaluate_locally=True,
-        send_feature_flag_events=False,
-    )
-
-
 class _DefinitionMetadataTable(LazyTable):
     metadata_table: str
     description: str = "Internal table backing the metadata columns of the definition tables: one row per definition that a person opened or edited in PostHog."
@@ -4970,8 +5256,6 @@ class _DefinitionMetadataTable(LazyTable):
 def definition_metadata_join(join_to_add: LazyJoinToAdd, context: HogQLContext, node: ast.SelectQuery) -> ast.JoinExpr:
     if not join_to_add.fields_accessed:
         raise ResolutionError(f"No fields requested from `{join_to_add.to_table}`")
-    if not _definition_metadata_enabled(context):
-        raise QueryError("The definition metadata columns are not available for this project yet.")
     return ast.JoinExpr(
         alias=join_to_add.to_table,
         table=_definition_metadata_select(
@@ -5016,6 +5300,7 @@ event_definitions: PostgresTable = PostgresTable(
     postgres_table_name="posthog_eventdefinition",
     access_scope="event_definition",
     description="Events known to the project, from ingestion or defined ahead of time; one row per event name.",
+    asterisk_traversers=list(_EVENT_DEFINITION_METADATA_COLUMNS),
     fields={
         "id": UUIDDatabaseField(name="id", description="Event definition UUID."),
         "team_id": IntegerDatabaseField(name="team_id", hidden=True),
@@ -5069,6 +5354,7 @@ property_definitions: _PropertyDefinitionsTable = _PropertyDefinitionsTable(
     access_scope="property_definition",
     push_team_guard_with_predicates=True,
     description="Properties known to the project for events, persons, groups, and sessions; one row per property name and type.",
+    asterisk_traversers=list(_PROPERTY_DEFINITION_METADATA_COLUMNS),
     fields={
         "id": UUIDDatabaseField(name="id", description="Property definition UUID."),
         "team_id": IntegerDatabaseField(name="team_id", hidden=True),
@@ -5167,6 +5453,10 @@ class SystemTables(TableNode):
         ),
         "_platform_insight_alert_instances": TableNode(
             name="_platform_insight_alert_instances", table=platform_insight_alert_instances, hidden=True
+        ),
+        "alert_checks": TableNode(name="alert_checks", table=alert_checks),
+        "_platform_insight_alert_events": TableNode(
+            name="_platform_insight_alert_events", table=platform_insight_alert_events, hidden=True
         ),
         "annotations": TableNode(name="annotations", table=annotations),
         "batch_export_backfills": TableNode(name="batch_export_backfills", table=batch_export_backfills),
@@ -5287,6 +5577,9 @@ class SystemTables(TableNode):
             name="_property_definition_metadata", table=property_definition_metadata, hidden=True
         ),
         "replay_scanners": TableNode(name="replay_scanners", table=replay_scanners),
+        "_replay_scanner_sweep_states": TableNode(
+            name="_replay_scanner_sweep_states", table=replay_scanner_sweep_states, hidden=True
+        ),
         "revenue_analytics_config": TableNode(name="revenue_analytics_config", table=revenue_analytics_config),
         "scout_configs": TableNode(name="scout_configs", table=scout_configs),
         "scout_run_emissions": TableNode(name="scout_run_emissions", table=scout_run_emissions),
