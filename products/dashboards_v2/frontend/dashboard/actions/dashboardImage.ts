@@ -128,8 +128,7 @@ async function stackTabImages(tabs: { title: string; image: Blob }[], type: `ima
 }
 
 /**
- * Shows each tab in turn, captures it once its tiles load, then downloads them stacked as one image and opens it in a
- * new browser tab. `showTab` switches the tab on screen; the caller puts the person's tab back afterwards.
+ * Shows each tab in turn, captures it once its tiles load, then downloads them stacked as one image. `showTab` switches the tab on screen; the caller puts the person's tab back afterwards.
  */
 export async function downloadBoardImage(
     root: HTMLElement,
@@ -146,10 +145,6 @@ export async function downloadBoardImage(
     }
     const blob = await stackTabImages(images, type)
     downloadFile(new File([blob], `${slugify(title) || 'dashboard'}.${format}`, { type: blob.type }))
-    const url = URL.createObjectURL(blob)
-    window.open(url, '_blank', 'noopener')
-    // The new tab has read the image by then, and the object URL would otherwise live as long as this page.
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 export async function downloadDashboardImage(root: HTMLElement, title: string, format: ImageFormat): Promise<void> {
