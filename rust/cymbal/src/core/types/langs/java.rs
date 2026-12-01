@@ -283,7 +283,9 @@ impl RawJavaFrame {
                 self.filename.as_deref(),
                 self.lineno,
                 context_lines,
-            ) {
+            )
+            .await
+            {
                 frame.context = Some(context);
             }
             return Ok(vec![frame]);
@@ -303,16 +305,24 @@ impl RawJavaFrame {
             ),
         };
 
-        let res: Vec<Frame> = cache
+        let remapped: Vec<(Frame, String, Option<String>, usize)> = cache
             .remap_frame(&frame)
             .map(|re| {
-                let context =
-                    bundle_context(&map, re.class(), re.file(), Some(re.line()), context_lines);
-                let mut frame: Frame = (self, re).into();
-                frame.context = context;
-                frame
+                let (class, file, line) = (
+                    re.class().to_string(),
+                    re.file().map(str::to_string),
+                    re.line(),
+                );
+                ((self, re).into(), class, file, line)
             })
             .collect();
+
+        let mut res = Vec::with_capacity(remapped.len());
+        for (mut frame, class, file, line) in remapped {
+            frame.context =
+                bundle_context(&map, &class, file.as_deref(), Some(line), context_lines).await;
+            res.push(frame);
+        }
 
         if res.is_empty() {
             warn!(
@@ -441,8 +451,8 @@ fn source_keys(class: &str, file: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-fn bundle_context(
-    map: &FetchedMapping,
+async fn bundle_context(
+    map: &Arc<FetchedMapping>,
     class: &str,
     file: Option<&str>,
     line: Option<usize>,
@@ -451,10 +461,12 @@ fn bundle_context(
     let line = line.filter(|line| *line > 0)?;
     // JVM line numbers start at 1, and `get_context_lines` takes a 0-based line index.
     let line_index = line - 1;
-    source_keys(class, file)
-        .iter()
-        .find_map(|key| map.source(key))
-        .and_then(|source| get_context_lines(source.lines(), line_index, context_lines))
+    for key in source_keys(class, file) {
+        if let Some(source) = map.source(&key).await {
+            return get_context_lines(source.lines(), line_index, context_lines);
+        }
+    }
+    None
 }
 
 // Pass-through conversion for a frame that arrived already readable, because it carries

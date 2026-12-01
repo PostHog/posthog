@@ -1,7 +1,14 @@
-use std::fmt::Display;
+use std::{
+    fmt::Display,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock,
+    },
+};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use moka::sync::Cache;
 use posthog_symbol_data::{
     read_symbol_data_with_byte_count_limited, IndexedJvmBundle, ProguardMapping, SymbolDataError,
 };
@@ -20,8 +27,28 @@ use crate::{
 /// `posthog-cli proguard upload` holds only a mapping. A set uploaded by `posthog-cli jvm upload`
 /// holds the sources of an unobfuscated build and no mapping.
 pub struct FetchedMapping {
+    id: u64,
     cache_bytes: Option<Vec<u8>>,
     sources: Option<IndexedJvmBundle>,
+}
+
+// Decompressed source files of every cached JVM symbol set. The frames of one exception mostly
+// point at a few files, so each file is decompressed once rather than once per frame.
+const DECOMPRESSED_SOURCES_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+static DECOMPRESSED_SOURCES: LazyLock<Cache<(u64, String), Arc<str>>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(DECOMPRESSED_SOURCES_MAX_BYTES)
+        .weigher(|(_, key): &(u64, String), text: &Arc<str>| {
+            u32::try_from(key.len() + text.len()).unwrap_or(u32::MAX)
+        })
+        .build()
+});
+
+static NEXT_MAPPING_ID: AtomicU64 = AtomicU64::new(0);
+
+fn next_mapping_id() -> u64 {
+    NEXT_MAPPING_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Countable for FetchedMapping {
@@ -128,6 +155,7 @@ fn build_cache(content: &str) -> Result<Vec<u8>, ProguardError> {
 impl FetchedMapping {
     pub fn new(inner: ProguardMapping, _decompressed_bytes: usize) -> Result<Self, ProguardError> {
         Ok(Self {
+            id: next_mapping_id(),
             cache_bytes: Some(build_cache(&inner.content)?),
             sources: None,
         })
@@ -142,6 +170,7 @@ impl FetchedMapping {
             .inspect_err(|e| record_size_limit_exceeded(e, "jvm", "mapping"))
             .map_err(ProguardError::DataError)?;
         Ok(Self {
+            id: next_mapping_id(),
             cache_bytes: mapping.as_deref().map(build_cache).transpose()?,
             sources: Some(bundle),
         })
@@ -166,16 +195,35 @@ impl FetchedMapping {
 
     /// The text of the source file under `key`. A file that fails to decompress counts as
     /// missing, so its frames resolve without source context.
-    pub fn source(&self, key: &str) -> Option<String> {
+    pub async fn source(self: &Arc<Self>, key: &str) -> Option<Arc<str>> {
+        if !self.sources.as_ref()?.contains_source(key) {
+            return None;
+        }
+        let cache_key = (self.id, key.to_string());
+        if let Some(text) = DECOMPRESSED_SOURCES.get(&cache_key) {
+            return Some(text);
+        }
+        // Up to a megabyte of decompression is CPU work, which stays off the async workers.
+        let mapping = Arc::clone(self);
+        let owned_key = key.to_string();
+        let text = tokio::task::spawn_blocking(move || mapping.decompress_source(&owned_key))
+            .await
+            .ok()??;
+        DECOMPRESSED_SOURCES.insert(cache_key, Arc::clone(&text));
+        Some(text)
+    }
+
+    fn decompress_source(&self, key: &str) -> Option<Arc<str>> {
         self.sources
             .as_ref()?
             .source(key)
             .inspect_err(|e| {
                 record_size_limit_exceeded(e, "jvm", "source");
-                warn!("Failed to read source file {key} from a JVM symbol set: {e}");
+                warn!("Failed to read source file {key:?} from a JVM symbol set: {e}");
             })
             .ok()
             .flatten()
+            .map(Arc::from)
     }
 }
 
@@ -219,8 +267,8 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn a_source_bundle_counts_its_compressed_size_against_the_cache_budget() {
+    #[tokio::test]
+    async fn a_source_bundle_counts_its_compressed_size_against_the_cache_budget() {
         let text = "public class Foo { void bar() { System.out.println(42); } }\n".repeat(200);
         let sources: std::collections::BTreeMap<String, String> = (0..100)
             .map(|i| (format!("com/acme/Foo{i}.java"), text.clone()))
@@ -232,11 +280,14 @@ mod tests {
         })
         .unwrap();
         let (bundle, _) = read_symbol_data_with_byte_count::<IndexedJvmBundle>(&data).unwrap();
-        let fetched = FetchedMapping::from_bundle(bundle, usize::MAX).unwrap();
+        let fetched = Arc::new(FetchedMapping::from_bundle(bundle, usize::MAX).unwrap());
 
         assert!(fetched.byte_count() >= data.len() / 2);
         assert!(fetched.byte_count() * 10 < text_bytes);
-        assert_eq!(fetched.source("com/acme/Foo7.java"), Some(text));
-        assert_eq!(fetched.source("com/acme/Missing.java"), None);
+        let first = fetched.source("com/acme/Foo7.java").await.unwrap();
+        assert_eq!(&*first, text);
+        let second = fetched.source("com/acme/Foo7.java").await.unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(fetched.source("com/acme/Missing.java").await, None);
     }
 }
