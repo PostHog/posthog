@@ -5,6 +5,7 @@ from posthog.test.base import APIBaseTest
 
 from django.core.management import call_command
 
+from posthog.models import Organization, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.scoping import team_scope
 
@@ -88,5 +89,7 @@ class TestDeleteLegacyLogsAlertRows(APIBaseTest):
         # A refused delivery still reaches the creator through the copy.
         assert logs_alert_creator(team_id=self.team.id, alert_id=moved[0].id) == self.user.id
         assert logs_alert_viewer(team_id=self.team.id, alert_id=moved[0].id, user_id=self.user.id)
+        outsider = User.objects.create_and_join(Organization.objects.create(name="Other"), "outsider@example.com", None)
+        assert not logs_alert_viewer(team_id=self.team.id, alert_id=moved[0].id, user_id=outsider.id)
 
         assert self._run("--apply")[-1] == "logs: 1 teams, 4 platform-owned alerts, 0 rows deleted"

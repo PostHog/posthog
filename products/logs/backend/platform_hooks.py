@@ -23,20 +23,20 @@ def logs_alert_creator(*, team_id: int, alert_id: UUID) -> int | None:
 
 
 def logs_alert_viewer(*, team_id: int, alert_id: UUID, user_id: int) -> bool:
-    from posthog.models import Team, User  # noqa: PLC0415 - keeps models off the startup path
-
-    from products.access_control.backend.facade.user_access_control import UserAccessControl  # noqa: PLC0415
-    from products.logs.backend.models import LogsAlertConfiguration  # noqa: PLC0415
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+    from products.logs.backend.models import LogsAlertConfiguration  # noqa: PLC0415 - keeps models off the startup path
 
     exists = LogsAlertConfiguration.objects.filter(team_id=team_id, id=alert_id).exists()
     if not exists and _owned_copy(team_id, alert_id) is None:
         return False
-    user = User.objects.filter(id=user_id).first()
-    team = Team.objects.filter(id=team_id).first()
-    if user is None or team is None:
-        return False
     # Logs alerts take their access from the logs product as a whole, as the logs alert API does.
-    return UserAccessControl(user, team=team).check_access_level_for_resource("logs", "viewer")
+    return authorization.check(
+        resource=Resource(type=ResourceType.LOGS, project_id=team_id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user_id),
+    )
 
 
 def _owned_copy(team_id: int, alert_id: UUID) -> PlatformAlertConfigurationView | None:
