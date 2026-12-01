@@ -1201,7 +1201,6 @@ class EventDefinitionViewSet(
                 "event", to_change, change, updated_by_id=user.pk, update_definitions=True
             )
             if not hidden:
-                # A scheduled delete only applies to hidden events
                 self._cancel_scheduled_deletions([write.after.definition_id for write in written])
             for write in written:
                 before, after = write.before, write.after

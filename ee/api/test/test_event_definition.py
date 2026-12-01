@@ -234,7 +234,6 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             "",
             False,
         )
-        # Reading a definition writes nothing, in either table
         assert not EnterpriseEventDefinition.objects.filter(id=event.id).exists()
         assert not EventDefinitionMetadata.all_teams.filter(pk=event.id).exists()
 
@@ -622,7 +621,6 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
         super(LicenseManager, cast(LicenseManager, License.objects)).create(
             plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7)
         )
-        # Unhiding starts from hidden events with a scheduled delete, which it cancels
         start = {"verified": True} if hidden else {"hidden": True, "scheduled_deletion_at": timezone.now()}
 
         def set_hidden(count: int) -> tuple[int, list[EnterpriseEventDefinition]]:
@@ -877,7 +875,6 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
 
-        # A retry of the same name would otherwise fail validation against the half-created definition
         assert not EventDefinition.objects.filter(name="half_created_event", team=self.demo_team).exists()
 
     def test_create_event_definition_with_description(self):

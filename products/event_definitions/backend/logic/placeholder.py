@@ -48,7 +48,6 @@ def create_placeholder_event_definitions(*, team_id: int, definitions: Sequence[
     }
 
     def change(metadata: DefinitionMetadata) -> DefinitionMetadataChange | None:
-        # Keep a description that someone already wrote
         if metadata.description:
             return None
         return DefinitionMetadataChange(metadata={"description": descriptions[str(metadata.definition_id)]})

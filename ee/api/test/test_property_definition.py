@@ -120,7 +120,6 @@ class TestPropertyDefinitionEnterpriseAPI(APIBaseTest):
             "",
             False,
         )
-        # Reading a definition writes nothing, in either table
         assert not EnterprisePropertyDefinition.objects.filter(pk=property.pk).exists()
         assert not PropertyDefinitionMetadata.all_teams.filter(pk=property.pk).exists()
 
