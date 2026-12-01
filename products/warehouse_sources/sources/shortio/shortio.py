@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
@@ -28,6 +29,9 @@ TOP_LIMIT = 100
 TOP_DIMENSIONS = ("country", "city", "browser", "os", "refhost", "social", "utm_source", "utm_medium", "utm_campaign")
 # A link has one path, so path rankings only apply to a whole domain.
 DOMAIN_TOP_DIMENSIONS = ("path", *TOP_DIMENSIONS)
+# Raw clicks ignore the beforeDate cursor under the "total" period, so pagination asks for a custom
+# period that starts before any Short.io domain existed.
+CLICKS_START_DATE = "2010-01-01T00:00:00.000Z"
 
 
 def _auth_headers(api_key: str) -> dict[str, str]:
@@ -64,7 +68,8 @@ class LastClicksPaginator(StatisticsPaginator):
         self.limit = 30
 
     def init_request(self, request: Request) -> None:
-        request.json = {"period": "total", "tz": "UTC"}
+        end_date = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        request.json = {"period": "custom", "startDate": CLICKS_START_DATE, "endDate": end_date, "tz": "UTC"}
         self.update_request(request)
 
     def update_state(self, response: Response, data: list[Any] | None = None) -> None:

@@ -1,3 +1,5 @@
+import time_machine
+
 from parameterized import parameterized
 from requests.exceptions import HTTPError
 
@@ -5,6 +7,7 @@ from products.warehouse_sources.sources.sdk import RESTClientRetryableError
 from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver, always
 from products.warehouse_sources.sources.shortio._config import ShortioSourceConfig
 from products.warehouse_sources.sources.shortio.shortio import (
+    CLICKS_START_DATE,
     DOMAIN_TOP_DIMENSIONS,
     SHORTIO_BASE_URL,
     TOP_DIMENSIONS,
@@ -141,6 +144,7 @@ class TestShortioSource:
             )
             assert result.rows == [{"domain_id": 1, "link_id": "lnk_b", "x": "2026-01-01T00:00:00Z", "y": 12}]
 
+    @time_machine.travel("2026-02-01T00:00:00Z", tick=False)
     def test_last_clicks_paginate_and_reset_for_each_domain(self) -> None:
         result = _driver().run(
             "last_clicks",
@@ -155,11 +159,18 @@ class TestShortioSource:
 
         assert result.raised is None
         assert [row["domain_id"] for row in result.rows] == [1, 1]
+        period = {
+            "period": "custom",
+            "startDate": CLICKS_START_DATE,
+            "endDate": "2026-02-01T00:00:00.000Z",
+            "tz": "UTC",
+            "limit": 30,
+        }
         assert [request.json() for request in result.requests[1:]] == [
-            {"period": "total", "tz": "UTC", "limit": 30},
-            {"period": "total", "tz": "UTC", "limit": 30, "beforeDate": "2026-01-02T00:00:00Z"},
-            {"period": "total", "tz": "UTC", "limit": 30, "beforeDate": "2026-01-01T00:00:00Z"},
-            {"period": "total", "tz": "UTC", "limit": 30},
+            period,
+            {**period, "beforeDate": "2026-01-02T00:00:00Z"},
+            {**period, "beforeDate": "2026-01-01T00:00:00Z"},
+            period,
         ]
         assert result.committed_states
         assert result.completed_state is None
@@ -190,7 +201,8 @@ class TestShortioSource:
             if request.path == "/api/domains":
                 return ScriptedResponse(json=[{"id": 1}])
             body = request.json()
-            before_date = body.get("beforeDate")
+            # Short.io ignores the cursor under the "total" period.
+            before_date = body.get("beforeDate") if body["period"] != "total" else None
             rows = [
                 row
                 for row in newer + boundary
