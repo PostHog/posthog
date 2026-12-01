@@ -14672,173 +14672,6 @@ export namespace Schemas {
     }
 
     /**
-     * * `2` - Favorite founder
-     * * `5` - Pineapple on pizza
-     * * `10` - Tabs or spaces
-     * * `13` - Dark or light mode
-     * * `18` - Ship on a Friday
-     * * `21` - Coffee or tea
-     */
-    export type AdventCalendarDayEnum = typeof AdventCalendarDayEnum[keyof typeof AdventCalendarDayEnum];
-
-
-    export const AdventCalendarDayEnum = {
-      Number2: 2,
-      Number5: 5,
-      Number10: 10,
-      Number13: 13,
-      Number18: 18,
-      Number21: 21,
-    } as const;
-
-    /**
-     * * `james` - James
-     * * `tim` - Tim
-     * * `yes` - Yes
-     * * `no` - No
-     * * `tabs` - Tabs
-     * * `spaces` - Spaces
-     * * `dark` - Dark mode
-     * * `light` - Light mode
-     * * `coffee` - Coffee
-     * * `tea` - Tea
-     */
-    export type AdventCalendarOptionEnum = typeof AdventCalendarOptionEnum[keyof typeof AdventCalendarOptionEnum];
-
-
-    export const AdventCalendarOptionEnum = {
-      James: 'james',
-      Tim: 'tim',
-      Yes: 'yes',
-      No: 'no',
-      Tabs: 'tabs',
-      Spaces: 'spaces',
-      Dark: 'dark',
-      Light: 'light',
-      Coffee: 'coffee',
-      Tea: 'tea',
-    } as const;
-
-    export interface AdventCalendarAnswer {
-      /** The calendar day of the question the person answers.
-       *
-       * * `2` - Favorite founder
-       * * `5` - Pineapple on pizza
-       * * `10` - Tabs or spaces
-       * * `13` - Dark or light mode
-       * * `18` - Ship on a Friday
-       * * `21` - Coffee or tea */
-      day: AdventCalendarDayEnum;
-      /** The option the person picks. It must be one of the two options of that day's question.
-       *
-       * * `james` - James
-       * * `tim` - Tim
-       * * `yes` - Yes
-       * * `no` - No
-       * * `tabs` - Tabs
-       * * `spaces` - Spaces
-       * * `dark` - Dark mode
-       * * `light` - Light mode
-       * * `coffee` - Coffee
-       * * `tea` - Tea */
-      option: AdventCalendarOptionEnum;
-    }
-
-    export interface AdventCalendarDoorOpen {
-      /** The calendar day of the door. */
-      day: number;
-      /** When the server stored the person's first open of this door. Opening it again keeps this time. */
-      opened_at: string;
-      /**
-         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
-         * @items.minimum 1
-         * @items.maximum 24
-         */
-      ticket_days: number[];
-      /** True only when this request stored the person's first open of this door and that open counts as a raffle ticket, because it came on the door's day in their time zone. False when the door was already open, and false for a first open on any other day. */
-      ticket_earned: boolean;
-    }
-
-    export interface AdventCalendarDoorOpenRequest {
-      /**
-         * The calendar day of the door, 1 to 24.
-         * @minimum 1
-         * @maximum 24
-         */
-      day: number;
-      /**
-         * The slug of the hoggy the door showed: lowercase letters, digits and hyphens, at most 64 characters.
-         * @maxLength 64
-         * @pattern ^[a-z0-9-]+$
-         */
-      hoggy: string;
-      /**
-         * The browser's offset from UTC in minutes, east positive, from -720 to 840. A later rule uses it to tell which local day the person opened the door on.
-         * @minimum -720
-         * @maximum 840
-         */
-      utc_offset_minutes: number;
-      /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
-      user_uuid?: string;
-    }
-
-    export interface AdventCalendarShare {
-      /** One option of the question.
-       *
-       * * `james` - James
-       * * `tim` - Tim
-       * * `yes` - Yes
-       * * `no` - No
-       * * `tabs` - Tabs
-       * * `spaces` - Spaces
-       * * `dark` - Dark mode
-       * * `light` - Light mode
-       * * `coffee` - Coffee
-       * * `tea` - Tea */
-      option: AdventCalendarOptionEnum;
-      /** Percent of all answers to the question that picked this option, rounded to a whole number. 0 for every option while the question has no answers. */
-      share: number;
-    }
-
-    export interface AdventCalendarQuestionResult {
-      /** The calendar day of the question.
-       *
-       * * `2` - Favorite founder
-       * * `5` - Pineapple on pizza
-       * * `10` - Tabs or spaces
-       * * `13` - Dark or light mode
-       * * `18` - Ship on a Friday
-       * * `21` - Coffee or tea */
-      day: AdventCalendarDayEnum;
-      /** The option the signed-in person picked, or null when they have not answered this question.
-       *
-       * * `james` - James
-       * * `tim` - Tim
-       * * `yes` - Yes
-       * * `no` - No
-       * * `tabs` - Tabs
-       * * `spaces` - Spaces
-       * * `dark` - Dark mode
-       * * `light` - Light mode
-       * * `coffee` - Coffee
-       * * `tea` - Tea */
-      answer: AdventCalendarOptionEnum | null;
-      /** Each option of the question, in the calendar's order, with its share of all answers. */
-      shares: AdventCalendarShare[];
-    }
-
-    export interface AdventCalendarResults {
-      /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
-      questions: AdventCalendarQuestionResult[];
-      /**
-         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
-         * @items.minimum 1
-         * @items.maximum 24
-         */
-      ticket_days: number[];
-    }
-
-    /**
      * * `yes` - Yes
      * * `no` - No
      * * `inconclusive` - Inconclusive
@@ -46405,6 +46238,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly group_type_index: number | null;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage: QueryUsage | null;
     }
 
     export interface ErrorDetail {
@@ -91107,6 +90942,20 @@ export namespace Schemas {
       results: TicketMessage[];
     }
 
+    export interface TicketTag {
+      /** Tag name, as it appears on tickets. */
+      name: string;
+    }
+
+    export interface PaginatedTicketTagList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: TicketTag[];
+    }
+
     /**
      * * `widget` - widget
      * * `email` - email
@@ -95992,6 +95841,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly group_type_index?: number | null;
+      /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+      readonly query_usage?: QueryUsage | null;
     }
 
     export interface PatchedEnvironmentMappingUpdate {
@@ -104182,8 +104033,17 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
+      /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+       *
+       * * `add` - add
+       * * `remove` - remove
+       * * `set` - set */
+      tags_mode?: BulkUpdateTagsActionEnum;
     }
 
     export interface PatchedTicketView {
@@ -111124,6 +110984,95 @@ export namespace Schemas {
          * @nullable
          */
       dashboard?: number | null;
+    }
+
+    /**
+     * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestVariables = { [key: string]: unknown } | null;
+
+    /**
+     * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+     * @nullable
+     */
+    export type QueryEstimateRequestFilters = { [key: string]: unknown } | null;
+
+    export interface QueryEstimateRequest {
+      /**
+         * The SQL editor query to estimate, HogQL or raw Trino SQL.
+         * @maxLength 100000
+         */
+      query: string;
+      /** True when the query is raw Trino SQL. False when it is HogQL. */
+      send_raw_query?: boolean;
+      /**
+         * SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.
+         * @nullable
+         */
+      variables?: QueryEstimateRequestVariables;
+      /**
+         * HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.
+         * @nullable
+         */
+      filters?: QueryEstimateRequestFilters;
+    }
+
+    export interface QueryEstimateTable {
+      /** Trino catalog the query reads. */
+      catalog: string;
+      /** Schema the table lives in. */
+      schema: string;
+      /** Table name. */
+      table: string;
+      /**
+         * Bytes of live data files, or null when the table is not in the storage listing.
+         * @nullable
+         */
+      size_bytes: number | null;
+      /** Whether the query limits at least one column of this table. */
+      has_filter: boolean;
+    }
+
+    /**
+     * * `no_filter_on_large_table` - No filter on a large table
+     * * `exceeds_cap` - Exceeds the per-query cap
+     * * `size_unknown` - Size unknown
+     */
+    export type QueryEstimateWarningEnum = typeof QueryEstimateWarningEnum[keyof typeof QueryEstimateWarningEnum];
+
+
+    export const QueryEstimateWarningEnum = {
+      NoFilterOnLargeTable: 'no_filter_on_large_table',
+      ExceedsCap: 'exceeds_cap',
+      SizeUnknown: 'size_unknown',
+    } as const;
+
+    export interface QueryEstimateResponse {
+      /** Tables the query reads. */
+      tables: QueryEstimateTable[];
+      /**
+         * Stored size of the distinct tables the query reads. A query that reads a table more than once can scan more. Null when no table size is known.
+         * @nullable
+         */
+      upper_bound_bytes: number | null;
+      /**
+         * Compute cost of upper_bound_bytes at the marginal rate, before the monthly free tier. Null when unknown.
+         * @nullable
+         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+         */
+      estimated_cost_usd: string | null;
+      /**
+         * The organization's per-query scan cap, or null for no cap.
+         * @nullable
+         */
+      cap_bytes: number | null;
+      /** Whether upper_bound_bytes is above the cap. A query that reads a table more than once can scan more than that figure. */
+      exceeds_cap: boolean;
+      /** False when a table has an unknown size, so upper_bound_bytes may be too low. */
+      complete: boolean;
+      /** Things to check before running the query. */
+      warnings: QueryEstimateWarningEnum[];
     }
 
     /**
@@ -126575,6 +126524,16 @@ export namespace Schemas {
          * @nullable
          */
       updated_at: string | null;
+      /**
+         * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+         * @nullable
+         */
+      approved_at: string | null;
+      /**
+         * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+         * @nullable
+         */
+      approved_by_name: string | null;
     }
 
     export interface SlackAppChannelSettingsList {
@@ -132850,8 +132809,17 @@ export namespace Schemas {
          * @nullable
          */
       snoozed_until?: string | null;
-      /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+      /**
+         * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+         * @items.maxLength 255
+         */
       tags?: string[];
+      /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+       *
+       * * `add` - add
+       * * `remove` - remove
+       * * `set` - set */
+      tags_mode?: BulkUpdateTagsActionEnum;
     }
 
     export interface TolerationPileupEntry {
@@ -134122,6 +134090,16 @@ export namespace Schemas {
       sessions: TransactionalEmailActivitySession[];
     }
 
+    export interface TransactionalEmailClick {
+      /** When the recipient clicked. */
+      at: string;
+      /**
+         * The link that was clicked, with no path for an email marked sensitive. Null when no engagement event of the click carries a link: the project or the send turned engagement events off, the send named no distinct ID, or the link could not be read.
+         * @nullable
+         */
+      link_url: string | null;
+    }
+
     export interface TransactionalEmailConversions {
       /** Sends in this group that named a person, newest 10,000 at most. */
       sends: number;
@@ -134329,6 +134307,27 @@ export namespace Schemas {
          * @nullable
          */
       median_hours_to_convert: number | null;
+    }
+
+    export interface TransactionalEmailSendActivity {
+      /** The distinct ID the send named. Empty when it named none, and then there are no events. */
+      distinct_id: string;
+      /** When the email went to the provider, or when it was queued if it was never sent. */
+      sent_at: string;
+      /** The person's events in the week before the send, oldest first. */
+      before: TransactionalEmailActivityEvent[];
+      /** The person's events in the week after the send, oldest first. */
+      after: TransactionalEmailActivityEvent[];
+      /** True when older events in the window were left out. */
+      has_more_before: boolean;
+      /** True when later events in the window were left out. */
+      has_more_after: boolean;
+      /** The sessions the returned events belong to, in the order they first appear. */
+      sessions: TransactionalEmailActivitySession[];
+      /** The newest 200 clicks on the email's links, oldest first. */
+      clicks: TransactionalEmailClick[];
+      /** True when older clicks were left out. */
+      has_more_clicks: boolean;
     }
 
     export interface TransactionalEmailStatsRow {
@@ -147337,6 +147336,22 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string;
+    };
+
     export type ConversationsViewsListParams = {
     /**
      * Number of results to return per page.
@@ -156520,6 +156535,10 @@ export namespace Schemas {
      */
     group_type_index?: number;
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsListIncludeItem[];
+    /**
      * Whether to return only (or excluding) feature flag properties ($feature/*). Flags are global, not per-event, so they can't be scoped by event_names/filter_by_event_names — pass is_feature_flag=true to list them all.
      * @nullable
      */
@@ -156538,6 +156557,14 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and `query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. Refused with a 400 when more than 250,000 properties have queries. Omit for the default order.
+     *
+     * * `-query_usage` - Most queried first
+     * * `query_usage` - Least queried first
+     * @minLength 1
+     */
+    ordering?: string;
     /**
      * Comma-separated list of properties to filter
      * @minLength 1
@@ -156564,6 +156591,13 @@ export namespace Schemas {
     verified?: boolean | null;
     };
 
+    export type PropertyDefinitionsListIncludeItem = typeof PropertyDefinitionsListIncludeItem[keyof typeof PropertyDefinitionsListIncludeItem];
+
+
+    export const PropertyDefinitionsListIncludeItem = {
+      QueryUsage: 'query_usage',
+    } as const;
+
     export type PropertyDefinitionsListType = typeof PropertyDefinitionsListType[keyof typeof PropertyDefinitionsListType];
 
 
@@ -156572,6 +156606,20 @@ export namespace Schemas {
       Person: 'person',
       Group: 'group',
       Session: 'session',
+    } as const;
+
+    export type PropertyDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsRetrieveIncludeItem[];
+    };
+
+    export type PropertyDefinitionsRetrieveIncludeItem = typeof PropertyDefinitionsRetrieveIncludeItem[keyof typeof PropertyDefinitionsRetrieveIncludeItem];
+
+
+    export const PropertyDefinitionsRetrieveIncludeItem = {
+      QueryUsage: 'query_usage',
     } as const;
 
     export type PulseBriefConfigsListParams = {

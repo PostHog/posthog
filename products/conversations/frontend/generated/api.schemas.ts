@@ -655,6 +655,19 @@ export interface RoleTicketAssigneeRequestApi {
 export type TicketAssigneeRequestApi = UserTicketAssigneeRequestApi | RoleTicketAssigneeRequestApi
 
 /**
+ * * `add` - add
+ * * `remove` - remove
+ * * `set` - set
+ */
+export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
+
+export const BulkUpdateTagsActionEnumApi = {
+    Add: 'add',
+    Remove: 'remove',
+    Set: 'set',
+} as const
+
+/**
  * Fields accepted when updating a ticket.
  */
 export interface TicketUpdateRequestApi {
@@ -694,8 +707,17 @@ export interface TicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -738,8 +760,17 @@ export interface PatchedTicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -978,19 +1009,6 @@ export interface BulkUpdateStatusResponseApi {
 }
 
 /**
- * * `add` - add
- * * `remove` - remove
- * * `set` - set
- */
-export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
-
-export const BulkUpdateTagsActionEnumApi = {
-    Add: 'add',
-    Remove: 'remove',
-    Set: 'set',
-} as const
-
-/**
  * Variant of ``BulkUpdateTagsRequestSerializer`` for resources keyed by UUID (e.g. event definitions).
  */
 export interface BulkUpdateTagsUUIDRequestApi {
@@ -1080,6 +1098,20 @@ export interface SetupTestTicketApi {
      * @maxLength 5000
      */
     message?: string
+}
+
+export interface TicketTagApi {
+    /** Tag name, as it appears on tickets. */
+    name: string
+}
+
+export interface PaginatedTicketTagListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TicketTagApi[]
 }
 
 export interface TicketUnreadCountResponseApi {
@@ -1519,6 +1551,22 @@ export type ConversationsTicketsMessagesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string
 }
 
 export type ConversationsViewsListParams = {
