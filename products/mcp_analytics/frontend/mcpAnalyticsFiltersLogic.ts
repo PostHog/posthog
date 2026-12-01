@@ -295,10 +295,10 @@ export interface mcpAnalyticsFiltersLogicMeta {
         slowThresholdMs: (facetFilters: McpFacetFilters, facets: McpFacets | null) => number | null
         newToolsKey: (
             facetFilters: McpFacetFilters,
-            toolFirstSeen: any,
+            toolFirstSeen: Record<string, string> | null,
             searchParams: Record<string, any>
         ) => string | null
-        feedbackSessionsKey: (facetFilters: McpFacetFilters, feedbackSessions: any) => string | null
+        feedbackSessionsKey: (facetFilters: McpFacetFilters, feedbackSessions: string[] | null) => string | null
         queryFilters: (
             filterTestAccounts: boolean,
             propertyFilters: AnyPropertyFilter[],
