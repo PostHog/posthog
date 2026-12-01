@@ -940,10 +940,17 @@ def denied_posthog_table_scopes(
     user: Optional[User | SyntheticUser | SharedLinkUser],
     user_access_control: Optional[UserAccessControl] = None,
 ) -> set[str]:
-    """The resources gating `posthog.*` tables that this principal may not read, decided as create_for decides."""
+    """The resources gating product tables that this principal may not read, decided as create_for decides."""
     # The `posthog.*` tables need no entitlement, so the organization's entitlements are not read.
-    _, denied = _compute_system_table_access_decision(team, user, user_access_control, unentitled=())
-    return {scope for name, scope in access_controlled_posthog_tables().items() if name in denied}
+    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, unentitled=())
+    scopes: set[str] = {scope for name, scope in access_controlled_posthog_tables().items() if name in denied}
+    # The root product tables carry no access scope, so the decision above never names their products.
+    # Same rule as _apply_product_table_access: a principal without a UserAccessControl keeps them.
+    if warmed is not None:
+        scopes |= set(PRODUCT_RESOURCE_TABLES) - readable_product_resources(
+            user_id=getattr(warmed.user, "pk", None), team_id=team.id, user_access_control=warmed
+        )
+    return scopes
 
 
 @cache

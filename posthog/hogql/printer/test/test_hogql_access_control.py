@@ -1215,6 +1215,22 @@ class TestDeniedTableError(BaseTest):
         else:
             resolve_types(parse_select("SELECT name FROM slow_spans"), context, dialect="clickhouse")
 
+    @parameterized.expand([("logs_none", "none", True), ("logs_viewer", "viewer", False)])
+    def test_stored_result_read_from_root_logs_follows_logs_access(
+        self, _name: str, access_level: str, denied: bool
+    ) -> None:
+        from rest_framework.exceptions import PermissionDenied
+
+        from posthog.query_status_access import assert_read_scopes_readable
+
+        self._restrict_resource("logs", access_level)
+
+        if denied:
+            with self.assertRaises(PermissionDenied):
+                assert_read_scopes_readable({"logs"}, self.team, self.user)
+        else:
+            assert_read_scopes_readable({"logs"}, self.team, self.user)
+
     def test_one_materialized_views_upstream_edit_does_not_gate_another_view(self) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
