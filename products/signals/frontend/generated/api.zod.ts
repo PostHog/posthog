@@ -1225,7 +1225,7 @@ export const SignalsReportsCreateBody = /* @__PURE__ */ zod
             .max(signalsReportsCreateBodyTagsMax)
             .optional()
             .describe(
-                'Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected.'
+                'Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected. A reference tag names the one PostHog object the report is about, as `ref-account-<account uuid>`. Add one only for an id a tool returned. A reference tag stays on the report: a later edit cannot remove it.'
             ),
         idempotency_key: zod
             .string()
@@ -4042,7 +4042,7 @@ export const SignalsScoutEditReportBody = /* @__PURE__ */ zod
             .max(signalsScoutEditReportBodyTagsMax)
             .nullish()
             .describe(
-                "The report's full set of slug tags, at most 10. Replaces the report's tags rather than adding to them, so send every tag you want kept. Omit the field (or send null) to leave them untouched, and send an empty list to remove them. Reuse a slug the project already uses before you coin a new one."
+                "The report's full set of slug tags, at most 10. Replaces the report's tags rather than adding to them, so send every tag you want kept. Omit the field (or send null) to leave them untouched, and send an empty list to remove them. Reuse a slug the project already uses before you coin a new one. Reference tags (`ref-account-<account uuid>`) are the exception: the report keeps each one it holds even when you leave it out, and no edit can remove one. You can add a reference tag for an id a tool returned. Reference tags count toward the cap of 10, so an edit that passes the cap with them fails."
             ),
         supersedes_implementation: zod
             .boolean()
@@ -4460,7 +4460,7 @@ export const SignalsScoutEmitReportBody = /* @__PURE__ */ zod
             .max(signalsScoutEmitReportBodyTagsMax)
             .optional()
             .describe(
-                'Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected.'
+                'Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected. A reference tag names the one PostHog object the report is about, as `ref-account-<account uuid>`. Add one only for an id a tool returned. A reference tag stays on the report: a later edit cannot remove it.'
             ),
         idempotency_key: zod
             .string()

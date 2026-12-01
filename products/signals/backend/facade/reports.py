@@ -1,4 +1,8 @@
-"""Report reads for surfaces outside signals that show or announce a single report."""
+"""Report reads for surfaces outside signals that show or announce a single report.
+
+`reference_tag` builds the tag that says a report is about one PostHog object, so a product can list
+those reports with the `tags` filter of the Inbox report list without writing the tag form by hand.
+"""
 
 from datetime import datetime
 
@@ -8,12 +12,14 @@ from posthog.models import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.signals.backend.models import SignalReport
 from products.signals.backend.report_access import may_read_reports
+from products.signals.backend.report_tags import reference_tag
 from products.signals.backend.scout_authorship import report_is_hidden_from_inbox
 
 __all__ = [
     "ReportCard",
     "get_report_card",
     "may_read_reports",
+    "reference_tag",
     "user_may_receive_report_push",
 ]
 

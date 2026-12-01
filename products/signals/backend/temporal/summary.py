@@ -56,7 +56,7 @@ from products.signals.backend.report_generation.research import ActionabilityCho
 from products.signals.backend.report_generation.select_repo import RepoSelectionResult
 from products.signals.backend.report_metric_query_access import query_filter_shape_allows_read
 from products.signals.backend.report_metrics import REPORT_METRIC_GOAL_FIELDS
-from products.signals.backend.report_tags import coerce_report_tags
+from products.signals.backend.report_tags import research_report_tags
 from products.signals.backend.spend import (
     begin_report_spend,
     finish_report_spend,
@@ -1367,7 +1367,7 @@ async def mark_report_ready_activity(input: MarkReportReadyInput) -> bool | None
                 report.suggested_prompts = input.suggested_prompts
                 updated_fields = [*updated_fields, "suggested_prompts"]
             if input.tags is not None:
-                report.tags = coerce_report_tags(input.tags)
+                report.tags = research_report_tags(report.tags, input.tags)
                 updated_fields = [*updated_fields, "tags"]
             report.save(update_fields=updated_fields)
             # Loop to re-research only if the signals that arrived during the run carried the report
@@ -1729,7 +1729,7 @@ async def mark_report_pending_input_activity(input: MarkReportPendingInput) -> N
                 report.suggested_prompts = input.suggested_prompts
                 updated_fields = [*updated_fields, "suggested_prompts"]
             if input.tags is not None:
-                report.tags = coerce_report_tags(input.tags)
+                report.tags = research_report_tags(report.tags, input.tags)
                 updated_fields = [*updated_fields, "tags"]
             # Read by capture_status_change_analytics's post_save receiver (same instance, same
             # transaction) — not a model field, so it never persists past this save.

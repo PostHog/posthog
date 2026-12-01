@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 from posthog.test.base import BaseTest
 
@@ -9,11 +11,17 @@ from posthog.models import Team
 
 from products.signals.backend.models import SignalReport
 from products.signals.backend.report_tags import (
+    REFERENCE_TAG_TYPES,
     coerce_report_tags,
+    reference_tag,
+    research_report_tags,
     set_report_tags,
     team_tag_vocabulary,
     union_report_tags,
 )
+
+ACCOUNT = "ref-account-0b1e2f6a-9c3d-4e5f-8a7b-6c5d4e3f2a1b"
+OTHER_ACCOUNT = "ref-account-5f4e3d2c-1b0a-4f9e-8d7c-6b5a4f3e2d1c"
 
 
 class TestSetReportTags(BaseTest):
@@ -49,13 +57,50 @@ class TestSetReportTags(BaseTest):
         self.report.refresh_from_db()
         assert self.report.tags == ["billing", "api"]
 
+    @parameterized.expand(
+        [
+            ("replace_without_it", ["web"], ["web", ACCOUNT]),
+            ("empty_list", [], [ACCOUNT]),
+            ("adds_another", ["web", OTHER_ACCOUNT], ["web", OTHER_ACCOUNT, ACCOUNT]),
+        ]
+    )
+    def test_replace_keeps_stored_reference_tags(self, _name: str, tags: list[str], expected: list[str]):
+        report = SignalReport.objects.create(team=self.team, tags=["billing", ACCOUNT])
+
+        assert set_report_tags(report, tags) is True
+
+        report.refresh_from_db()
+        assert report.tags == expected
+
+    def test_kept_reference_tags_count_toward_the_cap(self):
+        report = SignalReport.objects.create(team=self.team, tags=[ACCOUNT])
+
+        with pytest.raises(ValueError, match="reference tags"):
+            set_report_tags(report, [f"tag-{i}" for i in range(SignalReport.MAX_TAGS)])
+
+        report.refresh_from_db()
+        assert report.tags == [ACCOUNT]
+
 
 class TestUnionReportTags(SimpleTestCase):
-    def test_union_keeps_first_seen_order_and_caps_the_count(self):
-        survivor = [f"own-{i}" for i in range(8)]
-        source = ["own-0", "src-a", "src-b", "src-c"]
-
-        assert union_report_tags(survivor, source) == [*survivor, "src-a", "src-b"]
+    @parameterized.expand(
+        [
+            (
+                "keeps_first_seen_order_and_caps_the_count",
+                [f"own-{i}" for i in range(8)],
+                ["own-0", "src-a", "src-b", "src-c"],
+                [*(f"own-{i}" for i in range(8)), "src-a", "src-b"],
+            ),
+            (
+                "cuts_free_form_tags_before_reference_tags",
+                [f"own-{i}" for i in range(SignalReport.MAX_TAGS)],
+                [ACCOUNT],
+                [*(f"own-{i}" for i in range(SignalReport.MAX_TAGS - 1)), ACCOUNT],
+            ),
+        ]
+    )
+    def test_union(self, _name: str, survivor: list[str], source: list[str], expected: list[str]):
+        assert union_report_tags(survivor, source) == expected
 
 
 class TestCoerceReportTags(SimpleTestCase):
@@ -74,10 +119,55 @@ class TestCoerceReportTags(SimpleTestCase):
         assert coerce_report_tags(tags) == expected
 
 
+class TestResearchReportTags(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("keeps_stored_reference_tags", ["billing", ACCOUNT], ["web"], ["web", ACCOUNT]),
+            ("drops_reference_tags_from_the_output", ["billing"], ["web", OTHER_ACCOUNT], ["web"]),
+            (
+                "cuts_the_output_to_fit_the_stored_reference_tags",
+                [ACCOUNT],
+                [f"tag-{i}" for i in range(SignalReport.MAX_TAGS)],
+                [*(f"tag-{i}" for i in range(SignalReport.MAX_TAGS - 1)), ACCOUNT],
+            ),
+        ]
+    )
+    def test_research_report_tags(self, _name: str, stored: list[str], output: list, expected: list[str]):
+        assert research_report_tags(stored, output) == expected
+
+
+class TestReferenceTag(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("uuid_string", "0B1E2F6A-9C3D-4E5F-8A7B-6C5D4E3F2A1B", ACCOUNT),
+            ("uuid_object", uuid.UUID("0b1e2f6a-9c3d-4e5f-8a7b-6c5d4e3f2a1b"), ACCOUNT),
+        ]
+    )
+    def test_builds_the_tag(self, _name: str, object_id: str | uuid.UUID, expected: str):
+        assert reference_tag("account", object_id) == expected
+
+    @parameterized.expand(
+        [
+            ("unknown_type", "dashboard", "0b1e2f6a-9c3d-4e5f-8a7b-6c5d4e3f2a1b"),
+            ("id_not_a_uuid", "account", "42"),
+        ]
+    )
+    def test_rejects_an_unknown_type_or_a_bad_id(self, _name: str, type_name: str, object_id: str):
+        with pytest.raises(ValueError):
+            reference_tag(type_name, object_id)
+
+    def test_every_type_fits_the_tag_length_limit(self):
+        longest_id = {"account": "0b1e2f6a-9c3d-4e5f-8a7b-6c5d4e3f2a1b"}
+        for type_name in REFERENCE_TAG_TYPES:
+            with self.subTest(type_name=type_name):
+                assert len(reference_tag(type_name, longest_id[type_name])) <= SignalReport.MAX_TAG_LENGTH
+
+
 class TestTeamTagVocabulary(BaseTest):
     def test_counts_tags_on_live_reports_most_used_first(self):
-        SignalReport.objects.create(team=self.team, tags=["billing", "api"])
-        SignalReport.objects.create(team=self.team, tags=["api"])
+        SignalReport.objects.create(team=self.team, tags=["billing", "api", ACCOUNT])
+        SignalReport.objects.create(team=self.team, tags=["api", ACCOUNT])
+        SignalReport.objects.create(team=self.team, tags=[ACCOUNT])
         SignalReport.objects.create(team=self.team, tags=["web"], status=SignalReport.Status.DELETED)
         SignalReport.objects.create(team=Team.objects.create(organization=self.organization), tags=["web"])
 
