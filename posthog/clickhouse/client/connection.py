@@ -16,6 +16,7 @@ from django.conf import settings
 
 from clickhouse_driver import Client as SyncClient
 from clickhouse_driver.columns.datecolumn import DateColumn
+from clickhouse_driver.columns.tuplecolumn import TupleColumn
 from clickhouse_pool import ChPool
 from prometheus_client import Counter, Gauge
 
@@ -71,24 +72,36 @@ class _DateLookup(dict[int, date]):
 DateColumn.date_lut = _DateLookup(DateColumn.date_lut)
 
 
+_read_tuple_rows = TupleColumn.read_data
+
+
+def _read_tuple_data_with_nulls_map(self: TupleColumn, n_items: int, buf: Any) -> Any:
+    nulls_map = self._read_nulls_map(n_items, buf) if self.nullable else None
+    return self._read_data(n_items, buf, nulls_map=nulls_map)
+
+
+TupleColumn.read_items = _read_tuple_rows
+TupleColumn.read_data = _read_tuple_data_with_nulls_map
+
+
 class NodeRole(StrEnum):
     # Roles of nodes for a particular NodeType. These are meant to
     # match the CH macro hostClusterRole
     ALL = "all"
     DATA = "data"
-    INGESTION_EVENTS = "events"
-    # Same macro, named for what the role holds rather than what writes to it. The nodes carrying
-    # this role run the events ingestion layer and are also the events cluster's shards, so a
-    # caller reasoning about stored data (deletion, squash) reads better against EVENTS while the
-    # migrations that create ingestion tables keep INGESTION_EVENTS.
+    # The ingestion-events nodes. They consume clickhouse_events_json and write into the events
+    # cluster, so Kafka tables and MVs for that topic target this role.
+    INGESTION_EVENTS = "ingestion_events"
+    # The events cluster's storage shards (sharded_events_json). This is a separate set of nodes
+    # from INGESTION_EVENTS, so a migration for ingestion objects must not target EVENTS.
     EVENTS = "events"
-    INGESTION_SMALL = "small"
-    INGESTION_MEDIUM = "medium"
+    INGESTION_SMALL = "ingestion_small"
+    INGESTION_MEDIUM = "ingestion_medium"
     ENDPOINTS = "endpoints"
     LOGS = "logs"
 
     # Below nodes are part of separate clusters.
-    APM = "apm"
+    INGESTION_APM = "ingestion_apm"
     AI_EVENTS = "ai_events"
     AUX = "aux"
     BATCH_EXPORTS = "batch_exports"
@@ -185,8 +198,6 @@ class ClickHouseUser(StrEnum):
     # takes from another source's budget.
     ALERTS_PLATFORM = "alerts_platform"
 
-    # Backups - used by Dagster backup jobs
-    BACKUPS = "backups"
     # Part breaker - used by Dagster part breaking jobs
     PART_BREAKER = "part_breaker"
     # Dev Operations - do not normally use

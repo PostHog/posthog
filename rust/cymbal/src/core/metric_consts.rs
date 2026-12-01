@@ -135,6 +135,7 @@ pub const PROCESS_REQUESTS_TOTAL: &str = "cymbal_process_requests_total";
 pub const PROCESS_REQUEST_DURATION_MS: &str = "cymbal_process_request_duration_ms";
 pub const PROCESS_BATCH_EVENTS: &str = "cymbal_process_batch_events";
 pub const PROCESS_IN_FLIGHT: &str = "cymbal_process_in_flight";
+pub const EVENT_PROCESSING_FAILURES: &str = "cymbal_event_processing_failures";
 
 // Per-team database slots (see `team_db_slots`)
 pub const TEAM_DB_SLOTS_CALLS: &str = "cymbal_team_db_slots_calls_total";
@@ -146,6 +147,11 @@ pub const TEAM_DB_SLOTS_TEAMS: &str = "cymbal_team_db_slots_teams";
 pub const TEAM_DB_SLOTS_IN_FLIGHT_BUCKETS: &[f64] = &[
     1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0, 128.0,
 ];
+
+// Time budget per /process batch (see `batch_budget`)
+pub const MAIN_LANE_BUDGET_EXCEEDED: &str = "cymbal_main_lane_budget_exceeded_total";
+pub const MAIN_LANE_BUDGET_UNFINISHED_EVENTS: &str =
+    "cymbal_main_lane_budget_unfinished_events_total";
 
 // Spike detection metrics
 pub const SPIKE_INCREMENT_ISSUE_BUCKETS_TIME: &str = "cymbal_spike_increment_issue_buckets_time";
