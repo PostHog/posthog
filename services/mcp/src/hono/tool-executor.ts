@@ -221,7 +221,7 @@ export class ToolExecutor {
     async handleToolsList(state: ResolvedState): Promise<ListToolsResult> {
         const tools = this.injectAnalyticsParameters(this.buildAdvertisedTools(state), state.intentPrompt)
 
-        // Both arms report here, at the list that carries the test arm's tool, so the experiment compares like with like.
+        // Every arm reports at this list, where a treatment arm lists the tool, so the experiment compares like with like.
         if (state.getStarted?.awaitingFirstEvent) {
             state.reportFlagExposure?.(MCP_GET_STARTED_FLAG)
         }
