@@ -76,9 +76,9 @@ install_node_and_pnpm() {
     echo "${PNPM_SHA256}  /tmp/pnpm.tgz" | sha256sum --check --strict
     mkdir -p /usr/local/lib/pnpm
     tar -xzf /tmp/pnpm.tgz -C /usr/local/lib/pnpm --strip-components 1
-    # The tarball's `pnpm` is a placeholder that downloads the native binary on first run, checked
-    # against the npm registry's signature instead of a sha256 pinned in this script.
-    # pnpm's install script swaps the binary in, and extracting skips that script, so swap it in here.
+    # pnpm's install script replaces the tarball's `pnpm` placeholder with the binary from
+    # @pnpm/exe.linux-x64. Extracting the tarball skips that script, so this does the same replacement.
+    # Without it, the placeholder runs pnpm through Node.js and downloads the binary on first use.
     curl -fsSL "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-${PNPM_VERSION}.tgz" -o /tmp/pnpm-exe.tgz
     echo "${PNPM_EXE_SHA256}  /tmp/pnpm-exe.tgz" | sha256sum --check --strict
     tar -xzf /tmp/pnpm-exe.tgz -O package/pnpm >/usr/local/lib/pnpm/pnpm
