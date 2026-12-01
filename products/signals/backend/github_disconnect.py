@@ -24,12 +24,15 @@ def _applicable_environments(team_id: int) -> Q:
 
 
 def _pending_episode(team_id: int) -> tuple[int, UUID] | None:
-    return (
+    row = (
         SignalTeamConfig.objects.filter(_applicable_environments(team_id), github_disconnect_id__isnull=False)
         .order_by(F("team__parent_team_id").asc(nulls_first=True))
         .values_list("team_id", "github_disconnect_id")
         .first()
     )
+    if row is None or row[1] is None:
+        return None
+    return row[0], row[1]
 
 
 def pending_github_disconnect(team_id: int) -> UUID | None:
