@@ -94,6 +94,7 @@ import type {
 } from '~/queries/schema/schema-general'
 import { QueryContext } from '~/queries/types'
 
+import type { AccessControlMemberUserApi } from 'products/access_control/frontend/generated/api.schemas'
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 import { AlertType } from 'products/alerts/frontend/types'
 import type { BatchExportApi } from 'products/batch_exports/frontend/generated/api.schemas'
@@ -5893,7 +5894,8 @@ export interface AccessControlMembersResponse {
     can_edit: boolean
     results: {
         organization_membership_id: OrganizationMemberType['id']
-        user: { uuid: string; first_name: string; email: string }
+        user: Pick<AccessControlMemberUserApi, 'uuid' | 'first_name' | 'email'> &
+            Partial<Pick<AccessControlMemberUserApi, 'type' | 'last_name'>>
         organization_level: number
         project: EffectiveAccessControlEntry
         resources: Record<string, EffectiveAccessControlEntry>

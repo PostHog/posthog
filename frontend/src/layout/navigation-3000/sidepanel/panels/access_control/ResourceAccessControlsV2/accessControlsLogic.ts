@@ -448,7 +448,10 @@ export interface accessControlsLogicActions {
 export interface accessControlsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        allMembers: (sortedMembers: OrganizationMemberType[] | null) => OrganizationMemberType[]
+        allMembers: (
+            sortedMembers: OrganizationMemberType[] | null,
+            membersData: AccessControlMembersResponse | null
+        ) => OrganizationMemberType[]
         accessDetailPanelEnabled: (featureFlags: FeatureFlagsSet) => boolean
         accessDetailInDialog: (accessDetailPanelEnabled: boolean, featureFlags: FeatureFlagsSet) => boolean
         openDetailSubject: (
@@ -531,7 +534,8 @@ export interface accessControlsLogicMeta {
             membersData: AccessControlMembersResponse | null,
             searchText: string,
             filters: AccessControlFilters,
-            visibleResourceKeySet: Set<ScopeObjectEnumApi>
+            visibleResourceKeySet: Set<ScopeObjectEnumApi>,
+            activeTab: AccessControlsTab
         ) => AccessControlMemberEntry[]
         loading: (defaultsLoading: boolean, rolesDataLoading: boolean, membersDataLoading: boolean) => boolean
     }
@@ -737,8 +741,18 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
 
     selectors({
         allMembers: [
-            (s) => [s.sortedMembers],
-            (sortedMembers: OrganizationMemberType[] | null): OrganizationMemberType[] => sortedMembers ?? [],
+            (s) => [s.sortedMembers, s.membersData],
+            (
+                sortedMembers: OrganizationMemberType[] | null,
+                membersData: AccessControlMembersResponse | null
+            ): OrganizationMemberType[] => {
+                const humanMemberIds = new Set(
+                    membersData?.results
+                        .filter((entry) => entry.user.type !== 'service_account')
+                        .map((entry) => entry.organization_membership_id)
+                )
+                return (sortedMembers ?? []).filter((member) => humanMemberIds.has(member.id))
+            },
         ],
 
         /** The member and role detail panel is opt-in while the new UI rolls out. */
@@ -967,19 +981,25 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         ],
 
         filteredMembers: [
-            (s) => [s.membersData, s.searchText, s.filters, s.visibleResourceKeySet],
+            (s) => [s.membersData, s.searchText, s.filters, s.visibleResourceKeySet, s.activeTab],
             (
                 membersData: AccessControlMembersResponse | null,
                 searchText: string,
                 filters: AccessControlFilters,
-                visibleResourceKeySet: Set<APIScopeObject>
+                visibleResourceKeySet: Set<APIScopeObject>,
+                activeTab: AccessControlsTab
             ): AccessControlMemberEntry[] => {
                 if (!membersData) {
                     return []
                 }
                 const search = searchText.trim().toLowerCase()
                 return membersData.results.filter((member) => {
+                    const isServiceAccount = member.user.type === 'service_account'
+                    if (isServiceAccount !== (activeTab === 'service_accounts')) {
+                        return false
+                    }
                     if (
+                        activeTab === 'members' &&
                         filters.memberIds.length > 0 &&
                         !filters.memberIds.includes(member.organization_membership_id)
                     ) {
@@ -1015,7 +1035,11 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             // Lazy load data for the tab
             if (activeTab === 'roles' && !values.rolesData && !values.rolesDataLoading) {
                 actions.loadRoles()
-            } else if (activeTab === 'members' && !values.membersData && !values.membersDataLoading) {
+            } else if (
+                (activeTab === 'members' || activeTab === 'service_accounts') &&
+                !values.membersData &&
+                !values.membersDataLoading
+            ) {
                 actions.loadMembers()
             }
         },

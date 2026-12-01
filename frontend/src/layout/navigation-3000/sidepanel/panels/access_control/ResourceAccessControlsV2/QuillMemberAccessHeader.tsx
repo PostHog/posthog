@@ -19,7 +19,7 @@ export function QuillMemberAccessHeader({ member }: { member: AccessControlMembe
                     </Text>
                     {member.user.first_name && (
                         <Text size="xs" variant="muted" render={<span className="truncate ph-no-capture" />}>
-                            {member.user.email}
+                            {member.user.type === 'service_account' ? 'Service account' : member.user.email}
                         </Text>
                     )}
                 </div>

@@ -23,7 +23,7 @@ export type GroupedAccessControlRuleModalLogicProps = {
     projectId: string
 }
 
-export type AccessControlsTab = 'defaults' | 'roles' | 'members'
+export type AccessControlsTab = 'defaults' | 'roles' | 'members' | 'service_accounts'
 
 export type AccessControlFilters = {
     roleIds: string[]
