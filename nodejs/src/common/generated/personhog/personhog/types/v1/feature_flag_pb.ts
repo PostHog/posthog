@@ -2,8 +2,8 @@
 // @generated from file personhog/types/v1/feature_flag.proto (package personhog.types.v1, syntax proto3)
 /* eslint-disable */
 import type { Message } from '@bufbuild/protobuf'
-import type { GenFile, GenMessage } from '@bufbuild/protobuf/codegenv2'
-import { fileDesc, messageDesc } from '@bufbuild/protobuf/codegenv2'
+import type { GenEnum, GenFile, GenMessage } from '@bufbuild/protobuf/codegenv2'
+import { enumDesc, fileDesc, messageDesc } from '@bufbuild/protobuf/codegenv2'
 
 import type { CohortMembership } from './cohort_pb'
 import { file_personhog_types_v1_cohort } from './cohort_pb'
@@ -20,7 +20,7 @@ import { file_personhog_types_v1_person } from './person_pb'
 export const file_personhog_types_v1_feature_flag: GenFile =
     /*@__PURE__*/
     fileDesc(
-        'CiVwZXJzb25ob2cvdHlwZXMvdjEvZmVhdHVyZV9mbGFnLnByb3RvEhJwZXJzb25ob2cudHlwZXMudjEiPQoPSGFzaEtleU92ZXJyaWRlEhgKEGZlYXR1cmVfZmxhZ19rZXkYASABKAkSEAoIaGFzaF9rZXkYAiABKAkinAEKFkhhc2hLZXlPdmVycmlkZUNvbnRleHQSEQoJcGVyc29uX2lkGAEgASgDEhMKC2Rpc3RpbmN0X2lkGAIgASgJEjYKCW92ZXJyaWRlcxgDIAMoCzIjLnBlcnNvbmhvZy50eXBlcy52MS5IYXNoS2V5T3ZlcnJpZGUSIgoaZXhpc3RpbmdfZmVhdHVyZV9mbGFnX2tleXMYBCADKAkinQEKIEdldEhhc2hLZXlPdmVycmlkZUNvbnRleHRSZXF1ZXN0Eg8KB3RlYW1faWQYASABKAMSFAoMZGlzdGluY3RfaWRzGAIgAygJEhsKE2NoZWNrX3BlcnNvbl9leGlzdHMYAyABKAgSNQoMcmVhZF9vcHRpb25zGAQgASgLMh8ucGVyc29uaG9nLnR5cGVzLnYxLlJlYWRPcHRpb25zImAKIUdldEhhc2hLZXlPdmVycmlkZUNvbnRleHRSZXNwb25zZRI7CgdyZXN1bHRzGAEgAygLMioucGVyc29uaG9nLnR5cGVzLnYxLkhhc2hLZXlPdmVycmlkZUNvbnRleHQicwodVXBzZXJ0SGFzaEtleU92ZXJyaWRlc1JlcXVlc3QSDwoHdGVhbV9pZBgBIAEoAxIUCgxkaXN0aW5jdF9pZHMYAiADKAkSEAoIaGFzaF9rZXkYAyABKAkSGQoRZmVhdHVyZV9mbGFnX2tleXMYBCADKAkiOAoeVXBzZXJ0SGFzaEtleU92ZXJyaWRlc1Jlc3BvbnNlEhYKDmluc2VydGVkX2NvdW50GAEgASgDIkwKJERlbGV0ZUhhc2hLZXlPdmVycmlkZXNCeVRlYW1zUmVxdWVzdBIQCgh0ZWFtX2lkcxgBIAMoAxISCgpiYXRjaF9zaXplGAIgASgDIj4KJURlbGV0ZUhhc2hLZXlPdmVycmlkZXNCeVRlYW1zUmVzcG9uc2USFQoNZGVsZXRlZF9jb3VudBgBIAEoAyLIAQoVR2V0RmxhZ0NvbnRleHRSZXF1ZXN0Eg8KB3RlYW1faWQYASABKAMSFgoJcGVyc29uX2lkGAIgASgDSACIAQESGQoRc3RhdGljX2NvaG9ydF9pZHMYAyADKAMSPgoRZ3JvdXBfaWRlbnRpZmllcnMYBCADKAsyIy5wZXJzb25ob2cudHlwZXMudjEuR3JvdXBJZGVudGlmaWVyEh0KFW92ZXJyaWRlX2Rpc3RpbmN0X2lkcxgFIAMoCUIMCgpfcGVyc29uX2lkIvkBChZHZXRGbGFnQ29udGV4dFJlc3BvbnNlEioKBnBlcnNvbhgBIAEoCzIaLnBlcnNvbmhvZy50eXBlcy52MS5QZXJzb24SQAoSY29ob3J0X21lbWJlcnNoaXBzGAIgAygLMiQucGVyc29uaG9nLnR5cGVzLnYxLkNvaG9ydE1lbWJlcnNoaXASKQoGZ3JvdXBzGAMgAygLMhkucGVyc29uaG9nLnR5cGVzLnYxLkdyb3VwEkYKEmhhc2hfa2V5X292ZXJyaWRlcxgEIAMoCzIqLnBlcnNvbmhvZy50eXBlcy52MS5IYXNoS2V5T3ZlcnJpZGVDb250ZXh0YgZwcm90bzM',
+        'CiVwZXJzb25ob2cvdHlwZXMvdjEvZmVhdHVyZV9mbGFnLnByb3RvEhJwZXJzb25ob2cudHlwZXMudjEiPQoPSGFzaEtleU92ZXJyaWRlEhgKEGZlYXR1cmVfZmxhZ19rZXkYASABKAkSEAoIaGFzaF9rZXkYAiABKAkinAEKFkhhc2hLZXlPdmVycmlkZUNvbnRleHQSEQoJcGVyc29uX2lkGAEgASgDEhMKC2Rpc3RpbmN0X2lkGAIgASgJEjYKCW92ZXJyaWRlcxgDIAMoCzIjLnBlcnNvbmhvZy50eXBlcy52MS5IYXNoS2V5T3ZlcnJpZGUSIgoaZXhpc3RpbmdfZmVhdHVyZV9mbGFnX2tleXMYBCADKAkinQEKIEdldEhhc2hLZXlPdmVycmlkZUNvbnRleHRSZXF1ZXN0Eg8KB3RlYW1faWQYASABKAMSFAoMZGlzdGluY3RfaWRzGAIgAygJEhsKE2NoZWNrX3BlcnNvbl9leGlzdHMYAyABKAgSNQoMcmVhZF9vcHRpb25zGAQgASgLMh8ucGVyc29uaG9nLnR5cGVzLnYxLlJlYWRPcHRpb25zImAKIUdldEhhc2hLZXlPdmVycmlkZUNvbnRleHRSZXNwb25zZRI7CgdyZXN1bHRzGAEgAygLMioucGVyc29uaG9nLnR5cGVzLnYxLkhhc2hLZXlPdmVycmlkZUNvbnRleHQicwodVXBzZXJ0SGFzaEtleU92ZXJyaWRlc1JlcXVlc3QSDwoHdGVhbV9pZBgBIAEoAxIUCgxkaXN0aW5jdF9pZHMYAiADKAkSEAoIaGFzaF9rZXkYAyABKAkSGQoRZmVhdHVyZV9mbGFnX2tleXMYBCADKAkiOAoeVXBzZXJ0SGFzaEtleU92ZXJyaWRlc1Jlc3BvbnNlEhYKDmluc2VydGVkX2NvdW50GAEgASgDIkwKJERlbGV0ZUhhc2hLZXlPdmVycmlkZXNCeVRlYW1zUmVxdWVzdBIQCgh0ZWFtX2lkcxgBIAMoAxISCgpiYXRjaF9zaXplGAIgASgDIj4KJURlbGV0ZUhhc2hLZXlPdmVycmlkZXNCeVRlYW1zUmVzcG9uc2USFQoNZGVsZXRlZF9jb3VudBgBIAEoAyLIAQoVR2V0RmxhZ0NvbnRleHRSZXF1ZXN0Eg8KB3RlYW1faWQYASABKAMSFgoJcGVyc29uX2lkGAIgASgDSACIAQESGQoRc3RhdGljX2NvaG9ydF9pZHMYAyADKAMSPgoRZ3JvdXBfaWRlbnRpZmllcnMYBCADKAsyIy5wZXJzb25ob2cudHlwZXMudjEuR3JvdXBJZGVudGlmaWVyEh0KFW92ZXJyaWRlX2Rpc3RpbmN0X2lkcxgFIAMoCUIMCgpfcGVyc29uX2lkIvsCChZHZXRGbGFnQ29udGV4dFJlc3BvbnNlEioKBnBlcnNvbhgBIAEoCzIaLnBlcnNvbmhvZy50eXBlcy52MS5QZXJzb24SQAoSY29ob3J0X21lbWJlcnNoaXBzGAIgAygLMiQucGVyc29uaG9nLnR5cGVzLnYxLkNvaG9ydE1lbWJlcnNoaXASKQoGZ3JvdXBzGAMgAygLMhkucGVyc29uaG9nLnR5cGVzLnYxLkdyb3VwEkYKEmhhc2hfa2V5X292ZXJyaWRlcxgEIAMoCzIqLnBlcnNvbmhvZy50eXBlcy52MS5IYXNoS2V5T3ZlcnJpZGVDb250ZXh0EjwKDXBlcnNvbl9zb3VyY2UYBSABKA4yIC5wZXJzb25ob2cudHlwZXMudjEuUGVyc29uU291cmNlSACIAQESHAoPZm9sbG93ZXJfYWdlX21zGAYgASgESAGIAQFCEAoOX3BlcnNvbl9zb3VyY2VCEgoQX2ZvbGxvd2VyX2FnZV9tcyplCgxQZXJzb25Tb3VyY2USHQoZUEVSU09OX1NPVVJDRV9VTlNQRUNJRklFRBAAEhoKFlBFUlNPTl9TT1VSQ0VfRk9MTE9XRVIQARIaChZQRVJTT05fU09VUkNFX1BPU1RHUkVTEAJiBnByb3RvMw',
         [
             file_personhog_types_v1_cohort,
             file_personhog_types_v1_common,
@@ -335,6 +335,21 @@ export type GetFlagContextResponse = Message<'personhog.types.v1.GetFlagContextR
      * @generated from field: repeated personhog.types.v1.HashKeyOverrideContext hash_key_overrides = 4;
      */
     hashKeyOverrides: HashKeyOverrideContext[]
+
+    /**
+     * Unset when the request named no person.
+     *
+     * @generated from field: optional personhog.types.v1.PersonSource person_source = 5;
+     */
+    personSource?: PersonSource
+
+    /**
+     * How long before this answer the follower last held every committed write. Set only
+     * with PERSON_SOURCE_FOLLOWER.
+     *
+     * @generated from field: optional uint64 follower_age_ms = 6;
+     */
+    followerAgeMs?: bigint
 }
 
 /**
@@ -344,3 +359,32 @@ export type GetFlagContextResponse = Message<'personhog.types.v1.GetFlagContextR
 export const GetFlagContextResponseSchema: GenMessage<GetFlagContextResponse> =
     /*@__PURE__*/
     messageDesc(file_personhog_types_v1_feature_flag, 9)
+
+/**
+ * Where a flag context's person was read from.
+ *
+ * @generated from enum personhog.types.v1.PersonSource
+ */
+export enum PersonSource {
+    /**
+     * @generated from enum value: PERSON_SOURCE_UNSPECIFIED = 0;
+     */
+    UNSPECIFIED = 0,
+
+    /**
+     * A changelog follower, which shows writes Postgres may not have yet.
+     *
+     * @generated from enum value: PERSON_SOURCE_FOLLOWER = 1;
+     */
+    FOLLOWER = 1,
+
+    /**
+     * @generated from enum value: PERSON_SOURCE_POSTGRES = 2;
+     */
+    POSTGRES = 2,
+}
+
+/**
+ * Describes the enum personhog.types.v1.PersonSource.
+ */
+export const PersonSourceSchema: GenEnum<PersonSource> = /*@__PURE__*/ enumDesc(file_personhog_types_v1_feature_flag, 0)

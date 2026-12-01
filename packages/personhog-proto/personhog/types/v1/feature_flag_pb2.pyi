@@ -12,7 +12,10 @@ from google.protobuf import (
     descriptor as _descriptor,
     message as _message,
 )
-from google.protobuf.internal import containers as _containers
+from google.protobuf.internal import (
+    containers as _containers,
+    enum_type_wrapper as _enum_type_wrapper,
+)
 
 from personhog.types.v1 import (
     cohort_pb2 as _cohort_pb2,
@@ -22,6 +25,16 @@ from personhog.types.v1 import (
 )
 
 DESCRIPTOR: _descriptor.FileDescriptor
+
+class PersonSource(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    PERSON_SOURCE_UNSPECIFIED: _ClassVar[PersonSource]
+    PERSON_SOURCE_FOLLOWER: _ClassVar[PersonSource]
+    PERSON_SOURCE_POSTGRES: _ClassVar[PersonSource]
+
+PERSON_SOURCE_UNSPECIFIED: PersonSource
+PERSON_SOURCE_FOLLOWER: PersonSource
+PERSON_SOURCE_POSTGRES: PersonSource
 
 class HashKeyOverride(_message.Message):
     __slots__ = ("feature_flag_key", "hash_key")
@@ -133,19 +146,25 @@ class GetFlagContextRequest(_message.Message):
     ) -> None: ...
 
 class GetFlagContextResponse(_message.Message):
-    __slots__ = ("person", "cohort_memberships", "groups", "hash_key_overrides")
+    __slots__ = ("person", "cohort_memberships", "groups", "hash_key_overrides", "person_source", "follower_age_ms")
     PERSON_FIELD_NUMBER: _ClassVar[int]
     COHORT_MEMBERSHIPS_FIELD_NUMBER: _ClassVar[int]
     GROUPS_FIELD_NUMBER: _ClassVar[int]
     HASH_KEY_OVERRIDES_FIELD_NUMBER: _ClassVar[int]
+    PERSON_SOURCE_FIELD_NUMBER: _ClassVar[int]
+    FOLLOWER_AGE_MS_FIELD_NUMBER: _ClassVar[int]
     person: _person_pb2.Person
     cohort_memberships: _containers.RepeatedCompositeFieldContainer[_cohort_pb2.CohortMembership]
     groups: _containers.RepeatedCompositeFieldContainer[_group_pb2.Group]
     hash_key_overrides: _containers.RepeatedCompositeFieldContainer[HashKeyOverrideContext]
+    person_source: PersonSource
+    follower_age_ms: int
     def __init__(
         self,
         person: _Optional[_Union[_person_pb2.Person, _Mapping]] = ...,
         cohort_memberships: _Optional[_Iterable[_Union[_cohort_pb2.CohortMembership, _Mapping]]] = ...,
         groups: _Optional[_Iterable[_Union[_group_pb2.Group, _Mapping]]] = ...,
         hash_key_overrides: _Optional[_Iterable[_Union[HashKeyOverrideContext, _Mapping]]] = ...,
+        person_source: _Optional[_Union[PersonSource, str]] = ...,
+        follower_age_ms: _Optional[int] = ...,
     ) -> None: ...

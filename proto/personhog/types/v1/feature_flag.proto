@@ -85,10 +85,23 @@ message GetFlagContextRequest {
   repeated string override_distinct_ids = 5;
 }
 
+// Where a flag context's person was read from.
+enum PersonSource {
+  PERSON_SOURCE_UNSPECIFIED = 0;
+  // A changelog follower, which shows writes Postgres may not have yet.
+  PERSON_SOURCE_FOLLOWER = 1;
+  PERSON_SOURCE_POSTGRES = 2;
+}
+
 message GetFlagContextResponse {
   // Unset when the person does not exist.
   Person person = 1;
   repeated CohortMembership cohort_memberships = 2;
   repeated Group groups = 3;
   repeated HashKeyOverrideContext hash_key_overrides = 4;
+  // Unset when the request named no person.
+  optional PersonSource person_source = 5;
+  // How long before this answer the follower last held every committed write. Set only
+  // with PERSON_SOURCE_FOLLOWER.
+  optional uint64 follower_age_ms = 6;
 }

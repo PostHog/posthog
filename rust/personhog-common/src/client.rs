@@ -24,7 +24,8 @@ use personhog_proto::personhog::types::v1::{
     FencePersonsResponse, FoldPersonDocumentRequest, FoldPersonDocumentResponse,
     GetFlagContextRequest, GetFlagContextResponse, GetPersonRequest, Person, ReadOptions,
     ReleaseFenceRequest, ReleaseFenceResponse, ReleaseFencesRequest, ReleaseFencesResponse,
-    UpdatePersonPropertiesRequest, UpdatePersonPropertiesResponse,
+    ResolvePersonIdsRequest, ResolvePersonIdsResponse, UpdatePersonPropertiesRequest,
+    UpdatePersonPropertiesResponse,
 };
 
 /// Routing headers for leader-bound calls through the router.
@@ -248,6 +249,19 @@ impl RouterClient {
             stamp_person_routing_headers(&mut request, team_id, person_id);
         }
         Self::timed("GetFlagContext", self.client().get_flag_context(request)).await
+    }
+
+    /// The person each distinct ID maps to. Deleted and unknown distinct IDs are left out.
+    pub async fn resolve_person_ids(
+        &self,
+        request: ResolvePersonIdsRequest,
+    ) -> Result<ResolvePersonIdsResponse, Status> {
+        let request = self.request(request);
+        Self::timed(
+            "ResolvePersonIds",
+            self.client().resolve_person_ids(request),
+        )
+        .await
     }
 
     /// Leader-routed lifecycle fence (saga runner only): freeze the person

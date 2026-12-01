@@ -474,6 +474,13 @@ impl PersonHogService for MockPersonHogService {
         Err(Status::unimplemented(""))
     }
 
+    async fn resolve_person_ids(
+        &self,
+        _: Request<ResolvePersonIdsRequest>,
+    ) -> Result<Response<ResolvePersonIdsResponse>, Status> {
+        Err(Status::unimplemented(""))
+    }
+
     async fn list_persons_for_team(
         &self,
         _: Request<ListPersonsForTeamRequest>,

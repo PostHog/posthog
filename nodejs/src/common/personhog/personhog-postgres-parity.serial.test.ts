@@ -96,6 +96,7 @@ const SERVICE_DEFAULTS = {
     getDistinctIdsForPersons: () => ({ personDistinctIds: [] }),
     getHashKeyOverrideContext: () => ({ results: [] }),
     getFlagContext: () => ({ cohortMemberships: [], groups: [], hashKeyOverrides: [] }),
+    resolvePersonIds: () => ({ results: [] }),
     upsertHashKeyOverrides: () => ({}),
     deleteHashKeyOverridesByTeams: () => ({}),
     checkCohortMembership: () => ({ memberships: [] }),

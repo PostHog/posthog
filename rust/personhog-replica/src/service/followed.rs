@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use personhog_common::client::{CHANGELOG_EPOCH_HEADER, PARTITION_HEADER, PERSON_ID_HEADER};
 use personhog_common::partitioning::partition_for_person;
@@ -7,7 +8,7 @@ use personhog_coordination::changelog::LiveChangelog;
 use personhog_leader::cache::{CachedPerson, PersonCacheKey};
 use personhog_leader::follow::Follower;
 use personhog_leader::service::cached_person_into_proto;
-use personhog_proto::personhog::types::v1::Person;
+use personhog_proto::personhog::types::v1::{Person, PersonSource};
 use tonic::metadata::MetadataMap;
 use tonic::Status;
 
@@ -75,6 +76,16 @@ impl PersonHogReplicaService {
         }))
     }
 
+    /// How long ago this replica's follower last held every committed write of the
+    /// person's partition.
+    pub(super) fn follower_age(&self, team_id: i64, person_id: i64) -> Option<Duration> {
+        let reads = self.follower.as_ref()?.attached()?;
+        let (partitions, _) = reads.changelog.layout();
+        reads
+            .follower
+            .confirmed_age(partition_for_person(team_id, person_id, partitions))
+    }
+
     /// The follower's answer, or why it has none. `Err(None)` is a request the router did
     /// not send to a follower.
     fn follower_read(
@@ -127,6 +138,15 @@ where
             .await?
             .filter(|row| row.id != death.id || row.version > death.version)),
         None => stored().await,
+    }
+}
+
+/// Where `followed_or_stored` reads the person from: the follower only when it holds them
+/// alive, since a death document sends the read to Postgres.
+pub(super) fn person_source(followed: Option<&CachedPerson>) -> PersonSource {
+    match followed {
+        Some(person) if !person.is_deleted => PersonSource::Follower,
+        _ => PersonSource::Postgres,
     }
 }
 

@@ -200,6 +200,13 @@ impl Follower {
         }
     }
 
+    /// How long ago the partition last held every committed changelog record.
+    pub fn confirmed_age(&self, partition: u32) -> Option<Duration> {
+        self.followed
+            .get(&partition)
+            .and_then(|followed| lock(&followed.freshness).confirmed_age(Instant::now()))
+    }
+
     /// Whether the partition is still being kept current, however far behind it is.
     pub fn is_following(&self, partition: u32) -> bool {
         self.followed

@@ -120,6 +120,7 @@ function createGrpcClient(): { client: PersonHogClient; handlers: ServiceHandler
             getGroupTypeMappingsByProjectIds: () => ({ results: [] }),
             getHashKeyOverrideContext: () => ({ results: [] }),
             getFlagContext: () => ({ cohortMemberships: [], groups: [], hashKeyOverrides: [] }),
+            resolvePersonIds: () => ({ results: [] }),
             upsertHashKeyOverrides: () => ({}),
             deleteHashKeyOverridesByTeams: () => ({}),
             checkCohortMembership: () => ({ memberships: [] }),

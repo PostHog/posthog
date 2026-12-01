@@ -40,6 +40,12 @@ Current means it holds every record Kafka shows as committed, so a write is visi
 `personhog_follower_reads_total` counts each routed read by how it was answered.
 The code is in `personhog-leader/src/follow/` and `src/follower_mode.rs`.
 
+### Flag reads
+
+`ResolvePersonIds` returns the person each distinct ID maps to, and `GetFlagContext` everything else flag evaluation reads about that person. `GetFlagContext` says in `person_source` whether the person came from a follower or from Postgres, and in `follower_age_ms` how current the follower was.
+
+`FLAGS_MAX_PG_CONNECTIONS` above zero gives these two calls a read pool of their own, `flags_replica` in the pool metrics, so flag reads and other reads cannot use up each other's connections. The code is in `src/service/flag_context.rs`.
+
 ### Known Implementation Details
 
 ```mermaid

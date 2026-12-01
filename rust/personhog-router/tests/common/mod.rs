@@ -56,12 +56,13 @@ use personhog_proto::personhog::types::v1::{
     ListPersonTombstoneQueueRequest, ListPersonTombstoneQueueResponse, ListPersonsForTeamRequest,
     ListPersonsForTeamResponse, Person, PersonsByDistinctIdsInTeamResponse,
     PersonsByDistinctIdsResponse, PersonsResponse, RaisePersonVersionFloorsRequest,
-    RaisePersonVersionFloorsResponse, RestorePersonsRequest, RestorePersonsResponse,
-    SetPersonDistinctIdVersionFloorRequest, SetPersonDistinctIdVersionFloorResponse,
-    SplitPersonRequest, SplitPersonResponse, UpdateGroupRequest, UpdateGroupResponse,
-    UpdateGroupTypeMappingRequest, UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest,
-    UpdatePersonPropertiesResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
-    WriteDistinctIdsRequest, WriteDistinctIdsResponse,
+    RaisePersonVersionFloorsResponse, ResolvePersonIdsRequest, ResolvePersonIdsResponse,
+    RestorePersonsRequest, RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
+    SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
+    UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
+    UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest, UpdatePersonPropertiesResponse,
+    UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse, WriteDistinctIdsRequest,
+    WriteDistinctIdsResponse,
 };
 use personhog_router::backend::{
     ChannelBackend, DnsBackendConfig, LeaderBackend, LeaderBackendConfig, StashTable,
@@ -590,6 +591,13 @@ impl PersonHogReplica for TestReplicaService {
         _request: Request<GetDistinctIdRowsRequest>,
     ) -> Result<Response<GetDistinctIdRowsResponse>, Status> {
         Ok(Response::new(GetDistinctIdRowsResponse::default()))
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _request: Request<ResolvePersonIdsRequest>,
+    ) -> Result<Response<ResolvePersonIdsResponse>, Status> {
+        Ok(Response::new(ResolvePersonIdsResponse::default()))
     }
 
     async fn list_persons_for_team(

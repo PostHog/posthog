@@ -122,6 +122,7 @@ const SERVICE_DEFAULTS: ServiceImpl<typeof PersonHogService> = {
     getDistinctIdsForPersons: () => ({ personDistinctIds: [] }),
     getHashKeyOverrideContext: () => ({ results: [] }),
     getFlagContext: () => ({ cohortMemberships: [], groups: [], hashKeyOverrides: [] }),
+    resolvePersonIds: () => ({ results: [] }),
     upsertHashKeyOverrides: () => ({}),
     deleteHashKeyOverridesByTeams: () => ({}),
     checkCohortMembership: () => ({ memberships: [] }),
