@@ -227,7 +227,9 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                     ...(delayAfterEmail && {
                         delay: { type: 'delay', config: { delay_duration: delayAfterEmail } },
                     }),
-                    ...(emailAfterDelay && { next_email: { ...emailStep, type: stepAfterDelay } }),
+                    ...(emailAfterDelay && {
+                        next_email: withSubject({ ...emailStep, type: stepAfterDelay }, 'Your receipt'),
+                    }),
                     exit: { type: 'exit', config: {} },
                 },
                 edges: [
@@ -238,6 +240,16 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                 ],
             } as any)
             .build()
+    }
+
+    function withSubject<Step extends { config: { inputs: { email: { value: object } } } }>(
+        step: Step,
+        subject: string
+    ): Step {
+        return {
+            ...step,
+            config: { ...step.config, inputs: { email: { value: { ...step.config.inputs.email.value, subject } } } },
+        }
     }
 
     const insertEmailFlow = (...shape: Parameters<typeof emailFlow>): Promise<HogFlow> =>
@@ -387,29 +399,26 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     )
 
     it.each([
-        ['one email step', 'exit', [1]],
-        ['two email steps in a row', 'function_email', [1, 3]],
+        ['one email step', 'exit', ['Your invoice']],
+        ['two email steps in a row', 'function_email', ['Your invoice', 'Your receipt']],
     ] as const)(
-        'a workflow with %s sends each email once, each as the first action of its own dequeue',
-        async (_name, stepAfterEmail, transitionsAtEachSend) => {
+        'a workflow with %s sends each email once, each on its own claim of the job',
+        async (_name, stepAfterEmail, subjects) => {
             hogFlow = await insertEmailFlow(undefined, stepAfterEmail)
             const [id] = await enqueue(workflowRun())
-            const transitionCount = async (): Promise<number> =>
-                (await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])).rows[0]
-                    .transition_count
-            const sends: number[] = []
+            const claimsAtEachSend: string[] = []
             const transport = sesTransportFor(ses)
             const send = transport.send.bind(transport)
             transport.send = async (email) => {
-                sends.push(await transitionCount())
+                const { rows } = await db.query('SELECT lock_id FROM cyclotron_jobs WHERE id = $1', [id])
+                claimsAtEachSend.push(rows[0].lock_id)
                 return send(email)
             }
             await startWorker(null, transport)
 
             expect(await ended(id)).toBe('completed')
-            expect(sends).toEqual(transitionsAtEachSend)
-            expect(await transitionCount()).toBe(transitionsAtEachSend.length * 2)
-            expect(delivered()).toHaveLength(transitionsAtEachSend.length)
+            expect(ses.sent.map((email) => email.subject)).toEqual(subjects)
+            expect(new Set(claimsAtEachSend).size).toBe(subjects.length)
         }
     )
 
@@ -446,7 +455,7 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
 
         expect(await ended(id)).toBe('completed')
         workerDies(new Error('the worker died mid-send'))
-        expect(delivered()).toHaveLength(2)
+        expect(ses.sent.map((email) => email.subject)).toEqual(['Your invoice', 'Your receipt'])
     })
 
     it('counts a deleted sender separately in Prometheus and retains the workflow failure metric', async () => {
