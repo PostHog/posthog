@@ -9,3 +9,5 @@ __all__ = ("celery_app",)
 import os  # noqa: E402
 
 os.environ["SNOWFLAKE_HOME"] = "./.snowflake"
+
+# Throwaway CI probe, never merged.
