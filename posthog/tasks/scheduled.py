@@ -405,13 +405,12 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         name="kill stale queued task runs",
     )
 
-    if settings.AGENT_ANONYMOUS_REGISTRATION_ENABLED:
-        add_periodic_task_with_expiry(
-            sender,
-            crontab(minute="29"),
-            delete_expired_agent_registrations.s(),
-            name="delete expired agent registrations",
-        )
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="29"),
+        delete_expired_agent_registrations.s(),
+        name="delete expired agent registrations",
+    )
 
     # Re-dispatch orphaned QUEUED task runs whose on_commit dispatch was lost - every 2 minutes
     add_periodic_task_with_expiry(
