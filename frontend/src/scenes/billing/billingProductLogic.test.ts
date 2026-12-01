@@ -346,11 +346,12 @@ describe('billingProductLogic', () => {
                 subscriptionLevel: 'custom' as const,
                 billingPlan: BillingPlan.Enterprise,
                 expected: 'platform_and_support',
+                perProductUnsubscribe: true,
             },
             { subscriptionLevel: 'free' as const, billingPlan: BillingPlan.Free, expected: 'platform_and_support' },
         ])(
             'deactivates $expected when a $subscriptionLevel level org on the $billingPlan plan leaves Platform and support',
-            async ({ subscriptionLevel, billingPlan, expected }) => {
+            async ({ subscriptionLevel, billingPlan, expected, perProductUnsubscribe = false }) => {
                 useMocks({
                     get: {
                         '/api/organizations/:organization_id/billing/': () => [
@@ -364,6 +365,8 @@ describe('billingProductLogic', () => {
                 const logic = mountProduct('platform_and_support')
 
                 expect(billingLogic.values.canDowngradeToFree).toBe(expected === 'all_products')
+                // Per-product unsubscribe would also send all_products, so an org-wide downgrade must hide it.
+                expect(billingLogic.values.canUnsubscribePerProduct).toBe(perProductUnsubscribe)
                 expect(logic.values.productsToDeactivate).toEqual(expected)
             }
         )

@@ -61,7 +61,8 @@ export const getTierDescription = (
 
 export const BillingProduct = ({ product }: { product: BillingProductV2Type }): JSX.Element | null => {
     const productRef = useRef<HTMLDivElement | null>(null)
-    const { billing, isUnlicensedDebug, selfServeBillingDisabledReason } = useValues(billingLogic)
+    const { billing, isUnlicensedDebug, selfServeBillingDisabledReason, canUnsubscribePerProduct } =
+        useValues(billingLogic)
     const {
         hasCustomLimitSet,
         showTierBreakdown,
@@ -193,7 +194,7 @@ export const BillingProduct = ({ product }: { product: BillingProductV2Type }): 
                                                 >
                                                     Learn how to reduce your bill
                                                 </LemonButton>
-                                                {billing?.subscription_level === 'custom' &&
+                                                {canUnsubscribePerProduct &&
                                                     (product.plans?.length > 0 ? (
                                                         <LemonButton
                                                             fullWidth
