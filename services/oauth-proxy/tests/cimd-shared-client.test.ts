@@ -1,0 +1,250 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import worker, { type Env } from '@/index'
+import type { Region } from '@/lib/constants'
+
+import { createInMemoryKV } from './helpers'
+
+// claude.ai's client metadata document names one client_id for all of its users.
+const CLIENT_ID = 'https://claude.ai/oauth/mcp-oauth-client-metadata'
+const REDIRECT_URI = 'https://claude.ai/api/mcp/auth_callback'
+
+type BodyFormat = 'form' | 'json'
+
+async function s256(verifier: string): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+    return Buffer.from(digest).toString('base64url')
+}
+
+interface IssuedCode {
+    clientId: string | null
+    redirectUri: string | null
+    codeChallenge: string | null
+}
+
+class RegionalServers {
+    readonly tokenCalls: { region: Region; credential: string | null }[] = []
+    readonly unreachable = new Set<Region>()
+    private readonly codes: Record<Region, Map<string, IssuedCode>> = { us: new Map(), eu: new Map() }
+    private readonly refreshTokens: Record<Region, Set<string>> = { us: new Set(), eu: new Set() }
+
+    consent(regionalAuthorizeUrl: string): { region: Region; code: string } {
+        const url = new URL(regionalAuthorizeUrl)
+        const region: Region = url.hostname === 'eu.posthog.com' ? 'eu' : 'us'
+        const code = crypto.randomUUID()
+        this.codes[region].set(code, {
+            clientId: url.searchParams.get('client_id'),
+            redirectUri: url.searchParams.get('redirect_uri'),
+            codeChallenge: url.searchParams.get('code_challenge'),
+        })
+        return { region, code }
+    }
+
+    issueRefreshToken(region: Region): string {
+        const refreshToken = `phr_${crypto.randomUUID()}`
+        this.refreshTokens[region].add(refreshToken)
+        return refreshToken
+    }
+
+    regionsThatSaw(credential: string): Region[] {
+        return this.tokenCalls.filter((call) => call.credential === credential).map((call) => call.region)
+    }
+
+    fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(input instanceof Request ? input.url : String(input))
+        const region: Region = url.hostname === 'eu.posthog.com' ? 'eu' : 'us'
+        expect(url.pathname).toBe('/oauth/token/')
+        const text = input instanceof Request ? await input.text() : await new Response(init?.body).text()
+        const contentType = new Headers(input instanceof Request ? input.headers : init?.headers).get('content-type')
+        const body = new URLSearchParams(
+            contentType?.includes('application/json') ? (JSON.parse(text) as Record<string, string>) : text
+        )
+        const grantType = body.get('grant_type')
+        const credential = body.get(grantType === 'refresh_token' ? 'refresh_token' : 'code')
+        this.tokenCalls.push({ region, credential })
+        if (this.unreachable.has(region)) {
+            throw new TypeError('fetch failed')
+        }
+
+        const accepted =
+            grantType === 'refresh_token'
+                ? body.get('client_id') === CLIENT_ID && this.refreshTokens[region].has(credential ?? '')
+                : await this.redeemCode(region, body)
+        if (!accepted) {
+            return Response.json({ error: 'invalid_grant' }, { status: 400 })
+        }
+        return Response.json({
+            access_token: `pha_${crypto.randomUUID()}`,
+            // A CIMD client's refresh token does not rotate (rotate_refresh_token in posthog/api/oauth/views.py).
+            refresh_token: grantType === 'refresh_token' ? credential : this.issueRefreshToken(region),
+            token_type: 'Bearer',
+            posthog_region: region,
+        })
+    }
+
+    private async redeemCode(region: Region, body: URLSearchParams): Promise<boolean> {
+        const code = body.get('code')
+        const grant = code ? this.codes[region].get(code) : undefined
+        const verifier = body.get('code_verifier')
+        if (
+            !grant ||
+            !verifier ||
+            grant.clientId !== body.get('client_id') ||
+            grant.redirectUri !== body.get('redirect_uri') ||
+            grant.codeChallenge !== (await s256(verifier))
+        ) {
+            return false
+        }
+        this.codes[region].delete(code!)
+        return true
+    }
+}
+
+interface Connect {
+    region: Region
+    code: string
+    verifier: string
+}
+
+let env: Env
+let regions: RegionalServers
+
+async function authorize(region: Region, codeChallenge: string): Promise<string> {
+    const url = new URL('https://oauth.posthog.com/oauth/authorize/')
+    url.search = new URLSearchParams({
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        response_type: 'code',
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        state: crypto.randomUUID(),
+        resource: 'https://mcp.posthog.com/',
+    }).toString()
+
+    const response = await worker.fetch(new Request(url, { headers: { Cookie: `ph_authenticated_${region}=1` } }), env)
+    expect(response.status).toBe(302)
+    return response.headers.get('location')!
+}
+
+async function startConnect(region: Region): Promise<Connect> {
+    const verifier = `${crypto.randomUUID()}${crypto.randomUUID()}`
+    const regionalAuthorize = await authorize(region, await s256(verifier))
+    expect(new URL(regionalAuthorize).searchParams.get('redirect_uri')).toBe(REDIRECT_URI)
+
+    const { code } = regions.consent(regionalAuthorize)
+    return { region, code, verifier }
+}
+
+function tokenRequest(params: Record<string, string>, format: BodyFormat): Promise<Response> {
+    const fields = { client_id: CLIENT_ID, ...params }
+    return worker.fetch(
+        new Request('https://oauth.posthog.com/oauth/token/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': format === 'json' ? 'application/json' : 'application/x-www-form-urlencoded',
+            },
+            body: format === 'json' ? JSON.stringify(fields) : new URLSearchParams(fields).toString(),
+        }),
+        env
+    )
+}
+
+function exchange(connect: Connect, format: BodyFormat = 'form'): Promise<Response> {
+    return tokenRequest(
+        {
+            grant_type: 'authorization_code',
+            code: connect.code,
+            redirect_uri: REDIRECT_URI,
+            code_verifier: connect.verifier,
+        },
+        format
+    )
+}
+
+function refresh(refreshToken: string, format: BodyFormat = 'form'): Promise<Response> {
+    return tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken }, format)
+}
+
+async function refreshTokenIssuedBy(response: Response, region: Region): Promise<string> {
+    expect(response.status).toBe(200)
+    const payload = (await response.json()) as Record<string, string>
+    expect(payload.posthog_region).toBe(region)
+    return payload.refresh_token!
+}
+
+beforeEach(() => {
+    env = { AUTH_KV: createInMemoryKV() }
+    regions = new RegionalServers()
+    vi.stubGlobal('fetch', regions.fetch)
+})
+
+afterEach(() => {
+    vi.unstubAllGlobals()
+})
+
+describe('a CIMD client shared by users in both regions', () => {
+    it.each<{ scenario: string; starts: Region[] }>([
+        { scenario: 'one EU user', starts: ['eu'] },
+        { scenario: 'an EU user, then a US user before the EU code is exchanged', starts: ['eu', 'us'] },
+        { scenario: 'a US user, then an EU user before the US code is exchanged', starts: ['us', 'eu'] },
+    ])(
+        'sends each authorization code and refresh token only to the region that issued it: $scenario',
+        async ({ starts }) => {
+            const connects: Connect[] = []
+            for (const region of starts) {
+                connects.push(await startConnect(region))
+            }
+
+            const issued: { region: Region; refreshToken: string }[] = []
+            for (const connect of connects) {
+                issued.push({
+                    region: connect.region,
+                    refreshToken: await refreshTokenIssuedBy(await exchange(connect), connect.region),
+                })
+                expect(regions.regionsThatSaw(connect.code)).toEqual([connect.region])
+            }
+
+            for (const { region, refreshToken } of issued.reverse()) {
+                await refreshTokenIssuedBy(await refresh(refreshToken), region)
+                expect(regions.regionsThatSaw(refreshToken)).toEqual([region])
+            }
+        }
+    )
+
+    it('completes an EU code exchange and refresh while the US region is unreachable', async () => {
+        const connect = await startConnect('eu')
+        regions.unreachable.add('us')
+
+        const refreshToken = await refreshTokenIssuedBy(await exchange(connect), 'eu')
+        await refreshTokenIssuedBy(await refresh(refreshToken), 'eu')
+
+        expect(regions.tokenCalls.map((call) => call.region)).toEqual(['eu', 'eu'])
+    })
+
+    it('records the region of a refresh token it held no region for, then refreshes it only there', async () => {
+        const unrecorded = regions.issueRefreshToken('eu')
+
+        await refreshTokenIssuedBy(await refresh(unrecorded), 'eu')
+        await refreshTokenIssuedBy(await refresh(unrecorded), 'eu')
+
+        expect(regions.regionsThatSaw(unrecorded)).toEqual(['us', 'eu', 'eu'])
+    })
+
+    it('retries a code in the other region when a later authorize rewrote its flow record', async () => {
+        const connect = await startConnect('eu')
+        await authorize('us', await s256(connect.verifier))
+
+        await refreshTokenIssuedBy(await exchange(connect), 'eu')
+
+        expect(regions.regionsThatSaw(connect.code)).toEqual(['us', 'eu'])
+    })
+
+    it('reads the code verifier and refresh token from a JSON body', async () => {
+        const connect = await startConnect('eu')
+
+        const refreshToken = await refreshTokenIssuedBy(await exchange(connect, 'json'), 'eu')
+        await refreshTokenIssuedBy(await refresh(refreshToken, 'json'), 'eu')
+
+        expect(regions.tokenCalls.map((call) => call.region)).toEqual(['eu', 'eu'])
+    })
+})

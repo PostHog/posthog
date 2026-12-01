@@ -4,6 +4,7 @@ import {
     getClientMapping,
     putCallbackRedirectUri,
     putPendingCallback,
+    putPkceRoute,
     putRegionSelection,
     regionalClientIdFor,
 } from '@/lib/kv'
@@ -93,6 +94,11 @@ async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNames
     const kvWrites: Promise<void>[] = []
     if (clientId) {
         kvWrites.push(putRegionSelection(kv, clientId, region))
+    }
+
+    const codeChallenge = url.searchParams.get('code_challenge')
+    if (clientId && codeChallenge && !mapping) {
+        kvWrites.push(putPkceRoute(kv, clientId, codeChallenge, region))
     }
 
     // Only proxy-registered clients have the proxy callback in their registered redirect_uris.
