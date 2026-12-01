@@ -9,7 +9,6 @@ const metadata = {
         commit_id: 'abc123',
         branch: 'main',
         repo_name: 'example-app',
-        remote_url: 'https://example.com/example-app.git?ref=main',
     },
     build: { number: 42 },
 }
@@ -18,8 +17,15 @@ describe('Generated error tracking release tools', () => {
     it.each([
         ['error-tracking-releases-list', true],
         ['error-tracking-releases-retrieve', false],
-    ] as const)('%s preserves stored metadata', async (name, isList) => {
-        const release = { id: releaseId, team_id: 42, metadata }
+    ] as const)('%s omits the Git remote URL and keeps other metadata', async (name, isList) => {
+        const release = {
+            id: releaseId,
+            team_id: 42,
+            metadata: {
+                ...metadata,
+                git: { ...metadata.git, remote_url: 'https://example.com/example-app.git' },
+            },
+        }
         const response = isList ? { count: 1, next: null, previous: null, results: [release] } : release
         const context = {
             api: {

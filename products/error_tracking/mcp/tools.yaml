@@ -357,30 +357,22 @@ tools:
         description: >
             List error tracking releases for the current PostHog project, newest first. Filter by exact release name
             (`project`), exact `version`, or both. Multiple releases can share the same name and version. Each release
-            includes its stored metadata, including `metadata.git` when available.
+            includes its stored metadata except for the Git remote URL.
         response:
-            include:
-                - id
-                - hash_id
-                - version
-                - project
-                - created_at
-                - metadata
+            exclude:
+                - team_id
+                - metadata.git.remote_url
     error-tracking-releases-retrieve:
         operation: error_tracking_releases_retrieve
         enabled: true
         title: Get error tracking release
         description: >
-            Get an error tracking release by UUID, including its stored metadata. Use `metadata.git` to find the commit
-            and branch a release was built from, when available.
+            Get an error tracking release by UUID, including its stored metadata except for the Git remote URL. Use
+            `metadata.git` to find the commit and branch a release was built from, when available.
         response:
-            include:
-                - id
-                - hash_id
-                - version
-                - project
-                - created_at
-                - metadata
+            exclude:
+                - team_id
+                - metadata.git.remote_url
     error-tracking-settings-get:
         operation: error_tracking_settings_retrieve_settings_retrieve
         enabled: true

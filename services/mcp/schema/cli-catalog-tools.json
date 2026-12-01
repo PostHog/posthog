@@ -19107,9 +19107,9 @@
         "response": {
             "list": true,
             "filter": {
-                "kind": "pick",
-                "fields": ["id", "hash_id", "version", "project", "created_at", "metadata"],
-                "selectable": false
+                "kind": "omit",
+                "fields": ["team_id", "metadata.git.remote_url"],
+                "expandable": []
             },
             "stripNulls": false,
             "enrich": {
@@ -19146,9 +19146,9 @@
         "response": {
             "list": false,
             "filter": {
-                "kind": "pick",
-                "fields": ["id", "hash_id", "version", "project", "created_at", "metadata"],
-                "selectable": false
+                "kind": "omit",
+                "fields": ["team_id", "metadata.git.remote_url"],
+                "expandable": []
             },
             "stripNulls": false,
             "enrich": null,

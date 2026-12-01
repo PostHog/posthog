@@ -4,7 +4,13 @@ import { z } from 'zod'
 import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/error_tracking/api'
 import { withUiApp } from '@/resources/ui-apps'
-import { withPostHogUrl, pickResponseFields, withTextProjection, type WithPostHogUrl } from '@/tools/tool-utils'
+import {
+    withPostHogUrl,
+    omitResponseFields,
+    pickResponseFields,
+    withTextProjection,
+    type WithPostHogUrl,
+} from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
 const ErrorTrackingAssignmentRulesCreateSchema = () => {
@@ -537,7 +543,7 @@ const errorTrackingReleasesList = (): ToolBase<
         const filtered = {
             ...result,
             results: (result.results ?? []).map((item: any) =>
-                pickResponseFields(item, ['id', 'hash_id', 'version', 'project', 'created_at', 'metadata'])
+                omitResponseFields(item, ['team_id', 'metadata.git.remote_url'])
             ),
         } as typeof result
         return await withPostHogUrl(context, filtered, '/error-tracking')
@@ -561,14 +567,7 @@ const errorTrackingReleasesRetrieve = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/${encodeURIComponent(String(params.id))}/`,
         })
-        const filtered = pickResponseFields(result, [
-            'id',
-            'hash_id',
-            'version',
-            'project',
-            'created_at',
-            'metadata',
-        ]) as typeof result
+        const filtered = omitResponseFields(result, ['team_id', 'metadata.git.remote_url']) as typeof result
         return filtered
     },
 })
