@@ -310,6 +310,9 @@ dev = [
 ]
 sentiment = [
     "optimum[onnxruntime]~=1.25.3",
+    # The AI visibility aspect sentiment model ships only a SentencePiece vocabulary, and the Dockerfile.aeo bake
+    # converts it to a fast tokenizer. 0.2.1 needs protobuf 7, which the lock does not allow.
+    "sentencepiece==0.2.0",
     "torch~=2.10.0",
 ]
 # The inbox ranking multi-head network (products/signals/dags/inbox_ranking/multihead/). Only
