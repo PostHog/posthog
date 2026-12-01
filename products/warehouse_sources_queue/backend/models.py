@@ -1,3 +1,4 @@
+from django.contrib.postgres.indexes import BrinIndex
 from django.db import models
 
 from posthog.models.utils import UUIDModel, sane_repr
@@ -143,6 +144,7 @@ class SourceBatchStatus(UUIDModel):
                 fields=["batch_id", "-created_at", "-id", "job_state"],
                 name="sbs_batch_id_desc_state_idx",
             ),
+            BrinIndex(fields=["created_at"], name="sbs_created_at_brin_idx", autosummarize=True),
         ]
 
 
