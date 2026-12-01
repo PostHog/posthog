@@ -2486,14 +2486,12 @@ describe('EmailService', () => {
                 teamDailyCap,
                 teamConfigDb,
                 attachmentSendDeadlineMs,
-                ownershipCheckTimeoutMs,
                 textPartTeams,
                 admits = 'each send with files',
             }: {
                 teamDailyCap?: number
                 teamConfigDb?: PostgresRouter
                 attachmentSendDeadlineMs?: number
-                ownershipCheckTimeoutMs?: number
                 textPartTeams?: string
                 admits?: 'each send with files' | 'nothing'
             } = {}): EmailService => {
@@ -2503,7 +2501,6 @@ describe('EmailService', () => {
                             ? { teamEmailCapMode: 'enforce', teamEmailTierDailyCaps: [teamDailyCap] }
                             : {}),
                         attachmentSendDeadlineMs,
-                        ownershipCheckTimeoutMs,
                         textPartTeams,
                     },
                     {
@@ -2859,69 +2856,6 @@ describe('EmailService', () => {
                     expect(await sendsLeftInTheTeamBudget(emailService)).toBe(1)
                 })
 
-                it('charges it and the workflow limit once, waits before each retry, and sends once the ownership check failed on each of its retries', async () => {
-                    const emailService = sender({ teamDailyCap: 2 })
-                    invocation.hogFunction.metadata = { email_sending_rate_limit: { count: 1, period: 'hour' } }
-                    emailService.checkJobOwnershipBeforeSend((checked) =>
-                        checked.id === invocation.id
-                            ? Promise.reject(new Error('Connection terminated unexpectedly'))
-                            : Promise.resolve(true)
-                    )
-
-                    const stopped: boolean[] = []
-                    let result = await emailService.executeSendEmail(invocation)
-                    while (!result.finished && stopped.length < 10) {
-                        stopped.push(
-                            deliveredTo(ses, recipient).length === 0 &&
-                                result.invocation.queueScheduledAt!.toMillis() > Date.now()
-                        )
-                        result = await emailService.executeSendEmail(result.invocation)
-                    }
-
-                    expect(stopped).toEqual([true, true, true, true, true])
-                    expect(result.finished).toBe(true)
-                    expect(deliveredTo(ses, recipient)).toHaveLength(1)
-                    expect(await sendsLeftInTheTeamBudget(emailService)).toBe(1)
-                })
-
-                it('sends nothing when the ownership check answers that the job is lost after it failed on each of its retries', async () => {
-                    const emailService = sender()
-                    let jobLost = false
-                    emailService.checkJobOwnershipBeforeSend(() =>
-                        jobLost
-                            ? Promise.resolve(false)
-                            : Promise.reject(new Error('Connection terminated unexpectedly'))
-                    )
-                    let result = await emailService.executeSendEmail(invocation)
-                    for (let retry = 1; retry < 5; retry++) {
-                        result = await emailService.executeSendEmail(result.invocation)
-                    }
-                    jobLost = true
-
-                    result = await emailService.executeSendEmail(result.invocation)
-
-                    expect(result.finished).toBe(false)
-                    expect(deliveredTo(ses, recipient)).toEqual([])
-                })
-
-                it('claims the workflow limit again when the flow loops back to an email whose earlier pass kept its pacing token', async () => {
-                    const emailService = sender()
-                    let ownsJob = false
-                    emailService.checkJobOwnershipBeforeSend(() => Promise.resolve(ownsJob))
-                    invocation.hogFunction.metadata = { email_sending_rate_limit: { count: 1, period: 'hour' } }
-                    invocation.state.actionId = 'email-step'
-                    invocation.state.actionStepCount = 2
-                    const stopped = await emailService.executeSendEmail(invocation)
-                    ownsJob = true
-                    stopped.invocation.state.actionStepCount = 3
-
-                    const result = await emailService.executeSendEmail(stopped.invocation)
-
-                    expect(stopped.finished).toBe(false)
-                    expect(result.finished).toBe(false)
-                    expect(deliveredTo(ses, recipient)).toHaveLength(0)
-                })
-
                 it('claims the workflow limit for an email that carries the pacing marker of another email step', async () => {
                     const emailService = sender()
                     invocation.hogFunction.metadata = { email_sending_rate_limit: { count: 1, period: 'hour' } }
@@ -2971,10 +2905,6 @@ describe('EmailService', () => {
                 const sesRefusesItsFirstConnection: FailTheTry = (emailService) =>
                     sesRefusesTheFirstConnection(emailService)
                 const sesThrottlesOnce: FailTheTry = () => ses.failOnce(sesThrottles)
-                const ownershipCheckFails: FailTheTry = (emailService) =>
-                    emailService.checkJobOwnershipBeforeSend(() =>
-                        Promise.reject(new Error('Connection terminated unexpectedly'))
-                    )
 
                 const sendAfterFailedTries = async (
                     emailService: EmailService,
@@ -2986,7 +2916,6 @@ describe('EmailService', () => {
                         const tried = await emailService.executeSendEmail(next)
                         expect(tried.finished).toBe(false)
                         bucket.answer = 'pass'
-                        emailService.checkJobOwnershipBeforeSend(() => Promise.resolve(true))
                         next = tried.invocation
                         untilDue(next)
                     }
@@ -2997,11 +2926,6 @@ describe('EmailService', () => {
                     ['a download that fails', 1, [downloadFails]],
                     ['SES refusing the first connection', 0, [sesRefusesItsFirstConnection]],
                     ['SES throttling the first request', 0, [sesThrottlesOnce]],
-                    [
-                        'a failed ownership check and then a refused connection',
-                        0,
-                        [ownershipCheckFails, sesRefusesItsFirstConnection],
-                    ],
                 ])(
                     'claims the workflow limit again for the retry after %s, so the retry parks for the next slot and sends once in it, with %s sends left in a team budget of two',
                     async (_cause, sendsLeftInTheBudget, failedTries) => {
@@ -3160,60 +3084,6 @@ describe('EmailService', () => {
             })
             const sent = { finished: true, error: undefined, retryLater: false }
             const retriedLoad = { finished: false, error: undefined, retryLater: true }
-
-            it.each([
-                ['fails', 'with files', () => Promise.reject(new Error('Connection terminated unexpectedly'))],
-                ['does not answer before the send deadline', 'with files', () => new Promise<boolean>(() => undefined)],
-                ['fails', 'without files', () => Promise.reject(new Error('Connection terminated unexpectedly'))],
-                ['does not answer in time', 'without files', () => new Promise<boolean>(() => undefined)],
-            ])(
-                'when the check that this worker still holds the job %s, a send %s sends nothing and keeps the send for a retry',
-                async (_name, withFiles, stillOwnsJob) => {
-                    const emailService = sender({ attachmentSendDeadlineMs: 1_000, ownershipCheckTimeoutMs: 1_000 })
-                    emailService.checkJobOwnershipBeforeSend(stillOwnsJob)
-                    const files = withFiles === 'with files' ? [pdf] : []
-                    send(files)
-
-                    const result = await emailService.executeSendEmail(invocation)
-
-                    expect({ finished: result.finished, error: result.error }).toEqual({
-                        finished: false,
-                        error: undefined,
-                    })
-                    expect(result.invocation.queueParameters).toMatchObject({
-                        attachments: files.map((file) => file.metadata),
-                    })
-                    expect(deliveredTo(ses, recipient)).toEqual([])
-                }
-            )
-
-            it.each([
-                ['fast', 0],
-                ['slow', 2_000],
-            ])(
-                'sends a send with %s downloads at the retry cap when its ownership check stops answering, within the send deadline',
-                async (_speed, downloadDelayMs) => {
-                    const emailService = sender({ attachmentSendDeadlineMs: 3_000, ownershipCheckTimeoutMs: 2_000 })
-                    let checkAnswers = true
-                    emailService.checkJobOwnershipBeforeSend(() =>
-                        checkAnswers
-                            ? Promise.reject(new Error('Connection terminated unexpectedly'))
-                            : new Promise<boolean>(() => undefined)
-                    )
-                    send([pdf])
-                    let result = await emailService.executeSendEmail(invocation)
-                    for (let retry = 1; retry < 5; retry++) {
-                        result = await emailService.executeSendEmail(result.invocation)
-                    }
-                    checkAnswers = false
-                    bucket.downloadDelayMs = downloadDelayMs
-
-                    result = await emailService.executeSendEmail(result.invocation)
-
-                    expect(outcomeOf(result)).toEqual(sent)
-                    expect(deliveredTo(ses, recipient)).toHaveLength(1)
-                }
-            )
 
             it('after an email abandoned a download mid-body, the next email in the same admission loads its files and sends', async () => {
                 const emailService = sender({ attachmentSendDeadlineMs: 2_000, admits: 'nothing' })

@@ -447,11 +447,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         )
     }
 
-    public async stillOwns(invocation: CyclotronJobInvocation): Promise<boolean> {
-        const job = this.pendingJobOf(invocation)
-        return job ? await job.stillOwned() : !invocation.queueLockId
-    }
-
     public async heartbeatInvocations(invocations: CyclotronJobInvocation[]): Promise<void> {
         await Promise.all(
             invocations.map(async (inv) => {
