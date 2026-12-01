@@ -1203,9 +1203,9 @@ describe('EmailSuppressionService', () => {
             )
 
             // Sleeps move the controlled clock too, so a retry's wait counts toward the window.
-            const slowRetries = (query: PostgresRouter['query']): EmailSuppressionService => {
+            const slowRetries = (query: PostgresRouter['query'], timerLagMs = 0): EmailSuppressionService => {
                 jest.spyOn(global, 'setTimeout').mockImplementation(((resolve: () => void, ms: number) => {
-                    now += ms
+                    now += ms + timerLagMs
                     resolve()
                 }) as unknown as typeof setTimeout)
                 return new EmailSuppressionService(
@@ -1225,6 +1225,19 @@ describe('EmailSuppressionService', () => {
                 await svc.recordHardBounces(team.id, [email('slow-tries')])
 
                 expect(now - started).toBeLessThanOrEqual(15_000 + 14_000)
+            })
+
+            it('starts no retry after the deadline when the retry timer fires late', async () => {
+                let tries = 0
+                const svc = slowRetries(() => {
+                    tries++
+                    now += 13_000
+                    return dropped()
+                }, 4_000)
+
+                await svc.recordHardBounces(team.id, [email('late-timer')])
+
+                expect(tries).toBe(1)
             })
 
             it('keeps a write inside the window of its first failure when a later write opens a new one', async () => {
