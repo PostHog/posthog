@@ -24,7 +24,7 @@ DISABLE_MARKER = "# disabled by hogli tasks:setup: "
 HEADER = "# Local Tasks sandboxes on Modal (written by hogli tasks:setup)"
 
 PROVIDER = "MODAL_DOCKER"
-GATEWAY_URL = "https://gateway.us.posthog.com"
+GATEWAY_URL = "https://ai-gateway.us.posthog.com"
 GATEWAY_PRODUCT = "posthog_code"
 TOKEN_KEY = "SANDBOX_AI_GATEWAY_DEV_TOKEN"
 TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
@@ -38,7 +38,7 @@ LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 
 MODAL_STEP = (
     "Fill in MODAL_TOKEN_ID and MODAL_TOKEN_SECRET from 'Modal Development Token' in the General vault of "
-    "PostHog's 1Password, or install the 1Password CLI (`brew install 1password-cli`) and sign in, then re-run."
+    "PostHog's 1Password, or install the 1Password CLI (https://developer.1password.com/docs/cli/get-started/) and sign in, then re-run."
 )
 FUNNEL_STEP = (
     "Set SANDBOX_API_URL and SANDBOX_MCP_URL: connect Tailscale and re-run, "
