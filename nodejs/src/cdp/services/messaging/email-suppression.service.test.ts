@@ -2,6 +2,7 @@ import { Client } from 'pg'
 import { Registry, register } from 'prom-client'
 
 import { defaultConfig } from '~/common/config/config'
+import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createTeam, createTestTeamFixture } from '~/tests/helpers/sql'
@@ -961,8 +962,31 @@ describe('EmailSuppressionService', () => {
             ],
         ]
 
+        const noWaitRetry = { retryCount: 3, initialRetryDelayMs: 0 }
+
+        it.each(writes.slice(0, 4))('%s retries a dropped connection and records', async (_name, write) => {
+            let failuresLeft = 1
+            const dropsOnce: Pick<PostgresRouter, 'query'> = {
+                query: (...args) =>
+                    failuresLeft-- > 0
+                        ? Promise.reject(
+                              new DependencyUnavailableError('ECONNRESET', 'Postgres', new Error('ECONNRESET'))
+                          )
+                        : hub.postgres.query(...args),
+            }
+            const svc = new EmailSuppressionService(dropsOnce, {
+                ...emailSuppressionConfigFromEnv(),
+                writeRetry: noWaitRetry,
+            })
+
+            await expect(write(svc, true)).resolves.toBeUndefined()
+        })
+
         it.each(writes)('%s rejects on a failed write only when asked to', async (_name, write) => {
-            const svc = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
+            const svc = new EmailSuppressionService(hub.postgres, {
+                ...emailSuppressionConfigFromEnv(),
+                writeRetry: noWaitRetry,
+            })
             await hub.postgres.end()
 
             await expect(write(svc)).resolves.toBeUndefined()
