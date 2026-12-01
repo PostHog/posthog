@@ -598,18 +598,14 @@ describe('dataNodeLogic', () => {
         }
     )
 
-    const personsExactQuery = 'SELECT count(*) FROM persons'
-
     it.each([
-        { kind: NodeKind.ActorsQuery, estimate: 999990, rawIds: 1000000, totalCount: 999995, approximate: false },
-        { kind: NodeKind.ActorsQuery, estimate: 900000, rawIds: 1000001, totalCount: 900000, approximate: true },
-        { kind: NodeKind.EventsQuery, estimate: 1000001, rawIds: undefined, totalCount: 1000001, approximate: false },
+        { kind: NodeKind.ActorsQuery, rawIds: 65536, approximate: false },
+        { kind: NodeKind.ActorsQuery, rawIds: 65537, approximate: true },
+        { kind: NodeKind.EventsQuery, rawIds: undefined, approximate: false },
     ])(
-        'counts a $kind with $rawIds raw ids as $totalCount, approximate: $approximate',
-        async ({ kind, estimate, rawIds, totalCount, approximate }) => {
-            mockedQuery.mockImplementation(async (query: any) => ({
-                results: query.query === personsExactQuery ? [[999995]] : [[estimate, rawIds]],
-            }))
+        'marks a $kind total with $rawIds raw ids as approximate: $approximate',
+        async ({ kind, rawIds, approximate }) => {
+            mockedQuery.mockResolvedValue({ results: [[65000, rawIds]] })
             logic = dataNodeLogic({
                 autoLoad: false,
                 key: 'approximate-count',
@@ -619,7 +615,7 @@ describe('dataNodeLogic', () => {
 
             await expectLogic(logic, () => logic.actions.loadTotalCount())
                 .toFinishAllListeners()
-                .toMatchValues({ totalCount, totalCountIsApproximate: approximate })
+                .toMatchValues({ totalCount: 65000, totalCountIsApproximate: approximate })
         }
     )
 

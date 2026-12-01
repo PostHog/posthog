@@ -176,12 +176,11 @@ export interface DataNodeLogicProps {
 
 export const AUTOLOAD_INTERVAL = 30000
 const LOAD_MORE_ROWS_LIMIT = 10000
-const PERSONS_EXACT_COUNT_LIMIT = 1_000_000
-const PERSONS_ESTIMATE_COUNT_QUERY: HogQLQuery = {
+const PERSONS_COUNT_APPROXIMATE_ABOVE = 65_536
+const PERSONS_COUNT_QUERY: HogQLQuery = {
     kind: NodeKind.HogQLQuery,
     query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1), uniq(id) FROM raw_persons',
 }
-const PERSONS_EXACT_COUNT_QUERY: HogQLQuery = { kind: NodeKind.HogQLQuery, query: 'SELECT count(*) FROM persons' }
 
 // Backoff before each ask for a slow run's scan, holding at 30 s: the job starts with the run, so
 // the early asks are close together.
@@ -1699,15 +1698,13 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                     }
 
                     try {
-                        const options = { captureQueryTelemetry: props.captureQueryTelemetry }
-                        const response = await performQuery(query, options)
+                        const response = await performQuery(query, {
+                            captureQueryTelemetry: props.captureQueryTelemetry,
+                        })
                         const [count, rawPersonIds] = response?.results?.[0] ?? []
-                        const isPersons = isActorsQuery(values.query)
-                        if (isPersons && !(rawPersonIds > PERSONS_EXACT_COUNT_LIMIT)) {
-                            const exactResponse = await performQuery(PERSONS_EXACT_COUNT_QUERY, options)
-                            return exactResponse?.results?.[0]?.[0] || 0
-                        }
-                        actions.setTotalCountIsApproximate(isPersons)
+                        actions.setTotalCountIsApproximate(
+                            isActorsQuery(values.query) && rawPersonIds > PERSONS_COUNT_APPROXIMATE_ABOVE
+                        )
                         return count || 0
                     } catch (error) {
                         if (props.captureQueryTelemetry !== false) {
@@ -2226,7 +2223,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
             (query: DataNode): DataNode | null => {
                 // Create a simplified version of the query for counting
                 if (isActorsQuery(query)) {
-                    return PERSONS_ESTIMATE_COUNT_QUERY
+                    return PERSONS_COUNT_QUERY
                 }
 
                 if (isEventsQuery(query)) {
