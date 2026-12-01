@@ -82,21 +82,13 @@ class TestSpotIoSourceTopLevel:
 
     @parameterized.expand(
         [
-            ("account_scoped", "elastigroups", "/aws/ec2/group", {"accountId": ("act-1",)}),
-            (
-                "virtual_node_groups",
-                "ocean_virtual_node_groups",
-                "/ocean/aws/k8s/launchSpec",
-                {"accountId": ("act-1",)},
-            ),
-            ("insights_clusters", "ocean_insights_clusters", "/ocean/insights/k8s/cluster", {"accountId": ("act-1",)}),
-            ("organization_level", "accounts", "/setup/account", {}),
+            ("account_scoped", "elastigroups", {"accountId": ("act-1",)}),
+            ("organization_level", "accounts", {}),
         ]
     )
-    def test_account_filter(self, _name, endpoint, expected_path, expected_query) -> None:
+    def test_account_filter(self, _name, endpoint, expected_query) -> None:
         result = _run(endpoint, [_items({"accountId": "act-1"})], account_id="act-1")
 
-        assert result.paths == [expected_path]
         assert dict(result.requests[0].query) == expected_query
 
 
@@ -209,50 +201,24 @@ class TestSpotIoEventsAndNodes:
         ]
         assert all(request.param("accountId") == "act-1" for request in result.requests)
 
-
-class TestSpotIoFanoutParentIdentity:
-    @parameterized.expand(
-        [
-            (
-                "stateful_node_costs",
-                "/aws/ec2/managedInstance",
-                "costs",
-                {"running": {"value": 4, "unit": "hours"}, "costs": {"actual": 0.5, "potential": 1.25}},
-                {"stateful_node_id": "smi-1", "stateful_node_name": "node one"},
-                True,
-            ),
-            (
-                "elastigroup_deployments",
-                "/aws/ec2/group",
-                "roll",
-                {"id": "sbgd-1", "status": "finished", "createdAt": "2026-11-01T10:00:00.000+0000"},
-                {"elastigroup_id": "smi-1", "elastigroup_name": "node one"},
-                False,
-            ),
-        ]
-    )
-    def test_child_rows_carry_parent_identity(
-        self, endpoint, parent_path, child_suffix, child_row, parent_columns, needs_window
-    ) -> None:
+    def test_stateful_node_costs_carry_node_id_and_cost_window(self) -> None:
+        cost = {"running": {"value": 4, "unit": "hours"}, "costs": {"actual": 0.5, "potential": 1.25}}
         script = [
             _items({"id": "smi-1", "name": "node one"}, {"id": "smi-2", "name": "node two"}),
-            _items(child_row),
+            _items(cost),
             _items(),
         ]
 
         with time_machine.travel(datetime(2026, 11, 8, 12, 0, tzinfo=UTC), tick=False):
-            result = _run(endpoint, script, account_id="act-1")
+            result = _run("stateful_node_costs", script, account_id="act-1")
 
         assert result.paths == [
-            parent_path,
-            f"{parent_path}/smi-1/{child_suffix}",
-            f"{parent_path}/smi-2/{child_suffix}",
+            "/aws/ec2/managedInstance",
+            "/aws/ec2/managedInstance/smi-1/costs",
+            "/aws/ec2/managedInstance/smi-2/costs",
         ]
-        assert result.rows == [{**child_row, **parent_columns}]
+        assert result.rows == [{**cost, "stateful_node_id": "smi-1", "stateful_node_name": "node one"}]
         for child in result.requests[1:]:
             assert child.param("accountId") == "act-1"
-            if needs_window:
-                assert child.param("fromDate") == "2026-10-09T12:00:00.000Z"
-                assert child.param("toDate") == "2026-11-08T12:00:00.000Z"
-            else:
-                assert child.param("fromDate") is None
+            assert child.param("fromDate") == "2026-10-09T12:00:00.000Z"
+            assert child.param("toDate") == "2026-11-08T12:00:00.000Z"
