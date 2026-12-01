@@ -321,15 +321,16 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
         )
         _create_event(team=self.team, event="$pageview", distinct_id="d1", timestamp=earliest_event_at)
         flush_persons_and_events()
-        runner = MarketingAnalyticsTableQueryRunner(
-            query=MarketingAnalyticsTableQuery(
-                dateRange=DateRange(date_from="all"), limit=100, offset=0, properties=[]
-            ),
-            team=self.team,
-        )
-        all_time = runner.query_date_range
+        with time_machine.travel(datetime(2025, 1, 1, tzinfo=UTC), tick=False):
+            runner = MarketingAnalyticsTableQueryRunner(
+                query=MarketingAnalyticsTableQuery(
+                    dateRange=DateRange(date_from="all"), limit=100, offset=0, properties=[]
+                ),
+                team=self.team,
+            )
+            all_time = runner.query_date_range
         first_day_onwards = QueryDateRange(
-            date_range=DateRange(date_from="2024-03-16"), team=self.team, interval=None, now=datetime.now()
+            date_range=DateRange(date_from="2024-03-16"), team=self.team, interval=None, now=datetime(2025, 1, 1)
         )
 
         def live_cost(date_range: QueryDateRange) -> float:
