@@ -101,6 +101,7 @@ const linkedSlackThread = (importState: 'pending' | 'failed'): Record<string, an
                 channel_id: 'C0123ABCDEF',
                 channel_name: 'team-exports',
                 url: 'https://example.slack.com/archives/C0123ABCDEF/p1759914636000000',
+                can_unlink: true,
             },
         },
     ],

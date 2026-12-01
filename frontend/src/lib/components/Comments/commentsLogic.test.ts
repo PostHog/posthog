@@ -3,6 +3,8 @@ import { expectLogic } from 'kea-test-utils'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { JSONContent, RichContentEditorType } from 'lib/components/RichContentEditor/types'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { sidePanelDiscussionLogic } from '~/layout/navigation-3000/sidepanel/panels/discussion/sidePanelDiscussionLogic'
 import { useMocks } from '~/mocks/jest'
@@ -447,6 +449,7 @@ describe('commentsLogic linked Slack threads', () => {
     let results: Record<string, any>[]
     let listStatus: number
     let rootStatus: number
+    let rootState: string
     let rootRequests: string[]
 
     const linkedRoot = (state: string): Record<string, any> => ({
@@ -458,6 +461,7 @@ describe('commentsLogic linked Slack threads', () => {
         results = []
         listStatus = 200
         rootStatus = 200
+        rootState = 'pending'
         rootRequests = []
         initKeaTests()
         useMocks({
@@ -468,12 +472,14 @@ describe('commentsLogic linked Slack threads', () => {
                     if (rootStatus !== 200) {
                         return [rootStatus, {}]
                     }
-                    return params.id === 'linked-root' ? [200, linkedRoot('pending')] : [404, {}]
+                    return params.id === 'linked-root' ? [200, linkedRoot(rootState)] : [404, {}]
                 },
                 '/api/organizations/@current/members/': { results: [] },
             },
             patch: { '/api/projects/:team_id/comments/:id': [200, {}] },
         })
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC]: true })
         logic = commentsLogic({ scope: ActivityScope.INSIGHT, item_id: '1' })
         logic.mount()
         jest.useFakeTimers()
@@ -483,6 +489,27 @@ describe('commentsLogic linked Slack threads', () => {
         jest.useRealTimers()
         jest.restoreAllMocks()
         logic.unmount()
+    })
+
+    it('leaves opening comments that fell off the page alone without the flag', async () => {
+        featureFlagLogic.actions.setFeatureFlags([], {})
+        results = [makeComment('reply', 'linked-root')]
+
+        await expectLogic(logic, () => logic.actions.loadComments()).toDispatchActions(['loadCommentsSuccess'])
+
+        expect(logic.values.comments?.map((c) => c.id)).toEqual(['reply'])
+        expect(rootRequests).toEqual([])
+    })
+
+    it('reuses an opening comment already on screen once its import has finished', async () => {
+        rootState = 'done'
+        results = [makeComment('reply', 'linked-root')]
+        await expectLogic(logic, () => logic.actions.loadComments()).toDispatchActions(['loadCommentsSuccess'])
+
+        await expectLogic(logic, () => logic.actions.refreshComments()).toDispatchActions(['refreshCommentsSuccess'])
+
+        expect(logic.values.comments?.map((c) => c.id).sort()).toEqual(['linked-root', 'reply'])
+        expect(rootRequests).toEqual(['linked-root'])
     })
 
     it("fetches a thread's opening comment when its replies fill the newest page", async () => {
@@ -514,15 +541,21 @@ describe('commentsLogic linked Slack threads', () => {
         expect(logic.values.comments?.map((c) => c.id).sort()).toEqual(['linked-root', 'reply'])
     })
 
-    it('fails the refresh when an opening comment it needs fails to load, which stops the import refreshes', async () => {
-        results = [makeComment('reply', 'linked-root')]
+    it('still shows the discussion when an opening comment fails to load, and keeps refreshing the import', async () => {
+        results = [makeComment('reply', 'linked-root'), makeComment('other-reply', 'unreachable-root')]
+        rootStatus = 502
         await expectLogic(logic, () => logic.actions.loadComments()).toDispatchActions(['loadCommentsSuccess'])
+        expect(logic.values.comments?.map((c) => c.id).sort()).toEqual(['other-reply', 'reply'])
 
+        rootStatus = 200
+        await expectLogic(logic, () => logic.actions.refreshComments()).toDispatchActions(['refreshCommentsSuccess'])
+        // A copy on screen outlives a later failure, so the pending one keeps its note and its refreshes.
         rootStatus = 502
         jest.advanceTimersByTime(5000)
-        await expectLogic(logic).toDispatchActions(['refreshComments', 'refreshCommentsFailure'])
-        jest.advanceTimersByTime(60_000)
-        await expectLogic(logic).toNotHaveDispatchedActions(['refreshComments'])
+        await expectLogic(logic).toDispatchActions(['refreshComments', 'refreshCommentsSuccess'])
+        expect(logic.values.comments?.map((c) => c.id).sort()).toEqual(['linked-root', 'other-reply', 'reply'])
+        jest.advanceTimersByTime(10_000)
+        await expectLogic(logic).toDispatchActions(['refreshComments'])
     })
 
     it('refreshes while a linked thread imports, waiting longer each time, and stops once it has', async () => {
@@ -553,6 +586,19 @@ describe('commentsLogic linked Slack threads', () => {
 
         jest.advanceTimersByTime(60_000)
         await expectLogic(logic).toNotHaveDispatchedActions(['refreshComments'])
+    })
+
+    it("doesn't count refreshes from elsewhere, like a ticket page's own, toward the limit", async () => {
+        results = [linkedRoot('pending')]
+        await expectLogic(logic, () => logic.actions.loadComments()).toDispatchActions(['loadCommentsSuccess'])
+        for (let i = 0; i <= SLACK_IMPORT_POLL_LIMIT; i++) {
+            await expectLogic(logic, () => logic.actions.refreshComments()).toDispatchActions([
+                'refreshCommentsSuccess',
+            ])
+        }
+
+        jest.advanceTimersByTime(5000)
+        await expectLogic(logic).toDispatchActions(['refreshComments', 'refreshCommentsSuccess'])
     })
 
     it('gives a newly linked thread its own refreshes after an older one used them up', async () => {

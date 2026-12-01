@@ -37,7 +37,6 @@ import {
     getCommentAuthorName,
     getCommentText,
     getRecordingLinkInfo,
-    isLinkedSlackThread,
     isViewingRecording,
     scopeSyncsToSlack,
 } from './commentUtils'
@@ -48,7 +47,7 @@ const LINKED_THREAD_IMPORT_NOTES: Record<LinkedSlackThreadImport, string | null>
     pending: 'Bringing in the earlier replies from Slack…',
     done: null,
     truncated: 'Only the earliest messages came in from Slack',
-    failed: "The earlier replies didn't come in from Slack. Unlink the thread and link it again to retry",
+    failed: "The earlier replies didn't come in from Slack. Unlinking the thread and linking it again retries, but deletes the replies written here",
 }
 
 export type CommentProps = {
@@ -202,7 +201,8 @@ const CommentTopRow = ({ comment }: { comment: CommentType }): JSX.Element => {
         !comment.source_comment &&
         !fromSlack &&
         !slackThread
-    const canUnlink = !!featureFlags[FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC] && isLinkedSlackThread(comment)
+    // The server says who can: whoever linked the thread, or an organization admin.
+    const canUnlink = !!featureFlags[FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC] && !!slackThread?.can_unlink
 
     const confirmUnlink = (): void =>
         LemonDialog.open({
