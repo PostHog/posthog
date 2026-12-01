@@ -44,7 +44,6 @@ export const scene: SceneExport = {
 
 export function BroadcastsScene(): JSX.Element {
     const { location } = useValues(router)
-    useMessagingSurfaceArrival(Scene.Broadcasts)
     const { startNewBroadcast } = useActions(newBroadcastAgentLogic)
     // The tab routes are literal paths, so the tab is the last path segment rather than a route param.
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -55,6 +54,7 @@ export function BroadcastsScene(): JSX.Element {
             : MESSAGING_NAV_TAB_KEYS.includes(lastSegment)
               ? lastSegment
               : 'broadcasts'
+    useMessagingSurfaceArrival(Scene.Broadcasts, currentTab)
 
     const broadcastsTab = {
         label: 'Broadcasts',

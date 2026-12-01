@@ -204,7 +204,7 @@ function isWorkflowListTab(tab: WorkflowsSceneTab): tab is 'workflows' | 'templa
 
 export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
     const { currentTab } = useValues(workflowsSceneLogic(props))
-    useMessagingSurfaceArrival(Scene.Workflows)
+    useMessagingSurfaceArrival(Scene.Workflows, currentTab)
     const { startNewWorkflow } = useActions(newWorkflowLogic)
     const { setTypeFilter } = useActions(workflowTemplatesLogic)
     const { filters } = useValues(workflowsLogic)

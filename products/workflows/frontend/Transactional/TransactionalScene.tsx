@@ -35,13 +35,13 @@ export const scene: SceneExport = {
 export function TransactionalScene(): JSX.Element {
     const { location } = useValues(router)
     const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
-    useMessagingSurfaceArrival(Scene.Transactional, showTransactional)
     const showWebhooks = useFeatureFlag('WORKFLOWS_EMAIL_DELIVERY_WEBHOOKS')
     // Leaving for another scene changes the URL before that scene has loaded, so this one keeps showing its last view.
     const route = transactionalRouteFor(location.pathname)
     const lastRoute = useRef<TransactionalRoute>(route ?? 'transactional')
     lastRoute.current = route ?? lastRoute.current
     const currentTab = lastRoute.current === 'webhooks' && !showWebhooks ? 'transactional' : lastRoute.current
+    useMessagingSurfaceArrival(Scene.Transactional, showTransactional ? currentTab : null)
 
     if (!showTransactional) {
         return <NotFound object="page" />

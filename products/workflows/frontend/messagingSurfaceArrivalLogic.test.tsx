@@ -16,6 +16,7 @@ import { urls } from 'scenes/urls'
 
 import { initKeaTests } from '~/test/init'
 
+import { MESSAGING_NAV_TAB_KEYS, MessagingNavTabKey } from './messagingTabs'
 import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
 
 jest.mock('posthog-js')
@@ -26,21 +27,29 @@ let broadcastsLoads: Promise<void> = Promise.resolve()
 let insightsLoads: Promise<void> = Promise.resolve()
 
 function BroadcastsScene(): JSX.Element {
-    useMessagingSurfaceArrival(Scene.Broadcasts)
-    return <h1>Broadcasts</h1>
+    const { location } = useValues(router)
+    const lastSegment = location.pathname.split('/').pop() as MessagingNavTabKey | 'calendar'
+    const tab =
+        lastSegment === 'calendar' || MESSAGING_NAV_TAB_KEYS.includes(lastSegment as MessagingNavTabKey)
+            ? lastSegment
+            : 'broadcasts'
+    useMessagingSurfaceArrival(Scene.Broadcasts, tab)
+    return <h1>Broadcasts {tab}</h1>
 }
 
 function WorkflowsScene(): JSX.Element {
     if (workflowsSuspends) {
         throw workflowsSuspends
     }
-    useMessagingSurfaceArrival(Scene.Workflows)
-    return <h1>Workflows</h1>
+    const { sceneParams } = useValues(sceneLogic)
+    const tab = sceneParams.params.tab ?? 'workflows'
+    useMessagingSurfaceArrival(Scene.Workflows, tab)
+    return <h1>Workflows {tab}</h1>
 }
 
 function TransactionalScene(): JSX.Element {
     const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
-    useMessagingSurfaceArrival(Scene.Transactional, showTransactional)
+    useMessagingSurfaceArrival(Scene.Transactional, showTransactional ? 'transactional' : null)
     return showTransactional ? <h1>Transactional</h1> : <h1>Not found</h1>
 }
 
@@ -269,7 +278,7 @@ describe('messagingSurfaceArrivalLogic', () => {
             finishLoading()
             await expectLogic(sceneLogic).toFinishAllListeners()
         })
-        expect(screen.getByText('Broadcasts')).toBeInTheDocument()
+        expect(screen.getByText('Broadcasts calendar')).toBeInTheDocument()
         expect(arrivedSurfaces()).toEqual(['calendar'])
     })
 
@@ -371,5 +380,41 @@ describe('messagingSurfaceArrivalLogic', () => {
 
         expect(screen.getByText('Dashboards')).toBeInTheDocument()
         expect(arrivals()).toEqual([])
+    })
+
+    it('records no transactional arrival when its flag arrives while the next scene loads', async () => {
+        setFlags([])
+        await navigate({ push: urls.transactional() })
+        let finishLoading = (): void => {}
+        insightsLoads = new Promise((resolve) => {
+            finishLoading = resolve
+        })
+        jest.useFakeTimers()
+
+        act(() => router.actions.push(urls.savedInsights()))
+        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        expect(screen.getByText('Transactional')).toBeInTheDocument()
+        jest.useRealTimers()
+
+        await act(async () => {
+            finishLoading()
+            await expectLogic(sceneLogic).toFinishAllListeners()
+        })
+        expect(screen.getByText('Insights')).toBeInTheDocument()
+        expect(arrivals()).toEqual([])
+    })
+
+    it('records only the tab that renders when a route change replaces another in one batch', async () => {
+        setFlags([])
+        await navigate({ push: urls.workflows('calendar') })
+
+        await act(async () => {
+            router.actions.push(urls.workflows('library'))
+            router.actions.replace(urls.workflows('settings'))
+            await expectLogic(sceneLogic).toFinishAllListeners()
+        })
+
+        expect(screen.getByText('Workflows settings')).toBeInTheDocument()
+        expect(arrivedSurfaces()).toEqual(['calendar', 'setup'])
     })
 })
