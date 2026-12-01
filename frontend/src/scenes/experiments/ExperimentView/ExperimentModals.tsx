@@ -23,6 +23,7 @@ import { urls } from 'scenes/urls'
 import { groupsModel } from '~/models/groupsModel'
 import { ExperimentConclusion } from '~/types'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { CONCLUSION_DISPLAY_CONFIG } from 'products/experiments/frontend/constants'
 import { hasFrozenExposureStamps } from 'products/experiments/frontend/experimentActions'
 import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
@@ -30,7 +31,6 @@ import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { flagCleanupTargetLogic } from './flagCleanupTargetLogic'
-import { VariantTag } from './VariantTag'
 
 function ConclusionForm(): JSX.Element {
     const { experiment } = useValues(experimentLogic)

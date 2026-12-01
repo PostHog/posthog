@@ -5,8 +5,8 @@ import { LemonTable } from '@posthog/lemon-ui'
 import { LemonProgress } from 'lib/lemon-ui/LemonProgress'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
-import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { getExperimentVariants, getVariantColor } from 'products/experiments/frontend/utils'
 

@@ -72,7 +72,9 @@ export const productActivityDescribers: Partial<Record<ActivityScope, () => Prom
             (module) => module.dataManagementActivityDescriber
         ),
     [ActivityScope.EXPERIMENT]: () =>
-        import('scenes/experiments/experimentActivityDescriber').then((module) => module.experimentActivityDescriber),
+        import('products/experiments/frontend/components/activity-descriptions/experimentActivityDescriber').then(
+            (module) => module.experimentActivityDescriber
+        ),
     [ActivityScope.EXPORTED_ASSET]: () =>
         import('scenes/exports/activityDescriptions').then((module) => module.exportedAssetActivityDescriber),
     [ActivityScope.EXTERNAL_DATA_SCHEMA]: () =>

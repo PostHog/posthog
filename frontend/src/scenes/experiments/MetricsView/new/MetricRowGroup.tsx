@@ -11,7 +11,6 @@ import { IconTrendingDown } from 'lib/lemon-ui/icons'
 import { LemonCollapse } from 'lib/lemon-ui/LemonCollapse'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { humanFriendlyLargeNumber } from 'lib/utils/numbers'
-import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 import { formatBreakdownLabel } from 'scenes/insights/utils'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -35,6 +34,7 @@ import {
 } from '~/scenes/experiments/MetricsView/shared/rowHeights'
 import { Experiment, BreakdownAttributionType } from '~/types'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { MetricBreakdownError } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdownError'
 import { MetricBreakdowns } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdowns'
 import {

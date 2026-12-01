@@ -17,6 +17,7 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { EXPERIMENT_VARIANT_MULTIPLE } from 'products/experiments/frontend/constants'
 import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import {
@@ -30,7 +31,6 @@ import { filterLowMultipleVariant, resolveMultipleVariantHandling } from 'produc
 
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 import { buildExposureSeries, getExposureCriteriaLabel } from './exposuresTransforms'
-import { VariantTag } from './VariantTag'
 
 // Below this, a load looks like any other; above it, the user has no way to tell a slow query
 // from a stuck one, so we start showing elapsed time and a way to retry.

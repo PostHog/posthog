@@ -8,7 +8,6 @@ import { LemonButton, LemonTable, LemonTableColumns, LemonTabs } from '@posthog/
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 import { teamLogic } from 'scenes/teamLogic'
 
 import {
@@ -25,6 +24,7 @@ import { Experiment } from '~/types'
 
 import { ExperimentFunnelChart } from 'products/experiments/frontend/components/ExperimentFunnelChart/ExperimentFunnelChart'
 import { getMetricRecordingModes } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingModes'
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import {
     ExperimentVariantResult,
     formatChanceToWinForGoal,

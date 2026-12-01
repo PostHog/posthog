@@ -4,7 +4,6 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 import { SpinnerOverlay } from 'lib/lemon-ui/Spinner'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { DefaultMinimumDetectableEffect } from 'scenes/experiments/DefaultMinimumDetectableEffect'
 import { DefaultCupedEnabled } from 'scenes/settings/environment/DefaultCupedEnabled'
 import { DefaultCupedLookbackDays } from 'scenes/settings/environment/DefaultCupedLookbackDays'
 import { DefaultExperimentConfidenceLevel } from 'scenes/settings/environment/DefaultExperimentConfidenceLevel'
@@ -16,6 +15,7 @@ import { ExperimentRecalculationTime } from 'scenes/settings/environment/Experim
 import { experimentsConfigLogic } from 'scenes/settings/environment/experimentsConfigLogic'
 import { FlagCleanupRepository } from 'scenes/settings/environment/FlagCleanupRepository'
 
+import { DefaultMinimumDetectableEffect } from 'products/experiments/frontend/components/DefaultMinimumDetectableEffect'
 import { MAX_LOOKBACK_DAYS, MIN_LOOKBACK_DAYS } from 'products/experiments/frontend/constants'
 
 function SettingsSection({

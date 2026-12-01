@@ -2,10 +2,10 @@ import { IconCursorClick } from '@posthog/icons'
 
 import { LemonTag } from 'lib/lemon-ui/LemonTag'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 
 import { CurrencyCode, ExperimentMetric, isExperimentQuantileMetric } from '~/queries/schema/schema-general'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import {
     type ExperimentVariantResult,
     formatChanceToWinForGoal,

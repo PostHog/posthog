@@ -1,9 +1,10 @@
 import clsx from 'clsx'
 
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
-import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 
 import { FIXED_HEIGHT_STYLE } from '~/scenes/experiments/MetricsView/shared/rowHeights'
+
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 
 export function SkeletonResultCells({
     variantKey,

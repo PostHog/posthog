@@ -11,11 +11,11 @@ import { urls } from 'scenes/urls'
 
 import { Experiment } from '~/types'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { experimentScannerParams } from 'products/replay_vision/frontend/replay_scanners/experimentTargeting'
 import { scannerTypeLabel } from 'products/replay_vision/frontend/replay_scanners/types'
 
 import { LinkedScanner, experimentReplayTabLogic } from './experimentReplayTabLogic'
-import { VariantTag } from './VariantTag'
 
 /** Where an experiment scanner's own results are: its Variants tab. Other types open on their default tab. */
 function scannerUrl(scanner: LinkedScanner): string {

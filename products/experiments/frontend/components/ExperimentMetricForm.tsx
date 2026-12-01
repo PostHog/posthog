@@ -77,11 +77,9 @@ import {
 
 import { ExperimentMetricConversionWindowFilter } from './ExperimentMetricConversionWindowFilter'
 import { ExperimentMetricFunnelOrderSelector } from './ExperimentMetricFunnelOrderSelector'
-import {
-    ExperimentMetricOutlierHandling,
-    ExperimentRatioMetricOutlierHandling,
-} from './ExperimentMetricOutlierHandling'
+import { ExperimentMetricOutlierHandling } from './ExperimentMetricOutlierHandling'
 import { ExperimentMetricThreshold, isThresholdAvailableForMath } from './ExperimentMetricThreshold'
+import { ExperimentRatioMetricOutlierHandling } from './ExperimentRatioMetricOutlierHandling'
 
 export function getExposureCriteriaLabel(
     exposureCriteria: ExperimentExposureCriteria | undefined,
