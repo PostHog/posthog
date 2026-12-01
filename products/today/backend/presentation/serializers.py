@@ -5,6 +5,19 @@ from typing import Any
 from rest_framework import serializers
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
+from products.highlights.backend.facade.contracts import (
+    HighlightExperimentResult,
+    HighlightMetric,
+    HighlightMover,
+    HighlightValueFormat,
+)
+from products.highlights.backend.facade.enums import (
+    HighlightInterval,
+    HighlightLabel,
+    HighlightMetricReason,
+    HighlightUnit,
+)
+
 from ..facade.contracts import (
     CodeFile,
     FigureMark,
@@ -12,11 +25,8 @@ from ..facade.contracts import (
     HiddenPulseNumber,
     HiddenPulseNumbers,
     HighlightItem,
-    HighlightMetric,
-    HighlightMover,
     HighlightPin,
     Highlights,
-    HighlightValueFormat,
     ImpactNumber,
     ImpactWorking,
     KeyClause,
@@ -29,6 +39,10 @@ from ..facade.contracts import (
     RecordingTarget,
     ReportKeyClauses,
     ReportPage,
+    SeasonalAction,
+    SeasonalChecklist,
+    SeasonalChecklistItem,
+    SeasonalChoice,
     SignalPreview,
     SignalView,
 )
@@ -36,16 +50,15 @@ from ..facade.enums import (
     CitedSource,
     FigureSourceKind,
     FigureText,
-    HighlightInterval,
-    HighlightLabel,
-    HighlightMetricReason,
     HighlightPinStatus,
     HighlightPriority,
     HighlightsStatus,
-    HighlightUnit,
+    HogAccessory,
     ImpactNumberKey,
     KeyClauseRole,
     PulseSlotStatus,
+    SeasonalActionKind,
+    SeasonalItemIcon,
 )
 
 
@@ -296,6 +309,23 @@ class HighlightMoverSerializer(DataclassSerializer):
         dataclass = HighlightMover
 
 
+class HighlightExperimentResultSerializer(DataclassSerializer):
+    metric_name = serializers.CharField(help_text="Name of the primary metric of the experiment.")
+    variant = serializers.CharField(help_text="Key of the variant the number compares with the control.")
+    control = serializers.CharField(help_text="Key of the control variant.")
+    variants = serializers.IntegerField(help_text="How many variants the experiment tests against the control.")
+    significant = serializers.BooleanField(help_text="Whether the difference of `variant` is significant.")
+    favorable = serializers.BooleanField(
+        help_text="Whether `variant` moves the metric toward its goal: up, or down for a metric that should decrease."
+    )
+    exposures = serializers.IntegerField(
+        help_text="How many people the result counts across every variant, or groups for an experiment on groups."
+    )
+
+    class Meta:
+        dataclass = HighlightExperimentResult
+
+
 class PulsePinSerializer(DataclassSerializer):
     key = serializers.CharField(
         max_length=200,
@@ -369,7 +399,7 @@ class PulsePinsSerializer(DataclassSerializer):
 
 class HighlightMetricSerializer(DataclassSerializer):
     key = serializers.CharField(
-        help_text="Stable key of the metric: a key metric setting such as signup_event, or insight:<short_id>."
+        help_text="Stable key of the metric: a key metric setting such as signup_event, insight:<short_id>, or experiment:<id>."
     )
     name = serializers.CharField(help_text="Name of the key metric or of the insight, for example Sign-ups.")
     value = serializers.FloatField(
@@ -405,7 +435,7 @@ class HighlightMetricSerializer(DataclassSerializer):
     reason = serializers.ChoiceField(
         choices=HighlightMetricReason.choices,
         allow_null=True,
-        help_text="Why the pulse suggests the metric: `routine` for an insight the person opens often, `dashboard` for a tile of a dashboard they open often, `key_metric` for a key metric of the project, `popular` for an insight that many people in the project open, `watched` for an insight the person gets an alert or a subscription for, `built` for an insight the person created or edited recently. Null for metrics computed before this field existed.",
+        help_text="Why the pulse suggests the metric: `routine` for an insight the person opens often, `dashboard` for a tile of a dashboard they open often, `key_metric` for a key metric of the project, shown only when the person has no numbers of their own, `popular` for an insight that many people in the project open, shown only when no other number would show, `watched` for an insight the person gets an alert or a subscription for, `built` for an insight the person created or edited recently, `experiment` for a running experiment the person created, `agent` for an insight the person's AI agents read on several days, `evaluation` for the pass rate of an evaluation the person created. Null for metrics computed before this field existed.",
     )
     dashboard_name = serializers.CharField(
         allow_null=True,
@@ -430,6 +460,10 @@ class HighlightMetricSerializer(DataclassSerializer):
     movers = HighlightMoverSerializer(
         many=True,
         help_text="For an insight with several series, the series that changed most last period, biggest change first. Empty otherwise.",
+    )
+    experiment = HighlightExperimentResultSerializer(
+        allow_null=True,
+        help_text="The primary metric result of an experiment. Then `value` is the change of `variant` against the control, in percent, and `series` is empty. Null for other metrics.",
     )
 
     class Meta:
@@ -533,3 +567,93 @@ class HighlightsSerializer(DataclassSerializer):
 
     class Meta:
         dataclass = Highlights
+
+
+class SeasonalActionSerializer(DataclassSerializer):
+    kind = serializers.ChoiceField(
+        choices=SeasonalActionKind.choices,
+        help_text="What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.",
+    )
+    prompt = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For ask_ai, the prompt PostHog AI starts with. Null for other actions.",
+    )
+    path = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_page, the path inside the project to open, such as /error_tracking. Null for other actions.",
+    )
+    button_text = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_page and open_url, the button text. Null for other actions.",
+    )
+    url = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text="For open_url, the posthog.com page to open in a new tab. Null for other actions.",
+    )
+
+    class Meta:
+        dataclass = SeasonalAction
+
+
+class SeasonalChoiceSerializer(DataclassSerializer):
+    key = serializers.CharField(help_text="Stable key of the choice within its item, such as insight:abc123.")
+    title = serializers.CharField(help_text="Name of the thing to act on, such as an insight or a flag.")
+    detail = serializers.CharField(help_text="Short note on why it is listed or its state, such as Pinned.")
+    path = serializers.CharField(help_text="The path inside the project to open for this choice.")
+    button_text = serializers.CharField(help_text="The button text, or the state to show when the choice is done.")
+    done = serializers.BooleanField(help_text="Whether this choice is already done, such as an insight with an alert.")
+
+    class Meta:
+        dataclass = SeasonalChoice
+
+
+class SeasonalChecklistItemSerializer(DataclassSerializer):
+    key = serializers.CharField(help_text="Stable key of the item within its campaign. Progress is stored by this key.")
+    title = serializers.CharField(help_text="Short title of the item.")
+    description = serializers.CharField(help_text="One or two sentences on why the item matters.")
+    icon = serializers.ChoiceField(
+        choices=SeasonalItemIcon.choices, allow_null=True, help_text="Icon to show next to the item, or null for none."
+    )
+    action = SeasonalActionSerializer(help_text="What the item's button does.")
+    done = serializers.BooleanField(
+        allow_null=True,
+        help_text="Whether PostHog can see the item is already done for this person. Null when it cannot tell, so the person ticks it.",
+    )
+    choices = SeasonalChoiceSerializer(
+        many=True,
+        help_text="Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action.",
+    )
+    choices_title = serializers.CharField(
+        allow_null=True,
+        help_text="Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.",
+    )
+
+    class Meta:
+        dataclass = SeasonalChecklistItem
+
+
+class SeasonalChecklistSerializer(DataclassSerializer):
+    campaign = serializers.CharField(help_text="Key of the campaign. A new key starts everyone's progress again.")
+    title = serializers.CharField(help_text="Title of the checklist.")
+    description = serializers.CharField(help_text="Text under the title.")
+    reason = serializers.CharField(allow_null=True, help_text="Why the person sees these items, or null.")
+    badge = serializers.CharField(allow_null=True, help_text="Short badge next to the title, or null.")
+    bubble = serializers.CharField(help_text="Text in the speech bubble above the hedgehog.")
+    done_title = serializers.CharField(help_text="Title once every item is done.")
+    done_description = serializers.CharField(help_text="Text under the title once every item is done.")
+    accessories = serializers.ListField(
+        child=serializers.ChoiceField(choices=HogAccessory.choices),
+        help_text="Accessories the hedgehog wears, drawn in order.",
+    )
+    snow = serializers.BooleanField(help_text="Whether snow falls when the checklist opens and when it is finished.")
+    lights = serializers.BooleanField(help_text="Whether a string of lights runs along the top of the checklist.")
+    items = SeasonalChecklistItemSerializer(
+        many=True, help_text="Items in order. Items with a broken action are left out."
+    )
+
+    class Meta:
+        dataclass = SeasonalChecklist

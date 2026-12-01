@@ -130,22 +130,61 @@ describe('query', () => {
         expect(queryCompletedCalls[0][1]).not.toHaveProperty('result_poll_timing')
     })
 
-    it('emits a specific event on a HogQLQuery', async () => {
+    it('submits and polls a query against an explicitly scoped team', async () => {
+        const requestedPaths: string[] = []
+        useMocks({
+            post: {
+                '/api/environments/:team_id/query/:kind': ({ request }) => {
+                    requestedPaths.push(new URL(request.url).pathname)
+                    return [200, { query_status: { id: 'scoped-query', complete: false } }]
+                },
+            },
+            get: {
+                '/api/environments/:team_id/query/:id': ({ request }) => {
+                    requestedPaths.push(new URL(request.url).pathname)
+                    return [200, { query_status: { id: 'scoped-query', complete: true, results: { results: [] } } }]
+                },
+            },
+        })
+        jest.useFakeTimers()
+        const query: HogQLQuery = { kind: NodeKind.HogQLQuery, query: 'select 1' }
+
+        try {
+            const response = performQuery(query, { teamId: 99 }, 'async')
+            await jest.advanceTimersByTimeAsync(500)
+            await expect(response).resolves.toEqual({ results: [] })
+        } finally {
+            jest.useRealTimers()
+        }
+
+        expect(requestedPaths).toEqual(['/api/projects/99/query/HogQLQuery/', '/api/projects/99/query/scoped-query'])
+    })
+
+    it.each([undefined, 'metadata'] as const)('captures HogQLQuery telemetry with mode %s', async (queryTelemetry) => {
         const captureSpy = jest.spyOn(posthog, 'capture')
+        const querySpy = jest.spyOn(api, 'query')
         const q: HogQLQuery = setLatestVersionsOnQuery({
             kind: NodeKind.HogQLQuery,
-            query: 'select * from events',
+            query: "select 'person@example.com' from events",
         })
         captureSpy.mockClear()
-        await performQuery(q)
+        const response = await performQuery(q, { queryTelemetry })
+        expect(querySpy.mock.calls.at(-1)?.[0]).toEqual(q)
+        expect(response).toMatchObject({ clickhouse: 'clickhouse string', hogql: 'hogql string' })
         const queryCompletedCalls = captureSpy.mock.calls.filter((call) => call[0] === 'query completed')
         expect(queryCompletedCalls).toHaveLength(1)
         expect(queryCompletedCalls[0][1]).toMatchObject({
-            query: q,
+            query: queryTelemetry === 'metadata' ? { kind: NodeKind.HogQLQuery } : q,
             duration: expect.any(Number),
-            clickhouse_sql: expect.any(String),
             is_cached: false,
         })
+        if (queryTelemetry === 'metadata') {
+            expect(queryCompletedCalls[0][1]?.query).toEqual({ kind: NodeKind.HogQLQuery })
+            expect(queryCompletedCalls[0][1]).not.toHaveProperty('clickhouse_sql')
+            expect(JSON.stringify(queryCompletedCalls[0][1])).not.toContain('person@example.com')
+        } else {
+            expect(queryCompletedCalls[0][1]).toHaveProperty('clickhouse_sql', 'clickhouse string')
+        }
     })
 
     it('keeps each retry timing on the existing completion event and flattens the final attempt', async () => {
@@ -284,7 +323,12 @@ describe('query', () => {
         })
     })
 
-    it.each([undefined, 'client-query-id'])('emits an event when a query errors with query ID %s', async (queryId) => {
+    it.each<[string | undefined, 'metadata' | undefined]>([
+        [undefined, undefined],
+        ['client-query-id', undefined],
+        [undefined, 'metadata'],
+        ['client-query-id', 'metadata'],
+    ])('captures failed queries with query ID %s and telemetry mode %s', async (queryId, queryTelemetry) => {
         const captureSpy = jest.spyOn(posthog, 'capture')
         const q: EventsQuery = setLatestVersionsOnQuery({
             kind: NodeKind.EventsQuery,
@@ -293,13 +337,13 @@ describe('query', () => {
         })
         captureSpy.mockClear()
         await expect(async () => {
-            await performQuery(q, undefined, undefined, queryId)
+            await performQuery(q, { queryTelemetry }, undefined, queryId)
         }).rejects.toThrow(ApiError)
 
         const queryFailedCalls = captureSpy.mock.calls.filter((call) => call[0] === 'query failed')
         expect(queryFailedCalls).toHaveLength(1)
         expect(queryFailedCalls[0][1]).toMatchObject({
-            query: q,
+            query: queryTelemetry === 'metadata' ? { kind: NodeKind.EventsQuery } : q,
             queryId,
             duration: expect.any(Number),
             error_status: 500,
@@ -312,7 +356,63 @@ describe('query', () => {
         })
         // Raw error text must stay out of telemetry
         expect(queryFailedCalls[0][1]).not.toHaveProperty('error_message')
+        if (queryTelemetry === 'metadata') {
+            expect(queryFailedCalls[0][1]?.query).toEqual({ kind: NodeKind.EventsQuery })
+            expect(queryFailedCalls[0][1]).not.toHaveProperty('clickhouse_sql')
+        }
     })
+
+    it.each(['success', 'failure'])(
+        'can omit execution telemetry on %s without changing the query request',
+        async (outcome) => {
+            const captureSpy = jest.spyOn(posthog, 'capture')
+            const query: HogQLQuery = {
+                kind: NodeKind.HogQLQuery,
+                query: 'select name from example_engagements where org_id = {account_external_id}',
+                values: { account_external_id: 'example-account' },
+            }
+            const requests: unknown[] = []
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/query/:kind': async ({ request }) => {
+                        const body = (await request.json()) as Record<string, unknown>
+                        requests.push(body.query)
+                        return outcome === 'success'
+                            ? {
+                                  results: [['Example result']],
+                                  clickhouse: 'SELECT name FROM example_engagements',
+                                  used_data_warehouse_sources: [
+                                      {
+                                          id: 'example-source',
+                                          source_type: 'Postgres',
+                                          table_name: 'example_engagements',
+                                          uses_history_table: true,
+                                      },
+                                  ],
+                              }
+                            : [400, { detail: 'Invalid query in example_engagements' }]
+                    },
+                },
+            })
+            captureSpy.mockClear()
+
+            const result = performQuery(query, { captureQueryTelemetry: false })
+            if (outcome === 'success') {
+                await expect(result).resolves.toMatchObject({ results: [['Example result']] })
+            } else {
+                await expect(result).rejects.toMatchObject({ status: 400 })
+            }
+
+            expect(requests).toEqual([query])
+            expect(
+                captureSpy.mock.calls.filter(([event]) =>
+                    ['query completed', 'query failed', 'data warehouse history table queried'].includes(
+                        event as string
+                    )
+                )
+            ).toEqual([])
+        }
+    )
 
     it('does not emit a query failed event when the request is aborted', async () => {
         const captureSpy = jest.spyOn(posthog, 'capture')

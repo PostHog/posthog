@@ -426,7 +426,7 @@ class TestWizardRunViewSet(APIBaseTest):
             )
         )
 
-        self._authenticate_personal_api_key(["wizard_session:read", "wizard_session:write"])
+        self._authenticate_personal_api_key(["wizard_run:read", "wizard_run:write", "wizard_session:read"])
 
         for url in (
             self._url(),
@@ -691,6 +691,9 @@ class TestWizardRunViewSet(APIBaseTest):
                         "head_branch": "posthog/wizard-123",
                         "base_branch": "master",
                         "created_at": artifact["created_at"],
+                        "state": "open",
+                        "merged_at": None,
+                        "closed_at": None,
                     }
                 ],
             },

@@ -18,9 +18,11 @@
  */
 import { describe, expect, it } from 'vitest'
 
+import type { Schemas } from '@/api/generated'
 import type { Experiment } from '@/schema/experiments'
 import {
     buildMetricEntries,
+    collectHealth,
     ExperimentExposureQuerySchema,
     ExperimentSchema,
     transformExperimentResults,
@@ -310,6 +312,90 @@ describe('transformExperimentResults', () => {
         expect(result.experiment.saved_metrics).toEqual([savedMetric])
     })
 
+    it('opens with a short health overview of both sources, most severe first, and keeps the full findings out', () => {
+        const findingText = {
+            actions: [],
+            detail: 'detail',
+            diagnostic_ref: null,
+            evidence: {},
+            reason: null,
+            subcode: null,
+            title: 'title',
+        }
+        const exposureFindings = [
+            {
+                ...findingText,
+                code: 'multiple_variants_share' as const,
+                check: 'multiple_variants_share' as const,
+                severity: 'info' as const,
+            },
+            { ...findingText, code: 'srm' as const, check: 'srm' as const, severity: 'critical' as const },
+        ]
+        const exposureChecks = [
+            {
+                key: 'srm' as const,
+                name: 'Sample ratio mismatch',
+                description: 'Compares the split with the configured one.',
+                reason: null,
+                status: 'finding' as const,
+                values: { p_value: 0.0001 },
+            },
+            {
+                key: 'zero_exposures' as const,
+                name: 'No exposures',
+                reason: 'Runs after launch',
+                status: 'not_applicable' as const,
+            },
+        ]
+        const configHealth = {
+            findings: [
+                {
+                    ...findingText,
+                    code: 'split_changed_mid_run' as const,
+                    check: 'split_changed_mid_run' as const,
+                    severity: 'warning' as const,
+                },
+            ],
+            checks: [
+                {
+                    key: 'split_changed_mid_run' as const,
+                    name: 'Split changed after launch',
+                    description: 'Compares the variant split with the one at launch.',
+                    reason: null,
+                    status: 'finding' as const,
+                    values: {},
+                    rule: null,
+                    rows: [],
+                    as_of: '2026-11-03T10:00:00Z',
+                },
+            ],
+        }
+        const experiment = makeExperiment({ metrics: [], primary_metrics_ordered_uuids: [] })
+
+        const result = transformExperimentResults({
+            experiment,
+            exposures: { ...baseExposures, health_findings: exposureFindings, health_checks: exposureChecks },
+            primaryMetricEntries: [],
+            secondaryMetricEntries: [],
+            primaryMetricsResults: [],
+            secondaryMetricsResults: [],
+            health: collectHealth([configHealth, { findings: exposureFindings, checks: exposureChecks }]),
+        })
+
+        expect(Object.keys(result)[0]).toBe('health')
+        expect(result.health.summary).toBe(
+            'Findings: 1 critical, 1 warning, 1 info. Checks: 2 finding, 1 not_applicable.'
+        )
+        expect(result.health.findings).toEqual([
+            { severity: 'critical', code: 'srm', title: 'title' },
+            { severity: 'warning', code: 'split_changed_mid_run', title: 'title' },
+            { severity: 'info', code: 'multiple_variants_share', title: 'title' },
+        ])
+        expect(result.health.details).toContain('experiment-health-get')
+        expect(result.exposures).not.toHaveProperty('health_findings')
+        expect(result.exposures).not.toHaveProperty('health_checks')
+    })
+
     it('keeps a row with `data: null` when the underlying metric query fails, so positions stay aligned', () => {
         // The API client returns `null` for that row when the per-metric query errors.
         // Erasing the row would shift subsequent positions away from
@@ -456,6 +542,59 @@ describe('transformExperimentResults', () => {
         expect(bdVariants[0]?.step_sessions).toBeUndefined()
         expect(bdVariants[0]?.sum).toBe(55)
         expect(bdVariants[0]?.step_counts).toEqual([55, 27])
+    })
+})
+
+describe('collectHealth', () => {
+    const finding = (
+        code: 'result_ready' | 'srm',
+        severity: 'warning' | 'info'
+    ): Schemas.ExperimentExposureHealthFinding | Schemas.ExperimentHealthFinding => ({
+        code,
+        check: code,
+        severity,
+        actions: [],
+        detail: 'detail',
+        diagnostic_ref: null,
+        evidence: {},
+        reason: null,
+        subcode: null,
+        title: 'title',
+    })
+    const resultCheck = {
+        key: 'result_ready' as const,
+        name: 'When to end the experiment',
+        description: 'Checks whether the primary metric has its answer.',
+        reason: null,
+        status: 'finding' as const,
+        values: {},
+        rule: null,
+        rows: [],
+        as_of: '2026-11-03T10:00:00Z',
+    }
+
+    it.each([
+        {
+            name: 'drops the note that the result is ready next to a bias warning of the exposure query',
+            srmSeverity: 'warning' as const,
+            expected: { codes: ['srm'], check: 'not_applicable:A warning says that the results can be biased' },
+        },
+        {
+            name: 'keeps the note that the result is ready next to a small sample ratio mismatch',
+            srmSeverity: 'info' as const,
+            expected: { codes: ['result_ready', 'srm'], check: 'finding:null' },
+        },
+    ])('$name', ({ srmSeverity, expected }) => {
+        const health = collectHealth([
+            { findings: [finding('result_ready', 'info')], checks: [resultCheck] },
+            { findings: [finding('srm', srmSeverity)] },
+        ])
+
+        const check = health.checks.find(({ key }) => key === 'result_ready')
+        expect({
+            codes: health.findings.map(({ code }) => code),
+            check: `${check?.status}:${check?.reason}`,
+        }).toEqual(expected)
     })
 })
 

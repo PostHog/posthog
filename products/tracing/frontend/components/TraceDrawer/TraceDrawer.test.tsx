@@ -164,14 +164,8 @@ describe('TraceDrawer', () => {
     })
 
     // Fails when the view stops passing the trace's spans to the inspector: the Operations tab then
-    // disappears and the inspector falls back to Attributes. Also fails when the tab shows with its flag off,
-    // or when the flag empties the operation spans, which other views of the trace build on.
-    it.each([
-        { flagOn: true, shows: true },
-        { flagOn: false, shows: false },
-    ])('with the Operations tab flag on: $flagOn, shows the operations of the trace: $shows', ({ flagOn, shows }) => {
-        featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TRACING_TRACE_OPERATIONS_TAB]: flagOn })
+    // disappears and the inspector falls back to Attributes.
+    it('shows the operations of the trace', () => {
         renderDrawer(
             {
                 spans: [
@@ -188,37 +182,30 @@ describe('TraceDrawer', () => {
             'operations'
         )
 
-        expect(screen.queryByText('Operations') !== null).toBe(shows)
-        expect(screen.queryByText('2 operations · 2 spans') !== null).toBe(shows)
+        expect(screen.queryByText('Operations')).not.toBeNull()
+        expect(screen.queryByText('2 operations · 2 spans')).not.toBeNull()
         expect(traceViewLogic({ id: 'trace-drawer-test' }).values.operationSpans).toHaveLength(2)
     })
 
-    // Fails when the Metrics tab needs a gate other than the metrics product flag and metrics view access,
-    // or when the tab shows without one of them.
+    // Fails when the Metrics tab needs a gate other than metrics view access, or shows without it.
     it.each([
-        { metricsFlag: true, access: AccessControlLevel.Viewer, shows: true },
-        { metricsFlag: false, access: AccessControlLevel.Viewer, shows: false },
-        { metricsFlag: true, access: AccessControlLevel.None, shows: false },
-    ])(
-        'with the metrics flag on: $metricsFlag and metrics access: $access, shows the Metrics tab: $shows',
-        ({ metricsFlag, access, shows }) => {
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METRICS]: metricsFlag })
-            window.POSTHOG_APP_CONTEXT = {
-                ...window.POSTHOG_APP_CONTEXT,
-                resource_access_control: {
-                    ...window.POSTHOG_APP_CONTEXT?.resource_access_control,
-                    [AccessControlResourceType.Metrics]: access,
-                },
-            } as AppContext
-            renderDrawer({ spans: [makeSpan({ trace_id: 'abc123', span_id: 'span-1', is_root_span: true })] })
+        { access: AccessControlLevel.Viewer, shows: true },
+        { access: AccessControlLevel.None, shows: false },
+    ])('with metrics access: $access, shows the Metrics tab: $shows', ({ access, shows }) => {
+        window.POSTHOG_APP_CONTEXT = {
+            ...window.POSTHOG_APP_CONTEXT,
+            resource_access_control: {
+                ...window.POSTHOG_APP_CONTEXT?.resource_access_control,
+                [AccessControlResourceType.Metrics]: access,
+            },
+        } as AppContext
+        renderDrawer({ spans: [makeSpan({ trace_id: 'abc123', span_id: 'span-1', is_root_span: true })] })
 
-            const tabBar = within(
-                document.querySelector('[data-attr="tracing-inspector-tabs"] [role="tablist"]') as HTMLElement
-            )
-            expect(tabBar.queryByText('Metrics') !== null).toBe(shows)
-        }
-    )
+        const tabBar = within(
+            document.querySelector('[data-attr="tracing-inspector-tabs"] [role="tablist"]') as HTMLElement
+        )
+        expect(tabBar.queryByText('Metrics') !== null).toBe(shows)
+    })
 
     // Fails when a click on the tab already on screen sends the tab event. The span has no query, so the chosen
     // Query tab falls back to Attributes, and a click on Attributes changes nothing the person sees. The click on
@@ -250,10 +237,6 @@ describe('TraceDrawer', () => {
                 name,
                 is_root_span: parent_span_id === '',
             })
-        const setCallTreeFlag = (on: boolean): void => {
-            featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TRACING_TRACE_CALL_TREE]: on })
-        }
 
         setupChartTests()
         // The flame graph's rows are 22px tall and the chart is 800px wide in jsdom.
@@ -266,7 +249,6 @@ describe('TraceDrawer', () => {
             // jsdom lays nothing out, so the virtualized span tree needs a size to render rows into.
             jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600)
             jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1000)
-            setCallTreeFlag(true)
         })
         afterEach(() => {
             jest.restoreAllMocks()
@@ -297,17 +279,6 @@ describe('TraceDrawer', () => {
             expect(captureSpy.mock.calls.filter(([event]) => event === 'tracing trace view changed')).toEqual([
                 ['tracing trace view changed', { view: 'calltree', surface: 'drawer' }],
             ])
-        })
-
-        it('with the flag off, shows no toggle and keeps the span tree for a stored call tree', () => {
-            setCallTreeFlag(false)
-            tracingConfigLogic.mount()
-            tracingConfigLogic.actions.setTraceViewMode('calltree', 'drawer')
-            renderDrawer({ spans: [traceSpan('span-1', '', 'checkout-api', 'POST /orders')] })
-
-            expect(document.querySelector('[data-attr="tracing-trace-view-calltree"]')).toBeNull()
-            expect(document.querySelector('[data-attr="trace-dialog-span-row"]')).not.toBeNull()
-            expect(captureSpy.mock.calls.filter(([event]) => event === 'tracing trace view changed')).toEqual([])
         })
 
         // Two services run GET /x, so a focus that matches on the name alone opens the wrong one.

@@ -1,13 +1,19 @@
 """The saved-query viewset and the request bodies of its actions."""
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
-from django.db.models import Model, Prefetch
+from django.db import transaction
+from django.db.models import Expression, JSONField, Model, Value
+from django.db.models.fields.json import KeyTransform
 
 import structlog
 from asgiref.sync import async_to_sync
 from drf_spectacular.utils import OpenApiResponse, extend_schema
+from opentelemetry import trace
 from rest_framework import exceptions, filters, request, response, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -18,12 +24,19 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
+from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
+from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
-from posthog.models.activity_logging.activity_log import Detail, load_activity, log_activity
+from posthog.models.activity_logging.activity_log import Change, Detail, load_activity, log_activity
 from posthog.models.activity_logging.activity_page import activity_page_response, parse_activity_page_params
-from posthog.rate_limit import MaterializationRateThrottle, RunSavedQueryRateThrottle
+from posthog.rate_limit import (
+    MaterializationRateThrottle,
+    ModelRenameBurstRateThrottle,
+    ModelRenameSustainedRateThrottle,
+    RunSavedQueryRateThrottle,
+)
 from posthog.temporal.common.client import sync_connect
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
@@ -35,12 +48,20 @@ from products.data_modeling.backend.facade.api import (
     MaterializationRanRecentlyError,
     MaterializationRefusedError,
     MaterializationRunDirection,
+    ModelRenameBlockedError,
+    ModelRenamePlan,
+    ModelRenamePlanStaleError,
+    ModelRenameRefusedError,
     SavedQueryNotFoundError,
+    allowed_saved_query_ids,
+    apply_model_rename,
     delete_saved_query_by_id,
     disable_saved_query_materialization,
     enable_saved_query_materialization,
+    plan_model_rename,
     run_related_node_materializations,
 )
+from products.data_modeling.backend.facade.contracts import VIEW_ENGINE_ANNOTATIONS
 from products.data_modeling.backend.facade.flags import is_managed_viewset_enabled
 from products.data_modeling.backend.facade.models import (
     DataModelingJob,
@@ -48,15 +69,25 @@ from products.data_modeling.backend.facade.models import (
     DataWarehouseSavedQuery,
     Node,
     NodeType,
-    ViewEngine,
 )
 from products.managed_warehouse.backend.facade.sql_editor import managed_trino_query_flag_enabled
 from products.warehouse_sources.backend.facade.api import team_has_had_direct_query_source
 from products.warehouse_sources.backend.facade.models import sync_frequency_to_sync_frequency_interval
 
 from . import editing, incremental_config, lifecycle, lineage, sync_cadence, view_state
+from .rename_reporting import RENAME_EVENT, RenameReport, RenameStage, route_saved_query_id
 
 logger = structlog.get_logger(__name__)
+
+
+def _view_engine_annotations(*, read_query_keys: bool) -> dict[str, Expression]:
+    """Annotations that let `ViewEngine.from_annotated` build the engine of a row whose `query` is deferred.
+
+    Reading the keys still detoasts `query`. With `read_query_keys=False` every row reads as ClickHouse.
+    """
+    if read_query_keys:
+        return {name: KeyTransform(key, "query") for key, name in VIEW_ENGINE_ANNOTATIONS.items()}
+    return {name: Value(None, output_field=JSONField()) for name in VIEW_ENGINE_ANNOTATIONS.values()}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -153,10 +184,26 @@ class SavedQueryRunSerializer(serializers.Serializer):
         return attrs
 
 
+class SavedQueryRunSkippedNodeSerializer(serializers.Serializer):
+    node_id = serializers.UUIDField(help_text="The data model node left out of the run.")
+    name = serializers.CharField(help_text="Name of the view left out of the run.")
+    reason = serializers.CharField(
+        help_text="Why the view was left out: its query doesn't compile, or it depends on a view whose query doesn't compile."
+    )
+
+
 class SavedQueryRunResponseSerializer(serializers.Serializer):
     node_ids = serializers.ListField(
         child=serializers.UUIDField(),
         help_text="The data model nodes included in the run.",
+    )
+    skipped = SavedQueryRunSkippedNodeSerializer(
+        many=True,
+        help_text=(
+            "Views an upstream or downstream run selected but left out, because their query doesn't compile or "
+            "they depend on one that doesn't. Their sources can't be checked against your access, so they don't "
+            "run. Always empty for a run of only this view."
+        ),
     )
 
 
@@ -173,6 +220,79 @@ class SavedQueryMaterializeSerializer(serializers.Serializer):
             "often than a downstream view or endpoint needs."
         ),
     )
+
+
+RENAME_NAME_HELP_TEXT = "The model's new name."
+RENAME_BLOCKED_DETAIL = (
+    "A view that references this one cannot be updated, so the rename was not applied. "
+    "Request the rename plan to see which one."
+)
+RENAME_NEEDS_EDIT_ACCESS_DETAIL = "You need edit access to every model that reads this model to rename it."
+RENAME_PLAN_STALE_DETAIL = (
+    "The views that reference this one changed after the rename plan was made. Request the plan again."
+)
+
+
+class SavedQueryRenamePlanRequestSerializer(serializers.Serializer):
+    """Body of the `rename_plan` action."""
+
+    name = serializers.CharField(help_text=RENAME_NAME_HELP_TEXT)
+
+
+class SavedQueryRenameRequestSerializer(serializers.Serializer):
+    """Body of the `rename` action."""
+
+    name = serializers.CharField(help_text=RENAME_NAME_HELP_TEXT)
+    plan_token = serializers.CharField(
+        help_text="The plan_token of the rename plan you reviewed for this name. The rename is refused "
+        "with a 409 when the models that read this model changed after that plan was made."
+    )
+
+
+class SavedQueryRenameRewriteSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="Id of the model whose query the rename updates.")
+    name = serializers.CharField(help_text="Name of that model.")
+    before = serializers.CharField(help_text="The model's SQL now.")
+    after = serializers.CharField(help_text="The model's SQL after the rename. Only the references change.")
+
+
+class SavedQueryRenameBlockedSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="Id of the model whose query cannot be updated.")
+    name = serializers.CharField(help_text="Name of that model.")
+    reason = serializers.CharField(
+        help_text="Why its query cannot be updated, as a sentence to show the user: the SQL is not valid HogQL, "
+        "or the updated SQL could not be proven equivalent to the original."
+    )
+
+
+class SavedQueryRenameJoinSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="Id of the saved join the rename updates.")
+    # The metaclass moves declared fields off the class, so this does not replace `Field.field_name` at runtime.
+    field_name = serializers.CharField(  # type: ignore[assignment]
+        help_text="Name of the join field on the source table."
+    )
+    source_table_name_before = serializers.CharField(help_text="The join's source table now.")
+    source_table_name_after = serializers.CharField(help_text="The join's source table after the rename.")
+    joining_table_name_before = serializers.CharField(help_text="The table the join joins now.")
+    joining_table_name_after = serializers.CharField(help_text="The table the join joins after the rename.")
+
+
+class SavedQueryRenamePlanSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="The name the model is stored under after the rename.")
+    dependents = SavedQueryRenameRewriteSerializer(
+        many=True, help_text="The models that read this model, with their SQL before and after."
+    )
+    blocked = SavedQueryRenameBlockedSerializer(
+        many=True,
+        help_text="The models that read this model and whose SQL cannot be updated. "
+        "The rename is refused while any model is blocked.",
+    )
+    joins = SavedQueryRenameJoinSerializer(
+        many=True,
+        help_text="The saved joins that name this model as their source or joining table. "
+        "The rename changes that name to the new one.",
+    )
+    plan_token = serializers.CharField(help_text="Send this back to the `rename` action to apply this plan.")
 
 
 class SavedQueryListQuerySerializer(serializers.Serializer):
@@ -199,17 +319,19 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()
         context["include_columns"] = self._include_columns
-        context["report_view_actions"] = self.action in {"create", "update", "partial_update"}
+        context["report_view_actions"] = self.action in {"create", "update", "partial_update", "rename"}
         request_data = getattr(self.request, "data", {})
         # Read actions stay out: building a database selects every view in the team, SQL body
         # included, and neither serializer reads it. Only the write paths below do, to check a
         # name collision and to resolve a query's source tables.
-        should_include_database = self.action == "create" or (
+        should_include_database = self.action in {"create", "rename", "rename_plan"} or (
             self.action in {"update", "partial_update"} and ("name" in request_data or "query" in request_data)
         )
 
         if should_include_database:
-            context["database"] = Database.create_for(team_id=self.team_id, user=cast(User, self.request.user))
+            context["database"] = Database.create_for(
+                team_id=self.team_id, user=cast(User, self.request.user), trigger="saved_query_save"
+            )
         return context
 
     @validated_request(
@@ -218,7 +340,9 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
     )
     def list(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         self._include_columns = request.validated_query_data["include_columns"]
-        return super().list(request, *args, **kwargs)
+        listed = super().list(request, *args, **kwargs)
+        trace.get_current_span().set_attribute("saved_query_count", len(listed.data["results"]))
+        return listed
 
     def get_serializer_class(self):
         if self.action == "list":
@@ -231,13 +355,6 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                 "created_by",
                 "managed_viewset",
                 "column_annotations",
-                Prefetch(
-                    "datamodelingjob_set",
-                    queryset=DataModelingJob.objects.filter(engine=DataModelingJobEngine.CLICKHOUSE).order_by(
-                        "-last_run_at"
-                    )[:1],
-                    to_attr="jobs",
-                ),
             )
             # Both serializers read `folder.id` and `folder.name`, so without the join Django
             # fetches the folder once per foldered view.
@@ -260,7 +377,10 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             read_query_keys = managed_trino_query_flag_enabled(
                 self.team.organization_id
             ) or team_has_had_direct_query_source(self.team.pk)
-            base_queryset = base_queryset.annotate(**ViewEngine.queryset_annotations(read_query_keys=read_query_keys))
+            base_queryset = base_queryset.annotate(
+                **_view_engine_annotations(read_query_keys=read_query_keys),
+                **view_state.serving_run_annotations(),
+            )
 
         if self.action == "list" and not self._include_columns:
             base_queryset = base_queryset.defer("columns")
@@ -315,8 +435,11 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         request=SavedQueryRunSerializer,
         responses={
             200: SavedQueryRunResponseSerializer,
+            400: OpenApiResponse(
+                description="The body is invalid, the view can't be materialized, or this view's query doesn't compile."
+            ),
             403: OpenApiResponse(
-                description="You can't edit every view in the run, or engine is 'trino' and the organization has no managed warehouse."
+                description="You can't edit every view in the run, a view in the run reads a table you don't have access to, or engine is 'trino' and the organization has no managed warehouse."
             ),
             409: OpenApiResponse(
                 description="engine is 'trino' and a managed warehouse run is already in progress, or the run started from the PostHog app and a view it would build is still running."
@@ -336,7 +459,10 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         """Run this saved query."""
         from products.data_modeling.backend.facade.api import (
             TRINO_INCREMENTAL_SCOPE,
+            MaterializationRunTrigger,
             MissingDagNodeError,
+            StartedNodeRun,
+            assert_user_can_read_saved_query,
             clear_incremental_state,
             materialize_saved_query,
             raise_if_manual_run_is_refused,
@@ -369,7 +495,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                     else frozenset({NodeType.METRIC})
                 )
                 if on_trino:
-                    node_ids = run_trino_node_materializations(
+                    run = run_trino_node_materializations(
                         self.team_id,
                         node.id,
                         direction=direction,
@@ -378,7 +504,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                         hidden_types=hidden_types,
                     )
                 else:
-                    node_ids = run_related_node_materializations(
+                    run = run_related_node_materializations(
                         self.team_id,
                         node.id,
                         direction=direction,
@@ -387,6 +513,8 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                         hidden_types=hidden_types,
                     )
             else:
+                # A run publishes the view's rows, so it needs the same read access to the sources as the paths above.
+                assert_user_can_read_saved_query(saved_query, cast(User, request.user))
                 # Checked before the watermark is dropped below, so a refused full refresh changes nothing.
                 raise_if_manual_run_is_refused(self.team_id, saved_query.id, from_browser_session=from_browser_session)
                 if body.validated_data["full_refresh"]:
@@ -396,8 +524,10 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                     # incrementally instead.
                     clear_incremental_state(saved_query)
                     clear_incremental_state(saved_query, scope=TRINO_INCREMENTAL_SCOPE)
-                node_id = materialize_saved_query(saved_query, triggered_by_id=request.user.pk)
-                node_ids = [str(node_id)]
+                node_id = materialize_saved_query(
+                    saved_query, trigger=MaterializationRunTrigger.MANUAL, triggered_by_id=request.user.pk
+                )
+                run = StartedNodeRun(node_ids=[str(node_id)], skipped=[])
         except MissingDagNodeError:
             raise exceptions.ValidationError(
                 detail="This view isn't fully set up to materialize. Save the query again, then try syncing."
@@ -420,7 +550,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             detail=Detail(name=saved_query.name),
         )
 
-        return response.Response({"node_ids": node_ids}, status=status.HTTP_200_OK)
+        return response.Response(SavedQueryRunResponseSerializer(run).data, status=status.HTTP_200_OK)
 
     @extend_schema(
         request=incremental_config.CheckIncrementalSerializer,
@@ -700,6 +830,207 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         )
 
         return response.Response(status=status.HTTP_200_OK)
+
+    def _validated_new_name(self, saved_query: DataWarehouseSavedQuery, name: str) -> tuple[str, dict[str, Any]]:
+        """The validated name, and the serializer context it was checked with, which carries a built database."""
+        serializer = self.get_serializer(saved_query, data={"name": name}, partial=True)
+        serializer.is_valid(raise_exception=True)
+        new_name = serializer.validated_data["name"]
+        if new_name == saved_query.name:
+            raise serializers.ValidationError({"name": "The model already has this name."})
+        return new_name, serializer.context
+
+    def _require_edit_access(self, plan: ModelRenamePlan) -> None:
+        # A rename writes the SQL of every model it lists, so it needs the same access as editing each one.
+        ids = [item.saved_query_id for item in (*plan.rewrites, *plan.blocked)]
+        if ids and not set(ids) <= allowed_saved_query_ids(
+            self.team_id, self.user_access_control, required_level="editor", ids=ids
+        ):
+            raise exceptions.PermissionDenied(RENAME_NEEDS_EDIT_ACCESS_DETAIL)
+
+    def _send_rename_report(self, report: RenameReport, error: Exception | None) -> None:
+        properties = report.properties(error)
+        if properties is None:
+            return
+        try:
+            report_user_action(self.request.user, RENAME_EVENT, properties, team=self.team, request=self.request)
+            return
+        except Exception:
+            # A malformed optional header, such as a Referer that does not parse, makes the properties taken from
+            # the request raise. A caller controls that header, so this failure is logged but not sent to error
+            # tracking. The retry below sends the event without those properties.
+            logger.warning(
+                "Failed to report rename with request properties", analytics_event=RENAME_EVENT, exc_info=True
+            )
+        try:
+            report_user_action(self.request.user, RENAME_EVENT, properties, team=self.team)
+        except Exception as reporting_error:
+            capture_exception(reporting_error)
+            logger.exception("Failed to report rename", analytics_event=RENAME_EVENT)
+
+    @contextmanager
+    def _reporting_rename(self, stage: RenameStage) -> Iterator[RenameReport]:
+        """Report one event for the request, whatever way it ends, and let the error go on unchanged."""
+        report = RenameReport(stage=stage, saved_query_id=route_saved_query_id(self.kwargs.get("pk")))
+        try:
+            yield report
+        except Exception as error:
+            self._send_rename_report(report, error)
+            raise
+        self._send_rename_report(report, None)
+
+    @extend_schema(
+        request=SavedQueryRenamePlanRequestSerializer,
+        responses={
+            200: SavedQueryRenamePlanSerializer,
+            403: OpenApiResponse(description=RENAME_NEEDS_EDIT_ACCESS_DETAIL),
+        },
+    )
+    @action(
+        methods=["POST"],
+        detail=True,
+        required_scopes=["warehouse_view:write"],
+        throttle_classes=[ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle],
+    )
+    def rename_plan(self, request: request.Request, *args, **kwargs) -> response.Response:
+        """Show what renaming this model changes in the models that read it and the joins that name it.
+
+        Changes nothing.
+        """
+        with self._reporting_rename("plan") as report:
+            saved_query: DataWarehouseSavedQuery = self.get_object()
+            body = SavedQueryRenamePlanRequestSerializer(data=request.data)
+            body.is_valid(raise_exception=True)
+            new_name, _ = self._validated_new_name(saved_query, body.validated_data["name"])
+
+            started = time.monotonic()
+            try:
+                plan = plan_model_rename(self.team, saved_query.id, new_name)
+            except ModelRenameRefusedError as error:
+                raise serializers.ValidationError(str(error))
+            finally:
+                report.duration_ms = round((time.monotonic() - started) * 1000)
+            report.plan = plan
+            self._require_edit_access(plan)
+        payload = {
+            "name": new_name,
+            "dependents": [
+                {"id": item.saved_query_id, "name": item.name, "before": item.before, "after": item.after}
+                for item in plan.rewrites
+            ],
+            "blocked": [{"id": item.saved_query_id, "name": item.name, "reason": item.reason} for item in plan.blocked],
+            "joins": [
+                {
+                    "id": item.join_id,
+                    "field_name": item.field_name,
+                    "source_table_name_before": item.source_table_name_before,
+                    "source_table_name_after": item.source_table_name_after,
+                    "joining_table_name_before": item.joining_table_name_before,
+                    "joining_table_name_after": item.joining_table_name_after,
+                }
+                for item in plan.joins
+            ],
+            "plan_token": plan.token,
+        }
+        return response.Response(SavedQueryRenamePlanSerializer(payload).data)
+
+    @extend_schema(
+        request=SavedQueryRenameRequestSerializer,
+        responses={
+            200: editing.DataWarehouseSavedQuerySerializer,
+            403: OpenApiResponse(description=RENAME_NEEDS_EDIT_ACCESS_DETAIL),
+            409: OpenApiResponse(description=RENAME_PLAN_STALE_DETAIL),
+        },
+    )
+    @action(
+        methods=["POST"],
+        detail=True,
+        required_scopes=["warehouse_view:write"],
+        throttle_classes=[ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle],
+    )
+    def rename(self, request: request.Request, *args, **kwargs) -> response.Response:
+        """Rename this model and update the models that read it and the joins that name it, in one change.
+
+        Every reference to the old name becomes the new name, and keeps its `models.` prefix if it had one.
+        The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
+        when any of them is blocked.
+        """
+        with self._reporting_rename("apply") as report:
+            saved_query: DataWarehouseSavedQuery = self.get_object()
+            body = SavedQueryRenameRequestSerializer(data=request.data)
+            body.is_valid(raise_exception=True)
+            old_name = saved_query.name
+            new_name, context = self._validated_new_name(saved_query, body.validated_data["name"])
+
+            def authorize(plan: ModelRenamePlan) -> None:
+                report.plan = plan
+                self._require_edit_access(plan)
+
+            with transaction.atomic():
+                user = cast(User, request.user)
+                was_impersonated = is_impersonated(request)
+                started = time.monotonic()
+                try:
+                    report.plan = apply_model_rename(
+                        self.team,
+                        saved_query.id,
+                        new_name,
+                        body.validated_data["plan_token"],
+                        authorize=authorize,
+                        user=user,
+                        was_impersonated=was_impersonated,
+                    )
+                except ModelRenamePlanStaleError:
+                    raise Conflict(RENAME_PLAN_STALE_DETAIL)
+                except ModelRenameBlockedError:
+                    raise serializers.ValidationError(RENAME_BLOCKED_DETAIL)
+                except ModelRenameRefusedError as error:
+                    raise serializers.ValidationError(str(error))
+                except DataWarehouseSavedQuery.DoesNotExist:
+                    raise exceptions.NotFound()
+                finally:
+                    report.duration_ms = round((time.monotonic() - started) * 1000)
+                log_activity(
+                    organization_id=self.team.organization_id,
+                    team_id=self.team_id,
+                    user=user,
+                    was_impersonated=was_impersonated,
+                    item_id=saved_query.id,
+                    scope="DataWarehouseSavedQuery",
+                    activity="updated",
+                    detail=Detail(
+                        name=new_name,
+                        changes=[
+                            Change(
+                                type="DataWarehouseSavedQuery",
+                                action="changed",
+                                field="name",
+                                before=old_name,
+                                after=new_name,
+                            )
+                        ],
+                    ),
+                )
+        saved_query.refresh_from_db()
+        # The context the name was validated with: a fresh one would build the team's database a third time.
+        serializer = self.get_serializer_class()(saved_query, context=context)
+        # Reported after the commit, with the same properties a rename through PATCH reports.
+        serializer._report_view_action(
+            "view updated",
+            saved_query,
+            {
+                "query_changed": False,
+                "name_changed": True,
+                "description_changed": False,
+                "sync_frequency": None,
+                "soft_update": False,
+                "breaking_column_change_acknowledged": False,
+                "removed_column_count": 0,
+                "affected_downstream_view_count": 0,
+            },
+            self.team,
+        )
+        return response.Response(serializer.data)
 
     @extend_schema(request=None, responses={200: lineage.SavedQueryDependenciesSerializer})
     @action(methods=["GET"], detail=True)

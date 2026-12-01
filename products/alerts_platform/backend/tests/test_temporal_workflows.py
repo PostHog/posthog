@@ -37,6 +37,7 @@ from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 from posthog.models.scoping import team_scope
 
 from products.alerts_platform.backend.delivery.thread_store import PENDING_CLAIM_TTL
+from products.alerts_platform.backend.delivery.transport import DeliveryError, RefusedEverywhere
 from products.alerts_platform.backend.facade.contracts import (
     AlertBatchKey,
     AlertDeliveryRequest,
@@ -428,6 +429,59 @@ async def test_a_split_delivery_sends_every_part_then_routes_each_even_after_one
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal, attempts, fails",
+    [
+        (RefusedEverywhere("1 destination(s) failed: Slack refused the message: not_in_channel."), 1, False),
+        (DeliveryError("2 destination(s) failed: not_in_channel; ConnectTimeout"), 3, True),
+    ],
+)
+async def test_a_delivery_refused_everywhere_completes_without_a_retry(
+    environment: WorkflowEnvironment, refusal: DeliveryError, attempts: int, fails: bool
+) -> None:
+    calls: list[str] = []
+
+    def refused(request: AlertDeliveryRequest) -> None:
+        calls.append(request.configuration_id)
+        raise refusal
+
+    with (
+        patch.object(alert_workflows, "deliver_evaluation", side_effect=refused),
+        patch.object(alert_workflows, "deliver_routes", return_value=0),
+    ):
+        async with Worker(
+            environment.client,
+            task_queue=settings.ALERTS_PLATFORM_DELIVERY_TASK_QUEUE,
+            workflows=DELIVERY_WORKFLOWS,
+            activities=DELIVERY_ACTIVITIES,
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            handle = await environment.client.start_workflow(
+                "alerts-platform-deliver-preview",
+                AlertDeliveryRequest(
+                    source=SourceKind.LOGS,
+                    team_id=1,
+                    configuration_id="cfg-1",
+                    evaluation_key="eval-1",
+                    destination_alert_id="legacy-1",
+                    event_ids_by_kind={},
+                ),
+                id=str(uuid.uuid4()),
+                task_queue=settings.ALERTS_PLATFORM_DELIVERY_TASK_QUEUE,
+                execution_timeout=DELIVERY_EXECUTION_TIMEOUT,
+            )
+            if fails:
+                with pytest.raises(WorkflowFailureError) as failure:
+                    await handle.result()
+                assert isinstance(failure.value.cause, ActivityError)
+                assert "not_in_channel" in str(failure.value.cause.cause)
+            else:
+                assert await handle.result() is None
+
+    assert len(calls) == attempts
+
+
+@pytest.mark.asyncio
 async def test_a_delivery_that_emitted_transition_events_before_the_removal_still_replays() -> None:
     history = WorkflowHistory.from_json(
         "alerts-deliver-preview-cfg-1:eval-1",
@@ -612,22 +666,23 @@ class TestDemandDiscovery(APIBaseTest):
         # Two configurations, one key: a key is a team and a minute, not an alert.
         assert discovered.batch_keys_by_source == {SourceKind.LOGS: [self._key(2), self._key(1)]}
 
-    def test_the_bound_keeps_the_oldest_due_keys_and_counts_the_rest(self) -> None:
-        self._configuration(minutes_ago=1, name="newer")
-        self._configuration(minutes_ago=5, name="oldest")
+    @parameterized.expand(
+        [
+            ("oldest_due_wins", 1, 5),
+            ("never_checked_wins", 5, None),
+        ]
+    )
+    def test_the_bound_keeps_the_oldest_due_keys_and_counts_the_rest(
+        self, _name: str, left_out_minutes_ago: int, kept_minutes_ago: int | None
+    ) -> None:
+        self._configuration(minutes_ago=left_out_minutes_ago, name="left out")
+        self._configuration(minutes_ago=kept_minutes_ago, name="kept")
 
         bounded = demand.discover_demand(self.tick.isoformat(), limits_by_source={SourceKind.LOGS: 1})
 
-        # Oldest first, so a key the bound leaves out grows more overdue and wins a later tick.
-        assert bounded.batch_keys_by_source == {SourceKind.LOGS: [self._key(5)]}
+        # A never-checked configuration belongs to this tick, so its key is the tick's own minute.
+        assert bounded.batch_keys_by_source == {SourceKind.LOGS: [self._key(kept_minutes_ago or 0)]}
         assert bounded.omitted_by_source == {SourceKind.LOGS: 1}
-
-    def test_a_configuration_never_checked_belongs_to_this_tick(self) -> None:
-        self._configuration(minutes_ago=None, name="never checked")
-
-        discovered = demand.discover_demand(self.tick.isoformat())
-
-        assert discovered.batch_keys_by_source == {SourceKind.LOGS: [self._key(0)]}
 
     @parameterized.expand([("invalid",), ("2026-09-16T10:00:00",)])
     def test_discovery_rejects_invalid_cutoff(self, cutoff: str) -> None:

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from django.contrib import admin
 from django.db.models import QuerySet
 from django.http import HttpRequest
@@ -8,6 +10,7 @@ from products.replay_vision.backend.models import (
     ReplayScanner,
     ReplayVisionLearnedRuleset,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 
 
 @admin.register(ReplayScanner)
@@ -16,7 +19,15 @@ class ReplayScannerAdmin(admin.ModelAdmin):
     list_filter = ("scanner_type", "enabled", "emits_signals")
     search_fields = ("name", "description")
     raw_id_fields = ("team", "created_by")
-    readonly_fields = ("id", "created_at", "updated_at", "last_swept_at", "scanner_version")
+    # `scope` stays read-only until the API validates it; an admin edit would bypass that.
+    readonly_fields = ("id", "created_at", "updated_at", "sweep_state_last_swept_at", "scanner_version", "scope")
+    # Shown read-only from the sweep-state row instead, so the scanner's own column must not become an editable input.
+    exclude = ("last_swept_at",)
+
+    @admin.display(description="last swept at")
+    def sweep_state_last_swept_at(self, obj: ReplayScanner) -> datetime:
+        load_sweep_state_or_default(obj)
+        return obj.sweep_state.last_swept_at
 
 
 @admin.register(ReplayObservation)
@@ -37,6 +48,7 @@ class ReplayObservationAdmin(admin.ModelAdmin):
         "backfill",
         "scanner_snapshot",
         "scanner_result",
+        "group_key",
         "workflow_id",
         "started_at",
         "completed_at",

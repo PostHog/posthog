@@ -115,7 +115,15 @@ class GooglePlayConsoleSource(ResumableSource[GooglePlayConsoleSourceConfig, Goo
         # the activity's classifier (import_data_sync.py) treats the 503 as an unclassified failure
         # and reports it to error tracking on every attempt instead of retrying quietly.
         # A 502 "Bad Gateway" is the same gateway-level outage, raised from the same place.
+        # A 429 reaches here only after the client's own in-process retry (GooglePlayConsoleClient.
+        # request) spends its budget, so it comes wrapped as a RetryableHTTPError rather than the
+        # bare "429 Client Error" requests.raise_for_status() produces for the others. Google lifts
+        # the limit on its own, so it is retryable like the outages above.
         return {
+            "Google Play API error (retryable): status=429": (
+                "Google Play's reporting API is limiting requests for this connection, so this sync couldn't finish. "
+                "The next sync runs on schedule."
+            ),
             "500 Server Error": (
                 "Google Play's reporting API had an internal error, so this sync couldn't finish. "
                 "This is on Google's side, and the next sync runs on schedule."
@@ -139,7 +147,9 @@ class GooglePlayConsoleSource(ResumableSource[GooglePlayConsoleSourceConfig, Goo
             label="Google Play Console",
             caption="""Sync Android vitals and error reporting from the Play Developer Reporting API: crash and ANR rates, excessive wakeups and stuck wakelocks, slow starts and slow rendering, low-memory kills, memory usage, plus error issues, error reports, release tracks, and the anomalies Play detects.
 
-To connect, create a Google Cloud service account and enable the **Play Developer Reporting API** in its project. Then, in Play Console under **Users and permissions**, invite the service account's email and give it access to view app quality data. Upload that service account's JSON key below.
+To connect, create a Google Cloud service account and enable the **Play Developer Reporting API** in its project. Then, in Play Console under **Users and permissions**, invite the service account's email and give it access to view app quality data.
+
+To create the key, open the service account in Google Cloud under **IAM & Admin → Service accounts**, go to **Keys → Add key → Create new key**, and choose **JSON**. Upload the downloaded file below.
 
 Leave the package names blank to sync every app the service account can see.""",
             iconPath="/static/services/google_play_console.png",

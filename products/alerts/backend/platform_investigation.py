@@ -41,6 +41,7 @@ from products.alerts.backend.investigation_release import (
 )
 from products.alerts.backend.models.alert import AlertConfiguration, InvestigationStatus
 from products.alerts.backend.models.investigation import InsightAlertInvestigation
+from products.alerts.backend.platform_insight_alert import evaluation_alert, investigated_alert, show_copy_settings
 from products.alerts.backend.platform_investigation_detail import (
     INVESTIGATION_REQUESTED_KEY,
     METRICS_INVESTIGATION_REQUESTED_KEY,
@@ -50,6 +51,7 @@ from products.alerts.backend.platform_investigation_detail import (
     MetricsInvestigationRun,
     requested_investigation,
 )
+from products.alerts_platform.backend.facade.api import get_configuration
 from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
     AlertEventKind,
@@ -58,6 +60,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertCheckInput,
     PlatformAlertOutcome,
     SourceBatchEvaluation,
+    SourceKind,
 )
 from products.alerts_platform.backend.facade.enums import HoldReleasedBy
 from products.alerts_platform.backend.facade.lifecycle import AlertState, NotificationAction
@@ -144,7 +147,6 @@ def claim_investigation(
         refused = rows.filter(refusing_investigations(alert, datetime.now(UTC), status_field="status")).exists()
         investigation = InsightAlertInvestigation.objects.for_team(alert.team_id).create(
             team_id=alert.team_id,
-            alert_configuration=alert,
             configuration_id=configuration_id,
             evaluation_key=evaluation_key,
             episode_started_at=episode_started_at,
@@ -163,17 +165,13 @@ def with_investigation(check: PlatformAlertCheckInput, evaluation: SourceBatchEv
     verdict suppresses it. A metrics alert's firing asks for its metrics investigation, which holds
     nothing. Only an owned check, because a parallel run must never pay for an agent run.
     """
-    if not check.owned_by_platform or check.legacy_configuration_id is None or len(evaluation.outcomes) != 1:
+    if not check.owned_by_platform or len(evaluation.outcomes) != 1:
         return evaluation
     outcome = evaluation.outcomes[0]
     # A skipped check keeps a firing alert's state without evaluating it, so it has nothing to investigate.
     if outcome.skipped or len(outcome.groups) != 1 or outcome.groups[0].new_state != AlertState.FIRING.value:
         return evaluation
-    alert = (
-        AlertConfiguration.objects.select_related("insight")
-        .filter(team_id=check.team_id, id=check.legacy_configuration_id)
-        .first()
-    )
+    alert = evaluation_alert(check)
     if alert is None:
         return evaluation
     group = outcome.groups[0]
@@ -247,7 +245,7 @@ def claim_requested_investigations(team_id: int, outcomes: tuple[PlatformAlertOu
         requested = requested_investigation(outcome)
         if requested is None:
             continue
-        alert = AlertConfiguration.objects.filter(team_id=team_id, id=requested.alert_id).first()
+        alert = investigated_alert(team_id, UUID(requested.alert_id))
         if alert is None:
             # The safety net sends the held firing at its deadline.
             continue
@@ -344,6 +342,17 @@ def fail_unstarted_metrics_investigation(run: MetricsInvestigationRun) -> None:
     )
 
 
+def _investigation_alert(team_id: int, configuration_id: UUID) -> AlertConfiguration | None:
+    """The alert an investigation belongs to. Found through its platform alert, because a copy's
+    investigations name only the platform alert, and the copy goes by its row's id."""
+    configuration = get_configuration(
+        team_id=team_id, source_kinds=[SourceKind.INSIGHT.value], configuration_id=configuration_id
+    )
+    if configuration is None:
+        return None
+    return investigated_alert(team_id, configuration.legacy_configuration_id or configuration.id)
+
+
 def run_metrics_investigation(
     run: MetricsInvestigationRun, *, query_slot: Callable[[], AbstractContextManager[None]] = nullcontext
 ) -> None:
@@ -358,8 +367,14 @@ def run_metrics_investigation(
     rows = InsightAlertInvestigation.objects.for_team(run.team_id).filter(id=run.investigation_id)
     if not rows.filter(status=InvestigationStatus.PENDING).update(status=InvestigationStatus.RUNNING):
         return
-    investigation = rows.select_related("alert_configuration__insight", "alert_configuration__team").get()
-    alert = investigation.alert_configuration
+    investigation = rows.get()
+    alert = _investigation_alert(run.team_id, investigation.configuration_id)
+    if alert is not None:
+        # The investigation's own row is loaded as stored, and a moved alert's edits reach only its copy.
+        show_copy_settings([alert])
+    if alert is None:
+        rows.update(status=InvestigationStatus.FAILED, error={"message": "The alert was deleted."})
+        return
     running = rows.filter(status=InvestigationStatus.RUNNING)
     try:
         # The firing's start, because a metrics alert investigates only the check that started firing.

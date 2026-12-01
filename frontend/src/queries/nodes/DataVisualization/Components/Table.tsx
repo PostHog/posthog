@@ -23,7 +23,7 @@ import { getContrastingTextClass } from '../colorUtils'
 import { conditionalFormattingColor } from '../conditionalFormatting'
 import { TableDataCell, TableRow, dataVisualizationLogic } from '../dataVisualizationLogic'
 import { ColumnScalar } from '../types'
-
+import { TableCellValue } from './TableCellValue'
 interface TableProps {
     query: VisualizationNode
     uniqueKey: string | number | undefined
@@ -362,7 +362,8 @@ export const Table = (props: TableProps): JSX.Element => {
                 sourceColumnName,
                 sourceColumnType,
                 cell.value,
-                isDarkModeOn
+                isDarkModeOn,
+                props.context?.dataTableCaptureQueryTelemetry !== false
             )
         }
 
@@ -459,6 +460,7 @@ export const Table = (props: TableProps): JSX.Element => {
                 }
 
                 if (props.onInspect) {
+                    const tableSelection = props.context?.onSelectResultRow
                     const sourceRowIndex = isTransposed ? index - 1 : data.rowIndex
                     const sourceColumns = isTransposed ? sourceTabularColumns : tabularColumns
                     return (
@@ -466,14 +468,16 @@ export const Table = (props: TableProps): JSX.Element => {
                             type="tertiary"
                             size="xsmall"
                             // The negative margin cancels the button padding, so the value lines up with the header text
-                            className="-mx-1.5 max-w-[calc(100%+0.75rem)] !text-inherit"
-                            tooltip="Explore this result"
+                            className="ph-no-capture -mx-1.5 max-w-[calc(100%+0.75rem)] !text-inherit"
+                            tooltip={tableSelection ? 'Select this row' : 'Explore this result'}
                             onClick={() =>
                                 props.onInspect?.(
                                     Object.fromEntries(
                                         sourceColumns.map((column, index) => [
                                             column.column.name,
-                                            getSourceTableCell(sourceRowIndex, index).value,
+                                            tableSelection
+                                                ? tableResults[sourceRowIndex][column.column.dataIndex]
+                                                : getSourceTableCell(sourceRowIndex, index).value,
                                         ])
                                     )
                                 )
@@ -487,7 +491,7 @@ export const Table = (props: TableProps): JSX.Element => {
                 const sourceColumnName = cell.sourceColumnName ?? column.name
                 const columnFormat = getColumnFormat(response, sourceColumnName)
 
-                return (
+                const content = (
                     <div className="truncate" title={getCellTitle(cell)}>
                         {renderColumn(
                             sourceColumnName,
@@ -500,10 +504,19 @@ export const Table = (props: TableProps): JSX.Element => {
                                 source: props.query.source,
                             },
                             undefined,
-                            undefined,
+                            { dataTableRenderPlainText: props.context?.dataTableRenderPlainText },
                             columnFormat
                         )}
                     </div>
+                )
+                const sourceColumn = isTransposed ? sourceTabularColumns[data.rowIndex].column : column
+                const rawValue = tableResults[isTransposed ? index - 1 : data.rowIndex][sourceColumn.dataIndex]
+                return typeof rawValue === 'string' || (rawValue !== null && typeof rawValue === 'object') ? (
+                    <TableCellValue title={sourceColumnName} value={rawValue}>
+                        {content}
+                    </TableCellValue>
+                ) : (
+                    content
                 )
             },
             style: (_, data) => {
@@ -537,12 +550,13 @@ export const Table = (props: TableProps): JSX.Element => {
                 </LemonBanner>
             )}
             <LemonTable
-                className="DataVisualizationTable"
+                className={cn('DataVisualizationTable', !props.embedded && '[&>.ScrollableShadows]:max-h-[70vh]')}
+                stickyHeader
                 rowKey="rowIndex"
                 dataSource={tableRows}
                 columns={tableColumns}
                 pinnedColumns={isPinningEnabled ? pinnedColumns : undefined}
-                loading={responseLoading}
+                loading={responseLoading && !props.context?.externalLoadingIndicator}
                 useURLForSorting={false}
                 onSort={(newSorting) => {
                     if (newSorting) {
@@ -575,7 +589,7 @@ export const Table = (props: TableProps): JSX.Element => {
                 footer={tableRows.length > 0 ? <LoadNext query={props.query} /> : null}
                 rowClassName="DataVizRow"
                 embedded={props.embedded}
-                allowContentScroll={!!props.embedded}
+                allowContentScroll
                 virtualized={virtualized}
                 virtualizedColumnWidth={virtualizeColumns ? 192 : undefined}
                 tableLayout={virtualized ? 'fixed' : 'auto'}

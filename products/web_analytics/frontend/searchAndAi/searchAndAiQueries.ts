@@ -38,7 +38,7 @@ export const AI_VIEW = `${HUMAN_VIEW} AND session.$channel_type = 'AI'`
 export const CRAWLER =
     "`$virt_is_bot` = true AND `$virt_bot_name` != '' AND `$virt_traffic_category` IN ('ai_crawler', 'ai_assistant', 'ai_search')"
 
-const AI_CHANNEL_FILTER: WebAnalyticsPropertyFilters[number] = {
+export const AI_CHANNEL_FILTER: WebAnalyticsPropertyFilters[number] = {
     key: '$channel_type',
     value: ['AI'],
     operator: PropertyOperator.Exact,
@@ -164,6 +164,9 @@ export const windowPredicates = (window: PagePerformanceWindow): { cur: string; 
 
 export const pageKeyExpr = (pathExpr: string): string => `concat(coalesce(properties.$host, ''), ${pathExpr})`
 
+export const pageMatchPredicate = (page: string, pathExpr: string, matchAnyHost: boolean = false): string =>
+    `${matchAnyHost ? pathExpr : pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}`
+
 export const pageCandidatesPredicate = (pageKey: string, candidates: string[]): string =>
     candidates.length > 0 ? `${pageKey} IN (${candidates.map(escapeHogQLString).join(', ')})` : 'false'
 
@@ -172,10 +175,11 @@ export const buildBreakdownQuery = (
     page: string,
     window: PagePerformanceWindow,
     pathExpr: string,
-    groupByAssistant: boolean = false
+    groupByAssistant: boolean = false,
+    matchAnyHost: boolean = false
 ): string | null => {
     const { cur } = windowPredicates(window)
-    const pageMatch = `${pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}`
+    const pageMatch = pageMatchPredicate(page, pathExpr, matchAnyHost)
 
     if (metric === 'llm_referrals') {
         return `
@@ -290,14 +294,13 @@ export const buildTrendTile = (
 
 export const buildAiReferralTrendQuery = (
     filters: SearchAndAiTileFilters,
-    breakdownFilter: BreakdownFilter | undefined
+    breakdownFilter: BreakdownFilter | undefined,
+    math: BaseMathType.UniqueSessions | BaseMathType.UniqueUsers = BaseMathType.UniqueSessions
 ): InsightVizNode =>
     buildTrendTile(
         { ...filters, properties: [AI_CHANNEL_FILTER, ...filters.properties] },
         {
-            series: [
-                { kind: NodeKind.EventsNode, event: '$pageview', name: '$pageview', math: BaseMathType.UniqueSessions },
-            ],
+            series: [{ kind: NodeKind.EventsNode, event: '$pageview', name: '$pageview', math }],
             trendsFilter: { display: ChartDisplayType.ActionsLineGraph, showLegend: true },
             breakdownFilter,
         }
@@ -383,9 +386,19 @@ const aiSessionsPredicate = (window: PagePerformanceWindow): string => {
     return `$session_id IN (SELECT session_id FROM sessions WHERE $channel_type = 'AI' AND ${sessionWindow})`
 }
 
-const buildAiAssistantsQuery = (window: PagePerformanceWindow, page: string | null, pathExpr: string): string => {
+const AI_ASSISTANTS_MAX_MONTHS = 12
+
+export const buildAiAssistantsQuery = (
+    requestedWindow: PagePerformanceWindow,
+    page: string | null,
+    pathExpr: string,
+    matchAnyHost: boolean = false
+): string => {
+    const window = requestedWindow.currentFrom
+        ? requestedWindow
+        : { ...requestedWindow, currentFrom: requestedWindow.currentTo.subtract(AI_ASSISTANTS_MAX_MONTHS, 'month') }
     const { cur } = windowPredicates(window)
-    const pageMatch = page ? `${pageKeyExpr(pathExpr)} = ${escapeHogQLString(page)}` : 'true'
+    const pageMatch = page ? pageMatchPredicate(page, pathExpr, matchAnyHost) : 'true'
     return `
 SELECT
     ${AI_ASSISTANT_EXPR} AS "Assistant",
@@ -404,12 +417,14 @@ export const loadAiAssistantRows = async (
         window,
         page,
         pathExpr,
+        matchAnyHost,
         filterTestAccounts,
         properties,
     }: {
         window: PagePerformanceWindow
         page: string | null
         pathExpr: string
+        matchAnyHost?: boolean
         filterTestAccounts: boolean
         properties: WebAnalyticsPropertyFilters
     },
@@ -417,7 +432,7 @@ export const loadAiAssistantRows = async (
 ): Promise<AiAssistantRow[]> => {
     const query: HogQLQuery = {
         kind: NodeKind.HogQLQuery,
-        query: buildAiAssistantsQuery(window, page, pathExpr),
+        query: buildAiAssistantsQuery(window, page, pathExpr, matchAnyHost),
         filters: { filterTestAccounts, properties },
         tags: WEB_ANALYTICS_DEFAULT_QUERY_TAGS,
     }
@@ -442,7 +457,7 @@ export const buildGoogleSearchConsoleSummaryQuery = (
     isPathCleaningEnabled: boolean,
     pathCleaningFilters: { regex?: string; alias?: string }[] | undefined
 ): string =>
-    `SELECT sum(clicks) AS clicks, sum(impressions) AS impressions, if(sum(impressions) > 0, sum(position * impressions) / sum(impressions), NULL) AS position
+    `SELECT sum(clicks) AS total_clicks, sum(impressions) AS total_impressions, if(total_impressions > 0, sum(position * impressions) / total_impressions, NULL) AS avg_position
 FROM ${escapeDottedHogQLIdentifier(tableName)}
 WHERE ${gscPageAndDatePredicate(page, window, isPathCleaningEnabled, pathCleaningFilters)}`
 

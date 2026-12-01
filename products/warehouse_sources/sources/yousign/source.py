@@ -169,13 +169,13 @@ If automatic creation failed, note that webhook management requires a full-acces
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Rows arrive newest-first with no sort control, so signature_requests is merge-only —
-        # append mode needs a verified ordering guarantee the API doesn't give.
+        # Rows arrive with no sort control, so the incremental endpoints are merge-only. Append
+        # mode needs a verified ordering guarantee, and the API doesn't give one.
         return build_endpoint_schemas(
             ENDPOINTS,
             INCREMENTAL_FIELDS,
             names,
-            merge_only=("signature_requests",),
+            merge_only=tuple(name for name, fields in INCREMENTAL_FIELDS.items() if fields),
             supports_webhooks=("signature_requests",),
             descriptions=ENDPOINT_DESCRIPTIONS,
         )

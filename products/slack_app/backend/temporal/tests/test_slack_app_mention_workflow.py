@@ -95,8 +95,6 @@ class _Recorder:
         self.cascade_modes: dict[str, Literal["auto", "no_repo", "agent_needed"]] = {}
         # ts per personal-GitHub gate call, in execution order.
         self.github_gate_calls: list[str] = []
-        # event text per needs-repo classifier call, in execution order.
-        self.needs_repo_calls: list[str] = []
         # ts -> gate the create-task fake blocks on, to hold a message mid-processing.
         self.create_gates: dict[str, asyncio.Event] = {}
         self.create_reached: dict[str, asyncio.Event] = {}
@@ -209,16 +207,11 @@ def _fake_activities(rec: _Recorder) -> list:
         rec.cascade_integration_ids[inputs.event["ts"]] = inputs.integration_id
         mode = rec.cascade_modes.get(inputs.event["ts"], "auto")
         repository = "org/auto-repo" if mode == "auto" else None
-        return PostHogCodeRepoCascadeOutcome(mode=mode, repository=repository, reason="test")
-
-    @activity.defn(name="classify_posthog_code_task_needs_repo_activity")
-    async def needs_repo(
-        event_text: str,
-        thread_messages: list[SlackThreadMessage],
-        inputs: PostHogCodeSlackMentionWorkflowInputs | None = None,
-    ) -> bool:
-        rec.needs_repo_calls.append(event_text)
-        return True
+        return PostHogCodeRepoCascadeOutcome(
+            mode=mode,
+            repository=repository,
+            reason="test",
+        )
 
     @activity.defn(name="discover_posthog_code_repository_via_agent_activity")
     async def discover(
@@ -346,7 +339,6 @@ def _fake_activities(rec: _Recorder) -> list:
         forward,
         collect,
         cascade,
-        needs_repo,
         discover,
         post_picker,
         block_github,
@@ -612,7 +604,6 @@ async def test_mention_resolving_no_repo_creates_a_task_without_the_github_gate(
 
     assert rec.created == [("1.1", None)]
     assert rec.github_gate_calls == []
-    assert rec.needs_repo_calls == []
 
 
 @pytest.mark.asyncio

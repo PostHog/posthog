@@ -11,18 +11,18 @@ import { Spinner } from 'lib/lemon-ui/Spinner'
 import { experimentLogic, getSectionMetricUuids } from 'scenes/experiments/experimentLogic'
 import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
 import { isMetricThresholdCueVisible } from 'scenes/experiments/ExperimentMetricThreshold'
+import { urls } from 'scenes/urls'
+
+import type { Breakdown, EventsNode, ExperimentMetric } from '~/queries/schema/schema-general'
+import { NodeKind } from '~/queries/schema/schema-general'
+import type { Experiment } from '~/types'
+
 import {
     EXPOSURE_DEFAULT_EVENT,
     getActivationConfig,
     getExposureEventAndProperty,
     resolvedExposureEvent,
-} from 'scenes/experiments/exposureContract'
-import { urls } from 'scenes/urls'
-
-import type { Breakdown, EventsNode, ExperimentMetric } from '~/queries/schema/schema-general'
-import { NodeKind, isExperimentQuantileMetric } from '~/queries/schema/schema-general'
-import type { Experiment } from '~/types'
-
+} from 'products/experiments/frontend/exposureContract'
 import {
     METRIC_CONTEXTS,
     experimentMetricModalLogic,
@@ -92,21 +92,10 @@ const AddBreakdownMenuItem = ({
     )
 }
 
-const getBreakdownMenuItem = (
-    metric: ExperimentMetric,
-    experiment: Experiment,
-    onChange: (breakdown: Breakdown) => void
-): LemonMenuItem =>
-    isExperimentQuantileMetric(metric)
-        ? {
-              label: 'Add breakdown',
-              icon: <IconStack />,
-              disabledReason: "Breakdowns aren't available for percentile metrics yet",
-          }
-        : {
-              label: () => <AddBreakdownMenuItem experiment={experiment} onChange={onChange} />,
-              custom: true,
-          }
+const getBreakdownMenuItem = (experiment: Experiment, onChange: (breakdown: Breakdown) => void): LemonMenuItem => ({
+    label: () => <AddBreakdownMenuItem experiment={experiment} onChange={onChange} />,
+    custom: true,
+})
 
 export const MetricHeader = ({
     dragHandle,
@@ -283,7 +272,7 @@ export const MetricHeader = ({
                                         {
                                             items: [
                                                 canAddBreakdown &&
-                                                    getBreakdownMenuItem(metric, experiment, (breakdown) => {
+                                                    getBreakdownMenuItem(experiment, (breakdown) => {
                                                         onBreakdownChange(breakdown)
                                                         closeMenu()
                                                     }),

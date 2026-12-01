@@ -11,6 +11,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { useMaxTool } from 'scenes/max/useMaxTool'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
@@ -172,8 +173,8 @@ const MarketingAnalyticsDashboard = (): JSX.Element => {
             <DashboardConversionRecommendations />
             {hasSources && hasSyncedMarketingSources && (
                 <div className="mt-2 mb-8 grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
-                    {marketingTiles?.map((tile, i) => (
-                        <QueryTileItem key={i} tile={tile} />
+                    {marketingTiles?.map((tile) => (
+                        <QueryTileItem key={tile.tileId} tile={tile} />
                     ))}
                 </div>
             )}
@@ -199,7 +200,7 @@ const MarketingAnalyticsContent = (): JSX.Element => {
     const { closeIntegrationSettingsModal } = useActions(marketingAnalyticsSettingsLogic)
 
     const recommendations = featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS] ? (
-        <div className="mb-6">
+        <div className="mb-2">
             <RecommendationsSection />
         </div>
     ) : null
@@ -526,9 +527,12 @@ export function MarketingAnalyticsScene(): JSX.Element {
                             )
                         }
                     />
-                    <MarketingAnalyticsAIToolWrapper>
-                        <MarketingAnalyticsContent />
-                    </MarketingAnalyticsAIToolWrapper>
+                    {/* Shared components here (settings blocks, insight errors, copy buttons) pick quill from the surface, not the flag. */}
+                    <QuillSurfaceContext.Provider value={todayRailNav}>
+                        <MarketingAnalyticsAIToolWrapper>
+                            <MarketingAnalyticsContent />
+                        </MarketingAnalyticsAIToolWrapper>
+                    </QuillSurfaceContext.Provider>
                 </SceneContent>
             </BindLogic>
         </BindLogic>

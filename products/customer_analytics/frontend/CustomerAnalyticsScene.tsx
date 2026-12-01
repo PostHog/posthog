@@ -12,7 +12,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { groupsAccessLogic } from 'lib/introductions/groupsAccessLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { getAccessControlDisabledReason, userHasAccess } from 'lib/utils/accessControlUtils'
+import { userHasAccess } from 'lib/utils/accessControlUtils'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
@@ -35,16 +35,14 @@ import { AccountNotesTabContent } from './components/AccountNotes/AccountNotesTa
 import { AccountsTabContent } from './components/Accounts/AccountsTabContent'
 import { AnnouncementsTabContent } from './components/Announcements/AnnouncementsTabContent'
 import { CustomerJourneys } from './components/CustomerJourneys/CustomerJourneys'
-import { CustomerJourneySelect } from './components/CustomerJourneys/CustomerJourneySelect'
-import { customerJourneysLogic } from './components/CustomerJourneys/customerJourneysLogic'
-import { DeleteJourneyButton } from './components/CustomerJourneys/DeleteJourneyButton'
-import { journeyEditorLogic } from './components/CustomerJourneys/journeyEditorLogic'
+import { CustomerJourneysSceneActions } from './components/CustomerJourneys/CustomerJourneysSceneActions'
 import { CustomerTasksInbox } from './components/CustomerTasks/CustomerTasksInbox'
 import { FeatureRequestsTabContent } from './components/FeatureRequests/FeatureRequestsTabContent'
 import { FeedTabContent } from './components/Feed/FeedTabContent'
 import { FeedbackButton } from './components/FeedbackButton'
 import { ActiveUsersInsights } from './components/Insights/ActiveUsersInsights'
 import { SignupInsights } from './components/Insights/SignupInsights'
+import { ProductUsageTabContent } from './components/ProductUsageGrid/ProductUsageTabContent'
 import { TaskDigestButton } from './components/TaskDigest/TaskDigestButton'
 import { CUSTOMER_ANALYTICS_DATA_COLLECTION_NODE_ID } from './constants'
 import { CustomerAnalyticsFilters } from './CustomerAnalyticsFilters'
@@ -77,16 +75,9 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
     const { shouldShowGroupsIntroduction } = useValues(groupsAccessLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { location, searchParams } = useValues(router)
-    const { isEditMode, stagedNodes, isSaving } = useValues(journeyEditorLogic)
-    const { saveChanges, cancelChanges } = useActions(journeyEditorLogic)
-    const { activeJourney } = useValues(customerJourneysLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const todayTitle = useTodayPeopleTitle(todayPeopleRowKey)
 
-    const accessControlDisabledReason = getAccessControlDisabledReason(
-        AccessControlResourceType.CustomerAnalytics,
-        AccessControlLevel.Editor
-    )
     const onConfigureClick = (): void => {
         addProductIntent({
             product_type: ProductKey.CUSTOMER_ANALYTICS,
@@ -110,6 +101,14 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
     if (
         (activeTab === 'accounts' || activeTab === 'notes' || activeTab === 'announcements' || activeTab === 'feed') &&
         !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]
+    ) {
+        return <NotFound object="page" />
+    }
+
+    if (
+        activeTab === 'product_activity' &&
+        (!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP] ||
+            !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_DOT_MATRIX])
     ) {
         return <NotFound object="page" />
     }
@@ -174,6 +173,14 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
             content: <AccountsTabContent />,
             link: tabLink(urls.customerAnalyticsAccounts(), 'accounts'),
         })
+        if (featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_DOT_MATRIX]) {
+            tabs.push({
+                key: 'product_activity',
+                label: 'Product activity',
+                content: <ProductUsageTabContent />,
+                link: tabLink(urls.customerAnalyticsProductActivity(), 'product_activity'),
+            })
+        }
         tabs.push({
             key: 'notes',
             label: 'Notes',
@@ -262,52 +269,8 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
                                     <>
                                         <FeedbackButton id="customer-analytics-dashboard-feedback-button" />
                                         {activeTab === 'tasks' && <TaskDigestButton />}
-                                        {isEditMode ? (
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-sm text-muted font-medium whitespace-nowrap">
-                                                    {stagedNodes.length} step{stagedNodes.length !== 1 ? 's' : ''} to
-                                                    add
-                                                </span>
-                                                <LemonButton type="secondary" size="small" onClick={cancelChanges}>
-                                                    Cancel
-                                                </LemonButton>
-                                                <LemonButton
-                                                    type="primary"
-                                                    size="small"
-                                                    onClick={saveChanges}
-                                                    disabledReason={
-                                                        accessControlDisabledReason ??
-                                                        (stagedNodes.length === 0 ? 'No steps staged' : undefined)
-                                                    }
-                                                    loading={isSaving}
-                                                >
-                                                    Save
-                                                </LemonButton>
-                                            </div>
-                                        ) : activeTab === 'journeys' ? (
-                                            <>
-                                                <CustomerJourneySelect />
-                                                <LemonButton
-                                                    type="primary"
-                                                    size="small"
-                                                    to={urls.customerJourneyTemplates()}
-                                                    data-attr="new-journey"
-                                                    disabledReason={accessControlDisabledReason}
-                                                >
-                                                    New journey
-                                                </LemonButton>
-                                                {activeJourney && (
-                                                    <LemonButton
-                                                        type="secondary"
-                                                        size="small"
-                                                        to={`${urls.customerJourneyEdit(activeJourney.id)}?insightId=${activeJourney.insight}`}
-                                                        data-attr="edit-journey"
-                                                    >
-                                                        Edit
-                                                    </LemonButton>
-                                                )}
-                                                <DeleteJourneyButton />
-                                            </>
+                                        {activeTab === 'journeys' ? (
+                                            <CustomerJourneysSceneActions />
                                         ) : (
                                             <Shortcut
                                                 name="CustomerAnalyticsSettings"

@@ -39,7 +39,7 @@ from products.experiments.backend.metric_calculation.config import (
 )
 from products.experiments.backend.metric_calculation.results import MetricResultStore
 from products.experiments.backend.metric_resolution import ExperimentMetric, build_metric
-from products.experiments.backend.models.experiment import Experiment
+from products.experiments.backend.models.experiment import Experiment, experiment_variants
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 from products.experiments.backend.running_time_calculator import (
     comparison_detectable_difference,
@@ -245,7 +245,7 @@ def running_time_target(
     metric = _analyzed_metric(calculation_config.definition) if calculation_config is not None else None
     confidence_level = _confidence_level(calculation_config) if calculation_config is not None else 0.95
     sizing = (
-        _sizing(metric, response, parse_variants(experiment.feature_flag.variants), confidence_level)
+        _sizing(metric, response, parse_variants(experiment_variants(experiment)), confidence_level)
         if metric is not None and response is not None
         else None
     )
@@ -353,10 +353,23 @@ def _confidence_level(calculation_config: MetricCalculationConfig) -> float:
 
 
 def planned_minimum_detectable_effect(experiment: Experiment, team_config: TeamExperimentsConfig) -> float:
-    planned = _running_time_calculation(experiment).get("minimum_detectable_effect")
-    if isinstance(planned, int | float) and not isinstance(planned, bool) and planned > 0:
-        return float(planned)
+    # The API still accepts the effect in `parameters`. `initialConfig` in `runningTimeLogic.ts` reads the same keys in
+    # the same order, so that saving the running time settings keeps the effect this target is sized for.
+    for source in (_running_time_calculation(experiment), _parameters(experiment)):
+        planned = valid_minimum_detectable_effect(source.get("minimum_detectable_effect"))
+        if planned is not None:
+            return planned
     return float(team_config.default_minimum_detectable_effect or PRODUCT_DEFAULT_MINIMUM_DETECTABLE_EFFECT)
+
+
+def valid_minimum_detectable_effect(value: object) -> float | None:
+    if not isinstance(value, int | float) or isinstance(value, bool) or value <= 0:
+        return None
+    try:
+        return float(value)
+    except OverflowError:
+        # The JSON fields store integers of any size, and one past the float range must not fail the request.
+        return None
 
 
 def is_manual_running_time(experiment: Experiment) -> bool:
@@ -379,6 +392,10 @@ def _saved_sample_size(experiment: Experiment) -> int | None:
 
 def _running_time_calculation(experiment: Experiment) -> dict:
     return experiment.running_time_calculation if isinstance(experiment.running_time_calculation, dict) else {}
+
+
+def _parameters(experiment: Experiment) -> dict:
+    return experiment.parameters if isinstance(experiment.parameters, dict) else {}
 
 
 def _comparison_variance(

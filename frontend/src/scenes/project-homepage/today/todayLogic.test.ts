@@ -1,10 +1,16 @@
+import { MOCK_DEFAULT_USER } from 'lib/api.mock'
+
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { navPanelProductPushLogic } from 'lib/components/NavPanelAdvertisement/navPanelProductPushLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
+import * as retryImportModule from 'lib/utils/retryImport'
+import { userLogic } from 'scenes/userLogic'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { recentItemsModel } from '~/models/recentItemsModel'
 import { initKeaTests } from '~/test/init'
@@ -53,7 +59,10 @@ describe('todayLogic', () => {
                 '/api/projects/:team_id/signals/reports/:id/state/': () => [200, {}],
             },
         })
+        sessionStorage.clear()
         initKeaTests()
+        aiPromptLogic.mount()
+        sidePanelStateLogic.mount()
     })
 
     it.each([
@@ -173,9 +182,16 @@ describe('todayLogic', () => {
                 '[checkout errors spike](http://localhost/project/997/inbox/reports/r-8)',
             ],
         },
+        {
+            shown: 'a report whose AI launch fails',
+            report: makeReport({ id: 'r-9' }),
+            fromReportPage: true,
+            launchFails: true,
+            expected: [],
+        },
     ])(
         'sends PostHog AI the question with $shown as context',
-        async ({ report, current, sample, fromReportPage, expected, absent }) => {
+        async ({ report, current, sample, fromReportPage, launchFails, expected, absent }) => {
             listResponse = [200, { results: [makeReport({ id: 'r-1' })], count: 1 }]
             reportResponse = current ?? (report ? [200, report] : null)
             const logic = todayLogic()
@@ -189,7 +205,12 @@ describe('todayLogic', () => {
             if (reportLogic) {
                 reportLogic.mount()
                 await expectLogic(reportLogic).toFinishAllListeners()
+                reportLogic.actions.setDraft('Why is signup broken?')
             }
+
+            const loadChunk = launchFails
+                ? jest.spyOn(retryImportModule, 'retryImport').mockRejectedValueOnce(new Error('Chunk unavailable'))
+                : null
 
             await expectLogic(logic, () => {
                 if (reportLogic) {
@@ -200,10 +221,17 @@ describe('todayLogic', () => {
             })
                 .toFinishAllListeners()
                 .toMatchValues({ askingAi: false })
+            loadChunk?.mockRestore()
+            if (launchFails) {
+                expect(reportLogic?.values.draft).toBe('Why is signup broken?')
+                expect(aiPromptLogic.values.pendingPrompts.scene).toBeNull()
+                return
+            }
             // Sample mode is persisted, so it would leak into the next tests.
             logic.actions.setUseSampleData(false)
 
-            const prompt = router.values.searchParams.ask as string
+            const prompt = aiPromptLogic.values.pendingPrompts.scene!.prompt
+            expect(router.values.searchParams.ask).toBeUndefined()
             // The chat hides the context block, so the person sees only their question.
             expect(userMessageDisplayText(prompt)).toEqual('Why is signup broken?')
             expect(prompt).toContain('\n<posthog_context>\n')
@@ -216,10 +244,38 @@ describe('todayLogic', () => {
         }
     )
 
+    it('drops the question when the home unmounts while the handoff chunk loads', async () => {
+        const realRetryImport = retryImportModule.retryImport
+        let releaseChunk = (): void => {}
+        const chunkLoaded = new Promise<void>((resolve) => {
+            releaseChunk = resolve
+        })
+        const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementationOnce(async (factory) => {
+            await chunkLoaded
+            return realRetryImport(factory)
+        })
+        const logic = todayLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        const startPath = router.values.location.pathname
+
+        try {
+            logic.actions.askAi('Why is signup broken?', 'walk_through', undefined)
+            logic.unmount()
+            releaseChunk()
+            await new Promise((resolve) => setImmediate(resolve))
+
+            expect(aiPromptLogic.values.pendingPrompts.scene).toBeNull()
+            expect(router.values.location.pathname).toBe(startPath)
+        } finally {
+            loadChunk.mockRestore()
+        }
+    })
+
     it('sends the Inbox ranking label events for the reports the home shows and acts on', async () => {
         const capture = jest.spyOn(posthog, 'capture')
-        const report = makeReport({ id: 'a' })
-        listResponse = [200, { results: [report], count: 1 }]
+        const report = makeReport({ id: 'a', personal_tier: 'top', personal_reason: 'You own this area.' })
+        listResponse = [200, { results: [report], count: 1, ranker: 'personal' }]
         const logic = todayLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
@@ -249,7 +305,15 @@ describe('todayLogic', () => {
                     expect.objectContaining({
                         surface: 'today',
                         list: 'briefing',
-                        impressions: [expect.objectContaining({ report_id: 'a', rank: 1 })],
+                        impressions: [
+                            expect.objectContaining({
+                                report_id: 'a',
+                                rank: 1,
+                                ranker_id: 'personal',
+                                personal_tier: 'top',
+                                personal_reason_shown: true,
+                            }),
+                        ],
                     }),
                     undefined,
                 ],
@@ -261,6 +325,9 @@ describe('todayLogic', () => {
                         open_method: 'click',
                         list: 'briefing',
                         rank: 1,
+                        ranker_id: 'personal',
+                        personal_tier: 'top',
+                        personal_reason_shown: true,
                     }),
                     undefined,
                 ],
@@ -271,6 +338,17 @@ describe('todayLogic', () => {
                 ],
             ])
         )
+        expect(capture.mock.calls.filter(([event]) => event === 'today report opened')).toEqual([
+            [
+                'today report opened',
+                expect.objectContaining({
+                    report_id: 'a',
+                    ranker_id: 'personal',
+                    personal_tier: 'top',
+                    personal_reason_shown: true,
+                }),
+            ],
+        ])
     })
 
     it('ranks the report list events by the position the list shows them in', async () => {
@@ -382,29 +460,23 @@ describe('todayLogic', () => {
         })
     })
 
-    it('asks for the personalized order with the personalized sort flag, and keeps its ranking for later pages', async () => {
+    it('keeps the ranking of the top reports for later pages', async () => {
         jest.spyOn(Date, 'now').mockReturnValue(new Date('2026-10-28T12:00:00.000Z').getTime())
-        featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.INBOX_PERSONALIZED_SORT], {
-            [FEATURE_FLAGS.INBOX_PERSONALIZED_SORT]: true,
-        })
         listResponse = [200, { results: [makeReport({ id: 'a' })], count: 5, ranking_id: 'ranking-1' }]
         const logic = todayLogic()
         logic.mount()
 
         await expectLogic(logic).toFinishAllListeners()
-        expect(listParams!.get('sort')).toBe('personal')
 
         listResponse = [200, { results: [makeReport({ id: 'b' })], count: 5, ranking_id: 'ranking-1' }]
         await expectLogic(logic, () => {
             logic.actions.loadMoreReports()
         }).toDispatchActions(['loadMoreReportsSuccess'])
         expect(Object.fromEntries(listParams!.entries())).toMatchObject({
-            sort: 'personal',
+            sort: 'recommended',
             ranking_id: 'ranking-1',
             exclude: 'a',
         })
-        featureFlagLogic.actions.setFeatureFlags([], {})
     })
 
     it('pages through the reports past the list without the ones it shows, and starts over when the list shows other reports', async () => {
@@ -548,6 +620,63 @@ describe('todayLogic', () => {
         } finally {
             window.POSTHOG_APP_CONTEXT = appContext
         }
+    })
+
+    it.each([
+        ['the product push as a row', true, false, false, 'session_replay', null],
+        ['a broadcast as a banner in place of the product push', true, true, false, null, 'broadcast'],
+        ['the MCP card as a banner between campaigns', false, false, false, null, 'mcp_connect'],
+        ['no banner over sample reports', false, true, true, null, null],
+    ])('shows %s', async (_, hasCampaign, hasBroadcast, sampleData, pushedProduct, bannerType) => {
+        useMocks({
+            get: {
+                '/api/organizations/:organization_id/product_push_campaign/active/': () =>
+                    hasCampaign
+                        ? [200, { id: 'campaign-1', product_key: 'session_replay', product_path: 'Session replay' }]
+                        : [204],
+            },
+        })
+        jest.mocked(posthog.getFeatureFlagResult).mockReturnValue(
+            hasBroadcast
+                ? ({
+                      payload: {
+                          broadcast: 'beta',
+                          title: 'Beta',
+                          text: 'Try it.',
+                          emoji: '🧪',
+                          emojiLabel: 'test tube',
+                      },
+                  } as any)
+                : undefined
+        )
+        try {
+            await expectLogic(preflightLogic).toDispatchActions(['loadPreflightSuccess'])
+
+            const logic = todayLogic()
+            logic.mount()
+            await expectLogic(navPanelProductPushLogic).toDispatchActions(['loadActiveCampaignSuccess'])
+            if (sampleData) {
+                logic.actions.setUseSampleData(true)
+            }
+
+            expect(logic.values.forYouProductPush?.campaign.product_key ?? null).toBe(pushedProduct)
+            expect(logic.values.promoBanner?.type ?? null).toBe(bannerType)
+        } finally {
+            jest.mocked(posthog.getFeatureFlagResult).mockReset()
+        }
+    })
+
+    it('keeps jump back pins separate for each person', () => {
+        const logic = todayLogic()
+        logic.mount()
+        const pin = { id: 'dash', path: 'Dashboards/Private', type: 'dashboard', ref: '1' }
+
+        userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, uuid: 'first-person' })
+        logic.actions.toggleJumpBackPin(logic.values.jumpBackPinScope as string, pin, 'picker')
+        expect(logic.values.pinnedObjects.map((entry) => entry.id)).toEqual(['dash'])
+
+        userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, uuid: 'second-person' })
+        expect(logic.values.pinnedObjects).toEqual([])
     })
 
     test.each([

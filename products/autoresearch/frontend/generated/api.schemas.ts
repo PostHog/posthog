@@ -160,6 +160,21 @@ export interface AutoresearchPredictionCoverageApi {
 export interface AutoresearchLiveTrainingRunApi {
     /** Unique UUID of the live training run. */
     readonly id: string
+    /**
+     * Parent Task ID of the run's sandbox. Null for a run that an external agent opened.
+     * @nullable
+     */
+    readonly task_id: string | null
+    /**
+     * Task run ID of the run's sandbox, which holds its log, cost and failure reason. Null for a run that an external agent opened.
+     * @nullable
+     */
+    readonly task_run_id: string | null
+    /**
+     * Relative URL to the run's Task detail page. Null for a run that an external agent opened.
+     * @nullable
+     */
+    readonly task_url: string | null
     /** Maximum experiments allowed for this run. */
     readonly iteration_budget: number
     /** Experiments the agent has recorded so far in this run. */
@@ -290,6 +305,11 @@ export interface AutoresearchPipelineApi {
      * @nullable
      */
     readonly next_research_at: string | null
+    /**
+     * How many research runs in a row failed, when they push next_research_at back. From the second failed run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the backoff. Null when the schedule is not backing off.
+     * @nullable
+     */
+    readonly research_backoff_failed_runs: number | null
     /**
      * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
      * @nullable
@@ -940,8 +960,10 @@ export interface TrainingRunSummaryApi {
      * @nullable
      */
     best_holdout_score: number | null
-    /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+    /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
     champion_promoted: boolean
+    /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+    champion_refreshed?: boolean
     /** Model class of the run's best model. */
     champion_model_class: string
     /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -955,6 +977,22 @@ export interface TrainingRunSummaryApi {
     /** Short id of the report notebook the agent built for this run. Empty if there is none. */
     report_notebook_short_id?: string
 }
+
+/**
+ * * `continue` - Continue
+ * * `refresh_only` - Refresh only
+ * * `wait_for_outcomes` - Wait for outcomes
+ * * `needs_attention` - Needs attention
+ */
+export type AutoresearchTrainingRunVerdictEnumApi =
+    (typeof AutoresearchTrainingRunVerdictEnumApi)[keyof typeof AutoresearchTrainingRunVerdictEnumApi]
+
+export const AutoresearchTrainingRunVerdictEnumApi = {
+    Continue: 'continue',
+    RefreshOnly: 'refresh_only',
+    WaitForOutcomes: 'wait_for_outcomes',
+    NeedsAttention: 'needs_attention',
+} as const
 
 /**
  * * `kept` - Kept
@@ -1115,6 +1153,23 @@ export interface AutoresearchTrainingRunApi {
      * @nullable
      */
     readonly next_steps: readonly string[] | null
+    /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+     *
+     * * `continue` - Continue
+     * * `refresh_only` - Refresh only
+     * * `wait_for_outcomes` - Wait for outcomes
+     * * `needs_attention` - Needs attention */
+    readonly verdict: AutoresearchTrainingRunVerdictEnumApi | null
+    /**
+     * The agent's short reason for its verdict. Null when the agent gave none.
+     * @nullable
+     */
+    readonly verdict_reason: string | null
+    /**
+     * Days until the next research run, as the agent suggested it. Advice only. Null when not given.
+     * @nullable
+     */
+    readonly verdict_next_run_in_days: number | null
     /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
     readonly iterations: readonly IterationTrailApi[]
     /** Error message if the run failed. */
@@ -1264,6 +1319,23 @@ export interface CompleteTrainingRunApi {
     next_steps?: string[] | null
     /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
     report_notebook_short_id?: string
+    /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+     *
+     * * `continue` - Continue
+     * * `refresh_only` - Refresh only
+     * * `wait_for_outcomes` - Wait for outcomes
+     * * `needs_attention` - Needs attention */
+    verdict?: AutoresearchTrainingRunVerdictEnumApi | null
+    /**
+     * One or two plain sentences on why you chose the verdict, at most 300 characters. Longer text is cut, not rejected. Ignored without a verdict.
+     * @nullable
+     */
+    verdict_reason?: string | null
+    /**
+     * Optional: in how many days the next research run is worth starting. A suggestion the backend clamps; a value below 1 is dropped and one above 365 is cut. Ignored without a verdict.
+     * @nullable
+     */
+    verdict_next_run_in_days?: number | null
 }
 
 export type RecordIterationApiRecipeSnapshotFeatureTransformsItem = { [key: string]: unknown }
@@ -1376,6 +1448,11 @@ export interface RecordIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+     * @nullable
+     */
+    baseline_of_model?: string | null
 }
 
 export type AutoresearchIterationApiRecipeSnapshotFeatureTransformsItem = { [key: string]: unknown }
@@ -1453,6 +1530,11 @@ export interface AutoresearchIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+     * @nullable
+     */
+    baseline_of_model?: string | null
     readonly created_at: string
 }
 
@@ -1598,6 +1680,23 @@ export interface TrainingRunHistoryEntryApi {
     completed_at: string | null
     /** Distilled tier-1 summary of this run — read this first to orient. Null for older runs without one. */
     summary: TrainingRunSummaryApi | null
+    /** The verdict this run's agent gave on what research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Null when it gave none.
+     *
+     * * `continue` - Continue
+     * * `refresh_only` - Refresh only
+     * * `wait_for_outcomes` - Wait for outcomes
+     * * `needs_attention` - Needs attention */
+    verdict: AutoresearchTrainingRunVerdictEnumApi | null
+    /**
+     * Why this run's agent chose its verdict. Null when it gave none.
+     * @nullable
+     */
+    verdict_reason: string | null
+    /**
+     * Days until the next research run, as this run's agent suggested it. Null when not given.
+     * @nullable
+     */
+    verdict_next_run_in_days: number | null
     /** The iteration trail: every recipe tried, kept or discarded, with rationale and score. */
     iterations: IterationTrailWithRecipeApi[]
 }
@@ -1924,9 +2023,9 @@ export interface StartTrainingRequestApi {
 export interface TrainingRunCapReachedApi {
     /** Why the run did not start. */
     detail: string
-    /** Sandbox training runs the project started in the last 24 hours, across all its pipelines. */
+    /** Sandbox training runs the project started that count against its daily limit, across all its pipelines. */
     used: number
-    /** Sandbox training runs the project may start in any 24 hours. */
+    /** The project's daily limit of sandbox training runs. */
     limit: number
     /**
      * When the next training run can start. Null when training runs are turned off for the project.
@@ -1934,6 +2033,21 @@ export interface TrainingRunCapReachedApi {
      */
     next_slot_at: string | null
 }
+
+export interface TrainingBudgetReachedApi {
+    /** Why the run did not start. */
+    detail: string
+    /** Always 'training_budget_reached'. Tells this refusal apart from the daily limit, which has no code. */
+    code: string
+    /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, across all its pipelines. A run whose cost is not recorded yet counts as 0. */
+    spent_usd: number
+    /** The project's monthly training budget, in whole US dollars. 0 means training is turned off. */
+    limit_usd: number
+    /** When the budget resets: the start of the next UTC calendar month. */
+    resets_at: string
+}
+
+export type StartTrainingRefusedApi = TrainingRunCapReachedApi | TrainingBudgetReachedApi
 
 export interface AgentReasoningEffortOptionApi {
     /** Effort id to pass as agent_reasoning_effort, e.g. 'medium'. */
@@ -1972,10 +2086,23 @@ export interface AgentModelOptionsApi {
     models: AgentModelOptionApi[]
 }
 
+/**
+ * * `project` - Project
+ * * `default` - Default
+ * * `code` - Code
+ */
+export type LimitSourceEnumApi = (typeof LimitSourceEnumApi)[keyof typeof LimitSourceEnumApi]
+
+export const LimitSourceEnumApi = {
+    Project: 'project',
+    Default: 'default',
+    Code: 'code',
+} as const
+
 export interface ProjectLimitsApi {
-    /** Sandbox training runs the project may start in any 24 hours, across all its pipelines. 0 means training is turned off. */
+    /** The project's daily limit of sandbox training runs, across all its pipelines. 0 means training is turned off. */
     max_training_runs_per_day: number
-    /** Sandbox training runs the project started in the last 24 hours, across all its pipelines. */
+    /** Sandbox training runs the project started that count against its daily limit, across all its pipelines. */
     training_runs_used: number
     /**
      * When the next training run can start, while the project is at its daily limit. Null while a run can start now, and when training is turned off.
@@ -1988,6 +2115,36 @@ export interface ProjectLimitsApi {
     max_live_pipelines: number
     /** Pipelines that count against max_live_pipelines now. Can exceed it if the limit was lowered. */
     live_pipelines: number
+    /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
+    max_training_spend_usd_per_month: number
+    /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
+    training_spend_usd: number
+    /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
+    training_spend_resets_at: string
+    /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+     *
+     * * `project` - Project
+     * * `default` - Default
+     * * `code` - Code */
+    max_training_runs_per_day_source: LimitSourceEnumApi
+    /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+     *
+     * * `project` - Project
+     * * `default` - Default
+     * * `code` - Code */
+    max_iterations_per_run_source: LimitSourceEnumApi
+    /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+     *
+     * * `project` - Project
+     * * `default` - Default
+     * * `code` - Code */
+    max_live_pipelines_source: LimitSourceEnumApi
+    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+     *
+     * * `project` - Project
+     * * `default` - Default
+     * * `code` - Code */
+    max_training_spend_usd_per_month_source: LimitSourceEnumApi
 }
 
 /**
@@ -2173,6 +2330,20 @@ export interface ValidationWarningApi {
     severity: ValidationWarningSeverityEnumApi
 }
 
+/**
+ * * `invalid_definition` - Invalid definition
+ * * `too_expensive` - Too expensive
+ * * `unavailable` - Unavailable
+ */
+export type AutoresearchValidationErrorCodeEnumApi =
+    (typeof AutoresearchValidationErrorCodeEnumApi)[keyof typeof AutoresearchValidationErrorCodeEnumApi]
+
+export const AutoresearchValidationErrorCodeEnumApi = {
+    InvalidDefinition: 'invalid_definition',
+    TooExpensive: 'too_expensive',
+    Unavailable: 'unavailable',
+} as const
+
 export interface ValidatePipelineResponseApi {
     /** False when any warning has severity 'error'. Creation does not enforce it, but a definition with an 'error' 'population_too_large' or 'horizon_exceeds_lookback' cannot train. */
     can_proceed: boolean
@@ -2210,6 +2381,12 @@ export interface ValidatePipelineResponseApi {
      * @nullable
      */
     error: string | null
+    /** Why validation did not run, or null when it did. 'invalid_definition': a query error in the definition, so fix it before retrying. 'too_expensive': the counts ran out of time or memory on this project's data, so a retry fails the same way; narrow the population, for example to people who performed a specific event, or shorten training_lookback_days. 'unavailable': anything else, worth a retry.
+     *
+     * * `invalid_definition` - Invalid definition
+     * * `too_expensive` - Too expensive
+     * * `unavailable` - Unavailable */
+    error_code: AutoresearchValidationErrorCodeEnumApi | null
 }
 
 export type AutoresearchListParams = {

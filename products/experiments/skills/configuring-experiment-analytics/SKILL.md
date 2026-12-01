@@ -1,5 +1,7 @@
 ---
 name: configuring-experiment-analytics
+metadata:
+  audience: customer
 description: Configures the analytics side of a PostHog experiment — exposure criteria (server-resolved default exposure event vs custom exposure events), primary and secondary metrics, the supported metric types (count, sum, ratio with `math` and `math_property`, retention with `retention_window_start` and `start_handling`, percentile with `quantile`), multivariate user handling ("Exclude from analysis" vs "Use first seen variant"), and how to read results once the experiment is live. Use when the user adds or edits a primary or secondary metric (e.g. "add a secondary metric tracking 'downloaded_file' per user"), sets up a ratio metric (e.g. "revenue from purchase_completed / pageviews"), sets up a retention metric (e.g. "$pageview → uploaded_file, 7-day window"), configures custom exposure (e.g. "only count users who hit /checkout"), changes multivariate handling, or asks "who is in the analysis?", "how do I measure impact?", "is this winning?", "what's the confidence level?", or "should I ship?".
 ---
 
@@ -187,7 +189,7 @@ Both can reference the same event — the difference is whether you care about c
 
 - **Mean** with `math: "avg"` averages the value per user. A few extreme values pull the mean, and the average hides how the slow tail changed.
 - **Quantile** (shown as "Percentile" in the UI) takes the percentile over all events of a variant, pooled across users. It describes one point of the distribution, such as the slow tail at p90 or p99, and a few extreme values barely move it. Use it for latency, load times and other durations where the slow tail matters. Set `goal: "decrease"` when lower is better.
-- A percentile metric doesn't support breakdowns, data warehouse sources, CUPED or timeseries.
+- A percentile metric doesn't support data warehouse sources, CUPED or timeseries.
 
 **Retention: same vs different start/completion event**
 
