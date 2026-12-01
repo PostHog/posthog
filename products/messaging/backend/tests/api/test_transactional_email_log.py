@@ -19,6 +19,7 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.client.limit import DEFAULT_APP_ORG_CONCURRENT_QUERIES, app_org_concurrency_slot
+from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.constants import AvailableFeature
 from posthog.errors import wrap_clickhouse_query_error
 from posthog.models import Element, Organization, OrganizationMembership, Team
@@ -579,6 +580,29 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["in_transactional_email_log"] for row in response.json()] == [None]
+
+    def test_a_persons_emails_load_without_the_field_when_the_log_read_fails(self, _flag):
+        message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
+        url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
+        timeout = wrap_clickhouse_query_error(ServerException("Timeout exceeded", code=159))
+
+        def time_out_the_membership_read(query, *args, **kwargs):
+            if get_query_tags().query_type == "transactional_email_log_membership":
+                raise timeout
+            return sync_execute(query, *args, **kwargs)
+
+        with (
+            patch(
+                "products.messaging.backend.services.transactional_email_log.sync_execute",
+                side_effect=time_out_the_membership_read,
+            ),
+            patch("posthog.api.person.capture_exception") as reported,
+        ):
+            response = self.client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["in_transactional_email_log"] for row in response.json()] == [None]
+        reported.assert_called_once_with(timeout)
 
     def test_shows_the_latest_attempt_of_a_key_refused_the_day_before(self, _flag):
         message_id = self._send(60 * 24, "jane@example.com", [("failed", 1, "recipient_suppressed")], keyed=True)
