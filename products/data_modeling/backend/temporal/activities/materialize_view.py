@@ -1808,6 +1808,15 @@ async def _write_window(
             tracker.close()
 
 
+def _keys_repeat_only_within_a_window(config: IncrementalConfig) -> bool:
+    """True when the unique key holds the incremental key.
+
+    Windows cover separate ranges of the incremental key, and both the source filter and the guard
+    on the output column keep every row inside its window, so two rows in different windows always
+    differ in their unique key."""
+    return config.incremental_key in config.unique_key
+
+
 def _seed_unique_keys(
     tracker: UniqueKeyTracker,
     table_uri: str,
@@ -1897,12 +1906,14 @@ async def _materialize_in_windows(
             raise
         return tracker
 
-    # A first build checks every key it writes, across all windows, as a build in one query does.
+    # A first build checks every key it writes, across all windows, as a build in one query does,
+    # unless no key can repeat across windows. Then each window checks its own keys.
     build_tracker: UniqueKeyTracker | None = None
-    if windows.resumed_first_build:
-        build_tracker = await keys_written_below(start)
-    elif windows.first_build:
-        build_tracker = UniqueKeyTracker(config.unique_key)
+    if not _keys_repeat_only_within_a_window(config):
+        if windows.resumed_first_build:
+            build_tracker = await keys_written_below(start)
+        elif windows.first_build:
+            build_tracker = UniqueKeyTracker(config.unique_key)
 
     try:
         while True:

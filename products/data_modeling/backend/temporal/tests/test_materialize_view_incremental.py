@@ -1122,11 +1122,12 @@ async def _run_windowed(
 
 
 @contextlib.contextmanager
-def _unique_key_disk_budget_of_nothing():
-    # Budgets of zero make the first batch move the keys to disk and the disk check refuse them.
+def _unique_key_disk_budget_of_nothing(memory_bytes: int = 0):
+    # A disk budget of zero makes any check past ``memory_bytes`` of keys refuse them.
     with (
         unittest.mock.patch(
-            f"{MATERIALIZE_VIEW}.UniqueKeyTracker", functools.partial(incremental_write.UniqueKeyTracker, max_bytes=0)
+            f"{MATERIALIZE_VIEW}.UniqueKeyTracker",
+            functools.partial(incremental_write.UniqueKeyTracker, max_bytes=memory_bytes),
         ),
         unittest.mock.patch.object(incremental_write, "MAX_UNIQUE_KEY_SPILL_BYTES", 0),
     ):
@@ -1215,7 +1216,7 @@ class TestWindowedMaterialization:
     async def test_a_first_build_over_the_unique_key_disk_budget_fails_without_halving(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
     ):
-        await _configure(asaved_query)
+        await _configure(asaved_query, {**CONFIG, "unique_key": ["c"]})
         windows: list[Any] = []
         source = _WindowedSource([(RECENT_0, 10), (RECENT_1, 20), (RECENT_2, 30)], windows=windows)
 
@@ -1227,6 +1228,37 @@ class TestWindowedMaterialization:
             await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
 
         assert len({window.since for window in windows}) == len(windows)
+
+    async def test_a_key_repeated_inside_one_window_fails_when_the_incremental_key_is_unique(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        source = _WindowedSource([(RECENT_0, 10), (RECENT_0, 11), (RECENT_2, 30)], windows=[])
+
+        with _settings(bucket_name), pytest.raises(DuplicateUniqueKeyError, match="does not identify a single row"):
+            await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (RECENT_0, RECENT_2))
+
+    async def test_a_first_build_keyed_on_its_incremental_key_holds_no_keys_across_windows(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        # Two int64 keys per window fit a 24-byte budget, and the six keys of the build do not.
+        rows = [(0, 1), (1, 2), (20, 3), (21, 4), (40, 5), (41, 6)]
+        windows: list[Any] = []
+
+        with _settings(bucket_name), _unique_key_disk_budget_of_nothing(memory_bytes=24):
+            result = await _run_windowed(
+                activity_environment,
+                ateam,
+                anode,
+                ajob,
+                adag,
+                _WindowedSource(rows, windows=windows, integer_keys=True),
+                (0, 63),
+            )
+
+        assert _rows(result.table_uri) == rows
+        assert all(sum(_in_window(key, window) for key, _ in rows) <= 2 for window in windows)
 
     @pytest.mark.parametrize(
         "rows,key_range,failing_key,integer_keys",
@@ -1269,21 +1301,25 @@ class TestWindowedMaterialization:
                 await _run_windowed(activity_environment, ateam, anode, ajob, adag, failing, key_range)
             interrupted = await _state(asaved_query)
 
-            result = await _run_windowed(
-                activity_environment,
-                ateam,
-                anode,
-                ajob,
-                adag,
-                _WindowedSource(rows, windows=retry, integer_keys=integer_keys),
-                key_range,
-            )
+            with unittest.mock.patch(
+                f"{MATERIALIZE_VIEW}._seed_unique_keys", wraps=materialize_view_module._seed_unique_keys
+            ) as reload_written_keys:
+                result = await _run_windowed(
+                    activity_environment,
+                    ateam,
+                    anode,
+                    ajob,
+                    adag,
+                    _WindowedSource(rows, windows=retry, integer_keys=integer_keys),
+                    key_range,
+                )
 
         assert interrupted.first_build_in_progress is True
         assert interrupted.progress_job_id == str(ajob.id)
         assert interrupted.watermark == (rows[0][0] if integer_keys else rows[0][0].isoformat())
         assert retry[0].since == rows[0][0]
         assert _rows(result.table_uri) == rows
+        assert reload_written_keys.call_count == 0, "a key in a later window can never repeat an earlier one"
         finished = await _state(asaved_query)
         assert finished.first_build_in_progress is False
         assert finished.backfill_until is None
