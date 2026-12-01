@@ -16,6 +16,9 @@ from posthog.models.user import User
 from posthog.transactional_email import is_transactional_email_configured
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.facade.api import signal_emitting_scanner_ids
 from products.signals.backend.first_report_completion import first_report_completion_notifications_enabled
 from products.signals.backend.first_report_experiment import (
@@ -147,9 +150,17 @@ class InboxOnboarding:
         }
 
     def _can_confirm_disconnect(self) -> bool:
-        access = UserAccessControl(user=self.user, team=self.team.parent_team or self.team)
+        project_id = self.team.parent_team_id or self.team_id
+        subject = Subject(user_id=self.user.pk)
         return all(
-            access.check_access_level_for_resource(resource, "editor") for resource in ("inbox", "task", "signal_scout")
+            authorization.check(
+                [
+                    CheckRequest(
+                        resource=Resource(type=resource, project_id=project_id), action=Action.EDIT, subject=subject
+                    )
+                    for resource in (ResourceType.INBOX, ResourceType.TASK, ResourceType.SIGNAL_SCOUT)
+                ]
+            )
         )
 
     def continue_without_github(self, disconnect_id: UUID) -> None:

@@ -253,7 +253,7 @@ class SignalTypeExample:
     extra: dict = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(frozen=False)
 class SignalData:
     """Normalized signal data used by report workflows.
 
