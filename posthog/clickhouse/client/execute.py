@@ -45,7 +45,7 @@ from posthog.clickhouse.query_tagging import (
 )
 from posthog.clickhouse.workload import PINNED_CLUSTER_WORKLOADS
 from posthog.dataclasses import frozen
-from posthog.errors import InternalCHQueryError, clickhouse_error_type, wrap_clickhouse_query_error
+from posthog.errors import clickhouse_error_type, sanitize_clickhouse_query_error, wrap_clickhouse_query_error
 from posthog.exceptions_capture import capture_exception
 from posthog.settings import CLICKHOUSE_PER_TEAM_QUERY_SETTINGS, DEBUG, TEST
 from posthog.utils import generate_short_id, patchable
@@ -619,10 +619,7 @@ def sync_execute(
             chargeable=str(tags.chargeable or "0"),
         ).inc()
         if sanitize_errors:
-            code = getattr(e, "code", None)
-            raise InternalCHQueryError(
-                "ClickHouse query failed. Retry the operation.", code=code if isinstance(code, int) else None
-            ) from None
+            raise sanitize_clickhouse_query_error(e) from None
         err = wrap_clickhouse_query_error(e)
         # The wrapper returns the same object for anything that is not a ServerException. Raising
         # that with `from e` makes the exception its own __cause__.
