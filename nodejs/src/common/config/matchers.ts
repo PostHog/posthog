@@ -24,13 +24,10 @@ export function buildIntegerMatcher(config: string | undefined, allowStar: boole
 }
 
 export function buildStrictIntegerMatcher(config: string | undefined, allowStar: boolean): ValueMatcher<number> {
-    const entries = (config ?? '')
-        .split(',')
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0)
-    if (allowStar && entries.length === 1 && entries[0] === '*') {
+    if (allowStar && config?.trim() === '*') {
         return () => true
     }
+    const entries = (config ?? '').split(',').map((entry) => entry.trim())
     const values = new Set(entries.filter((entry) => /^\d+$/.test(entry)).map(Number))
     return (v: number) => values.has(v)
 }

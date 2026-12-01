@@ -33,6 +33,8 @@ describe('buildStrictIntegerMatcher', () => {
         ['1e2', 100, false],
         ['-1', 1, false],
         ['123,*', 456, false],
+        ['*,', 456, false],
+        [',*', 456, false],
     ])('buildStrictIntegerMatcher(%s)(%s) === %s', (config, id, expected) => {
         expect(buildStrictIntegerMatcher(config as string | undefined, true)(id as number)).toBe(expected)
     })
