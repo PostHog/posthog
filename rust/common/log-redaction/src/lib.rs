@@ -93,10 +93,12 @@ static BEARER: LazyLock<Regex> = LazyLock::new(|| {
 
 // The scheme is at most 32 characters long, which keeps the scan linear on long runs of letters.
 // The ASCII word boundary lets a URL start right after a non-ASCII letter. A URL ends at a
-// backslash, so a JSON line keeps the backslash that escapes the quote after a URL.
+// backslash, so a JSON line keeps the backslash that escapes the quote after a URL. A password
+// may hold an apostrophe, but one that starts with digits and then an apostrophe is a port before
+// a closing quote, as in `'https://host:8080'someone@example.com`.
 static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?-u:\b)(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):[/\\])[^\s'"<>`\\\x00-\x1f]+"#,
+        r#"(?-u:\b)(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):[/\\])(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#,
     )
         .expect("the url in text pattern is valid")
 });
@@ -444,7 +446,12 @@ mod tests {
             ("url_in_json_string", r#"{"message":"fetch \"https://example.com/?token=fake\" failed"}"#, r#"{"message":"fetch \"https://example.com/?token=[REDACTED]\" failed"}"#),
             ("special_scheme_with_one_slash", "see https:/user:pw@example.com/a", "see https:/example.com/a"),
             ("redirect_url_in_query_value", "login https://example.com/auth?next=https://u:pw@example.org/cb?token=fake&page=2 done", "login https://example.com/auth?next=https://example.org/cb?token=[REDACTED]&page=2 done"),
-            ("question_mark_in_fragment_credential", "open https://example.com/#/reset?token=fake?tail&step=2 now", "open https://example.com/#/reset?token=[REDACTED]&step=2 now"),
+            ("question_mark_in_fragment_credential", "open https://example.com/cb#access_token=fa?ke&state=s now", "open https://example.com/cb#access_token=[REDACTED]&state=s now"),
+            ("question_mark_in_hash_router_credential", "open https://example.com/#/reset?token=fake?tail&step=2 now", "open https://example.com/#/reset?token=[REDACTED]&step=2 now"),
+            ("apostrophe_in_password", "GET https://user:pa'ss@example.com/a failed", "GET https://example.com/a failed"),
+            ("port_before_closing_quote", "see 'https://example.com:8080'someone@example.com", "see 'https://example.com:8080'someone@example.com"),
+            ("quoted_url_then_user_info", "see 'https://example.com'user:pw@example.org", "see 'https://example.com'user:pw@example.org"),
+            ("apostrophes_in_host", "see https://host'by'someone@example.com", "see https://host'by'someone@example.com"),
             ("text_without_urls", "Function completed in 3ms.", "Function completed in 3ms."),
             ("completion_line", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'", "Function completed in 12ms. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"),
             ("flag_call_link", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'", "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"),
