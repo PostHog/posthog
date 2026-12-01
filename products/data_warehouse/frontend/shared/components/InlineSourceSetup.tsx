@@ -13,6 +13,7 @@ import { wizardDetectedSourcesLogic } from 'products/wizard/frontend/logics/wiza
 import { availableSourcesLogic } from '../../scenes/NewSourceScene/availableSourcesLogic'
 import { AvailableSourcesError, NewSourcesWizard } from '../../scenes/NewSourceScene/NewSourceScene'
 import { sourceWizardLogic } from '../../scenes/NewSourceScene/sourceWizardLogic'
+import { isSourceConnectable } from '../isSourceConnectable'
 import { DataWarehouseWizardBlock } from './DataWarehouseWizardBlock'
 import { inlineSourceGrid } from './inlineSourceGrid'
 import { type InlineSourceItem, InlineSourceTile } from './InlineSourceTile'
@@ -54,7 +55,7 @@ function InternalInlineSourceSetup({
     onBack,
     onFormSuccess,
 }: InternalInlineSourceSetupProps): JSX.Element {
-    const { connectors } = useValues(sourceWizardLogic)
+    const { connectors, featureFlags } = useValues(sourceWizardLogic)
     const { detectedSourceTypes } = useValues(wizardDetectedSourcesLogic)
     const { searchParams, location } = useValues(router)
     const { replace } = useActions(router)
@@ -62,8 +63,7 @@ function InternalInlineSourceSetup({
     const [expanded, setExpanded] = useState(!featured)
     const [searchQuery, setSearchQuery] = useState('')
 
-    // Filter out unreleased sources
-    const availableConnectors = connectors.filter((c: SourceConfigResponseApi) => !c.unreleasedSource)
+    const availableConnectors = connectors.filter((c: SourceConfigResponseApi) => isSourceConnectable(c, featureFlags))
 
     // Resume an OAuth round-trip: an OAuth source redirects the whole page to the provider and
     // back to this onboarding URL with ?kind=<source>. On mount, re-open the wizard for that

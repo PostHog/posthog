@@ -5,11 +5,10 @@ import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
-import { FEATURE_FLAGS, FeatureFlagKey } from 'lib/constants'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { createFuse } from 'lib/utils/fuseSearch'
 import { objectsEqual } from 'lib/utils/objects'
-import { getSourceDisplayStatus } from 'scenes/data-pipelines/utils/nonHogFunctionTemplatesLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
@@ -23,6 +22,7 @@ import {
 import type { PaginatedResponse } from '../../../../../frontend/src/lib/api'
 import type { FeatureFlagsSet } from '../../../../../frontend/src/lib/logic/featureFlagLogic'
 import type { ExternalDataSource, UserType } from '../../../../../frontend/src/types'
+import { isSourceConnectable } from '../../shared/isSourceConnectable'
 import { sourcesDataLogic } from '../../shared/logics/sourcesDataLogic'
 import { availableSourcesLogic } from './availableSourcesLogic'
 import {
@@ -317,13 +317,9 @@ export const sourceCatalogLogic = kea<sourceCatalogLogicType>([
                 const managed = Object.values(availableSources ?? {})
                     .filter((c) => !allowedSources || allowedSources.includes(c.name))
                     .flatMap((connector: SourceConfigResponseApi): CatalogItem[] => {
-                        // Mirror nonHogFunctionTemplatesLogic: a declared-but-absent flag reads as
-                        // off (featureFlagLogic only exposes truthy flags), so flag-gated sources
-                        // render as coming-soon ("Notify me") until the user is in the rollout.
-                        const featureFlagDefined = !!connector.featureFlag
-                        const featureFlagRaw = featureFlags[connector.featureFlag as FeatureFlagKey]
-                        const featureFlagValue: boolean | undefined = featureFlagDefined ? !!featureFlagRaw : undefined
-                        const { status } = getSourceDisplayStatus(!!connector.unreleasedSource, featureFlagValue)
+                        const status: HogFunctionTemplateStatus = isSourceConnectable(connector, featureFlags)
+                            ? 'stable'
+                            : 'coming_soon'
                         // Only surface beta while the source is actually connectable.
                         const releaseStatus =
                             status === 'stable' && connector.releaseStatus && connector.releaseStatus !== 'ga'

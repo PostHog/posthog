@@ -3,6 +3,7 @@ import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -11,6 +12,8 @@ import type { SourceConfigResponseApi } from 'products/warehouse_sources/fronten
 
 import { availableSourcesLogic } from '../NewSourceScene/availableSourcesLogic'
 import { sourceConnectSceneLogic } from './sourceConnectSceneLogic'
+
+const GATED_SOURCE_FLAG = 'dwh_gated_source'
 
 const AVAILABLE_SOURCES: Record<string, SourceConfigResponseApi> = {
     Postgres: {
@@ -75,6 +78,13 @@ const AVAILABLE_SOURCES: Record<string, SourceConfigResponseApi> = {
             },
         ],
     } as unknown as SourceConfigResponseApi,
+    GatedSource: {
+        name: 'GatedSource',
+        iconPath: '',
+        caption: '',
+        featureFlag: GATED_SOURCE_FLAG,
+        fields: [],
+    } as unknown as SourceConfigResponseApi,
 }
 
 const MIGRATION_ID = '01a1a3b0-0000-7000-8000-000000000001'
@@ -130,6 +140,17 @@ describe('sourceConnectSceneLogic', () => {
         router.actions.push('/data-warehouse/connect')
         expect(sourceConnectSceneLogic.values.kind).toBeNull()
         expect(sourceConnectSceneLogic.values.sourceConfig).toBeNull()
+    })
+
+    it.each([
+        ['a flag-gated source with the flag off', 'GatedSource', false, true],
+        ['a flag-gated source with the flag on', 'GatedSource', true, false],
+        ['a source with no flag', 'Postgres', false, false],
+    ])('sets sourceUnavailable for %s', (_name, kind, flagOn, expectedUnavailable) => {
+        featureFlagLogic.actions.setFeatureFlags([], { [GATED_SOURCE_FLAG]: flagOn })
+        router.actions.push(`/data-warehouse/connect?kind=${kind}`)
+        expect(sourceConnectSceneLogic.values.sourceConfig?.name).toEqual(kind)
+        expect(sourceConnectSceneLogic.values.sourceUnavailable).toBe(expectedUnavailable)
     })
 
     it('starts with no stored credential and records one after setStoredCredential', () => {
@@ -384,7 +405,7 @@ describe('sourceConnectSceneLogic', () => {
             String(event).startsWith('warehouse source connect')
         )
         expect(connectCalls).toEqual([
-            ['warehouse source connect page viewed', linkProperties],
+            ['warehouse source connect page viewed', { ...linkProperties, source_available: true }],
             ['warehouse source connect submitted', linkProperties],
             [outcome, { ...linkProperties, ...extra }],
         ])
