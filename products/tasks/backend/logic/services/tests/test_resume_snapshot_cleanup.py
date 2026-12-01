@@ -15,6 +15,7 @@ from posthog.models import Organization, Team
 from products.tasks.backend.logic.services.resume_snapshot_cleanup import (
     SnapshotRun,
     TaskSnapshots,
+    forget_deleted_snapshots,
     select_stale_task_snapshots,
 )
 from products.tasks.backend.models import Task, TaskRun
@@ -79,11 +80,13 @@ class TestDeleteStaleResumeSnapshotsCommand(TestCase):
         team = Team.objects.create(organization=Organization.objects.create(name="Org"), name="Team")
         stale_run = TaskRun.objects.create(
             team=team,
-            task=Task.objects.create(team=team, title="Stale"),
+            task=Task.objects.create(team=team, title="Stale", json_schema={"type": "object"}),
             status=TaskRun.Status.COMPLETED,
+            output={"result": "done"},
             state={"snapshot_external_id": "im-stale", "snapshot_mount_path": "/tmp/workspace", "mode": "interactive"},
         )
-        TaskRun.objects.filter(id=stale_run.id).update(updated_at=timezone.now() - timedelta(days=40))
+        stale_updated_at = timezone.now() - timedelta(days=40)
+        TaskRun.objects.filter(id=stale_run.id).update(updated_at=stale_updated_at)
         fresh_run = TaskRun.objects.create(
             team=team,
             task=Task.objects.create(team=team, title="Fresh"),
@@ -91,10 +94,14 @@ class TestDeleteStaleResumeSnapshotsCommand(TestCase):
             state={"snapshot_external_id": "im-fresh"},
         )
         deleted: list[str] = []
+        tracked_results: list[TaskRun] = []
 
-        with patch(
-            "products.tasks.backend.logic.services.resume_snapshot_cleanup.get_sandbox_class"
-        ) as get_sandbox_class:
+        with (
+            patch(
+                "products.tasks.backend.logic.services.resume_snapshot_cleanup.get_sandbox_class"
+            ) as get_sandbox_class,
+            patch.object(TaskRun, "track_structured_result", tracked_results.append),
+        ):
             get_sandbox_class.return_value.delete_snapshot.side_effect = deleted.append
             call_command("delete_stale_resume_snapshots", *flags, stdout=StringIO())
 
@@ -103,4 +110,17 @@ class TestDeleteStaleResumeSnapshotsCommand(TestCase):
         assert deleted == expected_deleted
         assert ("snapshot_external_id" in stale_run.state) is (not expected_deleted)
         assert stale_run.state["mode"] == "interactive"
+        assert tracked_results == []
+        assert stale_run.updated_at == stale_updated_at
         assert fresh_run.state == {"snapshot_external_id": "im-fresh"}
+
+    def test_forget_deleted_snapshots_keeps_a_snapshot_that_was_not_deleted(self) -> None:
+        team = Team.objects.create(organization=Organization.objects.create(name="Org"), name="Team")
+        run = TaskRun.objects.create(
+            team=team, task=Task.objects.create(team=team, title="Resumed"), state={"snapshot_external_id": "im-new"}
+        )
+
+        forget_deleted_snapshots(run.id, ("im-old",))
+
+        run.refresh_from_db()
+        assert run.state == {"snapshot_external_id": "im-new"}

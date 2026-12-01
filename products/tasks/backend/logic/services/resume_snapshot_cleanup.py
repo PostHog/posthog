@@ -1,7 +1,9 @@
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import datetime
 from uuid import UUID
+
+from django.db import transaction
 
 from posthog.dataclasses import frozen
 
@@ -66,11 +68,22 @@ def find_stale_task_snapshots(*, cutoff: datetime, team_id: int | None = None) -
     )
 
 
+def forget_deleted_snapshots(run_id: UUID, deleted_snapshot_external_ids: Collection[str]) -> None:
+    with transaction.atomic():
+        run = TaskRun.objects.select_for_update().only("id", "state").filter(id=run_id).first()
+        if run is None or (run.state or {}).get("snapshot_external_id") not in deleted_snapshot_external_ids:
+            return
+        # A model save would send the completion signal again and move updated_at on an old run.
+        TaskRun.objects.filter(id=run_id).update(
+            state={key: value for key, value in run.state.items() if key not in RESUME_SNAPSHOT_STATE_KEYS}
+        )
+
+
 def delete_task_snapshots(task_snapshots: TaskSnapshots, *, delete_snapshot: Callable[[str], None]) -> None:
     for snapshot_external_id in task_snapshots.snapshot_external_ids:
         delete_snapshot(snapshot_external_id)
     for run_id in task_snapshots.run_ids:
-        TaskRun.update_state_atomic(run_id, remove_keys=RESUME_SNAPSHOT_STATE_KEYS)
+        forget_deleted_snapshots(run_id, task_snapshots.snapshot_external_ids)
 
 
 def delete_stale_resume_snapshots(
