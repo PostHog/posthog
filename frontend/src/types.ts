@@ -4801,6 +4801,8 @@ export interface PropertyDefinition {
     virtual?: boolean
     // Provenance when a person property is populated from a data warehouse source. Read-only.
     warehouse_origin?: WarehousePropertyOrigin | null
+    /** Only set when the request asked for `include=query_usage` or sorted by query usage. */
+    query_usage?: QueryUsageApi | null
 }
 
 export interface WarehousePropertyOrigin {

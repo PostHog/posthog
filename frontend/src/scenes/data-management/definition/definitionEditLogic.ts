@@ -91,6 +91,7 @@ export interface definitionEditLogicActions {
                   last_seen_at?: string
                   name: string
                   property_type?: PropertyType
+                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
                   tags?: string[]
                   type?: PropertyDefinitionType
                   updated_at?: string
@@ -140,6 +141,7 @@ export interface definitionEditLogicActions {
                   last_seen_at?: string
                   name: string
                   property_type?: PropertyType
+                  query_usage?: null | import('products/event_definitions/frontend/generated/api.schemas').QueryUsageApi
                   tags?: string[]
                   type?: PropertyDefinitionType
                   updated_at?: string
