@@ -16,6 +16,7 @@ import { LoginErrorBanner } from '../components/LoginErrorBanner'
 import { LoginPasswordField } from '../components/LoginPasswordField'
 import { LoginSignupLink } from '../components/LoginSignupLink'
 import { LoginSingleSignOnButtons } from '../components/LoginSingleSignOnButtons'
+import { OtherRegionAccountNotice } from '../components/OtherRegionAccountNotice'
 import { OtherRegionNotice } from '../components/OtherRegionNotice'
 import { SessionRiskBanner } from '../components/SessionRiskBanner'
 import { SignupPasswordField } from '../components/SignupPasswordField'
@@ -43,6 +44,7 @@ export function EmailStep(): JSX.Element {
             {step === 'login' && generalError?.code === 'invalid_credentials' && (
                 <OtherRegionNotice email={login.email} reason="login_failed" />
             )}
+            <OtherRegionAccountNotice className="mb-5" />
             <form
                 className="flex flex-col gap-4"
                 noValidate

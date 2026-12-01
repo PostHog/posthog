@@ -1,11 +1,17 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import type { FieldName } from 'kea-forms/lib'
+import { loaders } from 'kea-loaders'
 import { router, urlToAction } from 'kea-router'
 
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { isEmail } from 'lib/utils/url'
 import { AuthEntry, AuthStep } from 'scenes/authentication/shared/authStepViewed'
+import { type CloudRegion, hasAccountInRegion, otherCloudRegion } from 'scenes/authentication/shared/otherRegion'
+import {
+    pendingOAuthConnectionLogic,
+    readPendingOAuthConnection,
+} from 'scenes/authentication/shared/pendingOAuthConnectionLogic'
 import { urls } from 'scenes/urls'
 
 import type { PreflightStatus } from '~/types'
@@ -18,6 +24,12 @@ export type AuthAccountPath = 'login' | 'signup'
 
 /** `verify_email` is its own scene, so this page never shows it. */
 export type AuthPageStep = Exclude<AuthStep, 'verify_email'>
+
+/** `switchUrl` is null when the connection did not come through the OAuth proxy, so it cannot move from this page. */
+export interface OtherRegionAccount {
+    region: CloudRegion
+    switchUrl: string | null
+}
 
 /** Whether a person without an account may create one with email and password on this page. */
 export function canSignUpWithEmail(precheck: PrecheckResponseType, preflight: PreflightStatus | null): boolean {
@@ -52,10 +64,12 @@ export interface authLogicValues {
     isPasswordLoginUnavailable: boolean // loginLogic
     login: LoginForm // loginLogic
     precheckResponse: PrecheckResponseType // loginLogic
+    regionSwitchUrl: string | null // pendingOAuthConnectionLogic
     preflight: PreflightStatus | null // preflightLogic
     isSignupEmailChecking: boolean // signupLogic
     panel: number // signupLogic
     pendingInvite: PendingInvite | null // signupLogic
+    signupEmail: string // signupLogic
     signupEmailError: string | null // signupLogic
     accountExists: boolean | null
     accountPath: AuthAccountPath | null
@@ -66,6 +80,9 @@ export interface authLogicValues {
     entry: AuthEntry
     isEmailSubmitting: boolean
     isLoginPasswordHidden: boolean
+    otherRegionAccount: OtherRegionAccount | null
+    otherRegionAccountEmail: string | null
+    otherRegionAccountEmailLoading: boolean
     step: AuthPageStep
 }
 
@@ -134,6 +151,30 @@ export interface authLogicActions {
     backToEmail: () => {
         value: true
     }
+    checkOtherRegionAccount: ({ email, region }: { email: string; region: CloudRegion }) => {
+        email: string
+        region: CloudRegion
+    }
+    checkOtherRegionAccountFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    checkOtherRegionAccountSuccess: (
+        otherRegionAccountEmail: string | null,
+        payload?: {
+            email: string
+            region: CloudRegion
+        }
+    ) => {
+        otherRegionAccountEmail: string | null
+        payload?: {
+            email: string
+            region: CloudRegion
+        }
+    }
     chooseAccountPath: (
         accountPath: AuthAccountPath,
         accountExists: boolean | null
@@ -173,6 +214,13 @@ export interface authLogicMeta {
             isPasswordLoginUnavailable: boolean,
             accountExists: boolean | null
         ) => boolean
+        otherRegionAccount: (
+            otherRegionAccountEmail: string | null,
+            signupEmail: string,
+            step: AuthPageStep,
+            preflight: PreflightStatus | null,
+            regionSwitchUrl: string | null
+        ) => OtherRegionAccount | null
     }
 }
 
@@ -194,7 +242,9 @@ export const authLogic = kea<authLogicType>([
             loginLogic,
             ['login', 'codeVerificationRequired', 'precheckResponse', 'isPasswordLoginUnavailable'],
             signupLogic,
-            ['panel', 'pendingInvite', 'isSignupEmailChecking', 'signupEmailError'],
+            ['panel', 'pendingInvite', 'isSignupEmailChecking', 'signupEmailError', 'signupEmail'],
+            pendingOAuthConnectionLogic,
+            ['regionSwitchUrl'],
         ],
         actions: [
             loginLogic,
@@ -229,6 +279,21 @@ export const authLogic = kea<authLogicType>([
         }),
         backToEmail: true,
     }),
+    loaders(() => ({
+        otherRegionAccountEmail: [
+            null as string | null,
+            {
+                checkOtherRegionAccount: async (
+                    { email, region }: { email: string; region: CloudRegion },
+                    breakpoint
+                ): Promise<string | null> => {
+                    const accountExists = await hasAccountInRegion(region, email)
+                    breakpoint()
+                    return accountExists ? email : null
+                },
+            },
+        ],
+    })),
     reducers({
         accountPath: [
             null as AuthAccountPath | null,
@@ -324,6 +389,22 @@ export const authLogic = kea<authLogicType>([
                 accountExists: boolean | null
             ): boolean => !!precheckResponse.sso_enforcement || isPasswordLoginUnavailable || accountExists === false,
         ],
+        otherRegionAccount: [
+            (s) => [s.otherRegionAccountEmail, s.signupEmail, s.step, s.preflight, s.regionSwitchUrl],
+            (
+                otherRegionAccountEmail: string | null,
+                signupEmail: string,
+                step: AuthPageStep,
+                preflight: PreflightStatus | null,
+                regionSwitchUrl: string | null
+            ): OtherRegionAccount | null => {
+                const region = otherCloudRegion(preflight)
+                if (!region || step !== 'signup_credentials' || otherRegionAccountEmail !== signupEmail) {
+                    return null
+                }
+                return { region, switchUrl: regionSwitchUrl }
+            },
+        ],
     }),
     listeners(({ actions, values }) => ({
         // The email card is one form, and its submit button finishes whichever path the email took
@@ -367,7 +448,7 @@ export const authLogic = kea<authLogicType>([
                 precheckResponse.precheckFailed ? null : (precheckResponse.account_exists ?? null)
             )
         },
-        chooseAccountPath: ({ accountPath }) => {
+        chooseAccountPath: ({ accountPath, accountExists }) => {
             if (accountPath === 'login') {
                 // "Log in instead" on a taken email leaves the signup error behind
                 actions.setSignupEmailError(null)
@@ -383,6 +464,16 @@ export const authLogic = kea<authLogicType>([
             actions.setPendingInvite(null)
             actions.setPanel(0)
             actions.precheckSignupEmail(email)
+
+            const otherRegion = otherCloudRegion(values.preflight)
+            if (
+                otherRegion &&
+                accountExists === false &&
+                readPendingOAuthConnection() &&
+                values.otherRegionAccountEmail !== email
+            ) {
+                actions.checkOtherRegionAccount({ email, region: otherRegion })
+            }
         },
         backToEmail: () => {
             actions.exitCodeVerification()
