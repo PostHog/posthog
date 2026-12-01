@@ -2544,6 +2544,7 @@ filters:
         - 'products/notifications/backend/**'
         - '!products/notifications/backend/tests/**'
         - '!products/notifications/backend/facade/testing.py'
+        - '!products/notifications/backend/presentation/**'
         - products/access_control/backend/property_access_control.py
         - products/access_control/backend/facade/api.py
         - products/access_control/backend/facade/user_access_control.py
@@ -2623,9 +2624,12 @@ filters:
         - 'products/managed_warehouse/backend/**'
         - '!products/managed_warehouse/backend/tests/**'
         - '!products/managed_warehouse/backend/facade/testing.py'
+        - '!products/managed_warehouse/backend/temporal/ducklake_register_data_imports*.py'
         - 'products/*/backend/hogql_queries/**'
         - '!products/*/backend/hogql_queries/**/test/**'
         - '!products/*/backend/hogql_queries/**/test_*.py'
+        - '!products/*/backend/hogql_queries/**/__snapshots__/**'
+        - '!products/web_analytics/backend/hogql_queries/bot_ua_fixtures.py'
         - 'products/*/backend/facade/hogql.py'
         - 'products/*/backend/facade/queries.py'
         - products/signals/backend/facade/api.py
@@ -2717,6 +2721,7 @@ filters:
         - posthog/llm_prompt.py
         - 'posthog/llm/**'
         - '!posthog/llm/test_*.py'
+        - '!posthog/llm/forecast_client.py'
         - posthog/storage/llm_prompt_cache.py
         - posthog/storage/llm_prompt_cache_keys.py
         - posthog/storage/llm_prompt_cache_payloads.py
@@ -2748,6 +2753,7 @@ filters:
         - '!posthog/slack/test/**'
         - 'posthog/integrations/**'
         - 'posthog/credentials_service/**'
+        - '!posthog/credentials_service/test/**'
         - 'posthog/egress/slack/**'
         - 'posthog/egress/limiter/**'
         - 'posthog/egress/transport/**'
@@ -2757,6 +2763,7 @@ filters:
         - 'posthog/clickhouse/**'
         - '!posthog/clickhouse/**/test/**'
         - '!posthog/clickhouse/cancel_test.py'
+        - '!posthog/clickhouse/hcl/**'
         - 'common/hogvm/**'
     dataModelingWorker:
         - *sharedWorkerBase
@@ -2812,6 +2819,7 @@ filters:
         - 'products/managed_warehouse/backend/**'
         - '!products/managed_warehouse/backend/tests/**'
         - '!products/managed_warehouse/backend/facade/testing.py'
+        - '!products/managed_warehouse/backend/temporal/ducklake_register_data_imports*.py'
         - products/data_warehouse/backend/facade/api.py
         - products/data_warehouse/backend/logic/data_load/create_table.py
         - products/data_warehouse/backend/s3.py
@@ -2909,6 +2917,7 @@ filters:
         - posthog/helpers/encrypted_fields.py
         - 'posthog/llm/**'
         - '!posthog/llm/test_*.py'
+        - '!posthog/llm/forecast_client.py'
         - posthog/security/outbound_proxy.py
         - posthog/egress/limiter/policies.py
         - posthog/egress/typesafe/transport.py
@@ -2916,6 +2925,7 @@ filters:
         - 'posthog/clickhouse/**'
         - '!posthog/clickhouse/**/test/**'
         - '!posthog/clickhouse/cancel_test.py'
+        - '!posthog/clickhouse/hcl/**'
     ducklakeWorker:
         - *sharedWorkerBase
         - 'products/managed_warehouse/backend/**'
@@ -3039,6 +3049,11 @@ filters:
         - '!products/signals/backend/**/test/**'
         - '!products/signals/backend/**/tests/**'
         - '!products/signals/backend/facade/testing.py'
+        - '!products/signals/backend/report_generation/fixtures/**'
+        - '!products/signals/backend/management/**'
+        - '!products/signals/backend/presentation/**'
+        - '!products/signals/backend/views.py'
+        - '!products/signals/backend/scout_harness/*views.py'
         - products/access_control/backend/facade/user_access_control.py
         - products/access_control/backend/facade/subject_access_control.py
         - products/access_control/backend/facade/contracts.py
@@ -3057,6 +3072,8 @@ filters:
         - products/exports/backend/models/exported_asset.py
         - 'products/mcp_store/backend/**'
         - '!products/mcp_store/backend/test/**'
+        - '!products/mcp_store/backend/presentation/**'
+        - '!products/mcp_store/backend/admin.py'
         - products/notebooks/backend/facade/api.py
         - products/notebooks/backend/logic.py
         - products/notebooks/backend/models.py
@@ -3103,6 +3120,7 @@ filters:
         - 'posthog/security/pinned_requests.py'
         - 'posthog/llm/**'
         - '!posthog/llm/test_*.py'
+        - '!posthog/llm/forecast_client.py'
         - posthog/github/attribution.py
         - posthog/github/merge_queue.py
         - posthog/ingress/dispatch/database.py
@@ -3125,6 +3143,7 @@ filters:
         - posthog/tasks/integrations.py
         - posthog/tasks/push_notifications.py
         - 'posthog/credentials_service/**'
+        - '!posthog/credentials_service/test/**'
         - 'posthog/integrations/**'
         - 'posthog/egress/github/**'
         - 'posthog/egress/slack/**'
@@ -3247,11 +3266,11 @@ images:
             analytics-platform:
                 repository: posthog-temporal-workers/analytics-platform
                 filter: analyticsPlatformWorker
-                bootstrapPolicyDigest: d10fc3ef1bc2ce978d9ce477bd424d3d023aea359d9ef94d9e5299fe9c4af5ba
+                bootstrapPolicyDigest: b6e5abefe91ba4f1708a116fbdd1ff717eb0d4fed62c6a6877b79f534bb3c3e1
             data-modeling:
                 repository: posthog-temporal-workers/data-modeling
                 filter: dataModelingWorker
-                bootstrapPolicyDigest: b46b5248123c8e13d889f2944ce1b05e0d08453623d287b13030e6b6cf843faa
+                bootstrapPolicyDigest: 7acab5b69c7a95e7673d771470a61713888a444248e0e35e3166dc868c1d8521
             ducklake:
                 repository: posthog-temporal-workers/ducklake
                 filter: ducklakeWorker
@@ -3259,4 +3278,4 @@ images:
             tasks-agent:
                 repository: posthog-temporal-workers/tasks-agent
                 filter: tasksAgentWorker
-                bootstrapPolicyDigest: 5fe75ce274a6f5210fcf3882df72ef14be01f8afb51acbddf53d99316fa634f0
+                bootstrapPolicyDigest: a6d32e799976081eb09fce69ae942fe686609847deea9326f31fa07cac14bf8d
