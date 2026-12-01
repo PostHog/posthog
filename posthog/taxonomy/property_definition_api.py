@@ -935,7 +935,7 @@ class PropertyDefinitionViewSet(
         user = self.request.user if self.request.user.is_authenticated else None
         return get_restricted_property_names(team_id=self.team_id, user=user, property_type=pd_type)
 
-    def safely_get_object(self, queryset):
+    def safely_get_object(self, queryset: QuerySet) -> PropertyDefinition:
         id = self.kwargs["id"]
         # A non-UUID lookup (e.g. the literal "undefined" from a link built without a saved
         # definition id) would raise a ValueError deep in the ORM and surface as a 500. Return a

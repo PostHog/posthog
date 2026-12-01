@@ -1234,7 +1234,7 @@ class EventDefinitionViewSet(
         request=None,
         required_scopes=["event_definition:write", "event_filter:write"],
     )
-    def stop_ingesting(self, request, *args, **kwargs) -> response.Response:
+    def stop_ingesting(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         """Drop new events with this name at ingestion, then hide the definition and schedule its delete.
 
         Adds an exact event name condition to the live event filter of each environment in the

@@ -263,6 +263,22 @@ def get_definition_metadata(
     return {str(row.pk): _to_contract(row) for row in queryset}
 
 
+def _apply(
+    kind: DefinitionKind, row: MetadataRow, change: DefinitionMetadataChange, *, update_definitions: bool
+) -> None:
+    """Set a change's metadata fields on its row, after checking that the change may set them."""
+    spec = _MODELS[kind]
+    unknown = (set(change.metadata) - set(spec.fields)) | (set(change.definition) - spec.definition_fields)
+    if unknown:
+        raise ValueError(f"Unknown {kind} definition fields: {sorted(unknown)}")
+    if change.definition and not update_definitions:
+        raise ValueError("A change to definition fields needs update_definitions=True")
+    for name, value in change.metadata.items():
+        if name == "default_columns" and value is not None:
+            value = list(cast(Iterable[str], value))
+        setattr(row, name, value)
+
+
 def update_definition_metadata(
     kind: DefinitionKind,
     definition_ids: Sequence[UUID | str],
@@ -318,16 +334,7 @@ def update_definition_metadata(
             next_change = change(before)
             if next_change is None:
                 continue
-            unknown = set(next_change.metadata) - set(spec.fields)
-            unknown_definition_fields = set(next_change.definition) - spec.definition_fields
-            if unknown or unknown_definition_fields:
-                raise ValueError(f"Unknown {kind} definition fields: {sorted(unknown | unknown_definition_fields)}")
-            if next_change.definition and not update_definitions:
-                raise ValueError("A change to definition fields needs update_definitions=True")
-            for name, value in next_change.metadata.items():
-                if name == "default_columns" and value is not None:
-                    value = list(cast(Iterable[str], value))
-                setattr(row, name, value)
+            _apply(kind, row, next_change, update_definitions=update_definitions)
             row.updated_at = now
             row.updated_by_id = updated_by_id
             written.append(row)

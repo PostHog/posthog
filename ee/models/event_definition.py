@@ -1,9 +1,25 @@
+from typing import Any
+
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from products.event_definitions.backend.facade.api import copy_definition_metadata_on_commit
 from products.event_definitions.backend.facade.contracts import DefinitionMetadata
 from products.event_definitions.backend.models import EventDefinition
+
+from ee.models.definition_metadata import fill_from_metadata, refuse_save_from_metadata
+
+_METADATA_FIELDS = (
+    "description",
+    "updated_at",
+    "updated_by_id",
+    "verified",
+    "verified_at",
+    "verified_by_id",
+    "hidden",
+    "owner_id",
+    "default_columns",
+)
 
 
 class EnterpriseEventDefinition(EventDefinition):
@@ -39,37 +55,16 @@ class EnterpriseEventDefinition(EventDefinition):
         db_column="tags",
     )
 
-    _from_metadata = False
-
     @classmethod
     def from_metadata(
         cls, definition: EventDefinition, metadata: DefinitionMetadata | None
     ) -> "EnterpriseEventDefinition":
-        """The definition with its metadata, to read and serialize.
-
-        The metadata table is the source of truth, and edits write it through `update_definition_metadata`,
-        so this instance can't be saved. A definition nobody edited gets the defaults.
-        """
+        """The definition with its metadata, read-only: see `ee.models.definition_metadata`."""
         instance = cls(eventdefinition_ptr_id=definition.id)
-        instance.__dict__.update({key: value for key, value in definition.__dict__.items() if not key.startswith("_")})
-        instance._state.adding = False
-        instance._state.db = definition._state.db
-        values = metadata or DefinitionMetadata(definition_id=definition.id, description="")
-        instance.description = values.description
-        # None for a definition nobody edited, though a saved ee row always had one
-        instance.updated_at = values.updated_at  # type: ignore[assignment]
-        instance.updated_by_id = values.updated_by_id
-        instance.verified = values.verified
-        instance.verified_at = values.verified_at
-        instance.verified_by_id = values.verified_by_id
-        instance.hidden = values.hidden
-        instance.owner_id = values.owner_id
-        instance.default_columns = list(values.default_columns) if values.default_columns is not None else None
-        instance._from_metadata = True
+        fill_from_metadata(instance, definition, metadata, _METADATA_FIELDS)
         return instance
 
-    def save(self, *args, **kwargs) -> None:
-        if self._from_metadata:
-            raise RuntimeError("Edits to a definition's metadata go through update_definition_metadata")
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        refuse_save_from_metadata(self)
         super().save(*args, **kwargs)
         copy_definition_metadata_on_commit("event", self.pk)

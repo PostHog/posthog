@@ -76,7 +76,9 @@ class EnterprisePropertyDefinitionSerializer(
 
         return validated_data
 
-    def update(self, property_definition: EnterprisePropertyDefinition, validated_data: dict):
+    def update(
+        self, property_definition: EnterprisePropertyDefinition, validated_data: dict
+    ) -> EnterprisePropertyDefinition:
         # If setting hidden=True, ensure verified becomes false
         if validated_data.get("hidden", False):
             validated_data["verified"] = False

@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.db.models import Model
 from django.utils import timezone
@@ -237,7 +237,9 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
 
         return validated_data
 
-    def update(self, event_definition: EnterpriseEventDefinition, validated_data):
+    def update(
+        self, event_definition: EnterpriseEventDefinition, validated_data: dict[str, Any]
+    ) -> EnterpriseEventDefinition:
         """Write the metadata and any definition fields, and track a verification toggle.
 
         The instance is read-only: it carries the definition and its metadata for the response.
@@ -281,7 +283,7 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
         self._attempt_set_tags(self.initial_data.get("tags"), event_definition)
         return event_definition
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> EnterpriseEventDefinition:
         validated_data.pop("tags", None)
         user = self.context["request"].user
         updated_by = validated_data.pop("updated_by", user)
