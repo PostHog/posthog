@@ -287,7 +287,8 @@ def _decode(value: object) -> str:
 
 
 def _slack_error_code(exc: SlackApiError) -> str | None:
-    return exc.response.get("error") if exc.response else None
+    code = exc.response.get("error") if exc.response else None
+    return code if isinstance(code, str) else None
 
 
 def _is_temporary_lookup_error(exc: SlackApiError) -> bool:

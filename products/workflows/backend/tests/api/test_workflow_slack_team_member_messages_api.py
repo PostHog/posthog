@@ -1,5 +1,5 @@
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
@@ -258,7 +258,9 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
     def test_a_send_that_finishes_after_another_request_took_its_key_is_not_sent_again(self) -> None:
         def post_while_another_request_holds_the_key(**kwargs: Any) -> dict:
             client = get_client()
-            for key in client.keys("workflows:slack_dm_team_member:*"):
+            keys = client.keys("workflows:slack_dm_team_member:*")
+            assert keys
+            for key in keys:
                 client.set(key, "inflight:another-request")
             return {"ok": True}
 
@@ -397,6 +399,7 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
                 422,
                 1,
             ),
+            ("error_that_is_not_text_so_retry_stays_unknown", _slack_error(cast(str, 42)), "did not confirm", 422, 1),
             (
                 "unreadable_ok_answer_so_retry_stays_unknown",
                 _slack_error('Received a response in a non-JSON format: {"ok": tr'),
