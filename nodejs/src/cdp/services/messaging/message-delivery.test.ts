@@ -276,7 +276,7 @@ describe('MessageDelivery', () => {
             ['sent', ACCEPTED, 'sent', 'sent'],
             ['failed', REFUSED, 'failed', 'failed'],
             ['not_sent is ignored', THROTTLED, 'unknown', 'settle_missed'],
-            ['unknown keeps the observer as its writer', { kind: 'unknown', message: 'timeout' }, 'unknown', 'unknown'],
+            ['unknown keeps the observer as its writer', UNKNOWN, 'unknown', 'unknown'],
         ])('%s', async (_name, lateOutcome, expectedState, countedAs) => {
             const messageId = uuidv7()
             const ownerSes = heldProvider()
