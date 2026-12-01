@@ -242,9 +242,13 @@ describe('messagingSurfaceArrivalLogic', () => {
         act(() => {
             jest.advanceTimersByTime(500)
             if (flagsChangeWithSpinner) {
-                featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API], {
-                    [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
-                })
+                featureFlagLogic.actions.setFeatureFlags(
+                    [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API, FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
+                    {
+                        [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
+                        [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
+                    }
+                )
             }
         })
         expect(screen.getByText('Loading')).toBeInTheDocument()
@@ -344,7 +348,7 @@ describe('messagingSurfaceArrivalLogic', () => {
             jest.useFakeTimers()
 
             act(() => router.actions.push(urls.savedInsights()))
-            setFlags([])
+            setFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
             act(() => router.actions.push(calendarUrl))
             jest.useRealTimers()
 
@@ -380,6 +384,35 @@ describe('messagingSurfaceArrivalLogic', () => {
 
         expect(screen.getByText('Dashboards')).toBeInTheDocument()
         expect(arrivals()).toEqual([])
+    })
+
+    it('records a transactional arrival when its flag arrives while leaving and the person comes back', async () => {
+        setFlags([])
+        await navigate({ push: urls.transactional() })
+        insightsLoads = new Promise(() => {})
+        jest.useFakeTimers()
+
+        act(() => router.actions.push(urls.savedInsights()))
+        setFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API])
+        act(() => router.actions.push(urls.transactional()))
+        jest.useRealTimers()
+
+        expect(screen.getByText('Transactional')).toBeInTheDocument()
+        expect(arrivedSurfaces()).toEqual(['transactional'])
+    })
+
+    it('records the list when the person comes back to Broadcasts while the next scene loads', async () => {
+        setFlags([])
+        await navigate({ push: urls.broadcasts('calendar') })
+        transactionalLoads = new Promise(() => {})
+        jest.useFakeTimers()
+
+        act(() => router.actions.push(urls.transactional()))
+        act(() => router.actions.push(urls.broadcasts()))
+        jest.useRealTimers()
+
+        expect(screen.getByText('Broadcasts broadcasts')).toBeInTheDocument()
+        expect(arrivedSurfaces()).toEqual(['calendar', 'broadcasts'])
     })
 
     it('records no transactional arrival when its flag arrives while the next scene loads', async () => {
