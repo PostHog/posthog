@@ -25,8 +25,8 @@ _BOOKKEEPING_RETRY_SECONDS = 0.2
 # One step, so overlapping scheduler runs cannot both fill the same room. Only ids absent from the
 # set are added, under the expiry the scheduler chose, and only candidates carrying that expiry are
 # returned: a retried admission whose first reply was lost gets the same ids back, and a member
-# another run or a running check wrote is neither started nor touched by this one. The reply leads
-# with the room the set had before this call, which the script reads anyway.
+# another run or a running check wrote is neither started nor touched by this one.
+# The reply leads with the room the set had before this call.
 _ADMIT_SCRIPT = """
 local key = KEYS[1]
 local now = tonumber(ARGV[1])
@@ -126,7 +126,6 @@ def admit_evaluation_slots(
     return admit_into_pool(alert_ids, limit=limit, expires_at=expires_at, key=key).admitted
 
 
-# Outlives any tick that could still poll for the same checks.
 _TURNED_AWAY_TTL_SECONDS = 10 * 60
 
 

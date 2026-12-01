@@ -85,12 +85,10 @@ ALERTS_PLATFORM_TICK_KEYS_BUCKETS = [
 
 ALERTS_PLATFORM_POOL_FREE_SLOTS_METRICS = ("alerts_platform_pool_free_slots",)
 
-# The 0 bucket is a full pool, the reading a dashboard needs most.
 ALERTS_PLATFORM_POOL_FREE_SLOTS_BUCKETS = [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 40.0, 60.0, 100.0]
 
 ALERTS_PLATFORM_MISSED_TICKS_METRICS = ("alerts_platform_check_missed_ticks",)
 
-# Separates a check that ran on its first tick from one, two, three to five, and more missed ticks.
 ALERTS_PLATFORM_MISSED_TICKS_BUCKETS = [0.0, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0]
 
 

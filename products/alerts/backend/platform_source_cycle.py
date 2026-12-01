@@ -144,11 +144,9 @@ logger = structlog.get_logger(__name__)
 INFLIGHT_KEY = "alerts:platform:insight:evaluations:inflight"
 QUERY_INFLIGHT_KEY = "alerts:platform:insight:queries:inflight"
 CHART_RENDER_INFLIGHT_KEY = "alerts:platform:insight:chart-renders:inflight"
-# The `pool` label of the free-slots metric for the two pools above that a check waits on.
 EVALUATION_POOL = "evaluation"
 CHART_RENDER_POOL = "chart_render"
-# One missed tick happens whenever a burst fills the pool for a moment. A check that misses two or
-# more is logged by id, so the checks that keep losing can be found.
+# A burst at each tick costs some checks one tick, so only the checks that keep losing are logged.
 REPEAT_LOSER_MISSED_TICKS = 2
 # Under the one-minute tick, so a check that gave up is not still waiting when the next tick admits it.
 QUERY_SLOT_WAIT_SECONDS = 45.0

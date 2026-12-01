@@ -1276,7 +1276,6 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         assert replanned == [
             AdmittedInsightCheck(configuration_id=str(second.id), real_time=True, owned_by_platform=True)
         ]
-        # Due a minute before CUTOFF, so the tick before this one found it first.
         missed.assert_called_once_with(SourceKind.INSIGHT.value, 1)
 
     def _investigated_alert(self, **overrides: Any) -> tuple[AlertConfiguration, PlatformConfigurationSnapshot]:
