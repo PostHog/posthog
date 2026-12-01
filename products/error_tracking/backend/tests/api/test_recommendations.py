@@ -205,15 +205,25 @@ class TestRecommendationsAPI(_StackFrameFactory, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("native alert on new issues", "native", ["issue_created"], True, True),
-            ("disabled native alert", "native", ["issue_created"], False, False),
-            ("native alert on reopened issues only", "native", ["issue_reopened"], True, False),
-            ("destination on new issues", "destination", ["$error_tracking_issue_created"], True, True),
-            ("disabled destination", "destination", ["$error_tracking_issue_created"], False, False),
-            ("destination on reopened issues only", "destination", ["$error_tracking_issue_reopened"], True, False),
+            ("native alert on new issues", "native", ["issue_created"], True, True, True),
+            ("native alert while native alerts are off", "native", ["issue_created"], True, False, False),
+            ("disabled native alert", "native", ["issue_created"], False, True, False),
+            ("native alert on reopened issues only", "native", ["issue_reopened"], True, True, False),
+            ("destination on new issues", "destination", ["$error_tracking_issue_created"], True, False, True),
+            ("disabled destination", "destination", ["$error_tracking_issue_created"], False, False, False),
+            (
+                "destination on reopened issues only",
+                "destination",
+                ["$error_tracking_issue_reopened"],
+                True,
+                False,
+                False,
+            ),
         ]
     )
-    def test_has_issue_created_alert(self, _name: str, kind: str, triggers: list[str], enabled: bool, expected: bool):
+    def test_has_issue_created_alert(
+        self, _name: str, kind: str, triggers: list[str], enabled: bool, native_on: bool, expected: bool
+    ):
         if kind == "native":
             with team_scope(self.team.id):
                 ErrorTrackingAlert.objects.create(team=self.team, name="Alert", triggers=triggers, enabled=enabled)
@@ -225,7 +235,8 @@ class TestRecommendationsAPI(_StackFrameFactory, APIBaseTest):
                 hog="return event",
                 enabled=enabled,
             )
-        self.assertEqual(has_issue_created_alert(self.team.id), expected)
+        with patch("products.error_tracking.backend.logic.alerts.native_alerts_enabled", return_value=native_on):
+            self.assertEqual(has_issue_created_alert(self.team.id), expected)
 
     def test_alerts_is_completed_when_all_enabled(self):
         self.assertTrue(AlertsRecommendation().is_completed(MOCK_ALERTS_META_UPDATED))

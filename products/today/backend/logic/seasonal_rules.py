@@ -11,8 +11,8 @@ from posthog.models import Team, User
 from posthog.models.oauth import has_live_claude_app_oauth_access
 from posthog.products import load_product_modules
 
-from products.alerts.backend.facade.api import enabled_alerts_created_by
-from products.product_analytics.backend.facade.api import recently_viewed_insights
+from products.alerts.backend.facade.api import insight_ids_with_alerts
+from products.product_analytics.backend.facade.api import recently_viewed_insights, viewable_insights_are_trends
 from products.signals.backend.facade.inbox_status import InboxSetupState, InboxStatus, get_inbox_status
 
 from ..facade.enums import SeasonalItemRule
@@ -58,21 +58,27 @@ class Facts:
         return self.declared("error_tracking.has_new_issue_alert")
 
     @cached_property
-    def viewed_trends_insight(self) -> bool:
+    def recent_trends_insight_ids(self) -> list[int]:
         since = timezone.now() - timedelta(days=INSIGHT_VIEW_DAYS)
-        for insight in recently_viewed_insights(
-            team_id=self.team.id, user_id=self.user.id, limit=RECENT_INSIGHTS_SCANNED
-        ):
-            viewed_at = getattr(insight, "last_viewed_at", None)
-            query = insight.query or {}
-            kind = (query.get("source") or {}).get("kind") or query.get("kind")
-            if kind == "TrendsQuery" and viewed_at is not None and viewed_at >= since:
-                return True
-        return False
+        recent = [
+            insight
+            for insight in recently_viewed_insights(
+                team_id=self.team.id, user_id=self.user.id, limit=RECENT_INSIGHTS_SCANNED
+            )
+            if (viewed_at := getattr(insight, "last_viewed_at", None)) is not None and viewed_at >= since
+        ]
+        trends = viewable_insights_are_trends(
+            team=self.team, user=self.user, short_ids=[insight.short_id for insight in recent]
+        )
+        return [insight.id for insight in recent if trends.get(insight.short_id)]
+
+    @property
+    def viewed_trends_insight(self) -> bool:
+        return bool(self.recent_trends_insight_ids)
 
     @cached_property
     def has_insight_alert(self) -> bool:
-        return bool(enabled_alerts_created_by(team_ids=[self.team.id], user_id=self.user.id))
+        return bool(insight_ids_with_alerts(self.recent_trends_insight_ids))
 
     @cached_property
     def inbox(self) -> InboxStatus:
@@ -107,6 +113,7 @@ HIDDEN = RuleResult(shown=False)
 class Rule(ABC):
     scopes: tuple[str, ...] = ()
     reads_project_owner: bool = False
+    filters_objects: bool = False
 
     @abstractmethod
     def evaluate(self, facts: Facts) -> RuleResult: ...
@@ -149,6 +156,7 @@ class _Scout(Rule):
 
 class _FlagsRollout(Rule):
     scopes = ("feature_flag:read",)
+    filters_objects = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.has_partial_rollout:
@@ -164,6 +172,8 @@ class _RunningExperiments(Rule):
 
 
 class _ChatConnector(Rule):
+    scopes = ("user:read",)
+
     def evaluate(self, facts: Facts) -> RuleResult:
         return RuleResult(shown=True, done=facts.has_chat_connector)
 

@@ -9,16 +9,16 @@ import structlog
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, field_validator
 
 from posthog.models import Team, User
-from posthog.scopes.checks import scopes_not_covered
+from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade.contracts import SeasonalAction, SeasonalChecklist, SeasonalChecklistItem
-from ..facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon
+from ..facade.enums import HogAccessory, SeasonalActionKind, SeasonalItemIcon, SeasonalItemRule
 from ..models import SeasonalCampaign, SeasonalCampaignItem
-from .seasonal_rules import Facts, Rule, RuleResult, evaluate, select
+from .seasonal_rules import HIDDEN, RULES, Facts, Rule, RuleResult, evaluate, select
 
 logger = structlog.get_logger(__name__)
 
@@ -120,8 +120,12 @@ def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owne
     if rule.reads_project_owner and not project_owner_access:
         return False
     required = rule.scopes
-    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, required):
-        return False
+    if scopes is not None and "*" not in scopes:
+        missing = scopes_not_covered(scopes, required)
+        if set(missing) - set(scopes_covered_by_legacy_fallback(scopes, missing)):
+            return False
+    if rule.filters_objects:
+        return True
     return all(
         authorization.check(
             resource=Resource(type=ResourceType(scope.split(":")[0]), project_id=team.parent_team_id or team.pk),
@@ -135,18 +139,23 @@ def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owne
 def _rule_results(
     team: Team, user: User, rules: set[str], scopes: frozenset[str] | None, project_owner_access: bool
 ) -> dict[str, RuleResult]:
-    granted = "session" if scopes is None else ",".join(sorted(scopes))
-    key = f"today:seasonal_rules:{team.id}:{user.id}:{granted}:{int(project_owner_access)}:{','.join(sorted(rules))}"
+    allowed = {
+        rule
+        for rule in rules
+        if rule in SeasonalItemRule.values
+        and _allowed(team, user, scopes, project_owner_access, RULES[SeasonalItemRule(rule)])
+    }
+    key = f"today:seasonal_rules:{team.id}:{user.id}:{','.join(sorted(allowed))}"
     cached = cache.get(key)
     if isinstance(cached, dict):
-        return {rule: RuleResult(*value) for rule, value in cached.items()}
-    facts = Facts(team, user)
-    results = {
-        rule: evaluate(rule, facts, lambda found: _allowed(team, user, scopes, project_owner_access, found))
-        for rule in rules
-    }
-    cache.set(key, {rule: (result.shown, result.done) for rule, result in results.items()}, RULE_RESULTS_CACHE_SECONDS)
-    return results
+        found = {rule: RuleResult(*value) for rule, value in cached.items()}
+    else:
+        facts = Facts(team, user)
+        found = {rule: evaluate(rule, facts) for rule in allowed}
+        cache.set(
+            key, {rule: (result.shown, result.done) for rule, result in found.items()}, RULE_RESULTS_CACHE_SECONDS
+        )
+    return {rule: found.get(rule, HIDDEN) for rule in rules}
 
 
 def seasonal_checklist(

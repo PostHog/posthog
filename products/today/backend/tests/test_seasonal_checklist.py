@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -119,7 +120,7 @@ class TestSeasonalChecklistAPI(APIBaseTest):
     def _environment(self) -> Team:
         return Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
 
-    def _get_items(self, team: Team, facts: dict[str, object], **headers: Any) -> list[str]:
+    def _get_items(self, team: Team, facts: Mapping[str, object], **headers: Any) -> list[str]:
         with (
             patch(
                 "products.today.backend.feature_flags.feature_enabled_or_false",
@@ -151,12 +152,13 @@ class TestSeasonalChecklistAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("key scoped to the project", True, ["scout", "first", "second"]),
-            ("key scoped only to the environment", False, ["first", "second"]),
+            ("key scoped to the project", ["today:read", "inbox:read"], True, ["scout", "first", "second"]),
+            ("legacy task scope", ["today:read", "task:read"], True, ["scout", "first", "second"]),
+            ("key scoped only to the environment", ["today:read", "inbox:read"], False, ["first", "second"]),
         ]
     )
     def test_the_scout_item_needs_access_to_the_owning_project(
-        self, _name: str, include_project: bool, expected: list[str]
+        self, _name: str, scopes: list[str], include_project: bool, expected: list[str]
     ) -> None:
         campaign = make_campaign()
         add_item(campaign, "scout", 0, {"prompt": "Turn on a scout"}, rule="scout")
@@ -168,12 +170,63 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             user=self.user,
             label="Today",
             secure_value=hash_key_value(raw_key),
-            scopes=["today:read", "inbox:read"],
+            scopes=scopes,
             scoped_teams=[environment.id, self.team.id] if include_project else [environment.id],
         )
         self.client.logout()
 
         assert self._get_items(environment, {}, HTTP_AUTHORIZATION=f"Bearer {raw_key}") == expected
+
+    def test_a_revoked_product_access_hides_a_cached_item(self) -> None:
+        campaign = make_campaign()
+        add_item(campaign, "errors", 0, {"prompt": "Alert on new errors"}, rule="error_alerts")
+        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
+        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "today-revoked@example.com", "password")
+        self.client.force_login(member)
+        facts = {"error_tracking.has_issues": lambda team, user: True}
+
+        before = self._get_items(self.team, facts)
+        create_access_control(team_id=self.team.id, resource="error_tracking", access_level="none")
+        after = self._get_items(self.team, facts)
+
+        assert (before, after) == (["errors", "first", "second"], ["first", "second"])
+
+    def test_a_product_wide_flag_denial_leaves_the_rollout_check_to_object_access(self) -> None:
+        campaign = make_campaign()
+        add_item(campaign, "flags", 0, {"prompt": "Review my flags"}, rule="flags_rollout")
+        add_item(campaign, "first", 1, {"prompt": "Connect Slack"})
+        add_item(campaign, "second", 2, {"prompt": "Set up an alert"})
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        create_access_control(team_id=self.team.id, resource="feature_flag", access_level="none")
+        member = User.objects.create_and_join(self.organization, "today-flags@example.com", "password")
+        self.client.force_login(member)
+
+        items = self._get_items(self.team, {"feature_flags.has_partial_rollout": lambda team, user: True})
+
+        assert items == ["flags", "first", "second"]
+
+    @parameterized.expand(
+        [
+            ("token without user access", ["today:read"], ["first", "second"]),
+            ("token with user access", ["today:read", "user:read"], ["first", "second", "phone"]),
+        ]
+    )
+    def test_the_phone_item_needs_user_read(self, _name: str, scopes: list[str], expected: list[str]) -> None:
+        campaign = make_campaign()
+        add_item(campaign, "first", 0, {"prompt": "Connect Slack"})
+        add_item(campaign, "second", 1, {"prompt": "Set up an alert"})
+        add_item(campaign, "phone", 2, {"prompt": "Connect the Claude app"}, rule="chat_connector")
+        raw_key = "today_phone_key"
+        PersonalAPIKey.objects.create(
+            user=self.user, label="Today", secure_value=hash_key_value(raw_key), scopes=scopes
+        )
+        self.client.logout()
+
+        assert self._get_items(self.team, {}, HTTP_AUTHORIZATION=f"Bearer {raw_key}") == expected
 
     @parameterized.expand(
         [
