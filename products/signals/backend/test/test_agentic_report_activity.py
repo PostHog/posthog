@@ -3075,7 +3075,7 @@ async def test_research_can_correct_only_an_agent_checkout(ateam, monkeypatch, p
     monkeypatch.setattr(f"{mod}.discovery_candidates", candidates)
     monkeypatch.setattr(f"{mod}.check_report_github_readiness", lambda *args: True)
     monkeypatch.setattr(f"{mod}.ResearchAccessPolicy.repository_available", lambda *args: True)
-    research = {}
+    research: dict[str, object] = {}
     result = await _run_activity_with_output(
         monkeypatch, ateam, report, output, repo_selection=initial, discover_repository=True, research_kwargs=research
     )
