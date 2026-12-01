@@ -34,6 +34,16 @@ class TestCleanupPlan(TestCase):
                 {"control", "red", "blue"},
                 False,
             ),
+            # A shipped variant is kept whatever the conclusion, because the flag already serves it.
+            (
+                "inconclusive_shipped",
+                "inconclusive",
+                _variants(("control", 0), ("test", 100)),
+                "test",
+                {"control"},
+                True,
+            ),
+            ("lost_shipped", "lost", _variants(("control", 0), ("test", 100)), "test", {"control"}, True),
             ("lost", "lost", _variants(("control", 50), ("test", 50)), "control", {"test"}, True),
             ("invalid", "invalid", _variants(("control", 50), ("test", 50)), "control", {"test"}, True),
             ("inconclusive", "inconclusive", _variants(("control", 50), ("test", 50)), "control", {"test"}, False),
