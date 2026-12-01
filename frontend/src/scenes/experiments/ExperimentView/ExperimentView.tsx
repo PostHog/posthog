@@ -10,7 +10,8 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { ActivityScope } from '~/types'
 
 import { ExperimentMetaBar } from 'products/experiments/frontend/components/ExperimentMetaBar'
-import { ExperimentHealthDebug } from 'products/experiments/frontend/health/debug/ExperimentHealthDebug'
+import { FeatureFlagCalledMetricsBanner } from 'products/experiments/frontend/components/FeatureFlagCalledMetricsBanner'
+import { ExperimentExposuresWindowSync } from 'products/experiments/frontend/exposures/ExperimentExposuresWindowSync'
 import { ExperimentHealthTab } from 'products/experiments/frontend/health/ExperimentHealthTab'
 import { healthIssues } from 'products/experiments/frontend/health/healthPanelFindings'
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
@@ -28,7 +29,8 @@ import { experimentLogic } from '../experimentLogic'
 import { DEFAULT_EXPERIMENT_TAB, type ExperimentTab, experimentSceneLogic } from '../experimentSceneLogic'
 import { Metrics } from '../MetricsView/new/Metrics'
 import { RecalculationStatus } from '../MetricsView/shared/RecalculationStatus'
-import { isLegacyExperiment } from '../utils'
+import { isLegacyExperiment, isSavedExperiment } from '../utils'
+import { DeletedFlagBanner } from './DeletedFlagBanner'
 import { DistributionModal, DistributionTable } from './DistributionTable'
 import { ExperimentDebugPanel } from './ExperimentExecutionPathComparison'
 import { ExperimentFeedbackTab } from './ExperimentFeedbackTab'
@@ -157,23 +159,13 @@ export function ExperimentView(): JSX.Element {
 
     const healthIssueCount = healthIssues(healthFindings).length
 
-    // Ordered as: results (Metrics), configuration (Settings, Code, Variants), feature tabs (Recordings,
-    // User feedback), audit trail (History), checks (Health, then the staff-only Health debug).
+    // Ordered as: results (Metrics, then the Health checks that say whether to trust them), configuration
+    // (Settings, Code, Variants), feature tabs (Recordings, User feedback) and audit trail (History).
     // Which of these actually render is resolved by experimentSceneLogic's availableTabs, so the tab set,
     // the URL, and the tracked tab stay in agreement.
     const tabs: LemonTab<ExperimentTab>[] = (
         [
             { key: 'metrics', label: 'Metrics', content: <MetricsTab /> },
-            { key: 'settings', label: 'Settings', content: <SettingsTab /> },
-            { key: 'code', label: 'Code', content: <CodeTab /> },
-            { key: 'variants', label: 'Variants', content: <VariantsTab /> },
-            { key: 'recordings', label: 'Recordings', content: <ExperimentReplayTab experiment={experiment} /> },
-            { key: 'feedback', label: 'User feedback', content: <ExperimentFeedbackTab experiment={experiment} /> },
-            {
-                key: 'history',
-                label: 'History',
-                content: <ActivityLog scope={ActivityScope.EXPERIMENT} id={experimentId} />,
-            },
             {
                 key: 'health',
                 label: (
@@ -194,7 +186,16 @@ export function ExperimentView(): JSX.Element {
                 ),
                 content: <ExperimentHealthTab />,
             },
-            { key: 'health-debug', label: 'Health debug', content: <ExperimentHealthDebug /> },
+            { key: 'settings', label: 'Settings', content: <SettingsTab /> },
+            { key: 'code', label: 'Code', content: <CodeTab /> },
+            { key: 'variants', label: 'Variants', content: <VariantsTab /> },
+            { key: 'recordings', label: 'Recordings', content: <ExperimentReplayTab experiment={experiment} /> },
+            { key: 'feedback', label: 'User feedback', content: <ExperimentFeedbackTab experiment={experiment} /> },
+            {
+                key: 'history',
+                label: 'History',
+                content: <ActivityLog scope={ActivityScope.EXPERIMENT} id={experimentId} />,
+            },
         ] satisfies LemonTab<ExperimentTab>[]
     ).filter((tab) => availableTabs.includes(tab.key))
 
@@ -205,7 +206,14 @@ export function ExperimentView(): JSX.Element {
                 <LoadingState />
             ) : (
                 <>
-                    {healthFindings === null && <ExperimentWarningBanner />}
+                    {isSavedExperiment(experiment) && <ExperimentExposuresWindowSync experiment={experiment} />}
+                    <DeletedFlagBanner />
+                    {healthFindings === null && (
+                        <>
+                            <FeatureFlagCalledMetricsBanner />
+                            <ExperimentWarningBanner />
+                        </>
+                    )}
                     {showDebugPanel && (
                         <div className="mb-4">
                             <ExperimentDebugPanel
@@ -246,7 +254,7 @@ export function ExperimentView(): JSX.Element {
                     />
 
                     {/* Modern experiment modals */}
-                    <MetricSourceModal />
+                    <MetricSourceModal experiment={experiment} />
                     <ExperimentMetricModal
                         experiment={experiment}
                         exposureCriteria={exposureCriteria}

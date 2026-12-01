@@ -38,7 +38,7 @@ def test_reports_one_ai_event_record_for_each_generated_event(create_event: Magi
     "error, raises",
     [
         (RuntimeError("write failed"), True),
-        (KafkaException(KafkaError(KafkaError._MSG_TIMED_OUT)), False),  # type: ignore[attr-defined]
+        (KafkaException(KafkaError(KafkaError._MSG_TIMED_OUT)), False),
     ],
 )
 @patch("posthog.temporal.ai_observability.generated_event_usage.report_usage")
@@ -63,7 +63,7 @@ def test_reports_no_usage_when_the_event_write_fails(
     "delivered, late_error, reported",
     [
         (True, None, True),
-        (True, KafkaError(KafkaError._MSG_TIMED_OUT), False),  # type: ignore[attr-defined]
+        (True, KafkaError(KafkaError._MSG_TIMED_OUT), False),
         (False, None, False),
     ],
 )

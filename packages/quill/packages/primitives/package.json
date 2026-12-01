@@ -35,11 +35,11 @@
     "dependencies": {
         "@base-ui/react": "catalog:",
         "@posthog/quill-tokens": "workspace:^",
-        "@shadcn/react": "^0.3.0",
+        "@shadcn/react": "^0.3.1",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
         "lucide-react": "^0.577.0",
-        "react-resizable-panels": "^4.7.1",
+        "react-resizable-panels": "^4.24.1",
         "tailwind-merge": "^2.2.2"
     },
     "devDependencies": {

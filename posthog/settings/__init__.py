@@ -23,7 +23,6 @@ from posthog.settings.canvas import *
 
 from posthog.settings.access import *
 from posthog.settings.activity_log import *
-from posthog.settings.async_migrations import *
 from posthog.settings.batch_exports import *
 from posthog.settings.celery import *
 from posthog.settings.cohorts import *
@@ -33,6 +32,7 @@ from posthog.settings.dagster import *
 from posthog.settings.demo import *
 from posthog.settings.dynamic_settings import *
 from posthog.settings.ee import *
+from posthog.settings.experiments import *
 from posthog.settings.ingestion import *
 from posthog.settings.feature_flags import *
 from posthog.settings.geoip import *
@@ -45,6 +45,7 @@ from posthog.settings.object_storage import *
 from posthog.settings.temporal import *
 from posthog.settings.web import *
 from posthog.settings.web_bot_auth import *
+from posthog.settings.mobile_app_links import *
 from posthog.settings.data_warehouse import *
 from posthog.settings.managed_migrations import *
 from posthog.settings.nextgensquash import *
@@ -142,7 +143,8 @@ PERSON_ON_EVENTS_V2_OVERRIDE: bool = get_from_env("PERSON_ON_EVENTS_V2_OVERRIDE"
 PERSON_BULK_DELETE_ASYNC: bool = get_from_env("PERSON_BULK_DELETE_ASYNC", False, type_cast=str_to_bool)
 
 # Events data retention enforcement override (ops kill switch / local + test toggle). When unset (None),
-# enforcement falls back to the per-project `events-data-retention` cohort flag. When set, forces it on/off everywhere.
+# enforcement falls back to the per-project `events-data-retention` cohort flag, and deletion past the default period
+# also needs the `events-data-retention-deletion` flag. When set, forces both on/off everywhere.
 EVENTS_DATA_RETENTION_ENFORCED: bool | None = get_from_env(
     "EVENTS_DATA_RETENTION_ENFORCED", optional=True, type_cast=str_to_bool
 )
@@ -162,6 +164,10 @@ PROM_PUSHGATEWAY_ADDRESS: str | None = os.getenv("PROM_PUSHGATEWAY_ADDRESS", Non
 HOGQL_MATERIALIZED_CTE_SUPPORTED: bool = get_from_env("HOGQL_MATERIALIZED_CTE_SUPPORTED", False, type_cast=str_to_bool)
 
 HOGQL_INCREASED_MAX_EXECUTION_TIME: int = get_from_env("HOGQL_INCREASED_MAX_EXECUTION_TIME", 600, type_cast=int)
+
+HOGQL_EXECUTE_THROUGH_REQUEST: bool = TEST and get_from_env(
+    "HOGQL_EXECUTE_THROUGH_REQUEST", False, type_cast=str_to_bool
+)
 
 # Extend and override these settings with EE's ones
 if "ee.apps.EnterpriseConfig" in INSTALLED_APPS:

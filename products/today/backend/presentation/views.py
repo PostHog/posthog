@@ -17,23 +17,27 @@ from posthog.api.mixins import validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.llm.system_one import SystemOneNotConfigured, SystemOneRequestFailed
 from posthog.models import User
-from posthog.permissions import get_authenticator_scopes
+from posthog.permissions import get_authenticator_scopes, get_authenticator_user_credential
 from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
 from posthog.utils import UUID_REGEX
 
 from products.signals.backend.facade import api as signals
+from products.signals.backend.facade.scout_access import has_canonical_team_access
 
 from ..facade import api, contracts
 from .serializers import (
     ExcerptChoiceRequestSerializer,
     ExcerptChoiceSerializer,
     FigureMarksSerializer,
+    HiddenPulseNumbersSerializer,
     HighlightsQuerySerializer,
     HighlightsSerializer,
     KeyClausesQuerySerializer,
     PulsePinsSerializer,
     ReportKeyClausesSerializer,
     ReportPageSerializer,
+    SeasonalChecklistSerializer,
+    SetHiddenPulseNumbersSerializer,
 )
 
 logger = structlog.get_logger(__name__)
@@ -86,11 +90,11 @@ def _jev_errors_as_responses(team_id: int) -> Iterator[None]:
 
 class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "today"
-    scope_object_read_actions = ["excerpt_choice", "highlights", "pulse_pins"]
-    scope_object_write_actions = ["set_pulse_pins"]
+    scope_object_read_actions = ["excerpt_choice", "highlights", "pulse_pins", "seasonal_checklist"]
+    scope_object_write_actions = ["set_pulse_pins", "set_hidden_pulse_numbers"]
 
     def get_throttles(self) -> list[BaseThrottle]:
-        if self.action == "set_pulse_pins":
+        if self.action in ("set_pulse_pins", "set_hidden_pulse_numbers"):
             return [throttle() for throttle in PULSE_PIN_THROTTLES]
         return super().get_throttles()
 
@@ -125,6 +129,30 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return Response(HighlightsSerializer(found).data)
 
     @validated_request(
+        responses={
+            200: OpenApiResponse(response=SeasonalChecklistSerializer),
+            404: OpenApiResponse(description="No checklist for this person."),
+        },
+        summary="Get the seasonal checklist",
+        description="The active seasonal checklist and its items, in order, with whether each item is already done for this person. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
+    )
+    @action(detail=False, methods=["get"], url_path="seasonal_checklist")
+    def seasonal_checklist(self, request: Request, **kwargs) -> Response:
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        credential = get_authenticator_user_credential(request.successful_authenticator)
+        found = api.get_seasonal_checklist(
+            team=self.team,
+            user=cast(User, request.user),
+            scopes=None if scopes is None else frozenset(scopes),
+            project_owner_access=has_canonical_team_access(
+                self.team, self.user_permissions, credential.scoped_teams if credential is not None else None
+            ),
+        )
+        if found is None:
+            raise NotFound()
+        return Response(SeasonalChecklistSerializer(found).data)
+
+    @validated_request(
         responses={200: OpenApiResponse(response=PulsePinsSerializer)},
         summary="Get the numbers the person keeps",
         description="The numbers the person keeps at the start of the key numbers on their home, in order. Suggestions fill the free places. 404 when the person does not have the new navigation.",
@@ -149,8 +177,34 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         user = cast(User, request.user)
         if not api.is_enabled_for(user, self.team):
             raise NotFound()
-        saved = api.set_pulse_pins(team=self.team, user=user, pins=request.validated_data.pins)
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        saved = api.set_pulse_pins(
+            team=self.team,
+            user=user,
+            pins=request.validated_data.pins,
+            scopes=None if scopes is None else frozenset(scopes),
+        )
         return Response(PulsePinsSerializer(saved).data)
+
+    @validated_request(
+        request_serializer=SetHiddenPulseNumbersSerializer,
+        responses={200: OpenApiResponse(response=HiddenPulseNumbersSerializer)},
+        summary="Set the numbers the person hid",
+        description="Replaces the numbers the person hid from the key numbers. Suggestions skip them, so the next highlights request computes other numbers in their places. Repeated keys are dropped and only the last 50 are kept. 404 when the person does not have the new navigation.",
+    )
+    @action(detail=False, methods=["put"], url_path="pulse_pins/hidden")
+    def set_hidden_pulse_numbers(self, request: Request, **kwargs) -> Response:
+        user = cast(User, request.user)
+        if not api.is_enabled_for(user, self.team):
+            raise NotFound()
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        saved = api.set_hidden_pulse_numbers(
+            team=self.team,
+            user=user,
+            keys=request.validated_data["keys"],
+            scopes=None if scopes is None else frozenset(scopes),
+        )
+        return Response(HiddenPulseNumbersSerializer(saved).data)
 
     @validated_request(
         responses={200: OpenApiResponse(response=ReportPageSerializer)},

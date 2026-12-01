@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import timedelta
+from typing import Literal, Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
 
@@ -12,6 +13,28 @@ def _modified_at_incremental_fields() -> list[IncrementalField]:
             "label": "modified_at",
             "type": IncrementalFieldType.DateTime,
             "field": "modified_at",
+            "field_type": IncrementalFieldType.DateTime,
+        },
+    ]
+
+
+def _event_at_incremental_fields() -> list[IncrementalField]:
+    return [
+        {
+            "label": "event_at",
+            "type": IncrementalFieldType.DateTime,
+            "field": "event_at",
+            "field_type": IncrementalFieldType.DateTime,
+        },
+    ]
+
+
+def _due_time_incremental_fields() -> list[IncrementalField]:
+    return [
+        {
+            "label": "due_time",
+            "type": IncrementalFieldType.DateTime,
+            "field": "due_time",
             "field_type": IncrementalFieldType.DateTime,
         },
     ]
@@ -35,6 +58,14 @@ class SafetyCultureEndpointConfig:
     # Non-empty marks a POST search endpoint scoped to one structure type per request; the sync
     # walks each listed type in turn.
     structure_types: tuple[str, ...] = ()
+    # Query param that carries the incremental watermark on the first request.
+    incremental_param: str = "modified_after"
+    # How far before the watermark an incremental sync starts reading, for a feed whose filter
+    # field can sit ahead of the rows that still change.
+    incremental_rewind: Optional[timedelta] = None
+    sort_mode: Optional[Literal["asc"]] = "asc"
+    # Primary key fields the feed omits on some rows. They are set to "" so a merge can match them.
+    blank_when_missing: tuple[str, ...] = ()
 
 
 # SafetyCulture Data Feed endpoints (https://developer.safetyculture.com/reference/data-feeds) —
@@ -146,6 +177,130 @@ SAFETYCULTURE_ENDPOINTS: dict[str, SafetyCultureEndpointConfig] = {
         # The issue assignees feed documents no `modified_after` param, so it's full refresh only.
         supports_incremental=False,
         partition_key=None,
+    ),
+    # Scheduling service feed, which replaces the legacy /feed/schedule_occurrences. Records are one
+    # per occurrence, assignee and site or asset. `start_date` filters on `due_time`, and the
+    # default window is now - 5 months to now + 1 month. A full refresh holds only that window, so
+    # incremental merge is the way to keep older occurrences.
+    "schedule_occurrences": SafetyCultureEndpointConfig(
+        name="schedule_occurrences",
+        path="/scheduling/v1/feed/schedule_occurrences",
+        supports_incremental=True,
+        params={"limit": "1000"},
+        # `due_time` is part of the occurrence `id`, so it never changes.
+        partition_key="due_time",
+        incremental_fields=_due_time_incremental_fields(),
+        primary_keys=["id", "target_id"],
+        incremental_param="start_date",
+        # The watermark is the latest due time, up to a month ahead of the last sync. An occurrence
+        # keeps changing status until its due time, so re-read everything due since the last sync.
+        incremental_rewind=timedelta(days=45),
+        # The feed documents no row order.
+        sort_mode=None,
+        blank_when_missing=("target_id",),
+    ),
+    # Timeline feeds: `modified_after` filters on the parent action, and the rows carry only their
+    # creation `timestamp`, so there is no watermark column. Full refresh only.
+    "action_timeline_items": SafetyCultureEndpointConfig(
+        name="action_timeline_items",
+        path="/feed/action_timeline_items",
+        supports_incremental=False,
+        partition_key="timestamp",
+    ),
+    "issue_timeline_items": SafetyCultureEndpointConfig(
+        name="issue_timeline_items",
+        path="/feed/issue_timeline_items",
+        supports_incremental=False,
+        partition_key="timestamp",
+    ),
+    # Training feed: one row per user and course, in camelCase. `modifiedAfter` exists, but the rows
+    # have no modified time to hold the watermark, so it's full refresh only.
+    "training_course_progress": SafetyCultureEndpointConfig(
+        name="training_course_progress",
+        path="/training/v1/feed/training-course-progress",
+        supports_incremental=False,
+        params={"completionStatus": "COMPLETION_STATUS_ALL"},
+        partition_key=None,
+        primary_keys=["courseId", "userId"],
+    ),
+    # Org-wide audit events. `triggered_after` filters on `event_at`, the capture time.
+    "activity_log_events": SafetyCultureEndpointConfig(
+        name="activity_log_events",
+        path="/feed/activity_log_events",
+        supports_incremental=True,
+        partition_key="event_at",
+        incremental_fields=_event_at_incremental_fields(),
+        incremental_param="triggered_after",
+        # A client that was offline can upload an event after the watermark passed its capture time.
+        incremental_rewind=timedelta(days=3),
+        # The feed documents no row order.
+        sort_mode=None,
+    ),
+    # Incidents feeds. None documents a time filter, so they all sync full refresh.
+    "investigations": SafetyCultureEndpointConfig(
+        name="investigations",
+        path="/incidents/v1/feed/investigations",
+        supports_incremental=False,
+        primary_keys=["investigation_id"],
+    ),
+    "investigation_fields": SafetyCultureEndpointConfig(
+        name="investigation_fields",
+        path="/incidents/v1/feed/investigation_fields",
+        supports_incremental=False,
+        primary_keys=["investigation_id", "field_instance_id"],
+    ),
+    "investigation_detail_fields": SafetyCultureEndpointConfig(
+        name="investigation_detail_fields",
+        path="/incidents/v1/feed/investigation_detail_fields",
+        supports_incremental=False,
+        primary_keys=["investigation_id", "detail_field_instance_id"],
+    ),
+    "investigation_relationships": SafetyCultureEndpointConfig(
+        name="investigation_relationships",
+        path="/incidents/v1/feed/investigation_relationships",
+        supports_incremental=False,
+        partition_key="linked_at",
+        primary_keys=["investigation_id", "resource_type", "resource_id"],
+    ),
+    # Asset maintenance feeds. No time filter and no `created_at`, so full refresh with no partitions.
+    "assets_maintenance": SafetyCultureEndpointConfig(
+        name="assets_maintenance",
+        path="/assets/v1/feed/assets_maintenance",
+        supports_incremental=False,
+        partition_key=None,
+        # One row per asset and maintenance plan.
+        primary_keys=["asset_id", "plan_id"],
+        blank_when_missing=("plan_id",),
+    ),
+    "maintenance_plans": SafetyCultureEndpointConfig(
+        name="maintenance_plans",
+        path="/assets/v1/feed/maintenance_plans",
+        supports_incremental=False,
+        partition_key=None,
+    ),
+    "maintenance_programs": SafetyCultureEndpointConfig(
+        name="maintenance_programs",
+        path="/assets/v1/feed/maintenance_programs",
+        supports_incremental=False,
+        partition_key=None,
+    ),
+    "contractor_companies": SafetyCultureEndpointConfig(
+        name="contractor_companies",
+        path="/companies/v1/feed/companies",
+        supports_incremental=True,
+        primary_keys=["company_id"],
+        incremental_fields=_modified_at_incremental_fields(),
+        # The feed documents no row order.
+        sort_mode=None,
+    ),
+    # Membership join feed with no time filter, so a full refresh is the only way to drop a removed
+    # membership.
+    "contractor_company_members": SafetyCultureEndpointConfig(
+        name="contractor_company_members",
+        path="/companies/v1/feed/companies/members",
+        supports_incremental=False,
+        partition_key=None,
+        primary_keys=["company_id", "user_id"],
     ),
 }
 

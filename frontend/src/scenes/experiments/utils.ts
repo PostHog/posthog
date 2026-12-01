@@ -25,6 +25,7 @@ import {
     TrendsQuery,
     isExperimentFunnelMetric,
     isExperimentMeanMetric,
+    isExperimentQuantileMetric,
     isExperimentRatioMetric,
     isExperimentExposureNode,
     isExperimentRetentionMetric,
@@ -38,6 +39,7 @@ import {
     ExperimentMetricGoal,
     ExperimentMetricMathType,
     FeatureFlagBasicType,
+    FeatureFlagRulesV2ExperimentRule,
     FeatureFlagType,
     FunnelConversionWindowTimeUnit,
     MultivariateFlagVariant,
@@ -47,14 +49,14 @@ import {
 } from '~/types'
 
 import { EXPERIMENT_VARIANT_MULTIPLE } from 'products/experiments/frontend/constants'
+import { EXPOSURE_DEFAULT_EVENT, resolvedExposureEvent } from 'products/experiments/frontend/exposureContract'
 import type {
     ExperimentFeatureFlagFiltersApi,
     ExperimentFeatureFlagInputApi,
     ExperimentToSavedMetricApi,
 } from 'products/experiments/frontend/generated/api.schemas'
-
-import { EXPOSURE_DEFAULT_EVENT, resolvedExposureEvent } from './exposureContract'
-import { SharedMetric } from './SharedMetrics/sharedMetricLogic'
+import type { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
+import { isRulesV2FeatureFlagConfig } from 'products/feature_flags/frontend/featureFlagConfigFormat'
 
 const MULTIPLE_VARIANT_WARNING_THRESHOLD = 0.5 // on the 0-100 scale (0.5 = 0.5%)
 
@@ -83,7 +85,7 @@ export function getExposureConfigDisplayName(config: ExperimentExposureConfig): 
         return config.event || 'Unknown Event'
     }
     if (config.kind === NodeKind.ExperimentWarehouseNativeExposureConfig) {
-        return 'Warehouse exposures'
+        return 'Warehouse-native query'
     }
     return config.name || `Action ${config.id}`
 }
@@ -96,8 +98,13 @@ export function getVariantColor(variantKey: string, featureFlagVariants: Multiva
 /**
  * Variants for an experiment. Saved experiments resolve from the linked feature flag (the source
  * of truth); an unsaved draft has no flag yet, so it resolves from the draft flag config instead.
+ * An experiment on a flag with rules reads the flag's current rule, not the snapshot taken at launch.
  */
 export function getExperimentVariants(experiment: Partial<Experiment> | null | undefined): MultivariateFlagVariant[] {
+    const flag = experiment?.feature_flag
+    if (flag?.filters && isRulesV2FeatureFlagConfig(flag.filters)) {
+        return getFlagVariants(flag, experiment?.feature_flag_rule_id)
+    }
     return (
         experiment?.feature_flag?.filters?.multivariate?.variants ??
         experiment?.feature_flag_config?.filters?.multivariate?.variants ??
@@ -105,13 +112,111 @@ export function getExperimentVariants(experiment: Partial<Experiment> | null | u
     )
 }
 
+export function getFlagExperimentRules(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined
+): FeatureFlagRulesV2ExperimentRule[] {
+    const filters = flag?.filters
+    if (!filters || !isRulesV2FeatureFlagConfig(filters)) {
+        return []
+    }
+    return filters.rules.filter((rule): rule is FeatureFlagRulesV2ExperimentRule => rule.rule_type === 'experiment')
+}
+
+// Mirrors experiment_eligibility_error on the backend
+export function experimentRuleIneligibleReason(rule: FeatureFlagRulesV2ExperimentRule): string | null {
+    if (rule.variants.length < 2) {
+        return 'This rule needs at least 2 variants.'
+    }
+    if (rule.variants.length > MAX_EXPERIMENT_VARIANTS) {
+        return `This rule can have at most ${MAX_EXPERIMENT_VARIANTS} variants.`
+    }
+    return null
+}
+
+/** The experiment that runs on the rule. A deleted experiment keeps its rule, but the flag does not list it. */
+export function getRuleExperiment(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    ruleId: string
+): { id: number; name: string } | null {
+    const experiments = flag && 'experiment_set_metadata' in flag ? flag.experiment_set_metadata : null
+    return experiments?.find((experiment) => experiment.feature_flag_rule_id === ruleId) ?? null
+}
+
+/** Why a new experiment can't run on the rule, or null. */
+export function experimentRuleUnavailableReason(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    rule: FeatureFlagRulesV2ExperimentRule
+): string | null {
+    const experiment = getRuleExperiment(flag, rule.id)
+    return experimentRuleIneligibleReason(rule) ?? (experiment ? `Used by the experiment "${experiment.name}".` : null)
+}
+
+/** Whether a new experiment can run on one of the flag's experiment rules. False for a flag without rules. */
+export function hasFreeExperimentRule(flag: FeatureFlagBasicType | FeatureFlagType | null | undefined): boolean {
+    return getFlagExperimentRules(flag).some((rule) => experimentRuleUnavailableReason(flag, rule) === null)
+}
+
+/** The rule `ruleId` names, else the first rule a new experiment can run on, else the first that can back one. */
+export function getFlagExperimentRule(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    ruleId?: string | null
+): FeatureFlagRulesV2ExperimentRule | null {
+    const rules = getFlagExperimentRules(flag)
+    if (ruleId) {
+        return rules.find((rule) => rule.id === ruleId) ?? null
+    }
+    return (
+        rules.find((rule) => experimentRuleUnavailableReason(flag, rule) === null) ??
+        rules.find((rule) => experimentRuleIneligibleReason(rule) === null) ??
+        null
+    )
+}
+
+/** Why a new experiment can't run on the rule `ruleId` names, or on the default rule. Null for a flag without rules. */
+export function experimentRuleError(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    ruleId?: string | null
+): string | null {
+    const rules = getFlagExperimentRules(flag)
+    const rule = getFlagExperimentRule(flag, ruleId)
+    const reason = rule ? experimentRuleUnavailableReason(flag, rule) : 'This rule is no longer on the flag.'
+    if (rules.length === 0 || !reason) {
+        return null
+    }
+    if (hasFreeExperimentRule(flag)) {
+        return `${reason} Pick another rule.`
+    }
+    if (rules.every((candidate) => experimentRuleIneligibleReason(candidate) !== null)) {
+        return `No experiment rule of this flag has 2 to ${MAX_EXPERIMENT_VARIANTS} variants. Change the variants of a rule, or pick another flag.`
+    }
+    return 'Every experiment rule of this flag that can run an experiment already has one. Add an experiment rule to the flag, or pick another flag.'
+}
+
 /**
- * Variants for a standalone feature flag (no experiment in hand). Reads the flag's saved config only.
+ * Variants for a standalone feature flag (no experiment in hand). Reads the flag's saved config only. For a flag with
+ * rules, the variants of the rule `getFlagExperimentRule` picks.
  */
 export function getFlagVariants(
-    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    ruleId?: string | null
 ): MultivariateFlagVariant[] {
+    if (flag?.filters && isRulesV2FeatureFlagConfig(flag.filters)) {
+        const rule = getFlagExperimentRule(flag, ruleId)
+        return rule?.variants.map(({ key, weight }) => ({ key, rollout_percentage: weight })) ?? []
+    }
     return flag?.filters?.multivariate?.variants ?? []
+}
+
+export function linkedFlagConfig(
+    flag: FeatureFlagType,
+    ruleId?: string | null
+): { feature_flag_key: string; variants: MultivariateFlagVariant[]; feature_flag_rule_id: string | null } {
+    const rule = getFlagExperimentRule(flag, ruleId)
+    return {
+        feature_flag_key: flag.key,
+        variants: getFlagVariants(flag, rule?.id),
+        feature_flag_rule_id: rule?.id ?? null,
+    }
 }
 
 /**
@@ -202,13 +307,14 @@ function seriesToFilter(series: AnyEntityNode | ExperimentMetricSource): Univers
  * surfaces don't enumerate) yields no filters.
  */
 export function getMetricSessionFilters(metric: ExperimentMetric): UniversalFiltersGroupValue[] {
-    const sources: (ExperimentMetricSource | ExperimentFunnelMetricStep)[] = isExperimentMeanMetric(metric)
-        ? [metric.source]
-        : isExperimentFunnelMetric(metric)
-          ? metric.series
-          : isExperimentRatioMetric(metric)
-            ? [metric.numerator, metric.denominator]
-            : []
+    const sources: (ExperimentMetricSource | ExperimentFunnelMetricStep)[] =
+        isExperimentMeanMetric(metric) || isExperimentQuantileMetric(metric)
+            ? [metric.source]
+            : isExperimentFunnelMetric(metric)
+              ? metric.series
+              : isExperimentRatioMetric(metric)
+                ? [metric.numerator, metric.denominator]
+                : []
     return sources
         .filter((source) => source.kind === NodeKind.EventsNode || source.kind === NodeKind.ActionsNode)
         .map((source) => seriesToFilter(source))
@@ -355,13 +461,14 @@ export function getSessionLinkabilityEventNames(experiment: Experiment): string[
     ].filter((metric): metric is ExperimentMetric => metric?.kind === NodeKind.ExperimentMetric)
 
     for (const metric of metrics) {
-        const sources: (ExperimentMetricSource | ExperimentFunnelMetricStep)[] = isExperimentMeanMetric(metric)
-            ? [metric.source]
-            : isExperimentFunnelMetric(metric)
-              ? metric.series
-              : isExperimentRatioMetric(metric)
-                ? [metric.numerator, metric.denominator]
-                : []
+        const sources: (ExperimentMetricSource | ExperimentFunnelMetricStep)[] =
+            isExperimentMeanMetric(metric) || isExperimentQuantileMetric(metric)
+                ? [metric.source]
+                : isExperimentFunnelMetric(metric)
+                  ? metric.series
+                  : isExperimentRatioMetric(metric)
+                    ? [metric.numerator, metric.denominator]
+                    : []
         for (const source of sources) {
             if (source.kind === NodeKind.EventsNode && source.event) {
                 eventNames.add(source.event)
@@ -372,8 +479,14 @@ export function getSessionLinkabilityEventNames(experiment: Experiment): string[
     return Array.from(eventNames)
 }
 
-// Mirrors the backend eligibility rule (experiment_eligibility_error): multivariate with 2-20 variants
+// Mirrors the backend eligibility rule (FeatureFlag.is_eligible_for_experiment)
 export function featureFlagEligibleForExperiment(featureFlag: FeatureFlagType): true {
+    if (isRulesV2FeatureFlagConfig(featureFlag.filters)) {
+        if (!getFlagExperimentRules(featureFlag).some((rule) => experimentRuleIneligibleReason(rule) === null)) {
+            throw new Error(`Feature flag must have an experiment rule with 2 to ${MAX_EXPERIMENT_VARIANTS} variants.`)
+        }
+        return true
+    }
     const variants = getFlagVariants(featureFlag)
     if (variants.length < 2) {
         throw new Error('Feature flag must have at least 2 variants (a baseline and at least one test variant).')
@@ -466,8 +579,28 @@ export function getDefaultRetentionMetric(): ExperimentMetric {
     }
 }
 
+export const DEFAULT_METRIC_QUANTILE = 0.9
+
+export function getDefaultQuantileMetric(): ExperimentMetric {
+    return {
+        kind: NodeKind.ExperimentMetric,
+        uuid: uuid(),
+        metric_type: ExperimentMetricType.QUANTILE,
+        // Percentile metrics usually measure durations such as load time, where lower is better
+        goal: ExperimentMetricGoal.Decrease,
+        quantile: DEFAULT_METRIC_QUANTILE,
+        source: {
+            kind: NodeKind.EventsNode,
+            event: '$pageview',
+            name: '$pageview',
+        },
+    }
+}
+
 export function getDefaultExperimentMetric(metricType: ExperimentMetricType): ExperimentMetric {
     switch (metricType) {
+        case ExperimentMetricType.QUANTILE:
+            return getDefaultQuantileMetric()
         case ExperimentMetricType.FUNNEL:
             return getDefaultFunnelMetric()
         case ExperimentMetricType.RATIO:
@@ -571,6 +704,37 @@ export function seriesToExposureConfig(series: SeriesNode[]): ExperimentEventExp
             name: node.name,
             properties: node.properties,
         }
+    }
+    return undefined
+}
+
+// The backend accepts quantile levels from 0.01 to 0.99.
+export const MIN_PERCENTILE = 1
+export const MAX_PERCENTILE = 99
+
+/** Why a percentile level can't be saved, or undefined when it can. */
+export function getPercentileError(percentile: number | undefined): string | undefined {
+    const hasAtMostOneDecimal =
+        percentile !== undefined && Math.abs(Math.round(percentile * 10) - percentile * 10) < 1e-6
+    if (
+        percentile === undefined ||
+        !Number.isFinite(percentile) ||
+        percentile < MIN_PERCENTILE ||
+        percentile > MAX_PERCENTILE ||
+        !hasAtMostOneDecimal
+    ) {
+        return `Enter a percentile from ${MIN_PERCENTILE} to ${MAX_PERCENTILE}, with up to one decimal place`
+    }
+    return undefined
+}
+
+/** The backend rejects an incomplete metric too, but this lets the save button say what is missing first. */
+export function getMetricIncompleteReason(metric: ExperimentMetric): string | undefined {
+    if (isExperimentQuantileMetric(metric)) {
+        if (!metric.source.math_property) {
+            return 'Select a numeric property for the percentile'
+        }
+        return getPercentileError(metric.quantile * 100)
     }
     return undefined
 }
@@ -700,6 +864,7 @@ const getEventCountSeries = (metric: ExperimentMetric): AnyEntityNode[] => {
                 : retentionMetric.start_event
         )
         .when(isExperimentMeanMetric, (meanMetric) => meanMetric.source)
+        .when(isExperimentQuantileMetric, (quantileMetric) => quantileMetric.source)
         .otherwise(() => null)
 
     if (!source) {
@@ -743,9 +908,8 @@ const getEventCountSeries = (metric: ExperimentMetric): AnyEntityNode[] => {
                     dataWarehouseNode.properties.length > 0 && { properties: dataWarehouseNode.properties }),
             },
         ])
-        .with({ kind: NodeKind.ExperimentWarehouseNativeNode }, () => {
-            throw new Error('Warehouse-native sources cannot be shown as an insight yet')
-        })
+        // PostHog holds no rows of a warehouse-native source, so it has no recent activity to count.
+        .with({ kind: NodeKind.ExperimentWarehouseNativeNode }, () => [])
         .exhaustive()
 
     return series

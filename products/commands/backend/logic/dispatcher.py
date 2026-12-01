@@ -7,6 +7,8 @@ Every command passes the same steps, in this order, before its handler runs:
    to make it post, unless the channel answers it: a Slack command that skipped the agent must
    not leave the person waiting. Everyone past it gets a reply that says what happened.
 2. The request holds exactly one command, the command exists, and its arguments match its grammar.
+   A request a GitHub App posted for the requester runs only a command that accepts that, with
+   no argument the app may not pass.
 3. The command's product names the projects it acts in, out of the rolled-out candidates: for
    ``review``, the project that owns the repository in PostHog Review. Membership and access are
    checked only there, and the requester's linked accounts must include a member of one of them.
@@ -24,23 +26,20 @@ from prometheus_client import Counter
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.exceptions_capture import capture_exception
-from posthog.models.scoping.manager import resolve_effective_team_id
-from posthog.models.team import Team
+from posthog.github.requesters import Requester, members_with_resource_access, resolve_requester
 from posthog.models.user import User
-from posthog.permissions import UserAccessControl
 
 from .commands import (
+    CHANNEL_NAMES,
     SUBJECT_NAMES,
     Answer,
     CommandContext,
     CommandRequest,
     DispatchOutcome,
     FollowUpAddress,
-    ProjectMember,
 )
-from .identity import Requester, resolve_requester
 from .registry import COMMANDS, CommandSpec, Invocation, help_text
-from .schema import HELP_VERB, ArgumentError, ResourceAccess, resolve_verb, usage
+from .schema import HELP_VERB, MENTION, ArgumentError, argument_refused_from_app, resolve_verb, usage
 from .subjects import Subject
 
 logger = structlog.get_logger(__name__)
@@ -128,19 +127,40 @@ class CommandDispatcher:
         if request.ambiguous:
             return Answer(outcome="ambiguous", message="Send one command at a time, so it is clear which one to run.")
         if request.verb == HELP_VERB:
-            return Answer(outcome="help", message=help_text(request.subject.kind))
+            return Answer(outcome="help", message=help_text(request.subject))
         if spec is None:
             return Answer(
-                outcome="unknown_command", message="I don't know that command.\n\n" + help_text(request.subject.kind)
+                outcome="unknown_command", message="I don't know that command.\n\n" + help_text(request.subject)
             )
+        if self._channel.name not in spec.declaration.channels:
+            only = " or ".join(CHANNEL_NAMES[channel] for channel in spec.declaration.channels)
+            return Answer(outcome="wrong_channel", message=f"`{spec.declaration.verb}` only runs from {only}.")
         if request.subject.kind not in spec.declaration.subject_kinds:
             return Answer(
                 outcome="wrong_subject",
                 message=f"`{spec.declaration.verb}` doesn't run on {SUBJECT_NAMES[request.subject.kind]}.",
             )
+        if request.posted_by_app and not spec.declaration.accepts_app_authored:
+            return Answer(
+                outcome="app_not_accepted",
+                message=(
+                    f"`{MENTION} {spec.declaration.verb}` can't be run by a GitHub App on someone's behalf. "
+                    "Type it yourself or use the PostHog MCP."
+                ),
+            )
         invocation = spec.parse(request.argument)
         if isinstance(invocation, ArgumentError):
             return Answer(outcome="invalid_arguments", message=f"{invocation.reason} Use `{usage(spec.declaration)}`.")
+        if request.posted_by_app:
+            refused = argument_refused_from_app(spec.declaration, invocation.args)
+            if refused is not None:
+                return Answer(
+                    outcome="app_argument_refused",
+                    message=(
+                        f"A GitHub App can't pass `{refused}` on someone's behalf. "
+                        "Type the command yourself or use the PostHog MCP."
+                    ),
+                )
         return invocation
 
     def _command_context(self, spec: CommandSpec[Any], admission: Admission) -> CommandContext | Answer:
@@ -156,7 +176,7 @@ class CommandDispatcher:
                 return target
             team_ids, not_member_message = target.team_ids, target.not_member_message
         users = self._channel.linked_users()
-        requester = resolve_requester(users, team_ids)
+        requester = resolve_requester(users, team_ids, call_site="command")
         if not isinstance(requester, Requester):
             if requester.reason == "refused":
                 return Answer(outcome="account_refused", message="I can't run commands for your PostHog account.")
@@ -171,7 +191,7 @@ class CommandDispatcher:
 
         access = declaration.access
         if access is not None:
-            members = _members_with_access(members, access, {user.id: user for user in users})
+            members = members_with_resource_access(members, users, resource=access.resource, level=access.level)
             if not members:
                 return Answer(
                     outcome="access_denied",
@@ -198,21 +218,3 @@ class CommandDispatcher:
             return "failed"
         self._channel.reply(outcome.message)
         return "accepted" if outcome.accepted else "refused"
-
-
-def _members_with_access(
-    members: tuple[ProjectMember, ...], access: ResourceAccess, users: dict[int, User]
-) -> tuple[ProjectMember, ...]:
-    # Products keep their rows, and their access rules, on the parent project.
-    effective_team_ids = {member.team_id: resolve_effective_team_id(member.team_id) for member in members}
-    teams = Team.objects.in_bulk(set(effective_team_ids.values()))
-
-    def has_access(member: ProjectMember) -> bool:
-        team = teams.get(effective_team_ids[member.team_id])
-        if team is None:
-            return False
-        user = users[member.user_id]
-        access_control = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
-        return access_control.check_access_level_for_resource(access.resource, access.level)
-
-    return tuple(member for member in members if has_access(member))

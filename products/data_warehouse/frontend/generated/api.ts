@@ -9,9 +9,14 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
+    CancelQueryRequestApi,
+    CancelQueryResponseApi,
     CheckDatabaseNameResponseApi,
     CheckIncrementalApi,
     CheckSchemaNameResponseApi,
+    ConsoleSettingsApi,
+    CreateLoginRequestApi,
+    CreateTableFromFileApi,
     CreateTableFromUploadApi,
     DataHealthIssuesResponseApi,
     DataModelingJobApi,
@@ -37,14 +42,23 @@ import type {
     DeprovisionWarehouseResponseApi,
     FileUploadResponseApi,
     FixHogqlListParams,
+    HoglakeCredentialCreateRequestApi,
+    HoglakeCredentialIssuedApi,
+    HoglakeCredentialListResponseApi,
+    HoglakeCredentialRevokedApi,
     IncrementalEligibilityApi,
+    InlineUploadApi,
     InsightVariableApi,
     InsightVariablesListParams,
+    ManagedWarehouseConsoleQueriesRetrieveParams,
+    ManagedWarehouseConsoleUsageRetrieveParams,
     ManagedWarehouseDataStatusResponseApi,
     ManagedWarehouseMonitoringSeriesResponseApi,
     ManagedWarehouseMonitoringSnapshotResponseApi,
     ManagedWarehouseSourceSchemasResponseApi,
     ManagedWarehouseTrinoMonitoringSnapshotResponseApi,
+    MyHoglakeCredentialCreateRequestApi,
+    MyHoglakeCredentialListResponseApi,
     OnboardWarehouseTeamRequestApi,
     OnboardWarehouseTeamResponseApi,
     PaginatedDataModelingJobListApi,
@@ -57,6 +71,7 @@ import type {
     PaginatedTableListApi,
     PaginatedViewLinkListApi,
     PaginatedWarehouseColumnAnnotationListApi,
+    PatchedConsoleSettingsUpdateApi,
     PatchedDataQualityGateConfigApi,
     PatchedDataWarehouseExpressionApi,
     PatchedDataWarehouseSavedQueryApi,
@@ -66,6 +81,7 @@ import type {
     PatchedInsightVariableApi,
     PatchedQueryTabStateApi,
     PatchedTableApi,
+    PatchedUpdateLoginRequestApi,
     PatchedViewLinkApi,
     PatchedWarehouseColumnAnnotationApi,
     PipelineActivityResponseApi,
@@ -73,6 +89,7 @@ import type {
     PipelineRowsStatsResponseApi,
     ProvisionWarehouseRequestApi,
     ProvisionWarehouseResponseApi,
+    QueryHistoryResponseApi,
     QueryTabStateApi,
     QueryTabStateListParams,
     QueryTabStateUserRetrieveParams,
@@ -83,23 +100,33 @@ import type {
     SavedQueryDescendantsApi,
     SavedQueryLineageRequestApi,
     SavedQueryMaterializeApi,
+    SavedQueryRenamePlanApi,
+    SavedQueryRenamePlanRequestApi,
+    SavedQueryRenameRequestApi,
     SavedQueryResumeApi,
     SavedQueryResumeRequestApi,
     SavedQueryResumeSchedulesRequestApi,
     SavedQueryRunApi,
     SavedQueryRunResponseApi,
+    StorageResponseApi,
     TableApi,
+    TableHistoryTableApi,
     UploadedFileApi,
+    UsageSummaryApi,
     ViewLinkApi,
     ViewLinkValidationApi,
     ViewLinkValidationResponseApi,
     WarehouseColumnAnnotationApi,
     WarehouseColumnAnnotationsListParams,
     WarehouseExpressionsListParams,
+    WarehouseLoginApi,
+    WarehouseLoginCredentialApi,
+    WarehouseLoginListApi,
     WarehouseSavedQueriesListParams,
     WarehouseSavedQueryDraftsListParams,
     WarehouseStatusResponseApi,
     WarehouseTablesListParams,
+    WarehouseTablesRetrieveParams,
     WarehouseTablesUploadFileCreateBody,
     WarehouseViewLinkListParams,
     WarehouseViewLinksListParams,
@@ -414,6 +441,89 @@ export const dataWarehouseDeprovisionCreate = async (
     })
 }
 
+export const getDataWarehouseHoglakeCredentialsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/hoglake_credentials/`
+}
+
+/**
+ * The organization's live hoglake OAuth credentials (never their secrets), and where to use them.
+ * @summary List hoglake credentials
+ */
+export const dataWarehouseHoglakeCredentialsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<HoglakeCredentialListResponseApi> => {
+    return apiMutator<HoglakeCredentialListResponseApi>(getDataWarehouseHoglakeCredentialsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getDataWarehouseHoglakeCredentialsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/hoglake_credentials/`
+}
+
+/**
+ * Create an OAuth client credential for the managed hoglake catalog. The secret is in this response only.
+ * @summary Create a hoglake credential
+ */
+export const dataWarehouseHoglakeCredentialsCreate = async (
+    projectId: string,
+    hoglakeCredentialCreateRequestApi: HoglakeCredentialCreateRequestApi,
+    options?: RequestInit
+): Promise<HoglakeCredentialIssuedApi> => {
+    return apiMutator<HoglakeCredentialIssuedApi>(getDataWarehouseHoglakeCredentialsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hoglakeCredentialCreateRequestApi),
+    })
+}
+
+export const getDataWarehouseHoglakeCredentialsDestroyUrl = (projectId: string, credentialId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/hoglake_credentials/${credentialId}/`
+}
+
+/**
+ * Revoke the credential now: new tokens are refused and its S3 vends stop.
+ * @summary Revoke a hoglake credential
+ */
+export const dataWarehouseHoglakeCredentialsDestroy = async (
+    projectId: string,
+    credentialId: string,
+    options?: RequestInit
+): Promise<HoglakeCredentialRevokedApi> => {
+    return apiMutator<HoglakeCredentialRevokedApi>(
+        getDataWarehouseHoglakeCredentialsDestroyUrl(projectId, credentialId),
+        {
+            ...options,
+            method: 'DELETE',
+        }
+    )
+}
+
+export const getDataWarehouseHoglakeCredentialsRotateCreateUrl = (projectId: string, credentialId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/hoglake_credentials/${credentialId}/rotate/`
+}
+
+/**
+ * Replace the credential's secret; the old one stops working. The new secret is in this response only.
+ * @summary Rotate a hoglake credential's secret
+ */
+export const dataWarehouseHoglakeCredentialsRotateCreate = async (
+    projectId: string,
+    credentialId: string,
+    options?: RequestInit
+): Promise<HoglakeCredentialIssuedApi> => {
+    return apiMutator<HoglakeCredentialIssuedApi>(
+        getDataWarehouseHoglakeCredentialsRotateCreateUrl(projectId, credentialId),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
 export const getDataWarehouseJobStatsRetrieveUrl = (
     projectId: string,
     params?: DataWarehouseJobStatsRetrieveParams
@@ -621,6 +731,89 @@ export const dataWarehouseManagedWarehouseTrinoMonitoringTimeseriesRetrieve = as
     )
 }
 
+export const getDataWarehouseMyHoglakeCredentialsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/my_hoglake_credentials/`
+}
+
+/**
+ * Your own live hoglake OAuth credentials (never their secrets), the projects you can put in one, and where to use them.
+ * @summary List your hoglake credentials
+ */
+export const dataWarehouseMyHoglakeCredentialsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<MyHoglakeCredentialListResponseApi> => {
+    return apiMutator<MyHoglakeCredentialListResponseApi>(getDataWarehouseMyHoglakeCredentialsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getDataWarehouseMyHoglakeCredentialsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/my_hoglake_credentials/`
+}
+
+/**
+ * Create an OAuth client credential owned by you and limited to the projects you name. Each token it gets carries your current access on each project. The secret is in this response only.
+ * @summary Create a hoglake credential of your own
+ */
+export const dataWarehouseMyHoglakeCredentialsCreate = async (
+    projectId: string,
+    myHoglakeCredentialCreateRequestApi: MyHoglakeCredentialCreateRequestApi,
+    options?: RequestInit
+): Promise<HoglakeCredentialIssuedApi> => {
+    return apiMutator<HoglakeCredentialIssuedApi>(getDataWarehouseMyHoglakeCredentialsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(myHoglakeCredentialCreateRequestApi),
+    })
+}
+
+export const getDataWarehouseMyHoglakeCredentialsDestroyUrl = (projectId: string, credentialId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/my_hoglake_credentials/${credentialId}/`
+}
+
+/**
+ * Revoke your credential now: new tokens are refused and its S3 vends stop.
+ * @summary Revoke one of your hoglake credentials
+ */
+export const dataWarehouseMyHoglakeCredentialsDestroy = async (
+    projectId: string,
+    credentialId: string,
+    options?: RequestInit
+): Promise<HoglakeCredentialRevokedApi> => {
+    return apiMutator<HoglakeCredentialRevokedApi>(
+        getDataWarehouseMyHoglakeCredentialsDestroyUrl(projectId, credentialId),
+        {
+            ...options,
+            method: 'DELETE',
+        }
+    )
+}
+
+export const getDataWarehouseMyHoglakeCredentialsRotateCreateUrl = (projectId: string, credentialId: string) => {
+    return `/api/projects/${projectId}/data_warehouse/my_hoglake_credentials/${credentialId}/rotate/`
+}
+
+/**
+ * Replace your credential's secret; the old one stops working. The new secret is in this response only.
+ * @summary Rotate one of your hoglake credentials
+ */
+export const dataWarehouseMyHoglakeCredentialsRotateCreate = async (
+    projectId: string,
+    credentialId: string,
+    options?: RequestInit
+): Promise<HoglakeCredentialIssuedApi> => {
+    return apiMutator<HoglakeCredentialIssuedApi>(
+        getDataWarehouseMyHoglakeCredentialsRotateCreateUrl(projectId, credentialId),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
 export const getDataWarehouseOnboardTeamCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/data_warehouse/onboard-team/`
 }
@@ -734,7 +927,7 @@ export const getDataWarehouseTotalRowsStatsRetrieveUrl = (projectId: string) => 
 }
 
 /**
- * Returns aggregated statistics for the data warehouse total rows processed within the current billing period.
+ * Returns this team's data warehouse rows processed within the organization's current billing period.
  * Used by the frontend data warehouse scene to display usage information.
  */
 export const dataWarehouseTotalRowsStatsRetrieve = async (
@@ -993,6 +1186,255 @@ export const managedViewsetsUpdate = async (
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(dataWarehouseManagedViewSetApi),
+    })
+}
+
+export const getManagedWarehouseConsoleLoginsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/logins/`
+}
+
+/**
+ * The Trino logins customers connect with, each with queries and billed bytes of the last 30 days.
+ * @summary List managed warehouse logins
+ */
+export const managedWarehouseConsoleLoginsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<WarehouseLoginListApi> => {
+    return apiMutator<WarehouseLoginListApi>(getManagedWarehouseConsoleLoginsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getManagedWarehouseConsoleLoginsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/logins/`
+}
+
+/**
+ * Create the project's Trino login for the mode, or give an existing one a new password. The password is in this response only.
+ * @summary Create or rotate a managed warehouse project login
+ */
+export const managedWarehouseConsoleLoginsCreate = async (
+    projectId: string,
+    createLoginRequestApi: CreateLoginRequestApi,
+    options?: RequestInit
+): Promise<WarehouseLoginCredentialApi> => {
+    return apiMutator<WarehouseLoginCredentialApi>(getManagedWarehouseConsoleLoginsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(createLoginRequestApi),
+    })
+}
+
+export const getManagedWarehouseConsoleLoginsPartialUpdateUrl = (projectId: string, username: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/logins/${username}/`
+}
+
+/**
+ * Disable a login so it can no longer connect, or enable it again.
+ * @summary Switch a managed warehouse login on or off
+ */
+export const managedWarehouseConsoleLoginsPartialUpdate = async (
+    projectId: string,
+    username: string,
+    patchedUpdateLoginRequestApi?: PatchedUpdateLoginRequestApi,
+    options?: RequestInit
+): Promise<WarehouseLoginApi> => {
+    return apiMutator<WarehouseLoginApi>(getManagedWarehouseConsoleLoginsPartialUpdateUrl(projectId, username), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedUpdateLoginRequestApi),
+    })
+}
+
+export const getManagedWarehouseConsoleLoginsDestroyUrl = (projectId: string, username: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/logins/${username}/`
+}
+
+/**
+ * Delete a login. Anything still using its password stops connecting.
+ * @summary Delete a managed warehouse login
+ */
+export const managedWarehouseConsoleLoginsDestroy = async (
+    projectId: string,
+    username: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getManagedWarehouseConsoleLoginsDestroyUrl(projectId, username), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getManagedWarehouseConsoleLoginsRotateCreateUrl = (projectId: string, username: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/logins/${username}/rotate/`
+}
+
+/**
+ * Replace the login's password. The old one stops working. The new one is in this response only.
+ * @summary Rotate a managed warehouse login password
+ */
+export const managedWarehouseConsoleLoginsRotateCreate = async (
+    projectId: string,
+    username: string,
+    options?: RequestInit
+): Promise<WarehouseLoginCredentialApi> => {
+    return apiMutator<WarehouseLoginCredentialApi>(
+        getManagedWarehouseConsoleLoginsRotateCreateUrl(projectId, username),
+        {
+            ...options,
+            method: 'POST',
+        }
+    )
+}
+
+export const getManagedWarehouseConsoleQueriesRetrieveUrl = (
+    projectId: string,
+    params?: ManagedWarehouseConsoleQueriesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/managed_warehouse_console/queries/?${stringifiedParams}`
+        : `/api/projects/${projectId}/managed_warehouse_console/queries/`
+}
+
+/**
+ * Finished queries of the organization's warehouse, newest first, each with an estimated cost.
+ * @summary List managed warehouse query history
+ */
+export const managedWarehouseConsoleQueriesRetrieve = async (
+    projectId: string,
+    params?: ManagedWarehouseConsoleQueriesRetrieveParams,
+    options?: RequestInit
+): Promise<QueryHistoryResponseApi> => {
+    return apiMutator<QueryHistoryResponseApi>(getManagedWarehouseConsoleQueriesRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getManagedWarehouseConsoleQueriesCancelCreateUrl = (projectId: string, queryId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/queries/${queryId}/cancel/`
+}
+
+/**
+ * Ask Trino to cancel a running query. Organization admins may cancel any query. Other members may cancel queries of their own SQL editor principal.
+ * @summary Cancel a managed warehouse query
+ */
+export const managedWarehouseConsoleQueriesCancelCreate = async (
+    projectId: string,
+    queryId: string,
+    cancelQueryRequestApi?: CancelQueryRequestApi,
+    options?: RequestInit
+): Promise<CancelQueryResponseApi> => {
+    return apiMutator<CancelQueryResponseApi>(getManagedWarehouseConsoleQueriesCancelCreateUrl(projectId, queryId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(cancelQueryRequestApi),
+    })
+}
+
+export const getManagedWarehouseConsoleSettingsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/settings/`
+}
+
+/**
+ * The per-query scan cap and monthly budget of the organization's warehouse.
+ * @summary Get managed warehouse spend settings
+ */
+export const managedWarehouseConsoleSettingsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<ConsoleSettingsApi> => {
+    return apiMutator<ConsoleSettingsApi>(getManagedWarehouseConsoleSettingsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getManagedWarehouseConsoleSettingsPartialUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/settings/`
+}
+
+/**
+ * Change the per-query scan cap or monthly budget. Fields left out stay as they are.
+ * @summary Update managed warehouse spend settings
+ */
+export const managedWarehouseConsoleSettingsPartialUpdate = async (
+    projectId: string,
+    patchedConsoleSettingsUpdateApi?: PatchedConsoleSettingsUpdateApi,
+    options?: RequestInit
+): Promise<ConsoleSettingsApi> => {
+    return apiMutator<ConsoleSettingsApi>(getManagedWarehouseConsoleSettingsPartialUpdateUrl(projectId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedConsoleSettingsUpdateApi),
+    })
+}
+
+export const getManagedWarehouseConsoleStorageRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/storage/`
+}
+
+/**
+ * Storage per table from the catalog, and the read-only maintenance status.
+ * @summary Get managed warehouse storage
+ */
+export const managedWarehouseConsoleStorageRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<StorageResponseApi> => {
+    return apiMutator<StorageResponseApi>(getManagedWarehouseConsoleStorageRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getManagedWarehouseConsoleUsageRetrieveUrl = (
+    projectId: string,
+    params?: ManagedWarehouseConsoleUsageRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/managed_warehouse_console/usage/?${stringifiedParams}`
+        : `/api/projects/${projectId}/managed_warehouse_console/usage/`
+}
+
+/**
+ * Compute and storage usage for a UTC calendar month, with estimated spend, a forecast for the current month and a breakdown by source, principal or project.
+ * @summary Get managed warehouse usage
+ */
+export const managedWarehouseConsoleUsageRetrieve = async (
+    projectId: string,
+    params?: ManagedWarehouseConsoleUsageRetrieveParams,
+    options?: RequestInit
+): Promise<UsageSummaryApi> => {
+    return apiMutator<UsageSummaryApi>(getManagedWarehouseConsoleUsageRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -1860,6 +2302,54 @@ export const warehouseSavedQueriesMaterializeCreate = async (
     })
 }
 
+export const getWarehouseSavedQueriesRenameCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_saved_queries/${id}/rename/`
+}
+
+/**
+ * Rename this model and update the models that read it and the joins that name it, in one change.
+ *
+ * Every reference to the old name becomes the new name, and keeps its `models.` prefix if it had one.
+ * The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
+ * when any of them is blocked.
+ */
+export const warehouseSavedQueriesRenameCreate = async (
+    projectId: string,
+    id: string,
+    savedQueryRenameRequestApi: SavedQueryRenameRequestApi,
+    options?: RequestInit
+): Promise<DataWarehouseSavedQueryApi> => {
+    return apiMutator<DataWarehouseSavedQueryApi>(getWarehouseSavedQueriesRenameCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(savedQueryRenameRequestApi),
+    })
+}
+
+export const getWarehouseSavedQueriesRenamePlanCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_saved_queries/${id}/rename_plan/`
+}
+
+/**
+ * Show what renaming this model changes in the models that read it and the joins that name it.
+ *
+ * Changes nothing.
+ */
+export const warehouseSavedQueriesRenamePlanCreate = async (
+    projectId: string,
+    id: string,
+    savedQueryRenamePlanRequestApi: SavedQueryRenamePlanRequestApi,
+    options?: RequestInit
+): Promise<SavedQueryRenamePlanApi> => {
+    return apiMutator<SavedQueryRenamePlanApi>(getWarehouseSavedQueriesRenamePlanCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(savedQueryRenamePlanRequestApi),
+    })
+}
+
 export const getWarehouseSavedQueriesResumeCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/warehouse_saved_queries/${id}/resume/`
 }
@@ -2239,8 +2729,24 @@ export const warehouseTablesCreate = async (
     })
 }
 
-export const getWarehouseTablesRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/warehouse_tables/${id}/`
+export const getWarehouseTablesRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: WarehouseTablesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/warehouse_tables/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/warehouse_tables/${id}/`
 }
 
 /**
@@ -2249,9 +2755,10 @@ export const getWarehouseTablesRetrieveUrl = (projectId: string, id: string) => 
 export const warehouseTablesRetrieve = async (
     projectId: string,
     id: string,
+    params?: WarehouseTablesRetrieveParams,
     options?: RequestInit
 ): Promise<TableApi> => {
-    return apiMutator<TableApi>(getWarehouseTablesRetrieveUrl(projectId, id), {
+    return apiMutator<TableApi>(getWarehouseTablesRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -2313,12 +2820,50 @@ export const warehouseTablesDestroy = async (projectId: string, id: string, opti
     })
 }
 
+export const getWarehouseTablesCopyAccessRulesToHistoryTableCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_tables/${id}/copy_access_rules_to_history_table/`
+}
+
+/**
+ * Replace the access rules of the table's history table with the table's own rules. Requires the right to manage access to both tables.
+ * @summary Copy the table's access rules to its history table
+ */
+export const warehouseTablesCopyAccessRulesToHistoryTableCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TableHistoryTableApi> => {
+    return apiMutator<TableHistoryTableApi>(getWarehouseTablesCopyAccessRulesToHistoryTableCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getWarehouseTablesHistoryTableRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_tables/${id}/history_table/`
+}
+
+/**
+ * The history table of a table that keeps the past versions of its rows. The history table is a table of its own, so access rules set on this table don't apply to it.
+ * @summary Get the table's history table
+ */
+export const warehouseTablesHistoryTableRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TableHistoryTableApi> => {
+    return apiMutator<TableHistoryTableApi>(getWarehouseTablesHistoryTableRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getWarehouseTablesRefreshSchemaCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/warehouse_tables/${id}/refresh_schema/`
 }
 
 /**
- * Re-introspect a self-managed (manually linked) warehouse table's schema from its underlying source files and overwrite its stored column list. Use when the source schema has evolved (e.g. new columns in the underlying Delta/Parquet/CSV files) but queries still can't see the new columns, because PostHog serves a cached column snapshot until the table is refreshed. Not for tables managed by an external data source sync — those refresh on their own schedule.
+ * Re-introspect an existing direct-read warehouse table's schema from its underlying source files and overwrite its stored column list. Use when the source schema has evolved (e.g. new columns in the underlying Delta/Parquet/CSV files) but queries still can't see the new columns, because PostHog serves a cached column snapshot until the table is refreshed. This applies only to existing direct-read tables. New direct-read tables cannot be created. Tables managed by an external data source sync refresh on their own schedule.
  * @summary Refresh table schema from source
  */
 export const warehouseTablesRefreshSchemaCreate = async (
@@ -2354,6 +2899,33 @@ export const warehouseTablesReplaceFileCreate = async (
     })
 }
 
+export const getWarehouseTablesReplaceWithFileCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_tables/${id}/replace_with_file/`
+}
+
+/**
+ * Replace the rows of a file-upload table with the file in this request.
+ */
+export const warehouseTablesReplaceWithFileCreate = async (
+    projectId: string,
+    id: string,
+    inlineUploadApi: InlineUploadApi,
+    options?: RequestInit
+): Promise<TableApi> => {
+    const formData = new FormData()
+    if (inlineUploadApi.notebook_cell !== undefined) {
+        formData.append(`notebook_cell`, inlineUploadApi.notebook_cell)
+    }
+    formData.append(`file_format`, inlineUploadApi.file_format)
+    formData.append(`file`, inlineUploadApi.file)
+
+    return apiMutator<TableApi>(getWarehouseTablesReplaceWithFileCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        body: formData,
+    })
+}
+
 export const getWarehouseTablesUpdateSchemaCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/warehouse_tables/${id}/update_schema/`
 }
@@ -2375,22 +2947,46 @@ export const warehouseTablesUpdateSchemaCreate = async (
     })
 }
 
+export const getWarehouseTablesCreateFromFileCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/warehouse_tables/create_from_file/`
+}
+
+/**
+ * Create a warehouse table from the file in this request.
+ */
+export const warehouseTablesCreateFromFileCreate = async (
+    projectId: string,
+    createTableFromFileApi: CreateTableFromFileApi,
+    options?: RequestInit
+): Promise<TableApi> => {
+    const formData = new FormData()
+    if (createTableFromFileApi.notebook_cell !== undefined) {
+        formData.append(`notebook_cell`, createTableFromFileApi.notebook_cell)
+    }
+    formData.append(`file_format`, createTableFromFileApi.file_format)
+    formData.append(`file`, createTableFromFileApi.file)
+    formData.append(`table_name`, createTableFromFileApi.table_name)
+
+    return apiMutator<TableApi>(getWarehouseTablesCreateFromFileCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        body: formData,
+    })
+}
+
 export const getWarehouseTablesCreateFromUploadCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/warehouse_tables/create_from_upload/`
 }
 
 /**
- * Turn a previously uploaded file into a self-managed warehouse table.
+ * Turn a previously uploaded file into a warehouse table with a FileUpload source.
  *
  * The file already sits in PostHog's own bucket (see `upload_file`), so the table points straight
- * at it and is read in place — no import pipeline and no recurring sync, the same shape as a linked
- * S3/GCS bucket. The read location is always derived from the caller's own team, so a client-supplied
+ * at it for the initial direct read. The source imports it on its first sync. The read location
+ * is always derived from the caller's own team, so a client-supplied
  * `upload_id` can only resolve inside that team's folder, and the table carries no credential (reads
  * fall back to the node role, never a user-supplied key).
- *
- * For a team with object storage sources, the table also gets a file upload source. Its first
- * sync imports the file and turns the same table row into a managed table.
- * @summary Create a self-managed warehouse table from an uploaded file
+ * @summary Create a warehouse table and FileUpload source from an uploaded file
  */
 export const warehouseTablesCreateFromUploadCreate = async (
     projectId: string,
@@ -2405,48 +3001,15 @@ export const warehouseTablesCreateFromUploadCreate = async (
     })
 }
 
-export const getWarehouseTablesFileCreateUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/warehouse_tables/file/`
-}
-
-/**
- * Create, Read, Update and Delete Warehouse Tables.
- */
-export const warehouseTablesFileCreate = async (
-    projectId: string,
-    tableApi: NonReadonly<TableApi>,
-    options?: RequestInit
-): Promise<void> => {
-    const formData = new FormData()
-    if (tableApi.deleted !== undefined && tableApi.deleted !== null) {
-        formData.append(`deleted`, tableApi.deleted.toString())
-    }
-    formData.append(`name`, tableApi.name)
-    formData.append(`format`, tableApi.format)
-    formData.append(`url_pattern`, tableApi.url_pattern)
-    formData.append(`credential`, JSON.stringify(tableApi.credential))
-    if (tableApi.options !== undefined) {
-        formData.append(`options`, JSON.stringify(tableApi.options))
-    }
-
-    return apiMutator<void>(getWarehouseTablesFileCreateUrl(projectId), {
-        ...options,
-        method: 'POST',
-        body: formData,
-    })
-}
-
 export const getWarehouseTablesUploadFileCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/warehouse_tables/upload_file/`
 }
 
 /**
- * Store an uploaded file in object storage so a self-managed table can be created from it.
+ * Store an uploaded file for a new warehouse table and FileUpload source.
  *
- * Uploading is a separate first step from `create_from_upload` so the create call stays JSON-only:
- * this returns an `upload_id` the caller passes back to build the table. The file is written under
- * a team-scoped prefix, so a table can only ever read back its own team's uploads.
- * @summary Upload a file for a new self-managed warehouse table
+ * Returns an upload ID for a subsequent create or replacement.
+ * @summary Upload a file for a new warehouse table and FileUpload source
  */
 export const warehouseTablesUploadFileCreate = async (
     projectId: string,

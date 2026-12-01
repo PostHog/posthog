@@ -1,4 +1,3 @@
-use std::io;
 use std::ops::Not;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -7,21 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 use uuid::Uuid;
-
-/// Safe adapter for writing serde_json output into a `String` buffer.
-/// `from_utf8` on serde_json output is essentially free (JSON mandates UTF-8).
-struct StringWriter<'a>(&'a mut String);
-
-impl io::Write for StringWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let s = std::str::from_utf8(buf).map_err(io::Error::other)?;
-        self.0.push_str(s);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 use super::constants::DETAIL_INVALID_OPTIONS;
 use crate::ordering::{person_ordering, OrderingGuarantee};
@@ -463,6 +447,7 @@ impl Publishable for WrappedEvent {
             dlq_step,
             dlq_timestamp,
             content_encoding: None,
+            legacy_property_splice: None,
         }
     }
 
@@ -501,13 +486,12 @@ impl Publishable for WrappedEvent {
     }
 
     fn serialize(&self, ctx: &RequestContext) -> anyhow::Result<bytes::Bytes> {
-        let spliced = self.build_spliced_properties(ctx)?;
-        let properties: &RawValue = spliced.as_deref().unwrap_or(&self.event.properties);
+        let sdk_lib = ctx.sdk_lib_and_version();
         let ingestion_data = IngestionData {
             event: &self.event.event,
             distinct_id: Some(&self.event.distinct_id),
             uuid: Some(self.uuid),
-            properties,
+            properties: &self.event.properties,
             timestamp: Some(&self.event.timestamp),
         };
         let data = serde_json::to_string(&ingestion_data)
@@ -538,6 +522,7 @@ impl Publishable for WrappedEvent {
             timestamp,
             is_cookieless_mode: self.options.cookieless_mode.unwrap_or(false),
             historical_migration: ctx.historical_migration,
+            options: self.outbound_options(sdk_lib),
         };
 
         let mut buf = Vec::with_capacity(data.len() + 512);
@@ -548,96 +533,21 @@ impl Publishable for WrappedEvent {
 }
 
 impl WrappedEvent {
-    /// Server-side `$` properties as comma-separated `"key":value` pairs, without braces.
-    #[allow(unused_assignments)]
-    fn build_property_injections(&self, ctx: &RequestContext) -> anyhow::Result<String> {
-        let mut buf = String::with_capacity(256);
-        let mut first = true;
-
-        macro_rules! inject {
-            ($buf:expr, $first:expr, $key:expr, $val:expr) => {{
-                if !$first {
-                    $buf.push(',');
-                }
-                $first = false;
-                $buf.push('"');
-                $buf.push_str($key);
-                $buf.push_str("\":");
-                serde_json::to_writer(StringWriter(&mut $buf), $val)
-                    .map_err(|e| anyhow::anyhow!("injecting {}: {e:#}", $key))?;
-            }};
-        }
-
-        if let Some(ref sid) = self.event.session_id {
-            inject!(buf, first, "$session_id", sid);
-        }
-        if let Some(ref wid) = self.event.window_id {
-            inject!(buf, first, "$window_id", wid);
-        }
-        if let Some(cm) = self.options.cookieless_mode {
-            inject!(buf, first, "$cookieless_mode", &cm);
-        }
-        if let Some(dsa) = self.options.disable_skew_correction {
-            inject!(buf, first, "$ignore_sent_at", &dsa);
-        }
-        if let Some(ref pti) = self.options.product_tour_id {
-            inject!(buf, first, "$product_tour_id", pti);
-        }
-        if let Some(ppp) = self.options.process_person_profile {
-            inject!(buf, first, "$process_person_profile", &ppp);
-        }
-
-        // Materialize $lib/$lib_version from the required PostHog-Sdk-Info
-        // header — the canonical v1 SDK identity. Appended after client keys,
-        // so the header wins under last-key-wins parsing (same duplicate-key
-        // semantics as the injections above). Unusable headers inject nothing
-        // and are counted per-request in the handler.
-        if let Some((lib, lib_version)) = ctx.sdk_lib_and_version() {
-            inject!(buf, first, "$lib", lib);
-            inject!(buf, first, "$lib_version", lib_version);
-        }
-
-        Ok(buf)
-    }
-
-    /// Appends the injected pairs inside the client's raw properties object,
-    /// so capture never parses the properties. Returns None when nothing is injected.
-    fn build_spliced_properties(
-        &self,
-        ctx: &RequestContext,
-    ) -> anyhow::Result<Option<Box<RawValue>>> {
-        let injection = self.build_property_injections(ctx)?;
-        if injection.is_empty() {
-            return Ok(None);
-        }
-
-        let raw = self.event.properties.get();
-        if !raw.starts_with('{') {
-            return Err(anyhow::anyhow!(
-                "properties must be a JSON object for injection, got: {:.32}",
-                raw,
-            ));
-        }
-        if raw.len() < 2 {
-            return Err(anyhow::anyhow!(
-                "properties too short ({} bytes) for JSON object",
-                raw.len()
-            ));
-        }
-        let prefix = &raw[..raw.len() - 1];
-        let has_existing = !raw[1..].trim_start().starts_with('}');
-
-        let mut buf = String::with_capacity(raw.len() + injection.len() + 2);
-        buf.push_str(prefix);
-        if has_existing {
-            buf.push(',');
-        }
-        buf.push_str(&injection);
-        buf.push('}');
-
-        RawValue::from_string(buf)
-            .map(Some)
-            .map_err(|e| anyhow::anyhow!("property surgery produced invalid JSON: {e:#}"))
+    fn outbound_options<'a>(
+        &'a self,
+        sdk_lib: Option<(&'a str, &'a str)>,
+    ) -> Option<OutboundOptions<'a>> {
+        let opts = OutboundOptions {
+            session_id: self.event.session_id.as_deref(),
+            window_id: self.event.window_id.as_deref(),
+            cookieless_mode: self.options.cookieless_mode,
+            disable_skew_correction: self.options.disable_skew_correction,
+            product_tour_id: self.options.product_tour_id.as_deref(),
+            process_person_profile: self.options.process_person_profile,
+            req_lib: sdk_lib.map(|(lib, _)| lib),
+            req_lib_version: sdk_lib.map(|(_, version)| version),
+        };
+        (!opts.is_empty()).then_some(opts)
     }
 }
 
@@ -685,6 +595,38 @@ pub struct IngestionEvent<'a> {
     pub is_cookieless_mode: bool,
     #[serde(skip_serializing_if = "<&bool>::not", default)]
     pub historical_migration: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<OutboundOptions<'a>>,
+}
+
+/// Consumers of the capture topics read these keys, so a rename breaks them.
+/// They override the property for each present key, but fill `$lib` / `$lib_version` from
+/// `req_lib` / `req_lib_version` only when `$lib` is not a non-empty string, and `$lib_version`
+/// alone when `$lib` equals `req_lib` and `$lib_version` is not a non-empty string.
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct OutboundOptions<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cookieless_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable_skew_correction: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_tour_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_person_profile: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub req_lib: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub req_lib_version: Option<&'a str>,
+}
+
+impl OutboundOptions<'_> {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The inner `data` payload: a simplified RawEvent-shaped struct for
@@ -1439,6 +1381,7 @@ mod tests {
         assert!(h.force_disable_person_processing.is_none());
         assert!(h.session_id.is_none());
         assert!(h.dlq_reason.is_none());
+        assert!(h.legacy_property_splice.is_none());
     }
 
     #[test]
@@ -1721,6 +1664,26 @@ mod tests {
         (captured, data)
     }
 
+    fn captured_options(
+        wrapped: &WrappedEvent,
+        ctx: &crate::v1::context::RequestContext,
+    ) -> serde_json::Map<String, Value> {
+        serialize_and_parse(wrapped, ctx)
+            .0
+            .options
+            .expect("expected options on the v1 output")
+    }
+
+    fn published_properties(captured: &CapturedEvent) -> String {
+        #[derive(serde::Deserialize)]
+        struct DataProperties<'a> {
+            #[serde(borrow)]
+            properties: &'a RawValue,
+        }
+        let data: DataProperties = serde_json::from_str(&captured.data).unwrap();
+        data.properties.get().to_owned()
+    }
+
     #[test]
     fn serialize_fails_without_adjusted_timestamp() {
         let mut ev = pageview_event();
@@ -1756,39 +1719,80 @@ mod tests {
         assert_eq!(props["$current_url"], "https://app.example.com/dashboard");
         assert_eq!(props["$browser"], "Chrome");
         assert_eq!(props["custom_prop"], 42);
-        assert_eq!(props["$session_id"], "sess-01jq9abc");
-        assert_eq!(props["$window_id"], "win-xyz789");
-        assert_eq!(props["$cookieless_mode"], false);
-        assert_eq!(props["$process_person_profile"], true);
+        assert_eq!(
+            published_properties(&captured),
+            wrapped.event.properties.get(),
+            "client properties are published unchanged"
+        );
+
+        let options = captured.options.expect("options ship on every v1 event");
+        assert_eq!(options["session_id"], "sess-01jq9abc");
+        assert_eq!(options["window_id"], "win-xyz789");
+        assert_eq!(options["cookieless_mode"], false);
+        assert_eq!(options["process_person_profile"], true);
     }
 
     #[test]
-    fn serialize_injects_lib_from_sdk_info_header() {
+    fn serialize_publishes_lib_from_sdk_info_header_as_options() {
         let wrapped = pageview_event();
         let ctx = serialize_ctx(); // sdk_info: "posthog-rs/1.0.0"
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
+        let (captured, data) = serialize_and_parse(&wrapped, &ctx);
 
-        assert_eq!(data.properties["$lib"], "posthog-rs");
-        assert_eq!(data.properties["$lib_version"], "1.0.0");
+        assert!(!data.properties.contains_key("$lib"));
+        assert!(!data.properties.contains_key("$lib_version"));
+        let options = captured.options.expect("options ship on every v1 event");
+        assert_eq!(options["req_lib"], "posthog-rs");
+        assert_eq!(options["req_lib_version"], "1.0.0");
     }
 
     #[test]
-    fn serialize_lib_injection_header_wins_over_client_properties() {
+    fn serialize_keeps_client_lib_and_publishes_header_lib_as_options() {
         let mut wrapped = pageview_event();
         wrapped.event.properties =
             raw_obj(r#"{"$lib":"client-lib","$lib_version":"9.9.9","custom_prop":42}"#);
         let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
+        let (captured, data) = serialize_and_parse(&wrapped, &ctx);
 
-        // Injections append after client keys; last-key-wins parsing makes
-        // the header authoritative.
-        assert_eq!(data.properties["$lib"], "posthog-rs");
-        assert_eq!(data.properties["$lib_version"], "1.0.0");
+        // Capture leaves the client's `$lib` alone; ingestion decides which pair wins.
+        assert_eq!(data.properties["$lib"], "client-lib");
+        assert_eq!(data.properties["$lib_version"], "9.9.9");
         assert_eq!(data.properties["custom_prop"], 42);
+        let options = captured.options.expect("options ship on every v1 event");
+        assert_eq!(options["req_lib"], "posthog-rs");
+        assert_eq!(options["req_lib_version"], "1.0.0");
+    }
+
+    #[rstest::rstest]
+    #[case::client_lib_keys(
+        r#"{"$lib":"client-lib","$session_id":"client-sess","custom_prop":42}"#.to_owned()
+    )]
+    #[case::lone_surrogates(r#"{"\udc00":"\ud800","b":"\u0000\u001f\"\\\/"}"#.to_owned())]
+    #[case::numbers_beyond_f64(r#"{"a":1e400,"b":123456789012345678901234567890,"c":-0}"#.to_owned())]
+    #[case::duplicate_keys(r#"{"$lib":"a","$lib":"b","\u0024lib":"c"}"#.to_owned())]
+    #[case::raw_non_ascii("{\"a\":\"\u{2028}\u{7f}😀 é 漢字\"}".to_owned())]
+    #[case::inner_whitespace("{ \"a\" :\n[ 1 , { } ]\t}".to_owned())]
+    #[case::nested_past_serde_depth_limit(format!(
+        "{{\"a\":{}1{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    ))]
+    fn serialize_publishes_client_properties_untouched(#[case] client_properties: String) {
+        let mut wrapped = pageview_event();
+        wrapped.event.properties = raw_obj(&client_properties);
+        let ctx = serialize_ctx();
+
+        let buf = wrapped.serialize(&ctx).expect("serialize failed");
+        let captured: CapturedEvent = serde_json::from_slice(&buf).unwrap();
+
+        assert_eq!(published_properties(&captured), client_properties);
+        let options = captured.options.expect("options ship on every v1 event");
+        assert_eq!(options["session_id"], "sess-01jq9abc");
+        assert_eq!(options["process_person_profile"], true);
+        assert_eq!(options["req_lib"], "posthog-rs");
     }
 
     #[test]
-    fn serialize_oversized_sdk_info_skips_lib_injection() {
+    fn serialize_oversized_sdk_info_publishes_no_lib_option() {
         use crate::v1::constants::MAX_SDK_INFO_LEN;
 
         let wrapped = pageview_event();
@@ -1798,6 +1802,11 @@ mod tests {
 
         assert!(!data.properties.contains_key("$lib"));
         assert!(!data.properties.contains_key("$lib_version"));
+        let options = captured_options(&wrapped, &ctx);
+        assert!(
+            !options.contains_key("req_lib") && !options.contains_key("req_lib_version"),
+            "expected no req_lib options for an oversized sdk_info: {options:?}"
+        );
     }
 
     #[test]
@@ -1816,6 +1825,11 @@ mod tests {
             assert!(
                 !data.properties.contains_key("$lib_version"),
                 "expected no $lib_version for sdk_info {bad:?}"
+            );
+            let options = captured_options(&wrapped, &ctx);
+            assert!(
+                !options.contains_key("req_lib") && !options.contains_key("req_lib_version"),
+                "expected no req_lib options for sdk_info {bad:?}: {options:?}"
             );
         }
     }
@@ -1862,7 +1876,7 @@ mod tests {
     }
 
     #[test]
-    fn serialize_all_options_injected() {
+    fn serialize_all_options_published() {
         let uuid = Uuid::new_v4();
         let wrapped = WrappedEvent {
             event: Event {
@@ -1892,16 +1906,25 @@ mod tests {
         };
 
         let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        let props = &data.properties;
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
 
-        assert_eq!(props["existing"], "value");
-        assert_eq!(props["$session_id"], "sess-01jq9abc");
-        assert_eq!(props["$window_id"], "win-xyz789");
-        assert_eq!(props["$cookieless_mode"], true);
-        assert_eq!(props["$ignore_sent_at"], true);
-        assert_eq!(props["$product_tour_id"], "tour-onboarding-v2");
-        assert_eq!(props["$process_person_profile"], false);
+        assert_eq!(published_properties(&captured), r#"{"existing":"value"}"#);
+
+        let expected = serde_json::json!({
+            "session_id": "sess-01jq9abc",
+            "window_id": "win-xyz789",
+            "cookieless_mode": true,
+            "disable_skew_correction": true,
+            "product_tour_id": "tour-onboarding-v2",
+            "process_person_profile": false,
+            "req_lib": "posthog-rs",
+            "req_lib_version": "1.0.0",
+        });
+        assert_eq!(
+            captured.options.map(Value::Object),
+            Some(expected),
+            "options must carry every value under the v1 option names"
+        );
     }
 
     #[test]
@@ -1935,15 +1958,17 @@ mod tests {
         };
 
         let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        let props = &data.properties;
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
 
-        assert_eq!(props["$session_id"], "sess-abc");
-        assert_eq!(props["$cookieless_mode"], false);
-        assert!(!props.contains_key("$window_id"));
-        assert!(!props.contains_key("$ignore_sent_at"));
-        assert!(!props.contains_key("$product_tour_id"));
-        assert!(!props.contains_key("$process_person_profile"));
+        assert_eq!(published_properties(&captured), r#"{"x":1}"#);
+
+        let expected = serde_json::json!({
+            "session_id": "sess-abc",
+            "cookieless_mode": false,
+            "req_lib": "posthog-rs",
+            "req_lib_version": "1.0.0",
+        });
+        assert_eq!(captured.options.map(Value::Object), Some(expected));
     }
 
     #[test]
@@ -1976,13 +2001,21 @@ mod tests {
             is_gateway_verified: false,
         };
 
-        let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        // $lib/$lib_version always materialize from the (valid) Sdk-Info header.
-        let props = &data.properties;
-        assert_eq!(props["$lib"], "posthog-rs");
-        assert_eq!(props["$lib_version"], "1.0.0");
-        assert_eq!(props.len(), 2);
+        let mut ctx = serialize_ctx();
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
+        assert_eq!(published_properties(&captured), "{}");
+        assert_eq!(
+            captured.options.map(Value::Object),
+            Some(serde_json::json!({"req_lib": "posthog-rs", "req_lib_version": "1.0.0"}))
+        );
+
+        ctx.sdk_info = String::new();
+        let buf = wrapped.serialize(&ctx).expect("serialize failed");
+        let raw: Value = serde_json::from_slice(&buf).unwrap();
+        assert!(
+            raw.get("options").is_none(),
+            "options must be omitted when no value is present: {raw}"
+        );
     }
 
     #[test]
@@ -2016,13 +2049,17 @@ mod tests {
         };
 
         let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        let props = &data.properties;
-        assert_eq!(props["$session_id"], "sess-abc");
-        assert_eq!(props["$cookieless_mode"], true);
-        assert_eq!(props["$lib"], "posthog-rs");
-        assert_eq!(props["$lib_version"], "1.0.0");
-        assert_eq!(props.len(), 4);
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
+        assert_eq!(published_properties(&captured), "{}");
+        assert_eq!(
+            captured.options.map(Value::Object),
+            Some(serde_json::json!({
+                "session_id": "sess-abc",
+                "cookieless_mode": true,
+                "req_lib": "posthog-rs",
+                "req_lib_version": "1.0.0",
+            }))
+        );
     }
 
     #[test]
@@ -2058,14 +2095,15 @@ mod tests {
         };
 
         let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        let props = &data.properties;
-        // Non-identity client properties survive; $lib/$lib_version come from
-        // the Sdk-Info header (header-wins).
-        assert_eq!(props["$lib"], "posthog-rs");
-        assert_eq!(props["$lib_version"], "1.0.0");
-        assert_eq!(props["$referrer"], "https://google.com");
-        assert_eq!(props["$session_id"], "sess-abc");
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
+        assert_eq!(
+            published_properties(&captured),
+            r#"{"$lib":"posthog-js","$lib_version":"1.150.0","$referrer":"https://google.com"}"#
+        );
+        let options = captured.options.expect("options ship on every v1 event");
+        assert_eq!(options["session_id"], "sess-abc");
+        assert_eq!(options["req_lib"], "posthog-rs");
+        assert_eq!(options["req_lib_version"], "1.0.0");
     }
 
     #[test]
@@ -2075,7 +2113,8 @@ mod tests {
         let ctx = serialize_ctx();
         let (captured, data) = serialize_and_parse(&wrapped, &ctx);
         assert!(captured.is_cookieless_mode);
-        assert_eq!(data.properties["$cookieless_mode"], true);
+        assert!(!data.properties.contains_key("$cookieless_mode"));
+        assert_eq!(captured.options.unwrap()["cookieless_mode"], true);
     }
 
     #[test]
@@ -2138,23 +2177,24 @@ mod tests {
     }
 
     #[test]
-    fn serialize_process_person_profile_in_properties() {
+    fn serialize_process_person_profile_in_options() {
         let mut wrapped = pageview_event();
         wrapped.options.process_person_profile = Some(false);
         wrapped.force_disable_person_processing = false;
         let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        assert_eq!(data.properties["$process_person_profile"], false);
+        let (captured, data) = serialize_and_parse(&wrapped, &ctx);
+        assert!(!data.properties.contains_key("$process_person_profile"));
+        assert_eq!(captured.options.unwrap()["process_person_profile"], false);
     }
 
-    // Ingestion honors only a JSON `false`, so capture must inject the parsed boolean.
+    // Ingestion honors only a JSON `false`, so capture must publish the parsed boolean.
     #[rstest::rstest]
     #[case::cookieless_yes(ExpectedOption::CookielessMode, serde_json::json!("YES"), "$cookieless_mode", true)]
     #[case::skew_off(ExpectedOption::DisableSkewCorrection, serde_json::json!("off"), "$ignore_sent_at", false)]
     #[case::skew_t(ExpectedOption::DisableSkewCorrection, serde_json::json!("t"), "$ignore_sent_at", true)]
     #[case::person_profile_float_zero(ExpectedOption::ProcessPersonProfile, serde_json::json!(0.0), "$process_person_profile", false)]
     #[case::person_profile_no(ExpectedOption::ProcessPersonProfile, serde_json::json!(" no "), "$process_person_profile", false)]
-    fn serialize_injects_lenient_options_as_booleans(
+    fn serialize_publishes_lenient_options_as_booleans(
         #[case] key: ExpectedOption,
         #[case] raw: serde_json::Value,
         #[case] property: &str,
@@ -2162,8 +2202,13 @@ mod tests {
     ) {
         let mut wrapped = pageview_event();
         wrapped.options = options_with(key, raw).validate().unwrap();
-        let (_, data) = serialize_and_parse(&wrapped, &serialize_ctx());
-        assert_eq!(data.properties[property], serde_json::Value::Bool(expected));
+        let ctx = serialize_ctx();
+        let (_, data) = serialize_and_parse(&wrapped, &ctx);
+        assert!(!data.properties.contains_key(property));
+        assert_eq!(
+            captured_options(&wrapped, &ctx)[key.as_str()],
+            serde_json::Value::Bool(expected)
+        );
     }
 
     #[test]
@@ -2247,48 +2292,11 @@ mod tests {
         assert_eq!(data.event, "$identify");
         assert_eq!(data.properties["$browser"], "Safari");
         assert_eq!(data.properties["$os"], "macOS");
-        assert_eq!(data.properties["$process_person_profile"], true);
+        assert!(!data.properties.contains_key("$process_person_profile"));
+        assert_eq!(captured.options.unwrap()["process_person_profile"], true);
     }
 
-    // --- A3: property injection safety ---
-
-    #[test]
-    fn serialize_array_properties_rejected() {
-        let uuid = Uuid::new_v4();
-        let wrapped = WrappedEvent {
-            event: Event {
-                event: "$pageview".to_string(),
-                uuid: uuid.to_string(),
-                distinct_id: "user-42".to_string(),
-                timestamp: "2026-03-19T14:29:58.123Z".to_string(),
-                session_id: Some("sess-abc".to_string()),
-                window_id: None,
-                options: RawOptions::default(),
-                properties: raw_obj("[1,2,3]"),
-            },
-            uuid,
-            options: Options {
-                cookieless_mode: None,
-                disable_skew_correction: None,
-                product_tour_id: None,
-                process_person_profile: None,
-            },
-            adjusted_timestamp: Some(dt("2026-03-19T14:29:53.123Z")),
-            result: EventResult::Ok,
-            details: None,
-            destination: Destination::AnalyticsMain,
-            force_disable_person_processing: false,
-            spread_partitions: false,
-            is_gateway_verified: false,
-        };
-
-        let ctx = serialize_ctx();
-        let err = wrapped.serialize(&ctx).unwrap_err();
-        assert!(
-            err.to_string().contains("must be a JSON object"),
-            "expected object guard, got: {err}"
-        );
-    }
+    // --- Client properties pass through as raw JSON ---
 
     #[test]
     fn serialize_whitespace_padded_empty_object() {
@@ -2321,11 +2329,9 @@ mod tests {
         };
 
         let ctx = serialize_ctx();
-        let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        assert_eq!(data.properties["$session_id"], "sess-abc");
-        assert_eq!(data.properties["$lib"], "posthog-rs");
-        assert_eq!(data.properties["$lib_version"], "1.0.0");
-        assert_eq!(data.properties.len(), 3);
+        let (captured, _) = serialize_and_parse(&wrapped, &ctx);
+        assert_eq!(published_properties(&captured), "{   }");
+        assert_eq!(captured.options.unwrap()["session_id"], "sess-abc");
     }
 
     // --- CapturedEvent round-trip parity using realistic fixtures ---
@@ -2346,16 +2352,15 @@ mod tests {
             data.properties["$current_url"],
             "https://app.example.com/dashboard"
         );
+        assert_eq!(published_properties(&captured), ev.event.properties.get());
+        let options = captured.options.expect("options ship on every v1 event");
         assert_eq!(
-            data.properties["$session_id"],
+            options["session_id"],
             "01jq9abc-def0-1234-5678-9abcdef01234"
         );
-        assert_eq!(
-            data.properties["$window_id"],
-            "01jq9xyz-0000-4321-8765-fedcba987654"
-        );
-        assert_eq!(data.properties["$cookieless_mode"], false);
-        assert_eq!(data.properties["$process_person_profile"], true);
+        assert_eq!(options["window_id"], "01jq9xyz-0000-4321-8765-fedcba987654");
+        assert_eq!(options["cookieless_mode"], false);
+        assert_eq!(options["process_person_profile"], true);
     }
 
     #[test]
@@ -2366,7 +2371,8 @@ mod tests {
         assert_eq!(captured.event, "$identify");
         assert_eq!(captured.distinct_id, "user-99");
         assert_eq!(data.properties["$set"]["email"], "user@example.com");
-        assert_eq!(data.properties["$process_person_profile"], true);
+        assert_eq!(published_properties(&captured), ev.event.properties.get());
+        assert_eq!(captured.options.unwrap()["process_person_profile"], true);
     }
 
     #[test]
@@ -2376,7 +2382,8 @@ mod tests {
         let (captured, data) = assert_round_trip(&ev, &ctx);
         assert_eq!(captured.event, "button_clicked");
         assert_eq!(data.properties["button_id"], "cta-signup");
-        assert_eq!(data.properties["$process_person_profile"], true);
+        assert_eq!(published_properties(&captured), ev.event.properties.get());
+        assert_eq!(captured.options.unwrap()["process_person_profile"], true);
     }
 
     #[test]

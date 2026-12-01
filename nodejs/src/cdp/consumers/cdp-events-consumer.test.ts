@@ -2,6 +2,8 @@ import '../../../tests/helpers/mocks/consumer.mock'
 import { createMockJobQueue } from '../../../tests/helpers/mocks/job-queue.mock'
 import { mockProducerObserver } from '../../../tests/helpers/mocks/producer.mock'
 
+import { Counter, register } from 'prom-client'
+
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { GroupReadRepository } from '~/common/groups/repositories/group-repository.interface'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
@@ -15,7 +17,7 @@ import {
     getTeam,
     updateOrganizationAvailableFeatures,
 } from '../../../tests/helpers/sql'
-import { Hub, Team } from '../../types'
+import { Hub, RawClickHouseEvent, Team } from '../../types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import {
     HOG_EXAMPLES,
@@ -36,6 +38,7 @@ import { HogWatcherState } from '../services/monitoring/hog-watcher.service'
 import { HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import { currentRuntimeContractHash } from '../utils/filter-runtime'
 import { CdpEventsConsumer } from './cdp-events.consumer'
+import { counterEventNameSource, counterUnmatchedEventName, counterUnmatchedEventNameInvoked } from './metrics'
 
 jest.setTimeout(1000)
 
@@ -575,11 +578,22 @@ describe('CdpEventsConsumer', () => {
                 })
             })
 
-            it('should filter out functions that error while filtering', async () => {
+            it.each([
+                [
+                    'broken bytecode',
+                    HOG_FILTERS_EXAMPLES.broken_filters.filters,
+                    'Invalid HogQL bytecode, stack is empty, can not pop',
+                ],
+                [
+                    'a null event filter',
+                    { ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters, events: [null] },
+                    "Cannot read properties of null (reading 'type')",
+                ],
+            ])('should filter out functions that error while filtering, with %s', async (_, filters, error) => {
                 const erroringFunction = await insertHogFunction({
                     ...HOG_EXAMPLES.input_printer,
                     ...HOG_INPUTS_EXAMPLES.secret_inputs,
-                    ...HOG_FILTERS_EXAMPLES.broken_filters,
+                    filters: filters as any,
                 })
                 await processor.processBatch([globals])
                 expect(mockProducerObserver.getProducedKafkaMessages()).toMatchObject([
@@ -599,8 +613,7 @@ describe('CdpEventsConsumer', () => {
                     {
                         topic: 'log_entries_test',
                         value: {
-                            message:
-                                'Error filtering event b3a1fe86-b10c-43cc-acaf-d208977608d0: Invalid HogQL bytecode, stack is empty, can not pop',
+                            message: `Error filtering event b3a1fe86-b10c-43cc-acaf-d208977608d0: ${error}`,
                         },
                     },
                 ])
@@ -856,6 +869,237 @@ describe('CdpEventsConsumer', () => {
                 expect(parked).toHaveLength(1)
                 expect(parked[0].headers).toMatchObject({ dlq_step: 'parse' })
                 expect(mockQueueInvocations).not.toHaveBeenCalledWith([expect.objectContaining({ teamId: team.id })])
+            })
+
+            describe('events no destination admits by name', () => {
+                let pageviewFunction: HogFunctionType
+
+                const withHeaders = (event: RawClickHouseEvent, offset = 0) =>
+                    createKafkaMessage(event, {
+                        offset,
+                        headers: [{ team_id: String(event.team_id) }, { event: event.event }],
+                    })
+
+                beforeEach(async () => {
+                    pageviewFunction = await insertHogFunction({
+                        ...HOG_EXAMPLES.simple_fetch,
+                        ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                        ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                    })
+                })
+
+                it.each([
+                    [true, 0, 1],
+                    [false, 1, 0],
+                ])(
+                    'with skipping %s, parks %i unreadable bodies of an event no destination admits and records %i filtered',
+                    async (skip, parked, filtered) => {
+                        hub.CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES = skip
+                        const unreadable = {
+                            ...withHeaders(createIncomingEvent(team.id, { event: 'signed_up' })),
+                            value: Buffer.from('{'),
+                        }
+
+                        await handleBatch([unreadable])
+
+                        const dlq = mockProducerObserver
+                            .getProducedMessages()
+                            .filter(({ topic }) => topic === 'cdp_events_dlq_test')
+                        expect(dlq).toHaveLength(parked)
+                        const filteredMetrics = mockProducerObserver
+                            .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                            .filter(({ value }: any) => value.app_source_id === pageviewFunction.id)
+                            .map(({ value }: any) => value.metric_name)
+                        expect(filteredMetrics).toEqual(Array(filtered).fill('filtered'))
+                    }
+                )
+
+                it('queues the same invocations and records the same metrics whether it skips or not', async () => {
+                    const hogFlow = await _insertHogFlow(
+                        hub.postgres,
+                        new FixtureHogFlowBuilder()
+                            .withTeamId(team.id)
+                            .withSimpleWorkflow({
+                                trigger: {
+                                    type: 'event',
+                                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters ?? {},
+                                },
+                            })
+                            .build()
+                    )
+                    processor['hogFlowManager']['onHogFlowsReloaded'](team.id, [hogFlow.id])
+                    const events = [
+                        createIncomingEvent(team.id, {
+                            properties: JSON.stringify({ $current_url: 'https://posthog.com' }),
+                        }),
+                        createIncomingEvent(team.id, {
+                            properties: JSON.stringify({ $current_url: 'https://other.com' }),
+                        }),
+                        createIncomingEvent(team.id, { event: '$autocapture' }),
+                        createIncomingEvent(team.id, { event: 'signed_up' }),
+                        createIncomingEvent(team.id, {
+                            event: '$push_notification_opened',
+                            properties: JSON.stringify({
+                                $notification_workflow_id: hogFlow.id,
+                                $notification_action_id: 'push_step_1',
+                            }),
+                        }),
+                    ]
+                    const counted = async () => ({
+                        unmatched: Object.fromEntries(
+                            (await counterUnmatchedEventName.get()).values.map(({ labels, value }) => [
+                                String(labels.skipped),
+                                value,
+                            ])
+                        ),
+                        invoked: (await counterUnmatchedEventNameInvoked.get()).values[0]?.value ?? 0,
+                    })
+                    const outcome = async (skip: boolean) => {
+                        hub.CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES = skip
+                        mockQueueInvocations.mockClear()
+                        mockProducerObserver.resetKafkaProducer()
+                        counterUnmatchedEventName.reset()
+                        counterUnmatchedEventNameInvoked.reset()
+                        await handleBatch(events.map(withHeaders))
+                        const queued = mockQueueInvocations.mock.calls.flatMap(([invocations]: any[]) => invocations)
+                        return {
+                            invocations: queued
+                                .map((x: any) => `${x.functionId} ${x.state.globals?.event.uuid ?? x.state.event.uuid}`)
+                                .sort(),
+                            metrics: mockProducerObserver
+                                .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                                .map(({ value }: any) => `${value.app_source_id} ${value.metric_name} ${value.count}`)
+                                .sort(),
+                        }
+                    }
+
+                    const parsed = await outcome(false)
+                    expect(parsed.invocations).toHaveLength(4)
+                    expect(parsed.metrics).toContain(`${pageviewFunction.id} filtered 3`)
+                    expect(parsed.metrics).toContain(`${hogFlow.id} push_opened 1`)
+                    expect(await counted()).toEqual({ unmatched: { false: 1 }, invoked: 0 })
+
+                    expect(await outcome(true)).toEqual(parsed)
+                    expect(await counted()).toEqual({ unmatched: { true: 1 }, invoked: 0 })
+                })
+
+                it('skips the filter of a destination and a workflow that reject the event name while another destination runs', async () => {
+                    const catchAll = await insertHogFunction({
+                        ...HOG_EXAMPLES.simple_fetch,
+                        ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                        ...HOG_FILTERS_EXAMPLES.no_filters,
+                    })
+                    const pageviewFlow = await _insertHogFlow(
+                        hub.postgres,
+                        new FixtureHogFlowBuilder()
+                            .withTeamId(team.id)
+                            .withSimpleWorkflow({
+                                trigger: {
+                                    type: 'event',
+                                    filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters ?? {},
+                                },
+                            })
+                            .build()
+                    )
+                    processor['hogFlowManager']['onHogFlowsReloaded'](team.id, [pageviewFlow.id])
+                    const prefilter = register.getSingleMetric('cdp_hog_function_prefilter_result') as Counter
+                    prefilter.reset()
+
+                    await handleBatch([withHeaders(createIncomingEvent(team.id, { event: 'signed_up' }))])
+
+                    const queued = mockQueueInvocations.mock.calls.flatMap(([invocations]: any[]) => invocations)
+                    expect(queued.map((x: any) => x.functionId)).toEqual([catchAll.id])
+                    const metrics = mockProducerObserver
+                        .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                        .filter(({ value }: any) =>
+                            [pageviewFunction.id, pageviewFlow.id].includes(value.app_source_id)
+                        )
+                        .map(({ value }: any) => `${value.app_source} ${value.metric_name} ${value.count}`)
+                        .sort()
+                    expect(metrics).toEqual(['hog_flow filtered 1', 'hog_function filtered 1'])
+                    expect((await prefilter.get()).values.map(({ labels }) => labels.result)).not.toContain(
+                        'bytecode_execution_skipped__pre_filtered_out'
+                    )
+                })
+
+                it('parses an event without the name header and leaves it to the pre-filter, with skipping on', async () => {
+                    hub.CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES = true
+                    counterUnmatchedEventName.reset()
+                    counterEventNameSource.reset()
+                    const signup = createIncomingEvent(team.id, { event: 'signed_up' })
+
+                    await handleBatch([
+                        createKafkaMessage(signup, { headers: [{ team_id: String(team.id) }] }),
+                        withHeaders(createIncomingEvent(team.id, { event: '$autocapture' }), 1),
+                    ])
+
+                    expect((await counterUnmatchedEventName.get()).values).toEqual([])
+                    expect(
+                        Object.fromEntries(
+                            (await counterEventNameSource.get()).values.map(({ labels, value }) => [
+                                labels.source,
+                                value,
+                            ])
+                        )
+                    ).toEqual({ none: 1, header: 1 })
+                    const metrics = mockProducerObserver
+                        .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                        .filter(({ value }: any) => value.app_source_id === pageviewFunction.id)
+                        .map(({ value }: any) => `${value.metric_name} ${value.count}`)
+                        .sort()
+                    expect(metrics).toEqual(['filtered 1', 'triggered 1'])
+                })
+
+                it('counts an event the gate rejects that a destination still invokes, while skipping is off', async () => {
+                    hub.CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES = false
+                    counterUnmatchedEventNameInvoked.reset()
+                    const pageview = createIncomingEvent(team.id, {
+                        properties: JSON.stringify({ $current_url: 'https://posthog.com' }),
+                    })
+
+                    await handleBatch([
+                        createKafkaMessage(pageview, {
+                            headers: [{ team_id: String(team.id) }, { event: 'signed_up' }],
+                        }),
+                    ])
+
+                    expect((await counterUnmatchedEventNameInvoked.get()).values[0]?.value).toBe(1)
+                })
+
+                it('records the filtered metric of a skipped event once when its batch fails and is read again', async () => {
+                    hub.CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES = true
+                    const manager = processor['hogFunctionManager']
+                    const original = manager.getHogFunctionsForTeam.bind(manager)
+                    const lookup = jest
+                        .spyOn(manager, 'getHogFunctionsForTeam')
+                        .mockImplementationOnce(original)
+                        .mockRejectedValueOnce(
+                            new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                        )
+                    const batch = [
+                        withHeaders(createIncomingEvent(team.id, { event: 'signed_up' })),
+                        withHeaders(
+                            createIncomingEvent(team.id, {
+                                properties: JSON.stringify({ $current_url: 'https://posthog.com' }),
+                            }),
+                            1
+                        ),
+                    ]
+
+                    try {
+                        await expect(handleBatch(batch)).rejects.toThrow('Postgres is down')
+                    } finally {
+                        lookup.mockRestore()
+                    }
+                    await handleBatch(batch)
+
+                    const filtered = mockProducerObserver
+                        .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                        .filter(({ value }: any) => value.app_source_id === pageviewFunction.id)
+                        .filter(({ value }: any) => value.metric_name === 'filtered')
+                        .reduce((sum: number, { value }: any) => sum + value.count, 0)
+                    expect(filtered).toBe(1)
+                })
             })
 
             it('fails the batch when the record cannot be written, so the offsets stay put', async () => {

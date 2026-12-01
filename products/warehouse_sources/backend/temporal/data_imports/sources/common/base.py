@@ -10,6 +10,7 @@ import structlog
 from posthog.dataclasses import frozen
 
 from products.warehouse_sources.backend.facade.codebase_detection import Detection, NotDetectable
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_events import WebhookEvents
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import WebhookSourceManager
 
 if TYPE_CHECKING:
@@ -37,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.con
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.credential_kind import (
     default_credential_kind,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.legacy_oauth import LegacyOAuthGrant
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.oauth_pointers import (
     OAuthPointer,
     PointerPath,
@@ -151,6 +153,81 @@ UNVERSIONED_API_VERSION = "v1"
 FAST_RETURN_PROBE_TIMEOUT = datetime.timedelta(minutes=2)
 
 
+type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
+
+
+def _flat_stored_select_fields(
+    fields: list[FieldType], flat_stored_selects: Iterable[str]
+) -> Iterator[tuple[SourceFieldSelectConfig, set[str]]]:
+    """Each select in `flat_stored_selects`, with the names its branches used to store at the top level."""
+    top_level_names = {field.name for field in fields}
+    for field in fields:
+        if isinstance(field, SourceFieldSelectConfig) and field.name in flat_stored_selects:
+            # A name that is also a top-level field belongs to that field, as it does in config parsing.
+            branch_names = {
+                option_field.name for option in field.options for option_field in option.fields or []
+            } - top_level_names
+            yield field, branch_names
+
+
+def nest_flat_select_containers(
+    job_inputs: dict[str, Any],
+    fields: list[FieldType],
+    flat_stored_selects: Iterable[str],
+    stored: dict[str, Any] | None = None,
+) -> dict[str, JsonValue]:
+    """Return a copy of job_inputs with the fields of a select branch held only in the select's container.
+
+    A select in `flat_stored_selects` took over fields that older configs and API clients still send at
+    the top level. When the container exists too, a top-level value wins only where it differs from
+    `stored` and the container leaves that field unchanged.
+    """
+    nested = dict(job_inputs)
+    for field, branch_names in _flat_stored_select_fields(fields, flat_stored_selects):
+        flat = {name: nested.pop(name) for name in sorted(branch_names) if name in nested}
+        if not flat:
+            continue
+        container = job_inputs.get(field.name)
+        stored_container = (stored or {}).get(field.name)
+        stored_values = stored_container if isinstance(stored_container, dict) else {}
+        if not isinstance(container, dict):
+            options = {option.value for option in field.options}
+            if container not in (None, "") and not (isinstance(container, str) and container in options):
+                nested.update(flat)
+                continue
+            # A select sent as a bare string names the chosen branch, as config parsing reads it.
+            nested[field.name] = {"selection": container or field.defaultValue, **flat}
+            continue
+        # An update without a selection keeps the stored branch, as the update merge reads it.
+        if container.get("selection", stored_values.get("selection", field.defaultValue)) != field.defaultValue:
+            continue
+        merged = dict(container)
+        for name, value in flat.items():
+            if value in (None, "") or value == stored_values.get(name):
+                continue
+            if merged.get(name) in (None, "", stored_values.get(name)):
+                merged[name] = value
+        nested[field.name] = merged
+    return nested
+
+
+def keep_flat_branch_copies(
+    job_inputs: dict[str, Any], fields: list[FieldType], flat_stored_selects: Iterable[str]
+) -> dict[str, JsonValue]:
+    """Return a copy of job_inputs with the default branch of each `flat_stored_selects` select also at the top level.
+
+    Workers and API clients from before the select existed read those fields at the top level only.
+    Remove this once no such worker can run and the API response no longer promises the flat fields.
+    """
+    flattened = dict(job_inputs)
+    for field, branch_names in _flat_stored_select_fields(fields, flat_stored_selects):
+        container = job_inputs.get(field.name)
+        if not isinstance(container, dict) or container.get("selection") != field.defaultValue:
+            continue
+        flattened.update({name: container[name] for name in branch_names if container.get(name) is not None})
+    return flattened
+
+
 def error_message_matches(error_msg: str, patterns: Iterable[str]) -> bool:
     """Case-insensitive match of `error_msg` against `get_non_retryable_errors`/`get_retryable_errors` patterns.
 
@@ -244,6 +321,11 @@ class _BaseSource(ABC, Generic[ConfigType]):
     # still decided by `SourceSchema.supports_xmin` at discovery. The API branches on this flag
     # instead of naming the source type.
     supports_xmin: bool = False
+
+    # `False` for sources whose incremental sync can replace rows by origin (a file) instead of merging
+    # them on a key. A history table orders each key's versions, so the API offers it only where this
+    # stays `True`.
+    supports_incremental_history: bool = True
 
     # Direct-only connectors opt out so API clients cannot create a source that is accepted by
     # discovery but can never run a scheduled import.
@@ -498,14 +580,26 @@ class _BaseSource(ABC, Generic[ConfigType]):
         raise NotImplementedError()
 
     def parse_config(self, job_inputs: dict) -> ConfigType:
-        return self._config_class.from_dict(job_inputs)
+        return self._config_class.from_dict(
+            nest_flat_select_containers(job_inputs, self.get_source_config.fields, self.flat_stored_selects)
+        )
 
     def validate_config(self, job_inputs: dict) -> tuple[bool, list[str]]:
-        return self._config_class.validate_dict(job_inputs)
+        return self._config_class.validate_dict(
+            nest_flat_select_containers(job_inputs, self.get_source_config.fields, self.flat_stored_selects)
+        )
+
+    def validate_sync_config(
+        self, get_config: Callable[[], ConfigType], is_schema_enabled: Callable[[str], bool]
+    ) -> str | None:
+        return None
+
+    # Selects that took over fields this source used to declare at the top level.
+    flat_stored_selects: frozenset[str] = frozenset()
 
     def serialize_config(self, config: ConfigType) -> dict[str, Any]:
         """Serialize parsed config for storage. Sources may retain rollout-compatible fields."""
-        return config.to_dict()
+        return keep_flat_branch_copies(config.to_dict(), self.get_source_config.fields, self.flat_stored_selects)
 
     @property
     def webhook_template(self) -> Optional["HogFunctionTemplateDC"]:
@@ -614,6 +708,20 @@ class _BaseSource(ABC, Generic[ConfigType]):
 
         return derive_credential_auth_type(self.get_source_config)
 
+    def has_legacy_oauth_tokens(self, job_inputs: Mapping[str, Any]) -> bool:
+        """Check for legacy OAuth tokens without network calls."""
+        return False
+
+    def legacy_oauth_keys(self) -> tuple[str, ...]:
+        return ()
+
+    def adopt_legacy_oauth(self, job_inputs: Mapping[str, Any]) -> LegacyOAuthGrant | None:
+        """Prepare a grant for storage. This method can make network calls and raise LegacyOAuthGrantUnusable.
+
+        None means the inputs hold no legacy OAuth tokens to move into a row.
+        """
+        return None
+
     def in_use_oauth_slot(self, job_inputs: Mapping[str, Any]) -> PointerPath | None:
         """Where ``job_inputs`` keep the OAuth pointer (`*_integration_id`) that the sync uses, or None.
 
@@ -649,11 +757,6 @@ class _BaseSource(ABC, Generic[ConfigType]):
         (Custom's ``auth_oauth2_integration_id``, GitHub's legacy ``repository``). Given both the
         incoming and existing inputs so a source can gate on context. Default: none."""
         return []
-
-    # Feature flag a team must have before the API lets it discover tables for or create a source of
-    # this type. `SourceConfig.featureFlag` only hides the source in the UI, so a source that must
-    # not be reachable through the API without the flag sets this as well.
-    requires_team_feature_flag: str | None = None
 
     # Top-level ``job_inputs`` keys that hold server-written runtime state, such as a pointer to an
     # uploaded file. They are neither credentials nor settings a person picks, so they stay in
@@ -841,6 +944,13 @@ class WebhookSource(_BaseSource[ConfigType], Generic[ConfigType]):
     def get_webhook_source_manager(self, inputs: SourceInputs) -> WebhookSourceManager:
         raise NotImplementedError()
 
+    def webhook_events(self, schema_name: str) -> WebhookEvents | None:
+        """How one table's webhook rows fill the event columns, so the table can keep history.
+
+        None when the table has no change time to order its events by, or already keeps one row per event.
+        """
+        return None
+
     def create_webhook(
         self, config: ConfigType, webhook_url: str, team_id: int, api_version: str | None = None
     ) -> WebhookCreationResult:
@@ -872,9 +982,12 @@ class WebhookSource(_BaseSource[ConfigType], Generic[ConfigType]):
     def missing_webhook_inputs(self, inputs: dict[str, Any]) -> list[str]:
         """Names of required ``webhookFields`` the hog function has no value for, from its serialized inputs.
 
-        While one is missing the webhook accepts and drops every delivery. Override where the
-        provider stores the credential under another input, so a configured webhook is not reported.
+        While one is missing the webhook accepts and drops every delivery, unless the signature check is
+        bypassed. Override where the provider stores the credential under another input, so a configured
+        webhook is not reported.
         """
+        if (inputs.get("bypass_signature_check") or {}).get("value"):
+            return []
         return [
             field.name
             for field in (self.get_source_config.webhookFields or [])

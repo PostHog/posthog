@@ -594,7 +594,7 @@ export type HogFunctionInvocationApiGlobals = { [key: string]: unknown }
 export type HogFunctionInvocationApiClickhouseEvent = { [key: string]: unknown }
 
 export interface HogFunctionInvocationApi {
-    /** Full function configuration to test. Omit when use_draft is true. */
+    /** Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft. */
     configuration?: HogFunctionApi
     /** Test the function's staged draft instead of passing a configuration. Staged secret inputs are used; secrets the draft doesn't change fall back to the live values. 400 when nothing is staged. */
     use_draft?: boolean
@@ -781,12 +781,12 @@ export interface HogFunctionMaskedSecretApi {
 }
 
 /**
- * Map of hog function UUIDs to their new execution_order values.
+ * Map of hog function UUIDs to their new execution_order values, from 0 to 32767.
  */
 export type PatchedHogFunctionRearrangeApiOrders = { [key: string]: number }
 
 export interface PatchedHogFunctionRearrangeApi {
-    /** Map of hog function UUIDs to their new execution_order values. */
+    /** Map of hog function UUIDs to their new execution_order values, from 0 to 32767. */
     orders?: PatchedHogFunctionRearrangeApiOrders
 }
 

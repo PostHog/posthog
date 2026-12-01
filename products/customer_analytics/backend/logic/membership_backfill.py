@@ -16,7 +16,7 @@ from django.utils import timezone
 from clickhouse_driver import Client
 from pydantic import BaseModel, Field
 
-from posthog.hogql.escape_sql import escape_clickhouse_identifier
+from posthog.hogql.escape_sql import escape_clickhouse_identifier, escape_clickhouse_string
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import NodeRole, Workload
@@ -24,6 +24,7 @@ from posthog.clickhouse.cluster import get_cluster
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
 from posthog.models.event.new_events_schema import events_read_table, use_new_events_schema
+from posthog.models.flag_evaluations.sql import FLAG_EVALUATIONS_SOURCE_EVENT
 from posthog.models.person.util import get_persons_mapped_by_distinct_id
 from posthog.models.person_group_membership.sql import (
     DISTRIBUTED_PERSON_GROUP_MEMBERSHIP_CONFIG_TABLE,
@@ -211,8 +212,20 @@ def get_membership_group_column(group_type_index: int, *, native_json: bool) -> 
     return f"properties.{column}" if native_json else column
 
 
+def get_membership_activity_filter(*, native_json: bool) -> str:
+    # Flag calls never count on any flag evaluations mode.
+    # This matches the filter in PERSON_GROUP_MEMBERSHIP_MV_SELECT_SQL.
+    last_seen_filter = (
+        "ifNull(toJSONString(properties.`$update_person_last_seen_at`), '') != 'false'"
+        if native_json
+        else "JSONExtractRaw(properties, '$update_person_last_seen_at') != 'false'"
+    )
+    return f"event != {escape_clickhouse_string(FLAG_EVALUATIONS_SOURCE_EVENT)} AND {last_seen_filter}"
+
+
 def get_membership_batch_sql(*, group_type_index: int, catching_up: bool, native_json: bool = False) -> str:
     group_column = get_membership_group_column(group_type_index, native_json=native_json)
+    activity_filter = get_membership_activity_filter(native_json=native_json)
     if not catching_up:
         return f"""
             SELECT distinct_id, %(group_key)s AS group_key, min(timestamp), max(timestamp)
@@ -222,6 +235,7 @@ def get_membership_batch_sql(*, group_type_index: int, catching_up: bool, native
               AND {group_column} = %(group_key)s
               AND person_mode != 'propertyless'
             WHERE distinct_id > %(last_distinct_id)s
+              AND {activity_filter}
               AND (inserted_at IS NULL OR inserted_at < %(snapshot_end)s)
             GROUP BY distinct_id ORDER BY distinct_id LIMIT {BATCH_SIZE}
         """
@@ -230,6 +244,7 @@ def get_membership_batch_sql(*, group_type_index: int, catching_up: bool, native
                min(timestamp), max(timestamp)
         FROM {events_read_table(native_json)}
         WHERE team_id = %(team_id)s AND person_mode != 'propertyless'
+          AND {activity_filter}
           AND inserted_at >= %(start)s AND inserted_at < %(end)s
           AND notEmpty(group_key)
           AND (empty(%(account_keys)s) OR group_key IN %(account_keys)s)
@@ -277,6 +292,7 @@ class MembershipBackfillService:
                     WHERE team_id = %(team_id)s
                       AND (inserted_at IS NULL OR inserted_at < %(snapshot_end)s)
                       AND person_mode != 'propertyless'
+                      AND {get_membership_activity_filter(native_json=native_json)}
                       AND notEmpty({group_column})
                       AND (empty(%(account_keys)s) OR {group_column} IN %(account_keys)s)
                     ORDER BY event_date {direction} LIMIT 1
@@ -305,6 +321,7 @@ class MembershipBackfillService:
                       AND timestamp >= %(start)s AND timestamp < %(end)s
                     WHERE (inserted_at IS NULL OR inserted_at < %(snapshot_end)s)
                       AND person_mode != 'propertyless'
+                      AND {get_membership_activity_filter(native_json=native_json)}
                       AND notEmpty({group_column})
                       AND (empty(%(account_keys)s) OR {group_column} IN %(account_keys)s)""",
                 {
@@ -519,6 +536,7 @@ class MembershipBackfillService:
                 PREWHERE team_id = %(team_id)s
                   AND timestamp >= %(start)s AND timestamp < %(end)s
                 WHERE group_key > %(after)s AND person_mode != 'propertyless'
+                  AND {get_membership_activity_filter(native_json=native_json)}
                   AND (inserted_at IS NULL OR inserted_at < %(snapshot_end)s)
                 GROUP BY group_key ORDER BY group_key LIMIT {PAGE_SIZE}""",
             {
@@ -788,7 +806,7 @@ class MembershipBackfillService:
 
         results = (
             get_cluster(cluster=settings.CLICKHOUSE_MIGRATIONS_CLUSTER, data_cluster=settings.CLICKHOUSE_CLUSTER)
-            .map_hosts_by_roles(check, [NodeRole.INGESTION_SMALL], concurrency=2, require_hosts=True)
+            .map_hosts_by_roles(check, [NodeRole.INGESTION_EVENTS], concurrency=2, require_hosts=True)
             .result()
         )
         self.check_attempt()

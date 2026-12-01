@@ -1,1 +1,1 @@
-0232_signalreport_created_by_index
+0267_signalscoutconfig_max_messages_per_day

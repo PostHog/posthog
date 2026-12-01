@@ -1,7 +1,7 @@
 from typing import Any
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import requests
 
@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.dataforseo.dataforseo import (
     DATAFORSEO_BASE_URL,
     MAX_PAGES_PER_TARGET,
     PAGE_SIZE,
+    CredentialCheck,
     DataForSEOAPIError,
     DataForSEOResumeConfig,
     DataForSEORetryableError,
@@ -20,6 +21,8 @@ from products.warehouse_sources.sources.dataforseo.dataforseo import (
 from products.warehouse_sources.sources.dataforseo.settings import DATAFORSEO_ENDPOINTS, ENDPOINTS, KEYWORD_SCOPES
 from products.warehouse_sources.sources.dataforseo.source import DataForSEOSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+
+MODULE = "products.warehouse_sources.sources.dataforseo.dataforseo"
 
 TARGETED_ENDPOINTS = [name for name, config in DATAFORSEO_ENDPOINTS.items() if config.scope == "target"]
 UNTARGETED_ENDPOINTS = [name for name, config in DATAFORSEO_ENDPOINTS.items() if config.scope != "target"]
@@ -140,18 +143,53 @@ class TestGetRows:
 
         assert [row["keyword"] for row in result.rows] == ["ok"]
 
-    def test_pagination_stops_at_page_cap(self) -> None:
+    @pytest.mark.parametrize(
+        ("endpoint", "expected_pages", "log_level"),
+        [
+            ("ranked_keywords", MAX_PAGES_PER_TARGET, "warning"),
+            # Each keyword is its own billed request series, so these stop after one page, which is
+            # expected and so not a warning.
+            ("keyword_suggestions", 1, "info"),
+        ],
+    )
+    def test_pagination_stops_at_page_cap(self, endpoint: str, expected_pages: int, log_level: str) -> None:
         logger = MagicMock()
-        full_page = [{"keyword_data": {"keyword": f"kw{i}"}} for i in range(PAGE_SIZE)]
-        result = _driver().run(
-            "ranked_keywords",
-            [_answer([_items_result(full_page, total_count=PAGE_SIZE * 100)]) for _ in range(MAX_PAGES_PER_TARGET)],
+        pages = [
+            [{"keyword": f"kw{page}-{i}", "keyword_data": {"keyword": f"kw{page}-{i}"}} for i in range(PAGE_SIZE)]
+            for page in range(expected_pages)
+        ]
+        result = _driver(keywords="posthog").run(
+            endpoint,
+            [_answer([_items_result(page, total_count=PAGE_SIZE * 100)]) for page in pages],
             logger=logger,
         )
 
-        assert len(result.requests) == MAX_PAGES_PER_TARGET
-        assert len(result.items) == MAX_PAGES_PER_TARGET
-        logger.warning.assert_called_once()
+        assert len(result.requests) == expected_pages
+        assert len(result.items) == expected_pages
+        cap_log_levels = [
+            level
+            for level in ("info", "warning")
+            for call in getattr(logger, level).call_args_list
+            if "page cap reached" in call.args[0]
+        ]
+        assert cap_log_levels == [log_level]
+
+    def test_fan_out_drops_a_row_repeated_across_a_page_boundary(self) -> None:
+        # Backlink counts tie, so a page can move from the end of one offset page to the start of
+        # the next between requests.
+        first_page = [{"page": f"https://example.com/{i}"} for i in range(PAGE_SIZE)]
+        second_page = [{"page": "https://example.com/0"}, {"page": "https://example.com/last"}]
+        result = _driver().run(
+            "backlinks_domain_pages",
+            [
+                _answer([_items_result(first_page, total_count=PAGE_SIZE + 2)]),
+                _answer([_items_result(second_page, total_count=PAGE_SIZE + 2)]),
+            ],
+        )
+
+        assert len(result.requests) == 2
+        assert len(result.rows) == PAGE_SIZE + 1
+        assert result.rows[-1] == {"page": "https://example.com/last", "target": "example.com"}
 
     def test_resume_skips_earlier_targets_and_seeds_offset(self) -> None:
         result = _driver(targets="a.com, b.com").run(
@@ -353,6 +391,148 @@ class TestGetRows:
             ]
         ]
 
+    def test_search_volume_sends_every_keyword_once_and_keys_rows_on_keyword(self) -> None:
+        rows: list[dict[str, Any]] = [
+            {"keyword": "posthog", "search_volume": 1000, "cpc": 2.5, "monthly_searches": []},
+            {"keyword": "posthog", "search_volume": 990},
+            {"keyword": None, "search_volume": 5},
+            {"keyword": "session replay", "search_volume": 300, "competition": "LOW"},
+        ]
+        too_long = "a" * 81
+        too_many_words = " ".join(f"w{i}" for i in range(11))
+        # Google Ads rejects the whole task over one keyword past its limits, so those stay out.
+        rejected = [too_long, too_many_words, "100% growth", "what is posthog?", "rocket \U0001f680"]
+        result = _driver(
+            targets="a.com, b.com", keywords=", ".join(["posthog", *rejected, "session replay", "café analytics"])
+        ).run("search_volume", [_answer(rows)])
+
+        assert [(request.url, request.json()[0]) for request in result.requests] == [
+            (
+                f"{DATAFORSEO_BASE_URL}/keywords_data/google_ads/search_volume/live",
+                {
+                    "keywords": ["posthog", "session replay", "café analytics"],
+                    "location_name": "United States",
+                    "language_name": "English",
+                },
+            )
+        ]
+        assert result.items == [[rows[0], rows[3]]]
+
+    def test_keyword_ideas_pages_through_the_whole_seed_set_and_stages_the_offset(self) -> None:
+        full_page = [{"keyword": f"idea {i}"} for i in range(PAGE_SIZE)]
+        result = _driver(keywords="posthog, session replay").run(
+            "keyword_ideas",
+            [
+                _answer([_items_result(full_page, total_count=PAGE_SIZE + 3)]),
+                # "idea 0" moved across the page boundary, so it comes back on the second page too.
+                _answer(
+                    [
+                        _items_result(
+                            [{"keyword": "idea 0"}, {"keyword": "last idea"}, {"keyword": None}],
+                            total_count=PAGE_SIZE + 3,
+                        )
+                    ]
+                ),
+            ],
+        )
+
+        assert [request.json()[0] for request in result.requests] == [
+            {
+                "keywords": ["posthog", "session replay"],
+                "location_name": "United States",
+                "language_name": "English",
+                "limit": PAGE_SIZE,
+                "offset": offset,
+            }
+            for offset in (0, PAGE_SIZE)
+        ]
+        # The batch covers the seed set as a whole, so rows carry no seed or target column.
+        assert result.rows[-1] == {"keyword": "last idea"}
+        assert len(result.rows) == PAGE_SIZE + 1
+        assert result.saved_states == [DataForSEOResumeConfig(offset=PAGE_SIZE, keyword_set="posthog,session replay")]
+
+    @pytest.mark.parametrize(
+        ("resume_state", "expected_offset"),
+        [
+            (DataForSEOResumeConfig(offset=2 * PAGE_SIZE, keyword_set="posthog"), 2 * PAGE_SIZE),
+            # An offset paged for another keyword list would skip the first ideas of this one.
+            (DataForSEOResumeConfig(offset=2 * PAGE_SIZE, keyword_set="posthog,session replay"), 0),
+            # State that names a fan-out value was not written by the batch, so it starts over.
+            (DataForSEOResumeConfig(keyword="posthog", offset=2 * PAGE_SIZE, keyword_set="posthog"), 0),
+        ],
+    )
+    def test_keyword_ideas_resumes_from_a_batch_offset_only(
+        self, resume_state: DataForSEOResumeConfig, expected_offset: int
+    ) -> None:
+        result = _driver(keywords="posthog").run(
+            "keyword_ideas",
+            [_answer([_items_result([{"keyword": "idea"}], total_count=1)])],
+            resume_state=resume_state,
+        )
+
+        assert [request.json()[0]["offset"] for request in result.requests] == [expected_offset]
+
+    @pytest.mark.parametrize(
+        "first_keyword_items",
+        [[{"keyword": "posthog pricing"}], []],
+        ids=["page_with_rows", "empty_page"],
+    )
+    def test_fan_out_commits_the_next_keyword_before_the_following_request(
+        self, first_keyword_items: list[dict[str, Any]]
+    ) -> None:
+        # The second keyword fails, so only a cursor committed with the first keyword's page (or
+        # at the safe point after its empty page) survives for the next attempt.
+        result = _driver(keywords="posthog, session replay").run(
+            "keyword_suggestions",
+            [
+                _answer([_items_result(first_keyword_items, total_count=len(first_keyword_items))]),
+                ScriptedResponse(json=_body(None, task_status_code=40501)),
+            ],
+        )
+
+        assert isinstance(result.raised, DataForSEOAPIError)
+        assert result.committed_states == [DataForSEOResumeConfig(keyword="session replay", offset=0)]
+
+    def test_keyword_suggestions_fans_out_per_keyword_and_stamps_the_seed(self) -> None:
+        result = _driver(keywords="posthog, session replay").run(
+            "keyword_suggestions",
+            [
+                _answer([_items_result([{"keyword": "posthog pricing"}, {"se_type": "google"}], total_count=2)]),
+                _answer([_items_result([{"keyword": "session replay tool"}], total_count=1)]),
+            ],
+        )
+
+        assert [request.json()[0]["keyword"] for request in result.requests] == ["posthog", "session replay"]
+        assert result.rows == [
+            {"keyword": "posthog pricing", "seed_keyword": "posthog"},
+            {"keyword": "session replay tool", "seed_keyword": "session replay"},
+        ]
+
+    def test_related_keywords_lifts_the_keyword_and_keeps_its_shallowest_occurrence(self) -> None:
+        items: list[dict[str, Any]] = [
+            {"depth": 2, "keyword_data": {"keyword": "analytics tool"}, "related_keywords": []},
+            {"depth": 1, "keyword_data": {"keyword": "product analytics"}, "related_keywords": ["analytics tool"]},
+            {"depth": 1, "keyword_data": {"keyword": "analytics tool"}, "related_keywords": []},
+            {"depth": 2, "keyword_data": {"keyword": "product analytics"}, "related_keywords": []},
+            {"depth": 1, "keyword_data": {}},
+        ]
+        result = _driver(keywords="posthog").run(
+            "related_keywords", [_answer([_items_result(items, total_count=len(items))])]
+        )
+
+        assert result.requests[0].json()[0] == {
+            "keyword": "posthog",
+            "depth": 2,
+            "location_name": "United States",
+            "language_name": "English",
+            "limit": PAGE_SIZE,
+            "offset": 0,
+        }
+        assert [(row["keyword"], row["depth"], row["seed_keyword"]) for row in result.rows] == [
+            ("analytics tool", 1, "posthog"),
+            ("product analytics", 1, "posthog"),
+        ]
+
     def test_lookup_endpoint_ignores_saved_resume_state(self) -> None:
         # A lookup has no cursor, so state left behind by another endpoint must not skip the call.
         result = _driver(targets="a.com").run(
@@ -403,15 +583,47 @@ class TestDataForSEOSourceResponse:
 
 
 class TestValidateCredentials:
-    def test_unauthorized_is_invalid(self) -> None:
-        with scripted_network([ScriptedResponse(status=401, json={})]) as network:
-            assert validate_credentials("login", "password") is False
+    @pytest.mark.parametrize(
+        ("scripted", "expected", "reported"),
+        [
+            (ScriptedResponse(status=401, json={}), CredentialCheck.REJECTED, False),
+            (ScriptedResponse(status=403, json={}), CredentialCheck.REJECTED, False),
+            (
+                ScriptedResponse(json={"status_code": 40100, "status_message": "unauthorized"}),
+                CredentialCheck.REJECTED,
+                False,
+            ),
+            (ScriptedResponse(json={"status_code": 20000, "status_message": "Ok."}), CredentialCheck.VALID, False),
+            (ScriptedResponse(status=500, json={}), CredentialCheck.UNAVAILABLE, True),
+            (
+                ScriptedResponse(json={"status_code": 50000, "status_message": "error"}),
+                CredentialCheck.UNAVAILABLE,
+                True,
+            ),
+            (ScriptedResponse(body=b"<html>not json</html>"), CredentialCheck.UNAVAILABLE, True),
+        ],
+    )
+    def test_classifies_the_response(
+        self, scripted: ScriptedResponse, expected: CredentialCheck, reported: bool
+    ) -> None:
+        with (
+            scripted_network([scripted]) as network,
+            patch(f"{MODULE}.capture_exception") as capture,
+        ):
+            assert validate_credentials("login", "password") is expected
         assert network.requests_log[0].path == "/v3/appendix/user_data"
+        assert capture.called is reported
 
-    def test_error_body_is_invalid(self) -> None:
-        with scripted_network([ScriptedResponse(json={"status_code": 40100, "status_message": "unauthorized"})]):
-            assert validate_credentials("login", "password") is False
+    def test_transport_error_is_unavailable_and_reported(self) -> None:
+        with (
+            patch(f"{MODULE}._make_session", side_effect=requests.ConnectionError("boom")),
+            patch(f"{MODULE}.capture_exception") as capture,
+        ):
+            assert validate_credentials("login", "password") is CredentialCheck.UNAVAILABLE
+        capture.assert_called_once()
 
     @pytest.mark.parametrize(("login", "password"), [("", "password"), ("login", ""), (" ", " ")])
-    def test_blank_credentials_are_invalid_without_a_request(self, login: str, password: str) -> None:
-        assert validate_credentials(login, password) is False
+    def test_blank_credentials_are_rejected_without_a_request(self, login: str, password: str) -> None:
+        with patch(f"{MODULE}._make_session") as make_session:
+            assert validate_credentials(login, password) is CredentialCheck.REJECTED
+        make_session.assert_not_called()

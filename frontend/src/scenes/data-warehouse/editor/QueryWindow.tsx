@@ -1,10 +1,11 @@
 import { Monaco } from '@monaco-editor/react'
 import { useActions, useValues } from 'kea'
+import { combineUrl } from 'kea-router'
 import type { editor as importedEditor } from 'monaco-editor'
 import posthog from 'posthog-js'
 import { memo, useCallback, useMemo, useRef } from 'react'
 
-import { IconDatabase, IconGear, IconInfo, IconSidebarClose } from '@posthog/icons'
+import { IconDatabase, IconGear, IconInfo, IconPlus, IconSidebarClose } from '@posthog/icons'
 import { LemonDivider } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
@@ -16,6 +17,7 @@ import { LemonSwitch } from 'lib/lemon-ui/LemonSwitch'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { registerHogQLFormattingProvider } from 'lib/monaco/hogQLFormattingProvider'
 import { cn } from 'lib/utils/css-classes'
+import { databaseTableListLogic } from 'scenes/data-management/database/databaseTableListLogic'
 import { SQLEditorMode } from 'scenes/data-warehouse/editor/sqlEditorModes'
 import { urls } from 'scenes/urls'
 
@@ -25,7 +27,10 @@ import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { VimrcModal } from 'products/data_warehouse/frontend/shared/components/VimrcModal'
+import type { ConnectionSelectorConfig } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 import { sqlEditorVimLogic } from 'products/data_warehouse/frontend/shared/logics/sqlEditorVimLogic'
+import { registerSqlTableHover } from 'products/data_warehouse/frontend/shared/sqlTableHover'
+import { viewEngine } from 'products/data_warehouse/frontend/shared/viewEngine'
 import { useAttachedContext, useMcpToolApplyBack } from 'products/posthog_ai/frontend/api/logics'
 
 import { FixErrorButton } from './components/FixErrorButton'
@@ -38,7 +43,7 @@ import { QueryPane } from './QueryPane'
 import { QueryPlaceholdersMenu } from './QueryPlaceholdersMenu'
 import { QueryVariablesMenu } from './QueryVariablesMenu'
 import { RunButton } from './RunButton'
-import { isRawTrinoView, sqlEditorLogic, tabModelPath } from './sqlEditorLogic'
+import { sqlEditorLogic, tabModelPath } from './sqlEditorLogic'
 
 const EMBEDDED_MAX_TOOL_CONTEXT_DEBOUNCE_MS = 150
 
@@ -68,6 +73,9 @@ interface QueryWindowProps {
     hideVariables?: boolean
     hideFilters?: boolean
     hideAiTools?: boolean
+    hideConnectionSelector?: boolean
+    connectionSelectorConfig?: ConnectionSelectorConfig
+    captureQueryTelemetry?: boolean
     showOpenInSqlEditor?: boolean
     /** False removes the button that expands the schema panel. Defaults to true. */
     canExpandDatabaseTree?: boolean
@@ -94,11 +102,14 @@ export function QueryWindow({
     hideVariables,
     hideFilters,
     hideAiTools,
+    hideConnectionSelector,
+    connectionSelectorConfig,
+    captureQueryTelemetry,
     showOpenInSqlEditor,
     canExpandDatabaseTree = true,
 }: QueryWindowProps): JSX.Element {
     const codeEditorKey = `hogql-editor-${tabId}`
-    const logic = sqlEditorLogic({ tabId })
+    const logic = sqlEditorLogic({ tabId, captureQueryTelemetry })
 
     const {
         queryInput,
@@ -110,6 +121,7 @@ export function QueryWindow({
         activeQueryOffset,
         selectedConnectionId,
         sendRawQueryEnabled,
+        rawSqlAllowed,
         selectedConnectionSupportsHogQL,
         placeholderValues,
         singleStatementDisabledReason,
@@ -134,8 +146,9 @@ export function QueryWindow({
     const { isDatabaseTreeCollapsed } = useValues(editorSizingLogic)
     // Raw-only connections are forced to raw SQL mode — no toggle to show.
     const canSendRawQuery =
-        sourceQuery.source.executionTarget === 'managed_trino' ||
-        (!!selectedConnectionId && selectedConnectionSupportsHogQL)
+        rawSqlAllowed &&
+        (sourceQuery.source.executionTarget === 'managed_trino' ||
+            (!!selectedConnectionId && selectedConnectionSupportsHogQL))
     const debouncedMaxToolQueryInput = useDebouncedValue(queryInput, EMBEDDED_MAX_TOOL_CONTEXT_DEBOUNCE_MS)
     const debouncedMaxToolSourceQuery = useDebouncedValue(sourceQuery, EMBEDDED_MAX_TOOL_CONTEXT_DEBOUNCE_MS)
     const executeSqlToolStateRef = useRef({ queryInput, sourceQuery })
@@ -307,7 +320,27 @@ export function QueryWindow({
                                 cancelQueryLoading={cancelQueryLoading}
                             />
                         )}
-                        <CollapsedConnectionSelector tabId={tabId} mode={mode} />
+                        {!hideConnectionSelector && (
+                            <CollapsedConnectionSelector
+                                tabId={tabId}
+                                mode={mode}
+                                connectionSelectorConfig={connectionSelectorConfig}
+                                showDatabaseTree={showDatabaseTree}
+                            />
+                        )}
+                        {mode === SQLEditorMode.FullScene ? (
+                            <LemonButton
+                                icon={<IconPlus />}
+                                type="secondary"
+                                size="small"
+                                // An explicit empty query skips the recovery of this tab's unsaved working copy.
+                                to={combineUrl(urls.sqlEditor(), { open_query: '' }).url}
+                                targetBlank
+                                tooltip="Open a new SQL editor in a new browser tab"
+                                aria-label="Open a new SQL editor in a new browser tab"
+                                data-attr="sql-editor-new-browser-tab"
+                            />
+                        ) : null}
                         <LemonDivider vertical />
                         {!hideVariables ? (
                             <QueryVariablesMenu
@@ -327,9 +360,7 @@ export function QueryWindow({
                                     icon={<IconDatabase />}
                                     onClick={() => openMaterializationModal(editingView)}
                                     disabledReason={
-                                        isRawTrinoView(editingView)
-                                            ? 'Views that run raw Trino SQL cannot be materialized yet.'
-                                            : undefined
+                                        viewEngine(editingView).capabilities.materialize.reason ?? undefined
                                     }
                                     data-attr="sql-editor-materialization-button"
                                 >
@@ -372,7 +403,7 @@ export function QueryWindow({
 
             {showQueryPanel ? (
                 <QueryPane
-                    originalValue={originalQueryInput ?? ''}
+                    originalValue={originalQueryInput ?? undefined}
                     queryInput={(suggestedQueryInput || queryInput) ?? ''}
                     sourceQuery={sourceQuery.source}
                     promptError={null}
@@ -397,12 +428,19 @@ export function QueryWindow({
                         indexUsage: true,
                         // Lets error checking resolve the host's placeholders instead of flagging them
                         globals: placeholderValues ?? undefined,
+                        captureQueryTelemetry,
                         onFixWithAI: (prompt) => fixIndexUsageWithAI(prompt),
                         onChange: (v) => {
                             setQueryInput(v ?? '')
                         },
                         onMount: (editor, monaco) => {
                             registerHogQLFormattingProvider(monaco)
+                            registerSqlTableHover(monaco, editor, () => {
+                                const schema = databaseTableListLogic.findMounted()
+                                return schema?.values.connectionId === (logic.values.selectedSchemaConnectionId ?? null)
+                                    ? schema.values.allTablesMap
+                                    : {}
+                            })
                             onSetMonacoAndEditor(monaco, editor)
                         },
                         onPressCmdEnter: (value, selectionType) => {
@@ -523,12 +561,26 @@ function OpenInSqlEditorButton(): JSX.Element {
     )
 }
 
-function CollapsedConnectionSelector({ tabId, mode }: { tabId: string; mode?: SQLEditorMode }): JSX.Element | null {
+function CollapsedConnectionSelector({
+    tabId,
+    mode,
+    connectionSelectorConfig,
+    showDatabaseTree,
+}: {
+    tabId: string
+    mode?: SQLEditorMode
+    connectionSelectorConfig?: ConnectionSelectorConfig
+    showDatabaseTree: boolean
+}): JSX.Element | null {
     const { isDatabaseTreeCollapsed } = useValues(editorSizingLogic)
 
-    if (!isDatabaseTreeCollapsed || (mode && mode !== SQLEditorMode.FullScene)) {
+    if (
+        connectionSelectorConfig
+            ? showDatabaseTree && !isDatabaseTreeCollapsed
+            : !isDatabaseTreeCollapsed || (mode && mode !== SQLEditorMode.FullScene)
+    ) {
         return null
     }
 
-    return <ConnectionSelector tabId={tabId} />
+    return <ConnectionSelector tabId={tabId} connectionSelectorConfig={connectionSelectorConfig} />
 }

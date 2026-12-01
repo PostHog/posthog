@@ -52,6 +52,7 @@ export const urls = {
     currentProject: (path = ''): string => urls.project(getCurrentTeamId(), path),
     newTab: () => '/search',
     eventDefinitions: (): string => '/data-management/events',
+    tagDefinitions: (): string => '/data-management/tags',
     eventDefinition: (id: string | number): string => `/data-management/events/${id}`,
     eventDefinitionEdit: (id: string | number): string => `/data-management/events/${id}/edit`,
     propertyDefinitions: (type?: string): string => combineUrl('/data-management/properties', type ? { type } : {}).url,
@@ -94,6 +95,7 @@ export const urls = {
         executionTarget,
         sendRawQuery,
         dashboard,
+        tileGroupKey,
         filters,
         metricName,
         metricPrefill,
@@ -110,6 +112,8 @@ export const urls = {
         executionTarget?: HogQLQuery['executionTarget']
         sendRawQuery?: boolean
         dashboard?: number
+        /** The dashboard tile group the saved insight goes into. Only applies with `dashboard`. */
+        tileGroupKey?: string | null
         /** Applied on top of the opened query/insight — carries unsaved view-mode filter edits into the editor */
         filters?: HogQLFilters
         /** Opens the editor bound to this data catalog metric so its query can be updated in place */
@@ -158,6 +162,9 @@ export const urls = {
 
         if (dashboard) {
             params.set('dashboard', String(dashboard))
+            if (tileGroupKey) {
+                params.set('tile_group', tileGroupKey)
+            }
         }
 
         const queryString = params.toString()
@@ -200,10 +207,9 @@ export const urls = {
     analytics: (): string => '/analytics',
     analyticsList: (params: AnalyticsListUrlParams = {}): string => combineUrl('/analytics/all', params).url,
     analyticsMine: (params: AnalyticsListUrlParams = {}): string => combineUrl('/analytics/mine', params).url,
-    analyticsSpaces: (): string => '/analytics/spaces',
-    analyticsProductHome: (): string => '/analytics/product-analytics',
+    analyticsSpaces: (): string => '/analytics/collections',
     tools: (): string => '/tools',
-    ai: (chat?: string, ask?: string): string => combineUrl('/ai', { ask, chat }).url,
+    ai: (chat?: string, ask?: string, mode?: string): string => combineUrl('/ai', { ask, chat, mode }).url,
     aiTask: (taskId: string): string => combineUrl('/ai', { task: taskId }).url,
     aiHistory: (): string => '/ai/history',
     settings: (section: SettingSectionId | SettingLevelId = 'project', setting?: SettingId): string =>
@@ -212,6 +218,8 @@ export const urls = {
         feature: 'saml' | 'oidc' | 'scim' | 'xaa' | ':feature',
         configId: string | ':configId'
     ): string => `/settings/organization-authentication/${feature}/${configId}`,
+    oauthApplication: (id: string): string => `/settings/organization-oauth-apps/${id}`,
+    dataDeletionRequestNew: (): string => '/settings/environment-danger-zone/data-deletion/new',
     featurePreview: (flagKey: string): string => combineUrl('/settings/user-feature-previews', {}, flagKey).url,
     organizationCreationConfirm: (): string => '/organization/confirm-creation',
     toolbarLaunch: (): string => '/toolbar',
@@ -287,7 +295,6 @@ export const urls = {
         const queryString = params.toString()
         return `${base}${queryString ? `?${queryString}` : ''}`
     },
-    simpleOnboarding: (): string => '/onboarding/simple',
     onboardingWelcome: (): string => '/welcome',
     // Cloud only
     organizationBilling: (products?: ProductKey[]): string =>
@@ -306,12 +313,6 @@ export const urls = {
     instanceKafkaInspector: (): string => '/instance/kafka_inspector',
     instanceSettings: (): string => '/instance/settings',
     instanceMetrics: (): string => `/instance/metrics`,
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrations: (): string => '/instance/async_migrations',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsFuture: (): string => '/instance/async_migrations/future',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsSettings: (): string => '/instance/async_migrations/settings',
     // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
     deadLetterQueue: (): string => '/instance/dead_letter_queue',
     materializedColumns: (): string => '/data-management/materialized-columns',
@@ -363,23 +364,18 @@ export const urls = {
     legacyPlugin: (id: string): string => `/pipeline/plugins/${id}`,
     hogFunction: (id: string, tab?: HogFunctionSceneTab): string => `/functions/${id}${tab ? `?tab=${tab}` : ''}`,
     hogFunctionNew: (templateId: string): string => `/functions/new/${templateId}`,
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    productTours: (): string => '/product_tours',
-    productTour: (id: string, params?: string): string =>
-        // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-        `/product_tours/${id}${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     organizationDeactivated: (): string => '/organization-deactivated',
     organizationPendingDeletion: (): string => '/organization-pending-deletion',
     projectPendingDeletion: (): string => '/project-pending-deletion',
     approvals: (): string => '/settings/environment-approvals#change-requests',
     approval: (id: string): string => `/approvals/${id}`,
+    workloadTrustPolicyRequest: (id: string): string => `/workload-trust-policy-requests/${id}`,
     health: (): string => '/health',
     healthCategory: (category: string): string => `/health/${category}`,
     healthAlerts: (presetKinds?: string[]): string =>
         presetKinds && presetKinds.length > 0
             ? `/health/alerts?preset_kinds=${encodeURIComponent(presetKinds.join(','))}`
             : '/health/alerts',
-    webAnalyticsBotAnalytics: (): string => '/web/bots',
     webAnalyticsPagePerformance: (): string => '/web/page-performance',
     webAnalyticsAgents: (): string => '/web/agents',
     webAnalyticsHealth: (): string => '/web/health',

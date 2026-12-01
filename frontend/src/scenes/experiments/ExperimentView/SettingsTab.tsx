@@ -9,7 +9,6 @@ import { LinkedHogFunctions } from 'scenes/hog-functions/list/LinkedHogFunctions
 import { experimentsConfigLogic } from 'scenes/settings/environment/experimentsConfigLogic'
 import { urls } from 'scenes/urls'
 
-import { tagsModel } from '~/models/tagsModel'
 import {
     AccessControlLevel,
     AccessControlResourceType,
@@ -18,6 +17,12 @@ import {
     PropertyOperator,
 } from '~/types'
 
+import {
+    getCupedSelection,
+    resolveCupedEnabled,
+    resolveCupedLookbackDays,
+} from 'products/experiments/frontend/components/ExperimentView/cuped'
+import { resolveSequentialEnabled } from 'products/experiments/frontend/components/ExperimentView/sequential'
 import { DEFAULT_LOOKBACK_DAYS } from 'products/experiments/frontend/constants'
 import { CupedModal } from 'products/experiments/frontend/modals/CupedModal/CupedModal'
 import { StatsMethodModal } from 'products/experiments/frontend/modals/StatsMethodModal/StatsMethodModal'
@@ -25,15 +30,12 @@ import { StatsMethodModal } from 'products/experiments/frontend/modals/StatsMeth
 import { experimentLogic } from '../experimentLogic'
 import { modalsLogic } from '../modalsLogic'
 import { getBaselineVariantKey } from '../utils'
-import { getCupedSelection, resolveCupedEnabled, resolveCupedLookbackDays } from './cuped'
-import { resolveSequentialEnabled } from './sequential'
 
 export function SettingsTab(): JSX.Element {
     const { experiment, statsMethod, variants, experimentUpdateLoading } = useValues(experimentLogic)
     const { updateExperiment, updateExperimentSettings } = useActions(experimentLogic)
     const { openStatsEngineModal, openCupedModal } = useActions(modalsLogic)
     const { experimentsConfig } = useValues(experimentsConfigLogic)
-    const { tags: allExistingTags } = useValues(tagsModel)
 
     const canEditExperiment = userHasAccess(
         AccessControlResourceType.Experiment,
@@ -79,7 +81,6 @@ export function SettingsTab(): JSX.Element {
                         // computation, so don't trigger its results refresh.
                         onChange={(tags) => updateExperiment({ tags })}
                         saving={experimentUpdateLoading}
-                        tagsAvailable={allExistingTags.filter((tag: string) => !experiment.tags?.includes(tag))}
                         data-attr="experiment-tags"
                     />
                 ) : (

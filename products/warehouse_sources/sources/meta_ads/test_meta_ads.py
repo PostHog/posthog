@@ -1,3 +1,4 @@
+import re
 import json
 import datetime as dt
 from typing import Any, Literal, cast
@@ -520,6 +521,36 @@ class TestSimplePaginationRefusedFields:
             mock_get.return_value.get.side_effect = get_responses
             mock_get.return_value.post.side_effect = [batch_response]
             with pytest.raises(Exception, match="node lookup error"):
+                list(
+                    _iter_simple_pagination(
+                        self.INITIAL_URL, self.PARAMS, None, manager, ("creative",), self.NODE_LOOKUP_URL
+                    )
+                )
+
+    @pytest.mark.parametrize(
+        "batch_body,expected_message",
+        [
+            (
+                {"error": {"message": "Error validating access token", "type": "OAuthException", "code": 190}},
+                META_AUTH_ERROR_MESSAGE,
+            ),
+            ({"error": {"message": "Something else went wrong", "code": 100}}, "Meta API request failed: 200"),
+            (["not a subresponse"], "Meta API request failed: 200"),
+        ],
+    )
+    def test_batch_lookup_body_that_is_not_a_subresponse_list_raises_meta_error(
+        self, batch_body: Any, expected_message: str
+    ) -> None:
+        manager = _build_manager()
+        get_responses = [
+            _mock_response(400, self.REFUSED_BODY),
+            _mock_response(200, {"data": [{"id": "1", "name": "a"}], "paging": {}}),
+        ]
+
+        with mock.patch("products.warehouse_sources.sources.meta_ads.meta_ads.make_tracked_session") as mock_get:
+            mock_get.return_value.get.side_effect = get_responses
+            mock_get.return_value.post.side_effect = [_mock_response(200, batch_body)]
+            with pytest.raises(Exception, match=re.escape(expected_message)):
                 list(
                     _iter_simple_pagination(
                         self.INITIAL_URL, self.PARAMS, None, manager, ("creative",), self.NODE_LOOKUP_URL
@@ -1745,6 +1776,12 @@ class TestNonRetryableErrors:
             # would resume with the same saved cursor and fail identically every time.
             f"{META_INVALID_CURSOR_ERROR_MESSAGE} (Meta API response: 400 - "
             '{"error":{"message":"(#2642) Invalid cursors values","type":"OAuthException","code":2642}})',
+            # code 100 / subcode 1885719 — the same invalid-cursor condition, surfaced under the
+            # generic "Invalid parameter" code instead of the dedicated 2642 one.
+            f"{META_INVALID_CURSOR_ERROR_MESSAGE} (Meta API response: 400 - "
+            '{"error":{"message":"Invalid parameter","type":"OAuthException","code":100,"error_subcode":1885719,'
+            '"error_user_msg":"The pagination cursor data was not valid, please submit a valid cursor or retry '
+            'without cursor","error_user_title":"Invalid Pagination Cursor Data"}})',
             # Schema set to incremental/append with no incremental field stored in its config.
             "incremental_field and incremental_field_type can't be None",
         ],
@@ -1846,6 +1883,22 @@ class TestNonRetryableErrors:
         "body,expected",
         [
             ({"error": {"code": 2642, "message": "(#2642) Invalid cursors values", "type": "OAuthException"}}, True),
+            # Real-world "Invalid Pagination Cursor Data" response: the same invalid-cursor
+            # condition, surfaced under the generic code 100 instead of the dedicated 2642 one.
+            (
+                {
+                    "error": {
+                        "message": "Invalid parameter",
+                        "type": "OAuthException",
+                        "code": 100,
+                        "error_subcode": 1885719,
+                    }
+                },
+                True,
+            ),
+            # A different code-100 subcode is a genuine malformed-request bug, not an invalid
+            # cursor, and must not be swept into the same reclassification.
+            ({"error": {"message": "Invalid parameter", "code": 100, "error_subcode": 1885649}}, False),
             # A different code must not be swept into the same reclassification.
             ({"error": {"code": 1, "message": "An unknown error has occurred."}}, False),
             ({"error": {}}, False),

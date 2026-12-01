@@ -62,6 +62,10 @@ GET   /api/projects/{project_id}/wizard/runs/{run_id}/stream/
 ```
 
 Run responses include the creator ID and basic creator details for attribution in project-level run lists.
+MCP clients use `wizard-run-list` to list local and cloud runs and `wizard-run-get` to get one run by ID.
+Both tools require `wizard_run:read` and accept OAuth or ID-JAG access tokens.
+An OAuth client with only `task:read` must request `wizard_run:read` and obtain consent again.
+Use `wizard-install-status` for cloud task progress and the pull request URL.
 Use `GET /api/projects/{project_id}/wizard/runs/?status=created,running&limit=5` to fetch the newest active runs; `count` gives the total number of active runs in the project. The `status` filter also accepts any individual run status.
 The optional `created_after` filter limits results and `count` to runs created after an ISO 8601 timestamp.
 The browser loads project history once without a date or status cutoff.
@@ -76,6 +80,12 @@ Active streamed updates reuse their task snapshots instead of downloading tasks 
 Only the selected onboarding run or open run details request hydration; discovery never retries previously opened runs.
 Failed hydration waits 30 seconds before an automatic retry, and the onboarding retry button bypasses that delay.
 Run details load only tasks into shared state and use the dialog's existing artifact request.
+
+### Runs table
+
+Refreshing the same run keeps its row actions menu open.
+The menu closes if sorting, filtering, or pagination replaces that row with a different run.
+Menu actions use the latest run data, permissions, and in-flight state.
 
 ### Onboarding state
 

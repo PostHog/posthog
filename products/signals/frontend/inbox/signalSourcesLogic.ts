@@ -7,7 +7,7 @@ import { lemonToast } from '@posthog/lemon-ui'
 import api from 'lib/api'
 import { ApiConfig } from 'lib/api'
 import type { PaginatedResponse } from 'lib/api'
-import { FEATURE_FLAGS } from 'lib/constants'
+import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
@@ -24,6 +24,10 @@ import {
     TeamType,
 } from '~/types'
 
+import {
+    defaultPollingSyncSettings,
+    type PollingSyncSettings,
+} from 'products/data_warehouse/frontend/scenes/NewSourceScene/sourceWizardLogic'
 import { sourcesDataLogic } from 'products/data_warehouse/frontend/shared/logics/sourcesDataLogic'
 import {
     engineeringAnalyticsCiSignalsConfigRetrieve,
@@ -36,12 +40,12 @@ import { visionScannersList, visionScannersPartialUpdate } from 'products/replay
 import type { ReplayScannerApi } from 'products/replay_vision/frontend/generated/api.schemas'
 import { SignalSourceProduct, SignalSourceType } from 'products/signals/frontend/inbox/types'
 import { externalDataSchemasPartialUpdate } from 'products/warehouse_sources/frontend/generated/api'
+import type { IncrementalFieldTypeEnumApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { signalsOnboardingList, signalsSourceConfigsCreate, signalsSourceConfigsPartialUpdate } from '../generated/api'
 import type {
     InboxOnboardingStateApi,
     PatchedSignalSourceConfigApi,
-    SignalSourceTypeApi,
     SignalSourceConfigSourceTypeEnumApi,
 } from '../generated/api.schemas'
 import {
@@ -54,6 +58,7 @@ import { EXTERNAL_SIGNAL_SOURCES, ExternalSignalSource, isExternalSignalSource }
 import {
     SignalSourceCatalogOrigin,
     SignalSourceToggleFailureReason,
+    captureSignalSourceAlertScopeChanged,
     captureSignalSourceCatalogOpened,
     captureSignalSourceCatalogSourceSelected,
     captureSignalSourceConfigsLoadFailed,
@@ -67,7 +72,16 @@ import {
     SourceRecommendationInput,
     recommendSources,
 } from './sourceRecommendations'
-import { SOURCE_STEERING_KEY, SignalSourceConfig, SignalSourceConfigStatus, ToggleSignalSourceParams } from './types'
+import {
+    SOURCE_ALERT_SCOPE_KEY,
+    SOURCE_ISSUE_FILTERS_KEY,
+    SOURCE_STEERING_KEY,
+    SignalAlertScope,
+    SignalSourceConfig,
+    SignalSourceConfigStatus,
+    ToggleSignalSourceParams,
+    alertScopeFromConfig,
+} from './types'
 
 /** product_enablement recipe names for products that back a signal source. */
 export type SourceProductEnablement = 'session_replay' | 'error_tracking' | 'conversations'
@@ -78,6 +92,8 @@ export interface SourceProductStatus {
     productName: string
     enabled: boolean | null
     enablement: SourceProductEnablement | null
+    /** Set when the current user can't turn the product on, so the button can't send a request that 403s. */
+    enableDisabledReason?: string
     dataStatus: SourceProductDataStatus
 }
 
@@ -106,7 +122,14 @@ function inheritedErrorTrackingConfig(configs: SignalSourceConfig[]): Record<str
     const steering = configs
         .map((config) => config.config[SOURCE_STEERING_KEY])
         .find((value) => typeof value === 'string' && value.trim())
-    return steering ? { [SOURCE_STEERING_KEY]: steering } : {}
+    // One filter covers the whole source, so a type turned on later must not admit what the others skip.
+    const issueFilters = configs
+        .map((config) => config.config[SOURCE_ISSUE_FILTERS_KEY])
+        .find((value) => !!value && typeof value === 'object')
+    return {
+        ...(steering ? { [SOURCE_STEERING_KEY]: steering } : {}),
+        ...(issueFilters ? { [SOURCE_ISSUE_FILTERS_KEY]: issueFilters } : {}),
+    }
 }
 
 /** Warehouse-backed signal sources, keyed by roster source id. */
@@ -296,6 +319,7 @@ export interface signalSourcesLogicValues {
     dataWarehouseSourcesLoading: boolean // sourcesDataLogic
     sourcesLoadError: boolean // sourcesDataLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
+    analyticsAlertScope: SignalAlertScope
     anomalyInvestigationConfig: SignalSourceConfig | null
     ciSignalsConfig: CISignalsConfigApi | null
     ciSignalsConfigLoading: boolean
@@ -341,6 +365,7 @@ export interface signalSourcesLogicValues {
     productStatusBySource: Partial<Record<AgentRosterSource, SourceProductStatus>>
     recommendedSources: SourceRecommendation[]
     rosterGroups: AgentRosterGroup[]
+    savingAnalyticsAlertScope: SignalAlertScope | null
     scannerInventoryKnown: boolean
     sourceCatalog: SourceCatalogGroup[]
     sourceCategory: string
@@ -506,6 +531,12 @@ export interface signalSourcesLogicActions {
             enabled: boolean
         }
     }
+    setAnalyticsAlertScope: (alertScope: SignalAlertScope) => {
+        alertScope: SignalAlertScope
+    }
+    setAnalyticsAlertScopeComplete: () => {
+        value: true
+    }
     setDataWarehouseSourceEnabled: (
         source: WarehouseBackedSource,
         enabled: boolean
@@ -553,7 +584,7 @@ export interface signalSourcesLogicActions {
         value: true
     }
     toggleErrorTrackingType: (sourceType: SignalSourceType) => {
-        sourceType: SignalSourceTypeApi
+        sourceType: SignalSourceType
     }
     toggleEvalReports: () => {
         value: true
@@ -618,6 +649,10 @@ export interface signalSourcesLogicMeta {
             sourceCategory: string,
             externalSourceStates: Record<
                 | 'aha'
+                | 'ahrefs'
+                | 'airbrake'
+                | 'amazon_cloudwatch'
+                | 'app_store_connect'
                 | 'appfigures'
                 | 'appfollow'
                 | 'appsignal'
@@ -625,55 +660,80 @@ export interface signalSourcesLogicMeta {
                 | 'asknicely'
                 | 'aws_guardduty'
                 | 'aws_inspector'
+                | 'aws_macie'
                 | 'aws_security_hub'
                 | 'azure_application_insights'
                 | 'azure_devops'
+                | 'beamer'
+                | 'beamer_nps'
                 | 'bettermode'
                 | 'betterstack'
                 | 'bigeye'
+                | 'bing_webmaster_tools'
                 | 'bugherd'
                 | 'bugsnag'
                 | 'canny'
+                | 'chameleon'
                 | 'checkly'
+                | 'checkmarx'
                 | 'clickup'
                 | 'cronitor'
                 | 'cursor'
+                | 'datadog'
                 | 'decagon'
                 | 'discourse'
                 | 'dixa'
                 | 'dynamics365'
                 | 'dynatrace'
+                | 'dynatrace_security'
+                | 'etsy'
                 | 'featurebase'
+                | 'featurebase_surveys'
                 | 'firehydrant'
+                | 'firehydrant_alerts'
                 | 'formbricks'
                 | 'freshdesk'
                 | 'freshservice'
                 | 'frill'
                 | 'front'
+                | 'g2'
                 | 'gainsight_px'
                 | 'gitea'
+                | 'gitguardian'
                 | 'github'
+                | 'github_code_scanning'
+                | 'github_dependabot'
+                | 'github_secret_scanning'
                 | 'gitlab'
                 | 'google_play_console'
                 | 'google_search_console'
                 | 'gorgias'
                 | 'grafana_irm'
+                | 'grafana_irm_alert_groups'
+                | 'gumroad'
                 | 'helpscout'
                 | 'honeybadger'
                 | 'hubspot'
                 | 'incident_io'
+                | 'incident_io_alerts'
+                | 'infisical'
                 | 'instatus'
                 | 'intercom'
+                | 'intercom_tickets'
+                | 'jfrog_xray'
                 | 'jira'
                 | 'judgeme_reviews'
                 | 'kustomer'
                 | 'lacework'
                 | 'langsmith'
                 | 'linear'
+                | 'logicmonitor'
                 | 'microsoft_defender_cloud_apps'
                 | 'mintlify'
                 | 'monday'
                 | 'monte_carlo'
+                | 'mux'
+                | 'newrelic'
                 | 'okendo'
                 | 'opsgenie'
                 | 'orca_security'
@@ -682,20 +742,29 @@ export interface signalSourcesLogicMeta {
                 | 'plain'
                 | 'plane'
                 | 'productboard'
+                | 'pylon'
                 | 'qualtrics'
                 | 'rapid7_insightvm'
                 | 'raygun'
                 | 'retently'
                 | 'roark'
                 | 'rollbar'
+                | 'rootly'
+                | 'rootly_alerts'
                 | 'semgrep'
+                | 'semgrep_sca'
+                | 'semrush'
+                | 'sentinelone'
                 | 'sentry'
+                | 'sentry_feedback'
                 | 'servicenow'
                 | 'shortcut'
                 | 'sleekplan'
                 | 'snyk'
                 | 'solarwinds_service_desk'
+                | 'sonarcloud'
                 | 'sonarqube'
+                | 'splunk_observability_cloud'
                 | 'sprig'
                 | 'squadcast'
                 | 'statuspage'
@@ -706,13 +775,22 @@ export interface signalSourcesLogicMeta {
                 | 'trello'
                 | 'trigger_dev'
                 | 'trustpilot'
+                | 'trustpilot_product_reviews'
                 | 'typeform'
+                | 'uptimerobot'
                 | 'usersnap'
                 | 'uservoice'
+                | 'uservoice_nps'
+                | 'veracode'
+                | 'veracode_sca'
                 | 'vitally'
+                | 'vitally_nps'
+                | 'woocommerce'
                 | 'wrike'
                 | 'xmatters'
+                | 'yotpo'
                 | 'zendesk'
+                | 'zenduty'
                 | 'zoho_crm',
                 ExternalSignalSourceState
             >,
@@ -732,6 +810,10 @@ export interface signalSourcesLogicMeta {
             externalAgents: AgentRosterDefinition[],
             externalSourceStates: Record<
                 | 'aha'
+                | 'ahrefs'
+                | 'airbrake'
+                | 'amazon_cloudwatch'
+                | 'app_store_connect'
                 | 'appfigures'
                 | 'appfollow'
                 | 'appsignal'
@@ -739,55 +821,80 @@ export interface signalSourcesLogicMeta {
                 | 'asknicely'
                 | 'aws_guardduty'
                 | 'aws_inspector'
+                | 'aws_macie'
                 | 'aws_security_hub'
                 | 'azure_application_insights'
                 | 'azure_devops'
+                | 'beamer'
+                | 'beamer_nps'
                 | 'bettermode'
                 | 'betterstack'
                 | 'bigeye'
+                | 'bing_webmaster_tools'
                 | 'bugherd'
                 | 'bugsnag'
                 | 'canny'
+                | 'chameleon'
                 | 'checkly'
+                | 'checkmarx'
                 | 'clickup'
                 | 'cronitor'
                 | 'cursor'
+                | 'datadog'
                 | 'decagon'
                 | 'discourse'
                 | 'dixa'
                 | 'dynamics365'
                 | 'dynatrace'
+                | 'dynatrace_security'
+                | 'etsy'
                 | 'featurebase'
+                | 'featurebase_surveys'
                 | 'firehydrant'
+                | 'firehydrant_alerts'
                 | 'formbricks'
                 | 'freshdesk'
                 | 'freshservice'
                 | 'frill'
                 | 'front'
+                | 'g2'
                 | 'gainsight_px'
                 | 'gitea'
+                | 'gitguardian'
                 | 'github'
+                | 'github_code_scanning'
+                | 'github_dependabot'
+                | 'github_secret_scanning'
                 | 'gitlab'
                 | 'google_play_console'
                 | 'google_search_console'
                 | 'gorgias'
                 | 'grafana_irm'
+                | 'grafana_irm_alert_groups'
+                | 'gumroad'
                 | 'helpscout'
                 | 'honeybadger'
                 | 'hubspot'
                 | 'incident_io'
+                | 'incident_io_alerts'
+                | 'infisical'
                 | 'instatus'
                 | 'intercom'
+                | 'intercom_tickets'
+                | 'jfrog_xray'
                 | 'jira'
                 | 'judgeme_reviews'
                 | 'kustomer'
                 | 'lacework'
                 | 'langsmith'
                 | 'linear'
+                | 'logicmonitor'
                 | 'microsoft_defender_cloud_apps'
                 | 'mintlify'
                 | 'monday'
                 | 'monte_carlo'
+                | 'mux'
+                | 'newrelic'
                 | 'okendo'
                 | 'opsgenie'
                 | 'orca_security'
@@ -796,20 +903,29 @@ export interface signalSourcesLogicMeta {
                 | 'plain'
                 | 'plane'
                 | 'productboard'
+                | 'pylon'
                 | 'qualtrics'
                 | 'rapid7_insightvm'
                 | 'raygun'
                 | 'retently'
                 | 'roark'
                 | 'rollbar'
+                | 'rootly'
+                | 'rootly_alerts'
                 | 'semgrep'
+                | 'semgrep_sca'
+                | 'semrush'
+                | 'sentinelone'
                 | 'sentry'
+                | 'sentry_feedback'
                 | 'servicenow'
                 | 'shortcut'
                 | 'sleekplan'
                 | 'snyk'
                 | 'solarwinds_service_desk'
+                | 'sonarcloud'
                 | 'sonarqube'
+                | 'splunk_observability_cloud'
                 | 'sprig'
                 | 'squadcast'
                 | 'statuspage'
@@ -820,13 +936,22 @@ export interface signalSourcesLogicMeta {
                 | 'trello'
                 | 'trigger_dev'
                 | 'trustpilot'
+                | 'trustpilot_product_reviews'
                 | 'typeform'
+                | 'uptimerobot'
                 | 'usersnap'
                 | 'uservoice'
+                | 'uservoice_nps'
+                | 'veracode'
+                | 'veracode_sca'
                 | 'vitally'
+                | 'vitally_nps'
+                | 'woocommerce'
                 | 'wrike'
                 | 'xmatters'
+                | 'yotpo'
                 | 'zendesk'
+                | 'zenduty'
                 | 'zoho_crm',
                 ExternalSignalSourceState
             >,
@@ -836,6 +961,10 @@ export interface signalSourcesLogicMeta {
             externalAgents: AgentRosterDefinition[],
             externalSourceStates: Record<
                 | 'aha'
+                | 'ahrefs'
+                | 'airbrake'
+                | 'amazon_cloudwatch'
+                | 'app_store_connect'
                 | 'appfigures'
                 | 'appfollow'
                 | 'appsignal'
@@ -843,55 +972,80 @@ export interface signalSourcesLogicMeta {
                 | 'asknicely'
                 | 'aws_guardduty'
                 | 'aws_inspector'
+                | 'aws_macie'
                 | 'aws_security_hub'
                 | 'azure_application_insights'
                 | 'azure_devops'
+                | 'beamer'
+                | 'beamer_nps'
                 | 'bettermode'
                 | 'betterstack'
                 | 'bigeye'
+                | 'bing_webmaster_tools'
                 | 'bugherd'
                 | 'bugsnag'
                 | 'canny'
+                | 'chameleon'
                 | 'checkly'
+                | 'checkmarx'
                 | 'clickup'
                 | 'cronitor'
                 | 'cursor'
+                | 'datadog'
                 | 'decagon'
                 | 'discourse'
                 | 'dixa'
                 | 'dynamics365'
                 | 'dynatrace'
+                | 'dynatrace_security'
+                | 'etsy'
                 | 'featurebase'
+                | 'featurebase_surveys'
                 | 'firehydrant'
+                | 'firehydrant_alerts'
                 | 'formbricks'
                 | 'freshdesk'
                 | 'freshservice'
                 | 'frill'
                 | 'front'
+                | 'g2'
                 | 'gainsight_px'
                 | 'gitea'
+                | 'gitguardian'
                 | 'github'
+                | 'github_code_scanning'
+                | 'github_dependabot'
+                | 'github_secret_scanning'
                 | 'gitlab'
                 | 'google_play_console'
                 | 'google_search_console'
                 | 'gorgias'
                 | 'grafana_irm'
+                | 'grafana_irm_alert_groups'
+                | 'gumroad'
                 | 'helpscout'
                 | 'honeybadger'
                 | 'hubspot'
                 | 'incident_io'
+                | 'incident_io_alerts'
+                | 'infisical'
                 | 'instatus'
                 | 'intercom'
+                | 'intercom_tickets'
+                | 'jfrog_xray'
                 | 'jira'
                 | 'judgeme_reviews'
                 | 'kustomer'
                 | 'lacework'
                 | 'langsmith'
                 | 'linear'
+                | 'logicmonitor'
                 | 'microsoft_defender_cloud_apps'
                 | 'mintlify'
                 | 'monday'
                 | 'monte_carlo'
+                | 'mux'
+                | 'newrelic'
                 | 'okendo'
                 | 'opsgenie'
                 | 'orca_security'
@@ -900,20 +1054,29 @@ export interface signalSourcesLogicMeta {
                 | 'plain'
                 | 'plane'
                 | 'productboard'
+                | 'pylon'
                 | 'qualtrics'
                 | 'rapid7_insightvm'
                 | 'raygun'
                 | 'retently'
                 | 'roark'
                 | 'rollbar'
+                | 'rootly'
+                | 'rootly_alerts'
                 | 'semgrep'
+                | 'semgrep_sca'
+                | 'semrush'
+                | 'sentinelone'
                 | 'sentry'
+                | 'sentry_feedback'
                 | 'servicenow'
                 | 'shortcut'
                 | 'sleekplan'
                 | 'snyk'
                 | 'solarwinds_service_desk'
+                | 'sonarcloud'
                 | 'sonarqube'
+                | 'splunk_observability_cloud'
                 | 'sprig'
                 | 'squadcast'
                 | 'statuspage'
@@ -924,13 +1087,22 @@ export interface signalSourcesLogicMeta {
                 | 'trello'
                 | 'trigger_dev'
                 | 'trustpilot'
+                | 'trustpilot_product_reviews'
                 | 'typeform'
+                | 'uptimerobot'
                 | 'usersnap'
                 | 'uservoice'
+                | 'uservoice_nps'
+                | 'veracode'
+                | 'veracode_sca'
                 | 'vitally'
+                | 'vitally_nps'
+                | 'woocommerce'
                 | 'wrike'
                 | 'xmatters'
+                | 'yotpo'
                 | 'zendesk'
+                | 'zenduty'
                 | 'zoho_crm',
                 ExternalSignalSourceState
             >,
@@ -970,6 +1142,10 @@ export interface signalSourcesLogicMeta {
         isEvalReportsToggling: (togglingSourceKeys: Set<string>) => boolean
         anomalyInvestigationConfig: (sourceConfigs: SignalSourceConfig[] | null) => SignalSourceConfig | null
         isAnomalyInvestigationToggling: (togglingSourceKeys: Set<string>) => boolean
+        analyticsAlertScope: (
+            savingAnalyticsAlertScope: SignalAlertScope | null,
+            anomalyInvestigationConfig: SignalSourceConfig | null
+        ) => SignalAlertScope
         productStatusBySource: (
             currentTeam: TeamPublicType | TeamType | null,
             productDataEvents: Set<string> | null,
@@ -1051,6 +1227,8 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
         toggleEvalReports: true,
         toggleConversations: true,
         toggleAnomalyInvestigation: true,
+        setAnalyticsAlertScope: (alertScope: SignalAlertScope) => ({ alertScope }),
+        setAnalyticsAlertScopeComplete: true,
         enableSourceProduct: (enablement: SourceProductEnablement) => ({ enablement }),
         enableSourceProductComplete: true,
         setErrorTrackingHasIssues: (hasIssues: boolean | null) => ({ hasIssues }),
@@ -1203,6 +1381,14 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
             {
                 enableSourceProduct: (_, { enablement }) => enablement,
                 enableSourceProductComplete: () => null,
+            },
+        ],
+        // The scope being saved, so the control shows the choice and stays disabled until the save settles.
+        savingAnalyticsAlertScope: [
+            null as SignalAlertScope | null,
+            {
+                setAnalyticsAlertScope: (_, { alertScope }) => alertScope,
+                setAnalyticsAlertScopeComplete: () => null,
             },
         ],
         productDataEventsFailed: [
@@ -1661,6 +1847,14 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
             (keys: Set<string>): boolean =>
                 keys.has(`${SignalSourceProduct.Analytics}_${SignalSourceType.AnomalyInvestigation}`),
         ],
+        analyticsAlertScope: [
+            (s) => [s.savingAnalyticsAlertScope, s.anomalyInvestigationConfig],
+            (
+                savingAnalyticsAlertScope: SignalAlertScope | null,
+                anomalyInvestigationConfig: SignalSourceConfig | null
+            ): SignalAlertScope =>
+                savingAnalyticsAlertScope ?? alertScopeFromConfig(anomalyInvestigationConfig?.config),
+        ],
         productStatusBySource: [
             (s) => [
                 s.currentTeam,
@@ -1722,6 +1916,11 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
                         productName: 'Support',
                         enabled: team ? !!team.conversations_enabled : null,
                         enablement: 'conversations',
+                        // product_enablement keeps conversations admin-only, matching the Team API.
+                        enableDisabledReason:
+                            (team?.effective_membership_level ?? 0) >= OrganizationMembershipLevel.Admin
+                                ? undefined
+                                : 'Ask a project admin to turn on Support',
                         dataStatus: 'unavailable',
                     },
                     llm_analytics: {
@@ -1877,13 +2076,53 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
                 (schema) => !schema.should_sync || (fullRefresh && schema.sync_type !== 'full_refresh')
             )
             await Promise.all(
-                schemas.map((schema: ExternalDataSourceSchema) =>
-                    externalDataSchemasPartialUpdate(String(ApiConfig.getCurrentProjectId()), schema.id, {
+                schemas.map(async (schema: ExternalDataSourceSchema) => {
+                    const syncSettings: PollingSyncSettings | null = fullRefresh
+                        ? { sync_type: 'full_refresh' }
+                        : schema.sync_type
+                          ? null
+                          : await defaultSyncSettings(schema, dwSourceType)
+                    await externalDataSchemasPartialUpdate(String(ApiConfig.getCurrentProjectId()), schema.id, {
                         should_sync: true,
-                        ...(fullRefresh ? { sync_type: 'full_refresh' } : {}),
+                        ...(syncSettings
+                            ? {
+                                  ...syncSettings,
+                                  incremental_field_type: syncSettings.incremental_field_type as
+                                      | IncrementalFieldTypeEnumApi
+                                      | undefined,
+                              }
+                            : {}),
                     })
-                )
+                })
             )
+        }
+
+        // A table left out when the source was connected has no sync type, and the API refuses to
+        // turn on a table without one. Pick the same default the new-source wizard picks. When the
+        // table's fields can't be read, full refresh needs no cursor, so it is always accepted.
+        async function defaultSyncSettings(
+            schema: ExternalDataSourceSchema,
+            dwSourceType: string
+        ): Promise<PollingSyncSettings> {
+            try {
+                const fields = await api.externalDataSchemas.incremental_fields(schema.id)
+                return defaultPollingSyncSettings(
+                    {
+                        ...fields,
+                        table: schema.name,
+                        should_sync: true,
+                        should_sync_default: true,
+                        sync_time_of_day: null,
+                        sync_type: null,
+                        incremental_field: null,
+                        incremental_field_type: null,
+                        primary_key_columns: schema.primary_key_columns,
+                    },
+                    dwSourceType
+                )
+            } catch {
+                return { sync_type: 'full_refresh' }
+            }
         }
 
         function failSignalSourceToggle(
@@ -1987,7 +2226,13 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
                     actions.setDataWarehouseSourceEnabled(source, desiredEnabled)
                     downstreamToggleStarted = true
                 } catch (error: any) {
-                    lemonToast.error(error?.detail || error?.message || completion.enableErrorMessage)
+                    failSignalSourceToggle(
+                        completion.sourceProduct,
+                        completion.sourceType as SignalSourceType,
+                        desiredEnabled,
+                        error?.detail || error?.message || completion.enableErrorMessage,
+                        'request_failed'
+                    )
                 } finally {
                     if (!downstreamToggleStarted) {
                         actions.completeDataWarehouseSourceToggle(source)
@@ -2297,6 +2542,46 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
                     sourceType: SignalSourceType.AnomalyInvestigation,
                     enabled: desiredEnabled,
                 })
+            },
+            setAnalyticsAlertScope: async ({ alertScope }) => {
+                const config = values.anomalyInvestigationConfig
+                const previousAlertScope = alertScopeFromConfig(config?.config)
+                // The write needs a persisted row. The control asks for the source to be turned on first.
+                if (!config || config.id.startsWith('new_') || alertScope === previousAlertScope) {
+                    actions.setAnalyticsAlertScopeComplete()
+                    return
+                }
+                try {
+                    const updated = await signalsSourceConfigsPartialUpdate(
+                        String(ApiConfig.getCurrentProjectId()),
+                        config.id,
+                        { config_set: { [SOURCE_ALERT_SCOPE_KEY]: alertScope } }
+                    )
+                    // Read the row again: an on/off toggle may have changed it while this save ran.
+                    const latest = values.anomalyInvestigationConfig ?? config
+                    actions.replaceSourceConfig({
+                        ...latest,
+                        config: updated.config ?? latest.config,
+                        updated_at: updated.updated_at,
+                    })
+                    captureSignalSourceAlertScopeChanged({ alertScope, previousAlertScope, success: true })
+                    lemonToast.success(
+                        {
+                            [SignalAlertScope.AllFiringAlerts]:
+                                'Product analytics now turns every firing alert into a signal.',
+                            [SignalAlertScope.InvestigatedOnly]:
+                                'Product analytics now turns only investigated alerts into signals.',
+                            [SignalAlertScope.Off]: 'Product analytics no longer turns alerts into signals.',
+                        }[alertScope]
+                    )
+                } catch (error: any) {
+                    captureSignalSourceAlertScopeChanged({ alertScope, previousAlertScope, success: false })
+                    lemonToast.error(
+                        error?.detail || error?.message || "Couldn't change which alerts become signals. Try again."
+                    )
+                } finally {
+                    actions.setAnalyticsAlertScopeComplete()
+                }
             },
             enableSourceProduct: async ({ enablement }) => {
                 try {

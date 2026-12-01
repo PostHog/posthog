@@ -2,6 +2,13 @@ import pytest
 
 import requests
 
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    error_message_matches,
+)
+from products.warehouse_sources.sources.shopify._config import ShopifyAuthMethodConfig, ShopifySourceConfig
 from products.warehouse_sources.sources.shopify.source import ShopifySource
 
 
@@ -29,6 +36,58 @@ def test_graphql_access_denied_is_non_retryable(error_message):
     assert any(pattern in error_message for pattern in patterns), (
         f"GraphQL access-denied error '{error_message}' should match a non-retryable pattern"
     )
+
+
+@pytest.mark.parametrize(
+    "graphql_errors,expected_message",
+    [
+        (
+            ["Access denied for products field. Required access: `read_products` access scope."],
+            "Your Shopify access token is missing the read_products access scope this table needs. "
+            "Add it to your Shopify app, update the app on your store and any pasted access token in the source, "
+            "then re-enable the sync.",
+        ),
+        (
+            [
+                "Access denied for products field. Required access: `read_products` access scope.",
+                "Access denied for resourcePublications field. Required access: `read_publications` access scope.",
+            ],
+            "Your Shopify access token is missing the read_products, read_publications access scopes this "
+            "table needs. Add them to your Shopify app, update the app on your store and any pasted access token in "
+            "the source, then re-enable the sync.",
+        ),
+        (
+            ["Access denied for products field."],
+            "Your Shopify access token is missing an access scope this table needs. Add the missing scope "
+            "to your Shopify app, update the app on your store and any pasted access token in the source, "
+            "then re-enable the sync.",
+        ),
+        (
+            ["Access denied for products field.", "Field 'legacyResourceId' doesn't exist on type 'Product'"],
+            "Your Shopify access token is missing an access scope this table needs. Add the missing scope "
+            "to your Shopify app, update the app on your store and any pasted access token in the source, "
+            "then re-enable the sync.",
+        ),
+    ],
+)
+def test_sync_access_denied_names_the_scope_shopify_reports(graphql_errors, expected_message):
+    def script(request: RecordedRequest) -> ScriptedResponse:
+        return ScriptedResponse(json={"errors": [{"message": message} for message in graphql_errors]})
+
+    config = ShopifySourceConfig(
+        shopify_store_id="my-store",
+        auth_method=ShopifyAuthMethodConfig(selection="access_token", shopify_access_token="shpat_test"),
+    )
+    result = SourceDriver(ShopifySource(), config).run("products", script)
+
+    assert result.raised is not None
+    raised = str(result.raised)
+    non_retryable_errors = ShopifySource().get_non_retryable_errors()
+    assert error_message_matches(raised, non_retryable_errors.keys())
+    # The pipeline shows the first matching non-None message, else the raised message itself.
+    mapped = [message for pattern, message in non_retryable_errors.items() if message and pattern in raised]
+    customer_message = mapped[0] if mapped else raised
+    assert customer_message == expected_message
 
 
 @pytest.mark.parametrize(
@@ -85,6 +144,7 @@ def test_admin_api_store_not_found_is_non_retryable(status_code, reason):
 @pytest.mark.parametrize(
     "status_code,reason",
     [
+        (408, "Request Timeout"),
         (429, "Too Many Requests"),
         (500, "Internal Server Error"),
         (502, "Bad Gateway"),
@@ -106,6 +166,7 @@ def test_transient_http_errors_stay_retryable(status_code, reason):
         "Shopify: internal error from request 500 Internal Server Error",
         'Shopify: internal errors in payload [{"message": "internal error", "extensions": {"code": "internal_server_error"}}]',
         "Shopify: connection broken while reading response: Connection broken: IncompleteRead(0 bytes read)",
+        "Shopify: request timeout from request 408 Request Timeout",
         "Failed to retrieve Shopify access token: 500 Internal Server Error",
         "Failed to retrieve Shopify access token: 429 Too Many Requests",
     ],

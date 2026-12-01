@@ -1,6 +1,9 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import { Meta, StoryObj } from '@storybook/react'
 
 import { dayjs } from 'lib/dayjs'
+import { GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY } from 'lib/logic/billing/billingLogic'
 
 import { mswDecorator, useStorybookMocks } from '~/mocks/browser'
 import { billingJson } from '~/mocks/fixtures/_billing'
@@ -9,7 +12,7 @@ import billingJsonWith100PercentDiscount from '~/mocks/fixtures/_billing_with_10
 import billingJsonWithCredits from '~/mocks/fixtures/_billing_with_credits.json'
 import billingJsonWithDiscount from '~/mocks/fixtures/_billing_with_discount.json'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
-import { BillingProvider, BillingType, StartupProgramLabel } from '~/types'
+import { AvailableFeature, BillingProvider, BillingType, StartupProgramLabel } from '~/types'
 
 import { Billing } from './Billing'
 import { PurchaseCreditsModal } from './PurchaseCreditsModal'
@@ -24,6 +27,25 @@ const billingJsonWithoutIconKeys: BillingType = {
         icon_key: null,
         addons: product.addons.map((addon) => ({ ...addon, icon_key: undefined })),
     })),
+}
+
+const billingJsonWithGrandfatheredEventsRetention: BillingType = {
+    ...billingJson,
+    products: billingJson.products.map((product) =>
+        product.type === 'product_analytics'
+            ? {
+                  ...product,
+                  plans: product.plans.flatMap((plan) =>
+                      plan.current_plan
+                          ? [
+                                { ...plan, plan_key: GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY },
+                                { ...plan, plan_key: 'paid-20261105', current_plan: false },
+                            ]
+                          : [plan]
+                  ),
+              }
+            : product
+    ),
 }
 
 const VERCEL_INVOICES_URL = 'https://vercel.com/example-team/~/integrations/posthog/icfg_example/invoices'
@@ -62,7 +84,7 @@ export const _Billing: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJson,
                 },
             },
@@ -76,7 +98,7 @@ export const BillingManagedByPartner: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingUnsubscribedJson,
                     customer_id: '',
                     billing_managed_by_partner: { partner_name: 'Example Partner' },
@@ -92,7 +114,7 @@ export const BillingManagedByVercel: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJson,
                     billing_provider: BillingProvider.Vercel,
                     external_billing_provider_invoices_url: VERCEL_INVOICES_URL,
@@ -108,7 +130,7 @@ export const BillingManagedByVercelWithoutSubscription: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingUnsubscribedJson,
                     billing_provider: BillingProvider.Vercel,
                     external_billing_provider_invoices_url: VERCEL_INVOICES_URL,
@@ -124,7 +146,7 @@ export const BillingOnStartupPlan: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJson,
                     startup_program_label: StartupProgramLabel.Startup,
                 },
@@ -148,7 +170,7 @@ export const BillingOnYCPlan: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': billingJsonOnYCPlan,
+                '/api/organizations/:organization_id/billing/': billingJsonOnYCPlan,
             },
         })
 
@@ -160,7 +182,10 @@ export const BillingOnYCPlanWithCreditsUsed: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': { ...billingJsonOnYCPlan, discount_amount_usd: undefined },
+                '/api/organizations/:organization_id/billing/': {
+                    ...billingJsonOnYCPlan,
+                    discount_amount_usd: undefined,
+                },
             },
         })
 
@@ -172,7 +197,10 @@ export const BillingOnYCPlanWithCreditsNotRenewing: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': { ...billingJsonOnYCPlan, startup_program_credits_renew: false },
+                '/api/organizations/:organization_id/billing/': {
+                    ...billingJsonOnYCPlan,
+                    startup_program_credits_renew: false,
+                },
             },
         })
 
@@ -184,7 +212,7 @@ export const BillingWithDiscount: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJsonWithDiscount,
                 },
             },
@@ -198,7 +226,7 @@ export const BillingWithCredits: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJsonWithCredits,
                 },
             },
@@ -212,11 +240,11 @@ export const BillingWithCreditCTA: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJson,
                     account_owner: null,
                 },
-                '/api/billing/credits/overview': {
+                '/api/organizations/:organization_id/billing/credits/overview': {
                     status: 'none',
                     eligible: true,
                     estimated_monthly_credit_amount_usd: 1200,
@@ -235,7 +263,7 @@ export const BillingWithLimitAnd100PercentDiscount: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJsonWith100PercentDiscount,
                 },
             },
@@ -249,10 +277,10 @@ export const BillingPurchaseCreditsModal: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJson,
                 },
-                '/api/billing/credits/overview': {
+                '/api/organizations/:organization_id/billing/credits/overview': {
                     status: 'none',
                     eligible: true,
                     estimated_monthly_credit_amount_usd: 1200,
@@ -277,7 +305,7 @@ export const BillingWithoutIconKeys: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJsonWithoutIconKeys,
                 },
             },
@@ -291,12 +319,58 @@ export const BillingUnsubscribeModal: Story = {
     render: () => {
         useStorybookMocks({
             get: {
-                '/api/billing/': {
+                '/api/organizations/:organization_id/billing/': {
                     ...billingJson,
                 },
             },
         })
 
         return <UnsubscribeSurveyModal product={billingJson.products[0]} />
+    },
+}
+
+export const BillingUnsubscribeModalShorteningEventsRetention: Story = {
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/organizations/@current/': {
+                    ...MOCK_DEFAULT_ORGANIZATION,
+                    available_product_features: [
+                        {
+                            key: AvailableFeature.PRODUCT_ANALYTICS_DATA_RETENTION,
+                            name: 'Data retention',
+                            limit: 7,
+                            unit: 'years',
+                        },
+                    ],
+                },
+                '/api/organizations/:organization_id/events_retention_setting/downgrade_deletion_count/': {
+                    retention_months: 12,
+                    events_deleted: 1234567,
+                },
+            },
+        }),
+    ],
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    render: () => {
+        useStorybookMocks({ get: { '/api/organizations/:organization_id/billing/': billingJson } })
+
+        return <UnsubscribeSurveyModal product={billingJson.products[0]} />
+    },
+}
+
+export const BillingUnsubscribeModalWithGrandfatheredEventsRetention: Story = {
+    render: () => {
+        useStorybookMocks({
+            get: {
+                '/api/organizations/:organization_id/billing/': billingJsonWithGrandfatheredEventsRetention,
+                '/api/organizations/:organization_id/events_retention_setting/downgrade_deletion_count/': {
+                    retention_months: 12,
+                    events_deleted: 1234567,
+                },
+            },
+        })
+
+        return <UnsubscribeSurveyModal product={billingJsonWithGrandfatheredEventsRetention.products[0]} />
     },
 }

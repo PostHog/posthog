@@ -39,6 +39,8 @@ class CDCErrorCategory(enum.StrEnum):
     WAL_DECODE_ERROR = "wal_decode_error"
     TRANSACTION_TOO_LARGE = "transaction_too_large"
     RESERVED_COLUMN_CONFLICT = "reserved_column_conflict"
+    MASKED_KEY_CONFLICT = "masked_key_conflict"
+    MASKING_KEY_UNAVAILABLE = "masking_key_unavailable"
     UNKNOWN = "unknown"
 
 
@@ -84,6 +86,26 @@ class CDCReservedColumnError(Exception):
     """
 
 
+class CDCMaskingKeyError(Exception):
+    """A table masks columns, but the instance has no secret key to hash them with.
+
+    Non-retryable: the key is deployment configuration, so replaying re-fails until it is set.
+    """
+
+
+class CDCMaskedKeyError(Exception):
+    """A table masks a column that capture resolved as its primary key.
+
+    Non-retryable: the conflict is in the table's configuration, so replaying re-fails. Capture
+    cannot hash a merge key, and it must not write the masked column to the buffer in plaintext.
+    """
+
+    def __init__(self, table_name: str, columns: list[str]) -> None:
+        super().__init__(f"Table {table_name} masks its primary-key columns {columns}")
+        self.table_name = table_name
+        self.columns = columns
+
+
 # (friendly_message, retryable) per category. Messages are STATIC templates — they never
 # interpolate host/user/password or raw exception text, so stored copy can't leak credentials.
 _CATEGORY_DEFAULTS: dict[CDCErrorCategory, tuple[str, bool]] = {
@@ -98,9 +120,9 @@ _CATEGORY_DEFAULTS: dict[CDCErrorCategory, tuple[str, bool]] = {
         False,
     ),
     CDCErrorCategory.CERTIFICATE_REJECTED: (
-        "The TLS certificate check failed. Either the source database's certificate did not pass "
-        "verification, or the database rejected the client certificate. Check the TLS settings of the "
-        "source, then re-enable change data capture.",
+        "The TLS certificate check failed. The source database's certificate did not pass verification, "
+        "the database rejected the client certificate, or PostHog could not use the client key. Check the "
+        "TLS settings of the source, then re-enable change data capture.",
         False,
     ),
     CDCErrorCategory.CONNECTION_FAILED: (
@@ -179,6 +201,16 @@ _CATEGORY_DEFAULTS: dict[CDCErrorCategory, tuple[str, bool]] = {
         "method for that table.",
         False,
     ),
+    CDCErrorCategory.MASKED_KEY_CONFLICT: (
+        "A table masks a column that is its primary key, and a primary key can't be masked. "
+        "Remove the column from the table's masked columns, then re-enable change data capture.",
+        False,
+    ),
+    CDCErrorCategory.MASKING_KEY_UNAVAILABLE: (
+        "A table masks columns, but this PostHog instance has no secret key to hash them with. "
+        "Set WAREHOUSE_COLUMN_MASKING_KEY to a secret value, then re-enable change data capture.",
+        False,
+    ),
     CDCErrorCategory.UNKNOWN: (
         "Change data capture hit an unexpected error. PostHog will retry automatically — if it "
         "persists, check the source's sync logs or contact support.",
@@ -217,6 +249,18 @@ def classify_cdc_error(exc: BaseException, adapter: CDCSourceAdapter | None) -> 
             return cdc_error_info(CDCErrorCategory.TRANSACTION_TOO_LARGE)
         if isinstance(err, CDCReservedColumnError):
             return cdc_error_info(CDCErrorCategory.RESERVED_COLUMN_CONFLICT)
+        if isinstance(err, CDCMaskingKeyError):
+            return cdc_error_info(CDCErrorCategory.MASKING_KEY_UNAVAILABLE)
+        if isinstance(err, CDCMaskedKeyError):
+            # Every table on the source shows this error, so it names the one to fix. Names are not secrets.
+            return dataclasses.replace(
+                cdc_error_info(CDCErrorCategory.MASKED_KEY_CONFLICT),
+                friendly_message=(
+                    f"Table {err.table_name} masks its primary-key columns {', '.join(err.columns)}, and a primary "
+                    "key can't be masked. Remove them from the table's masked columns, then re-enable change "
+                    "data capture."
+                ),
+            )
         if adapter is not None:
             info = adapter.classify_error(err)
             if info is not None:

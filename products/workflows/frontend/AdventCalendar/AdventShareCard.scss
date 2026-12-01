@@ -1,0 +1,218 @@
+@use './adventPeek' as *;
+
+.AdventShare {
+    width: 100%;
+    aspect-ratio: 1200 / 630;
+    overflow: hidden;
+    container-type: size;
+    text-rendering: geometricPrecision;
+
+    @include advent-peek-colors($follows-theme: false);
+}
+
+.AdventShare__sheet {
+    --advent-share-door: calc((100cqh - 6cqw - 12.4cqw - 3 * 1.2cqw) / 4);
+
+    position: relative;
+    display: flex;
+    gap: 3cqw;
+    height: 100%;
+    padding: 3cqw;
+    overflow: hidden;
+    color: var(--advent-ink);
+
+    @include advent-peek-backdrop;
+}
+
+.AdventShare__main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2cqw;
+    min-width: 0;
+}
+
+.AdventShare__plaque {
+    display: flex;
+    flex-direction: column;
+    align-self: flex-start;
+    padding: 0.7cqw 1.5cqw 0.8cqw;
+    background: var(--advent-paper);
+    border: 0.2cqw solid var(--advent-gold);
+    border-radius: 0.9cqw;
+}
+
+.AdventShare__eyebrow {
+    font-size: 1.2cqw;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+}
+
+.AdventShare__headline {
+    font-size: 2.9cqw;
+    font-weight: 800;
+    line-height: 1.1;
+}
+
+.AdventShare__label {
+    font-size: 1.15cqw;
+    line-height: 1.25;
+    opacity: 0.72;
+}
+
+.AdventShare__doors {
+    display: grid;
+    flex: 1;
+    grid-template-columns: repeat(6, var(--advent-share-door));
+    grid-auto-rows: var(--advent-share-door);
+    gap: 1.2cqw;
+    place-content: center;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+}
+
+.AdventShare__door {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: calc(var(--advent-share-door) * 0.34);
+    font-weight: 700;
+    background: var(--color-white);
+    border-style: solid;
+    border-width: 0.2cqw;
+    border-radius: calc(var(--advent-share-door) * 0.17);
+}
+
+.AdventShare__present {
+    width: 68%;
+    height: 68%;
+}
+
+.AdventShare__hog {
+    position: relative;
+    display: flex;
+    padding: calc(var(--advent-share-door) * 0.1) calc(var(--advent-share-door) * 0.05) 0;
+    overflow: hidden;
+    border-radius: calc(var(--advent-share-door) * 0.17);
+}
+
+.AdventShare__hog .AdventFlowPeek__window,
+.AdventShare__hog .AdventFlowPeek__shade,
+.AdventShare__hog .AdventFlowPeek__frame {
+    border-radius: inherit;
+}
+
+.AdventShare__hog--portrait {
+    padding: 0;
+}
+
+.AdventShare__art {
+    position: relative;
+    width: 100%;
+    height: 100%;
+}
+
+.AdventShare__portrait {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.AdventShare__answers {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    gap: 1.2cqw;
+    width: 36cqw;
+    padding: 1.4cqw 1.6cqw;
+    background: var(--advent-paper);
+    border: 0.2cqw solid var(--advent-gold);
+    border-radius: 0.9cqw;
+}
+
+.AdventShare__answers-title {
+    font-size: 1.2cqw;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+}
+
+.AdventShare__answer-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8em;
+    padding: 0;
+    margin: 0;
+    font-size: min(2.4cqw, calc(40cqw / (var(--advent-share-answers) * 2.7 + (var(--advent-share-answers) - 1) * 0.8)));
+    list-style: none;
+}
+
+.AdventShare__answer {
+    display: flex;
+    gap: 0.5em;
+    align-items: center;
+}
+
+.AdventShare__mark {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 2.6em;
+    height: 2.6em;
+
+    img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+    }
+}
+
+.AdventShare__mark--portrait {
+    overflow: hidden;
+    background: var(--color-white);
+    border: 0.12em solid var(--advent-gold);
+    border-radius: 50%;
+
+    img {
+        object-fit: cover;
+        object-position: top;
+    }
+}
+
+.AdventShare__emoji {
+    font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+    font-size: 1.9em;
+    line-height: 1;
+}
+
+.AdventShare__answer-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2em;
+    min-width: 0;
+}
+
+.AdventShare__prompt {
+    font-size: 0.85em;
+    font-weight: 600;
+    line-height: 1.2;
+    opacity: 0.75;
+}
+
+.AdventShare__pick {
+    font-size: 1.3em;
+    font-weight: 800;
+    line-height: 1.15;
+}
+
+.AdventShare__rule {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border: 0.6cqw solid var(--advent-paper);
+    box-shadow: inset 0 0 0 0.2cqw var(--advent-gold);
+}

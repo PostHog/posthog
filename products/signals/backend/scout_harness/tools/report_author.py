@@ -16,6 +16,7 @@ from posthog.dataclasses import frozen
 from posthog.models import Team
 
 from products.signals.backend.daily_limit import team_day_start
+from products.signals.backend.first_report_experiment import FIRST_REPORT_EXPERIMENT
 from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalScoutRun
 from products.signals.backend.scout_harness.tools.emit import (
     _assert_team_owns_run,
@@ -109,7 +110,7 @@ class ScoutRunReportAuthor:
                 for key in (
                     "experiment_key",
                     "experiment_variant",
-                    "$feature/self-driving-banger-scout",
+                    f"$feature/{FIRST_REPORT_EXPERIMENT}",
                     "runtime",
                     "model",
                     "service_tier",
@@ -139,6 +140,7 @@ class ScoutRunReportAuthor:
 
 USER_REPORT_DAILY_LIMIT = 20
 USER_REPORT_DAILY_LIMIT_REASON = "user_daily_report_limit"
+AI_PROCESSING_NOT_APPROVED_REASON = "ai_processing_not_approved"
 
 
 def user_reports_created_today(team: Team, user_id: int) -> int:
@@ -196,7 +198,7 @@ class UserReportAuthor:
 
     def preflight_skip_reason(self, team: Team) -> str | None:
         if not team.organization.is_ai_data_processing_approved:
-            return "ai_processing_not_approved"
+            return AI_PROCESSING_NOT_APPROVED_REASON
         if user_reports_created_today(team, self.user_id) >= USER_REPORT_DAILY_LIMIT:
             return USER_REPORT_DAILY_LIMIT_REASON
         return None

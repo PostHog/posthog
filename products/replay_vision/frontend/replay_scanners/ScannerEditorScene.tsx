@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { router } from 'kea-router'
 import { FormEvent, useState } from 'react'
@@ -24,6 +24,7 @@ import {
 import { pngHoggie } from 'lib/brand/hoggies'
 import { GuidedWizardStepper } from 'lib/components/GuidedWizard/GuidedWizardStepper'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
+import { useTagSourceExcluding } from 'lib/components/useTagPages'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -36,7 +37,6 @@ import { urls } from 'scenes/urls'
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
-import { tagsModel } from '~/models/tagsModel'
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import { CreditPriceNote } from '../components/PricingLink'
@@ -59,8 +59,18 @@ import {
     scannerEditorStepOrder,
     scannerStepUrlWithParams,
 } from './scannerEditorSceneLogic'
+import { scannerEstimateLogic } from './scannerEstimateLogic'
 import { scannerSelfDrivingStatsLogic } from './scannerSelfDrivingStatsLogic'
-import { MODEL_OPTIONS, SCANNER_TYPE_OPTIONS, scannerTypeOptions } from './types'
+import { isUnusableScannerTag } from './scannerTags'
+import { scannerWizardLogic } from './scannerWizardLogic'
+import { type ModelNaming, SCANNER_TYPE_OPTIONS, modelOptions, scannerTypeOptions } from './types'
+import { useModelNaming } from './useModelNaming'
+
+const MODEL_PICKER_HINTS: Record<ModelNaming, string> = {
+    model: 'Newer models tend to produce higher-quality observations, but cost more per observation.',
+    tier: 'Higher tiers tend to produce higher-quality observations, but cost more per observation.',
+    effort: 'More effort tends to produce higher-quality observations, but costs more per observation.',
+}
 
 const HedgehogConstruction2 = pngHoggie(construction2Png)
 const HedgehogImTheDriver = pngHoggie(imTheDriverPng)
@@ -116,6 +126,12 @@ export function ScannerEditorSceneComponent(): JSX.Element {
 
     const scannerLogic = replayScannerLogic({ id: scannerId })
     useAttachedLogic(scannerLogic, scannerEditorSceneLogic)
+    // Held for the whole editor, so moving between the steps that show the estimate does not refetch it.
+    useAttachedLogic(scannerEstimateLogic({ id: scannerId }), scannerEditorSceneLogic)
+    // Mounted while rendering, as the scanner logic is, because a new scanner's form loads when the wizard mounts.
+    const wizardLogic = scannerWizardLogic({ id: scannerId })
+    useMountedLogic(wizardLogic)
+    useAttachedLogic(wizardLogic, scannerEditorSceneLogic)
 
     const {
         scanner,
@@ -282,7 +298,7 @@ export function ScannerEditorSceneComponent(): JSX.Element {
 }
 
 function DetailsStep(): JSX.Element {
-    const { tags: allTags } = useValues(tagsModel)
+    const scannerTagSource = useTagSourceExcluding(isUnusableScannerTag)
 
     return (
         <div className="flex flex-col gap-4">
@@ -307,9 +323,8 @@ function DetailsStep(): JSX.Element {
                     <ObjectTags
                         tags={value ?? []}
                         onChange={onChange}
+                        loadTags={scannerTagSource}
                         saving={false}
-                        // Tags from other products can contain commas; the scanner API rejects those.
-                        tagsAvailable={allTags.filter((tag) => !tag.includes(',') && !value?.includes(tag))}
                         data-attr="vision-editor-tags"
                     />
                 )}
@@ -341,10 +356,12 @@ function SelfDrivingOutcomesLine({ scannerId }: { scannerId: string }): JSX.Elem
 
 function ConfigureStep(): JSX.Element {
     const { scannerId } = useValues(scannerEditorSceneLogic)
-    const { scanner, isNew, goalDraft, lockedToExperimentScanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scanner, isNew, lockedToExperimentScanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { goalDraft } = useValues(scannerWizardLogic({ id: scannerId }))
     const { setScannerType } = useActions(replayScannerLogic({ id: scannerId }))
     const isTypeSelectable = isNew && !lockedToExperimentScanner
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
+    const { fieldLabel, naming } = useModelNaming()
 
     if (!scanner) {
         return <></>
@@ -415,12 +432,11 @@ function ConfigureStep(): JSX.Element {
             )}
 
             <div className="flex flex-col gap-1 items-start">
-                <LemonField name="model" label="Model" className="items-start">
-                    <LemonSelect className="max-w-full" value={scanner.model} options={MODEL_OPTIONS} />
+                <LemonField name="model" label={fieldLabel} className="items-start">
+                    <LemonSelect className="max-w-full" value={scanner.model} options={modelOptions(naming)} />
                 </LemonField>
                 <div className="text-xs text-muted">
-                    Newer models tend to produce higher-quality observations, but cost more per observation.{' '}
-                    <CreditPriceNote dataAttr="vision-pricing-link-model-picker" />
+                    {MODEL_PICKER_HINTS[naming]} <CreditPriceNote dataAttr="vision-pricing-link-model-picker" />
                 </div>
             </div>
 

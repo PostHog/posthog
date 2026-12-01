@@ -1,13 +1,15 @@
-import type { Meta, StoryObj } from '@storybook/react'
+import type { Decorator, Meta, StoryObj } from '@storybook/react'
 import { within } from '@testing-library/dom'
 
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { mswDecorator } from '~/mocks/browser'
 
-import { expect, userEvent } from 'storybook/test'
+import { expect } from 'storybook/test'
 
 import { SearchConsoleSource } from './SearchConsoleSource'
 import { SourceSetupPanel } from './SourceSetupPanel'
@@ -16,6 +18,8 @@ const meta: Meta<typeof SourceSetupPanel> = {
     title: 'Scenes-App/Marketing Analytics/Source setup panel',
     component: SourceSetupPanel,
     parameters: { layout: 'padded', mockDate: '2026-10-07', testOptions: { waitForLoadersToDisappear: false } },
+    // The expanded groups persist in localStorage, so without this a story inherits what an earlier run left open.
+    beforeEach: () => localStorage.removeItem('products.marketingAnalytics.sourceConnectionGroups.setup.expansion'),
     decorators: [
         mswDecorator({
             get: {
@@ -58,27 +62,7 @@ const suggestions = ['GoogleAds', 'MetaAds'].map((kind) => ({
     event_volume: 12,
 }))
 const footer = <LemonButton>Browse integrations</LemonButton>
-export const Checking: Story = { args: { state: 'checking' } }
-export const Scanning: Story = { args: { state: 'scanning', footer } }
 export const DetectedPlatforms: Story = { args: { state: 'suggestions', suggestions, footer } }
-export const NoDetectedPlatforms: Story = { args: { state: 'empty', footer } }
-export const ScanFailed: Story = { args: { state: 'error', onRetry: () => {}, footer } }
-export const Connected: Story = {
-    args: {
-        state: 'waiting',
-        connections: [
-            {
-                id: 'demo-google',
-                name: 'Google Ads',
-                sourceType: 'GoogleAds',
-                status: 'Connected',
-                detail: 'Waiting for the first sync to finish.',
-            },
-        ],
-        suggestions: [suggestions[1]],
-        footer: <LemonButton>Browse integrations</LemonButton>,
-    },
-}
 export const Syncing: Story = {
     args: {
         state: 'waiting',
@@ -92,7 +76,7 @@ export const Syncing: Story = {
             },
         ],
         suggestions: [suggestions[1]],
-        footer: <LemonButton>Browse integrations</LemonButton>,
+        footer,
     },
 }
 export const Narrow: Story = {
@@ -117,6 +101,33 @@ export const DetectedPlatformsWithSearchConsole: Story = {
     ],
     args: DetectedPlatforms.args,
     parameters: { featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS] },
+}
+
+const quillDecorators: Decorator[] = [
+    (Story) => (
+        <QuillSurfaceContext.Provider value={true}>
+            <div className="w-160">
+                <Story />
+            </div>
+        </QuillSurfaceContext.Provider>
+    ),
+]
+
+export const DetectedPlatformsWithSearchConsoleQuill: Story = {
+    decorators: [
+        (Story) => (
+            <>
+                <Story />
+                <SearchConsoleSource />
+            </>
+        ),
+        ...quillDecorators,
+    ],
+    args: { ...DetectedPlatforms.args, footer: <Button variant="outline">Browse integrations</Button> },
+    parameters: {
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS, FEATURE_FLAGS.TODAY_RAIL_NAV],
+        testOptions: { waitForSelector: '[data-attr="marketing-search-console-extra"]' },
+    },
 }
 
 export const MissingConnectionAction: Story = {
@@ -195,8 +206,26 @@ export const GroupedConnectionErrors: Story = {
             'href',
             expect.stringContaining('managed-example-google-one')
         )
-        await userEvent.click(canvas.getByRole('button', { name: /TikTok Ads/ }))
-        expect(await canvas.findByText('Example video')).toBeVisible()
+        expect(canvas.getByRole('button', { name: /TikTok Ads/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(canvas.getByText('Example video')).toBeVisible()
+    },
+}
+
+export const GroupedConnectionErrorsQuill: Story = {
+    args: GroupedConnectionErrors.args,
+    decorators: quillDecorators,
+    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await expect(await canvas.findByText('Example campaigns')).toBeVisible()
+        await expect(canvas.getByText('Example search')).toBeVisible()
+        await expect(canvas.getByText('2 connections')).toBeVisible()
+        await expect(canvas.getAllByRole('link', { name: /Manage source/ })[0]).toHaveAttribute(
+            'href',
+            expect.stringContaining('managed-example-google-one')
+        )
+        await expect(canvas.getByRole('button', { name: /TikTok Ads/ })).toHaveAttribute('aria-expanded', 'true')
+        await expect(canvas.getByText('Example video')).toBeVisible()
     },
 }
 

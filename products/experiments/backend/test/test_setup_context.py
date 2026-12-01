@@ -18,8 +18,9 @@ from parameterized import parameterized
 
 from posthog.exceptions import ClickHouseQueryTimeOut
 
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade.testing import create_action
 from products.experiments.backend import setup_context as setup_context_module
+from products.experiments.backend.facade import contracts as experiment_contracts
 from products.experiments.backend.hogql_queries.exposure_query_logic import (
     DEFAULT_EXPOSURE_EVENT,
     EXPERIMENT_EXPOSURE_EVENT,
@@ -169,6 +170,7 @@ class TestClassifyLib(SimpleTestCase):
             ("posthog-python", "server"),
             ("posthog-rails", "server"),
             ("posthog-laravel", "server"),
+            ("posthog-rs-ffi", "server"),
             ("posthog-ios", "mobile"),
             ("posthog-unity", "mobile"),
             ("posthog-something-new", "other"),
@@ -220,7 +222,6 @@ class TestResponseCoversEveryFact(SimpleTestCase):
         ("PreviousExperiments", "ExperimentSetupPreviousExperimentsSerializer"),
         ("SharedMetricUsage", "ExperimentSetupSharedMetricSerializer"),
         ("SharedMetrics", "ExperimentSetupSharedMetricsSerializer"),
-        ("ProjectSetupFacts", "ExperimentHealthInputsProjectSerializer"),
     ]
     # Inputs and internal helpers, which the response never carries.
     UNRENDERED = {
@@ -242,7 +243,8 @@ class TestResponseCoversEveryFact(SimpleTestCase):
         declared = {
             name
             for name, value in vars(setup_context_module).items()
-            if dataclasses.is_dataclass(value) and getattr(value, "__module__", None) == setup_context_module.__name__
+            if dataclasses.is_dataclass(value)
+            and getattr(value, "__module__", None) in (setup_context_module.__name__, experiment_contracts.__name__)
         }
 
         assert declared - self.UNRENDERED == {dataclass_name for dataclass_name, _ in self.PAIRS}
@@ -993,7 +995,7 @@ class TestPostgresSections(APIBaseTest):
         assert previous.summary.using_uneven_split == 0
 
     def test_an_action_exposure_is_reported_as_an_action(self) -> None:
-        action = Action.objects.create(team=self.team, name="Saw pricing", steps_json=[{"event": "$pageview"}])
+        action = create_action(team=self.team, name="Saw pricing", steps_json=[{"event": "$pageview"}])
         self._experiment(
             "action-exposure", exposure_criteria={"exposure_config": {"kind": "ActionsNode", "id": action.id}}
         )
@@ -1138,7 +1140,7 @@ class TestPostgresSections(APIBaseTest):
 
         popular = self._saved_metric("Popular", _mean_metric("popular", event="signup"))
         inflated = self._saved_metric("Inflated by deleted", _mean_metric("inflated", event="signup"))
-        action = Action.objects.create(team=self.team, name="Bought", steps_json=[{"event": "purchase"}])
+        action = create_action(team=self.team, name="Bought", steps_json=[{"event": "purchase"}])
         via_action = self._saved_metric(
             "Via action",
             {

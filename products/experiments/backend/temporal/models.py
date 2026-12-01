@@ -79,7 +79,7 @@ METRIC_CALC_ACTIVITY_TIMEOUT_SECONDS = 300
 
 # Total budget for one metric across all its attempts and retry delays, queue wait included (the calc
 # activity's schedule_to_close_timeout). It keeps the IN_PROGRESS phase (this budget, the failure backstop and
-# the finish step) below the staleness TTL in recalculation.py, so a slow but healthy run is never treated as
+# the finish step) below the staleness TTL in recalculation/runs.py, so a slow but healthy run is never treated as
 # stale. The budget ends a metric before MAX_METRIC_ATTEMPTS when its attempts are slow. Only a calc on the
 # workflow's own queue gets it. A calc on the activity or precompute queue waits for a slot with no total budget,
 # so its run can outlast the staleness TTL.
@@ -112,9 +112,6 @@ class ExperimentMetricsRecalculationWorkflowInputs:
     """Input to the batch metrics recalculation workflow."""
 
     recalculation_id: str  # UUID as string
-    # Task-queue fairness key for the calc activities (the org id, matching the app_per_org limiter scope).
-    # None falls back to default dispatch order.
-    fairness_key: str | None = None
     # Task queue for the metric calculation activity, chosen when the run starts so replay stays deterministic.
     # None keeps the activity on the workflow's own queue.
     activity_task_queue: str | None = None

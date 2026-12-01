@@ -10,6 +10,8 @@ the Experiment model.
 
 from collections.abc import Collection
 
+from django.db.models import QuerySet
+
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
@@ -27,7 +29,7 @@ from products.experiments.backend.facade.contracts import (
     SessionAttribution,
 )
 from products.experiments.backend.metric_utils import get_default_metric_title
-from products.experiments.backend.models.experiment import Experiment
+from products.experiments.backend.models.experiment import Experiment, experiment_variants
 from products.experiments.backend.replay_linkage import (
     EXPERIMENT_HAS_NO_FLAG_MESSAGE,
     ExperimentExposureLinkage,
@@ -46,7 +48,7 @@ def accessible_experiment_ids(
     nothing is filtered out then. Soft-deleted experiments stay in: a deleted experiment's
     historical data keeps the access level the experiment had, rather than opening up.
     """
-    queryset = Experiment.objects.filter(team_id=team_id)
+    queryset: QuerySet[Experiment] = Experiment.objects.for_team(team_id)
     if experiment_ids is not None:
         if not experiment_ids:
             return set()
@@ -59,14 +61,21 @@ def accessible_experiment_ids(
 def launched_experiment_ids(team_id: int, experiment_ids: Collection[int]) -> set[int]:
     """The ids in ``experiment_ids`` of live experiments in the team that have launched."""
     return set(
-        Experiment.objects.filter(
-            team_id=team_id, id__in=experiment_ids, deleted=False, start_date__isnull=False
-        ).values_list("id", flat=True)
+        Experiment.objects.for_team(team_id)
+        .not_deleted()
+        .filter(id__in=experiment_ids, start_date__isnull=False)
+        .values_list("id", flat=True)
     )
 
 
 def _live_experiment(team: Team, experiment_id: int) -> Experiment | None:
-    return Experiment.objects.filter(id=experiment_id, team=team, deleted=False).select_related("feature_flag").first()
+    return (
+        Experiment.objects.on_exact_team(team.id)
+        .not_deleted()
+        .filter(id=experiment_id)
+        .select_related("feature_flag")
+        .first()
+    )
 
 
 def session_attribution(linkage: ExperimentExposureLinkage, distinct_id: str) -> SessionAttribution | None:
@@ -126,7 +135,7 @@ def variant_rollout_shares(team: Team, *, experiment_id: int) -> dict[str, float
     requestable = set(_requestable_variant_keys(experiment))
     return {
         definition["key"]: (definition.get("rollout_percentage") or 0) / 100
-        for definition in flag.variants
+        for definition in experiment_variants(experiment)
         if definition.get("key") in requestable
     }
 
@@ -147,7 +156,7 @@ def experiment_prompt_context(team: Team, *, experiment_id: int) -> ExperimentPr
             description=definition.get("name") or "",
             rollout_percentage=float(definition.get("rollout_percentage") or 0),
         )
-        for definition in flag.variants
+        for definition in experiment_variants(experiment)
         if definition.get("key") in requestable
     )
     # Saved metrics live on a junction table, classified primary/secondary by the link's

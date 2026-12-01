@@ -342,7 +342,7 @@ describe('reportCheckPresentation', () => {
             ['a scheduled check', 'active', true],
             ['a check waiting for the resolve', 'pending', true],
             ['a check that already decided', 'passed', false],
-        ])('offers Stop on %s', (_name, status, cancellable) => {
+        ])('allows cancellation of %s', (_name, status, cancellable) => {
             const [row] = buildReportCheckRows([makeCheck({ status })], new Map(), 'monitoring')
             expect(row.cancellable).toEqual(cancellable)
         })
@@ -438,6 +438,14 @@ describe('reportCheckPresentation', () => {
                 tag: { label: 'Runs Sep 27', type: 'primary' },
                 detail: 'Error tracking scout runs it · 2 runs',
             })
+        })
+
+        it.each([
+            ['Checkout errors', 'Checkout errors scout runs it'],
+            ['Checkout scout', 'Checkout scout runs it'],
+        ])('names the scout %s by the name the team set', (displayName, expected) => {
+            const content = { kind: 'agent', arms_on_resolve: false, skill_name: 'signals-scout-apm' }
+            expect(checkScheduledEntry(content, false, { 'signals-scout-apm': displayName }).detail).toEqual(expected)
         })
 
         it.each([
