@@ -1,6 +1,7 @@
 import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 import { actionToUrl, combineUrl, router, urlToAction } from 'kea-router'
+import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
@@ -326,6 +327,14 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
             })
         },
     })),
+    subscriptions(({ actions }) => ({
+        showQueryUsage: (showQueryUsage: boolean, wasShowing: boolean | undefined) => {
+            // Flags can resolve after the first list request, which then asked for no counts.
+            if (showQueryUsage && wasShowing === false) {
+                actions.loadPropertyDefinitions()
+            }
+        },
+    })),
     urlToAction(({ actions, values, cache }) => ({
         [urls.propertyDefinitions()]: (_, searchParams) => {
             if (values.propertyDefinitionsLoading) {
@@ -340,7 +349,8 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                         : undefined,
             }
             if (!objectsEqual(cleanFilters(values.filters), cleanFilters(parsedParams))) {
-                actions.setFilters(parsedParams as Filters, false)
+                // setFilters merges, so a filter missing from the URL must be reset to its default explicitly.
+                actions.setFilters(cleanFilters(parsedParams), false)
             } else if (
                 // A debounced filter change already writes this URL, so loading here would skip the debounce
                 !cache.filtersLoadPending &&

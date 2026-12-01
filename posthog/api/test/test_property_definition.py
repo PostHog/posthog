@@ -1319,6 +1319,14 @@ class TestPropertyDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
         retrieved = self.client.get(f"{self.url}{self.person_b.id}/", {"include": "query_usage"}).json()
         assert retrieved["query_usage"]["total"] == 50
 
+    def test_detail_requests_ignore_the_usage_sort(self) -> None:
+        with patch("posthog.taxonomy.property_definition_api.fetch_query_usage_totals") as fetch_totals:
+            response = self.client.get(f"{self.url}{self.person_b.id}/", {"ordering": "-query_usage"})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["name"] == "b"
+        fetch_totals.assert_not_called()
+
     @parameterized.expand(
         [
             (

@@ -104,6 +104,37 @@ describe('propertyDefinitionsTableLogic', () => {
             expect(requestUrls[0].includes('include=query_usage')).toBe(expected)
         })
 
+        it('clears the usage sort when going back to a URL without one', async () => {
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.DEFINITION_USAGE_SECTION], {
+                [FEATURE_FLAGS.DEFINITION_USAGE_SECTION]: true,
+            })
+            router.actions.push(urls.propertyDefinitions())
+            logic = propertyDefinitionsTableLogic({ key: '1', syncWithUrl: true })
+            logic.mount()
+            await jest.advanceTimersByTimeAsync(0)
+            router.actions.push(urls.propertyDefinitions(), { ordering: '-query_usage' })
+            await jest.advanceTimersByTimeAsync(0)
+            expect(logic.values.filters.ordering).toBe('-query_usage')
+
+            router.actions.push(urls.propertyDefinitions())
+            await jest.advanceTimersByTimeAsync(0)
+
+            expect(logic.values.filters.ordering).toBeUndefined()
+        })
+
+        it('loads the list again with query usage when the flag turns on after the first request', async () => {
+            router.actions.push(urls.propertyDefinitions())
+            logic = propertyDefinitionsTableLogic({ key: '1', syncWithUrl: true })
+            logic.mount()
+            await jest.advanceTimersByTimeAsync(0)
+
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.DEFINITION_USAGE_SECTION], {
+                [FEATURE_FLAGS.DEFINITION_USAGE_SECTION]: true,
+            })
+
+            expect(listRequests().map(([url]) => String(url).includes('include=query_usage'))).toEqual([false, true])
+        })
+
         it.each<[string, Record<string, string>]>([
             ['a bare URL', {}],
             ['a search in the URL', { property: 'checkout' }],
