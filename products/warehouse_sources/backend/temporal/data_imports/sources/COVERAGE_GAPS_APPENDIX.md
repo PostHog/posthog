@@ -14965,6 +14965,7 @@ Diffed against: <https://support.testrail.com/api/v2/help_center/en-us/categorie
 - [x] `get_case_statuses` — lookup for case approval statuses, distinct from the test result statuses already synced (medium)
 - [x] `get_labels` — labels applied to cases and tests, a standard breakdown dimension (medium)
 - [x] `get_shared_steps` — reusable step definitions referenced by cases, plus get_shared_step_history for change tracking (medium)
+- [ ] `get_shared_step_history` — change history of each set of shared steps, split from the get_shared_steps item when only get_shared_steps was built (medium)
 - [ ] `get_roles` — lookup resolving role_id on the users already synced (medium)
 - [ ] `get_groups` — user group membership, needed for per-team test ownership reporting (medium)
 - [ ] `get_attachments_for_run / _for_case / _for_test` — attachment metadata (counts, sizes, who attached evidence) per run and case (low)

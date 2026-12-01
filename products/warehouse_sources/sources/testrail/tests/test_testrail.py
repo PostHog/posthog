@@ -337,25 +337,40 @@ class TestCaseHistoryEndpoint:
             *[(50, change["id"]) for change in long_history],
             (60, 900),
         ]
-        # The first page of case 50 commits a cursor at its next history page, so a resume
-        # reads only the rest. The deleted and the empty case each commit at a safe point.
+        # The cursor names the next case id. The first page of case 50 commits a cursor at its
+        # next history page, so a resume reads only the rest. The deleted and the empty case each
+        # commit at a safe point.
         assert [(s.parent_path, s.offset, s.history_offset) for s in result.committed_states] == [
-            ([1, 10], 0, PAGE_SIZE),
-            ([1, 10], 1, 0),
-            ([1, 10], 2, 0),
-            ([1, 10], 3, 0),
-            ([1, 11], 1, 0),
+            ([1, 10], 50, PAGE_SIZE),
+            ([1, 10], 51, 0),
+            ([1, 10], 52, 0),
+            ([1, 10], 53, 0),
+            ([1, 11], 61, 0),
         ]
 
-    def test_resume_continues_inside_a_long_case_history(self) -> None:
-        long_history = _changes(*range(1700000001, 1700000001 + PAGE_SIZE + 1))
-        script = _case_history_script({10: [50, 51]}, {50: long_history, 51: _changes(1700000900, start_id=900)})
+    @parameterized.expand(
+        [
+            ("continues_inside_a_long_history", [50, 51], {50: PAGE_SIZE + 1, 51: 900}),
+            # The saved case was deleted, so the next case starts at its first history page.
+            ("saved_case_deleted", [51], {51: 900}),
+        ]
+    )
+    def test_resume_starts_at_the_saved_case_id(
+        self, _name: str, case_ids: list[int], expected_first_change: dict[int, int]
+    ) -> None:
+        def long_history(start_id: int) -> list[dict[str, int]]:
+            return _changes(*range(1700000001, 1700000001 + PAGE_SIZE + 1), start_id=start_id)
+
+        script = _case_history_script({10: case_ids}, {50: long_history(1), 51: long_history(900)})
         result = _drive_case_history(
-            script, resume_state=TestrailResumeConfig(parent_path=[1, 10], offset=0, history_offset=PAGE_SIZE)
+            script, resume_state=TestrailResumeConfig(parent_path=[1, 10], offset=50, history_offset=PAGE_SIZE)
         )
 
         assert result.raised is None
-        assert [(row["case_id"], row["id"]) for row in result.rows] == [(50, long_history[-1]["id"]), (51, 900)]
+        first_change: dict[int, int] = {}
+        for row in result.rows:
+            first_change.setdefault(row["case_id"], row["id"])
+        assert first_change == expected_first_change
 
     @parameterized.expand(
         [

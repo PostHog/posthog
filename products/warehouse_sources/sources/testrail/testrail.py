@@ -12,6 +12,7 @@ from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponenti
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    frozen,
     make_tracked_session,
     retry_with_deadline,
 )
@@ -48,8 +49,9 @@ class TestrailResumeConfig:
     parent_path: list[int] = dataclasses.field(default_factory=list)
     phase: int = 0
     offset: int = 0
-    # case_history only: the next history page of the case at `offset`, and the end of the
-    # incremental window, so a resumed attempt keeps the window of the first attempt.
+    # case_history only: `offset` is the id of the next case to read (cases are walked in
+    # ascending id order), `history_offset` its next history page, and `window_end` the end of
+    # the incremental window, so a resumed attempt keeps the window of the first attempt.
     history_offset: int = 0
     window_end: int | None = None
 
@@ -68,8 +70,8 @@ class _ResumeCursor:
         self._offset = resume.offset if resume is not None else 0
         self._history_offset = resume.history_offset if resume is not None else 0
 
-    def start_history_offset(self, parent_path: tuple[int, ...], case_position: int) -> int:
-        if self._position == (parent_path, 0) and case_position == self._offset:
+    def start_history_offset(self, parent_path: tuple[int, ...], case_id: int) -> int:
+        if self._position == (parent_path, 0) and case_id == self._offset:
             return self._history_offset
         return 0
 
@@ -378,7 +380,7 @@ def _runs_rows(
                 yield runs
 
 
-@dataclasses.dataclass(frozen=True)
+@frozen
 class _HistoryWindow:
     # Changes in (after, until]. `until` is the run start, so a change made during the walk is
     # left for the next run, which lists its case because the change bumped `updated_on`.
@@ -400,15 +402,14 @@ def _history_for_case(
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[TestrailResumeConfig],
     parent_path: tuple[int, ...],
-    position: int,
     start_offset: int,
     window: _HistoryWindow,
 ) -> Iterator[list[dict[str, Any]]]:
-    def stage(next_position: int, history_offset: int) -> None:
+    def stage(next_case_id: int, history_offset: int) -> None:
         resumable_source_manager.save_state(
             TestrailResumeConfig(
                 parent_path=list(parent_path),
-                offset=next_position,
+                offset=next_case_id,
                 history_offset=history_offset,
                 window_end=window.until,
             )
@@ -428,15 +429,15 @@ def _history_for_case(
             # 400 is TestRail's answer for an unknown case: it was deleted after get_cases listed it.
             if e.response is None or e.response.status_code != 400:
                 raise
-            logger.debug(f"TestRail: case {case_id} is gone, skipping its history")
-            stage(position + 1, 0)
+            logger.warning(f"TestRail: skipping the history of case {case_id}: HTTP 400, body={e.response.text}")
+            stage(case_id + 1, 0)
             resumable_source_manager.safe_point()
             return
         changes, has_more = _extract_items(data, "history")
         if has_more:
-            stage(position, offset + PAGE_SIZE)
+            stage(case_id, offset + PAGE_SIZE)
         else:
-            stage(position + 1, 0)
+            stage(case_id + 1, 0)
         rows = [{**change, "case_id": case_id} for change in changes if window.contains(change.get("created_on"))]
         if rows:
             yield rows
@@ -457,39 +458,37 @@ def _case_history_rows(
     window: _HistoryWindow,
 ) -> Iterator[list[dict[str, Any]]]:
     """One get_history_for_case walk per case, over every suite. An incremental sync lists only
-    the cases updated after the watermark and keeps only the changes inside `window`. The resume
-    offset is the case's position in its suite's get_cases listing.
+    the cases updated after the watermark and keeps only the changes inside `window`. Each suite's
+    case ids are listed before the long history walk and read in ascending order, so the walk does
+    not page through a listing that changes under it, and a resume continues by case id.
     """
     case_params: dict[str, Any] = {"updated_after": cutoff} if cutoff is not None else {}
     project_ids = _list_project_ids(session, base_url, logger)
 
     for project_id, suite_id in _list_suite_units(session, base_url, project_ids, logger):
         parent_path = (project_id, suite_id)
-        case_offset = cursor.start_offset(parent_path)
-        if case_offset is None:
+        first_case_id = cursor.start_offset(parent_path)
+        if first_case_id is None:
             continue
-        while True:
-            params = {**case_params, "suite_id": suite_id, "limit": PAGE_SIZE, "offset": case_offset}
-            data = _fetch(session, _build_url(base_url, "get_cases", project_id, params), logger)
-            cases, has_more = _extract_items(data, "cases")
-            if not cases:
-                resumable_source_manager.safe_point()
-            for index, case in enumerate(cases):
-                position = case_offset + index
-                yield from _history_for_case(
-                    session,
-                    base_url,
-                    case["id"],
-                    logger,
-                    resumable_source_manager,
-                    parent_path,
-                    position,
-                    cursor.start_history_offset(parent_path, position),
-                    window,
-                )
-            if not has_more:
-                break
-            case_offset += PAGE_SIZE
+        case_ids: list[int] = []
+        for page in _paginate(
+            session, base_url, "get_cases", project_id, {**case_params, "suite_id": suite_id}, "cases", logger
+        ):
+            case_ids.extend(case["id"] for case in page)
+            resumable_source_manager.safe_point()
+        for case_id in sorted(case_ids):
+            if case_id < first_case_id:
+                continue
+            yield from _history_for_case(
+                session,
+                base_url,
+                case_id,
+                logger,
+                resumable_source_manager,
+                parent_path,
+                cursor.start_history_offset(parent_path, case_id),
+                window,
+            )
 
 
 def get_rows(
