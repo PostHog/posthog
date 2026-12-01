@@ -3240,9 +3240,6 @@ reverse-accessor	posthog.models.team.team.Team	products.early_access_features.ba
 reverse-accessor	posthog.models.team.team.Team	products.error_tracking.backend.models.ErrorTrackingRecommendation	team	error_tracking_recommendations	1
 reverse-accessor	posthog.models.team.team.Team	products.error_tracking.backend.models.ErrorTrackingSettings	team	error_tracking_settings	1
 reverse-accessor	posthog.models.team.team.Team	products.error_tracking.backend.models.ErrorTrackingSpikeDetectionConfig	team	error_tracking_spike_detection_config	1
-reverse-accessor	posthog.models.team.team.Team	products.event_definitions.backend.models.event_definition.EventDefinition	team	event_definitions	1
-reverse-accessor	posthog.models.team.team.Team	products.event_definitions.backend.models.property_definition.PropertyDefinition	team	property_definitions	1
-reverse-accessor	posthog.models.team.team.Team	products.event_definitions.backend.models.schema.SchemaPropertyGroup	team	schema_property_groups	1
 reverse-accessor	posthog.models.team.team.Team	products.experiments.backend.models.experiment.Experiment	team	experiment_set	1
 reverse-accessor	posthog.models.team.team.Team	products.experiments.backend.models.team_experiments_config.TeamExperimentsConfig	team	teamexperimentsconfig	1
 reverse-accessor	posthog.models.team.team.Team	products.exports.backend.models.exported_asset.ExportedAsset	team	exportedasset_set	1
@@ -3335,7 +3332,6 @@ reverse-accessor	posthog.models.user.User	products.data_tools.backend.models.joi
 reverse-accessor	posthog.models.user.User	products.data_tools.backend.models.query_tab_state.QueryTabState	created_by	querytabstate_set	1
 reverse-accessor	posthog.models.user.User	products.early_access_features.backend.models.EarlyAccessFeature	created_by	early_access_features	1
 reverse-accessor	posthog.models.user.User	products.endpoints.backend.models.EndpointVersion	created_by	endpoint_versions_created	1
-reverse-accessor	posthog.models.user.User	products.event_definitions.backend.models.schema.SchemaPropertyGroup	created_by	created_schema_property_groups	1
 reverse-accessor	posthog.models.user.User	products.experiments.backend.models.experiment.Experiment	created_by	experiment_set	1
 reverse-accessor	posthog.models.user.User	products.exports.backend.models.exported_asset.ExportedAsset	created_by	exportedasset_set	1
 reverse-accessor	posthog.models.user.User	products.feature_flags.backend.models.feature_flag.FeatureFlag	last_modified_by	updated_feature_flags	1
