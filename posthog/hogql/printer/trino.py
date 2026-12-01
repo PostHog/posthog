@@ -1,4 +1,5 @@
 import re
+import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from decimal import Decimal
@@ -235,6 +236,7 @@ _BOOLEAN_PRINTED_FUNCTIONS = frozenset(
         "notempty",
     }
 )
+_NEVER_NULL_BOOLEAN_FUNCTIONS = frozenset({"empty", "notempty"})
 _ANY_HEAVY_CAPACITY = 10
 _SCALAR_ARRAY_ITEM_TYPES = (
     ast.BooleanType,
@@ -399,6 +401,33 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
         "minif",
     }
 )
+_INTERVAL_PRESERVING_AGGREGATES = _FIRST_ARGUMENT_TYPE_AGGREGATES | {"sum", "sumif", "avg", "avgif"}
+_ARITHMETIC_CALL_OPERATORS = {
+    "plus": ast.ArithmeticOperationOp.Add,
+    "minus": ast.ArithmeticOperationOp.Sub,
+    "multiply": ast.ArithmeticOperationOp.Mult,
+}
+
+
+def _arithmetic_operands(node: ast.Expr) -> tuple[ast.ArithmeticOperationOp, ast.Expr, ast.Expr] | None:
+    if isinstance(node, ast.ArithmeticOperation):
+        return node.op, node.left, node.right
+    if isinstance(node, ast.Call) and len(node.args) == 2 and node.name.lower() in _ARITHMETIC_CALL_OPERATORS:
+        return _ARITHMETIC_CALL_OPERATORS[node.name.lower()], node.args[0], node.args[1]
+    return None
+
+
+def _branch_values(node: ast.Expr) -> list[ast.Expr] | None:
+    if not isinstance(node, ast.Call):
+        return None
+    name = node.name.lower()
+    if name == "if" and len(node.args) == 3:
+        return node.args[1:]
+    if name == "multiif" and len(node.args) % 2 == 1:
+        return [*node.args[1:-1:2], node.args[-1]]
+    if name in {"coalesce", "ifnull"}:
+        return node.args
+    return None
 
 
 class TrinoPrinter(PostgresPrinter):
@@ -697,9 +726,11 @@ class TrinoPrinter(PostgresPrinter):
                 branches.append(branch)
         return branches
 
-    def visit_constant(self, node: ast.Constant):
+    def visit_constant(self, node: ast.Constant) -> str:
         if isinstance(node.value, str):
             return self._string_literal(node.value)
+        if isinstance(node.value, float) and math.isfinite(node.value):
+            return f"DOUBLE '{node.value!r}'"
         return super().visit_constant(node)
 
     def _string_literal(self, value: str) -> str:
@@ -1102,10 +1133,14 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"tostartofyear", "tostartofquarter"}:
             unit = "year" if name == "tostartofyear" else "quarter"
             return f"CAST(date_trunc('{unit}', {self._visit_unary_arg(node)}) AS DATE)"
-        if name in {"floor", "ceil"} and len(node.args) == 2:
+        if len(node.args) == 2 and (
+            name in {"floor", "ceil"}
+            or (name == "trunc" and isinstance(self._resolve_type(node.args[0]), ast.FloatType))
+        ):
             binary_args = self._visit_binary_args(node)
             scale = f"power(10, {binary_args.right})"
-            return f"({name}({binary_args.left} * {scale}) / {scale})"
+            rounding = "truncate" if name == "trunc" else name
+            return f"({rounding}({binary_args.left} * {scale}) / {scale})"
         if name == "tostartofinterval":
             return self._visit_start_of_interval(node)
         if name == "date_bin":
@@ -1711,7 +1746,7 @@ class TrinoPrinter(PostgresPrinter):
                 return ast.IntegerType()
             return self._tuple_arithmetic_type(node)
         if isinstance(node, ast.Call) and node.name.lower() in _BOOLEAN_PRINTED_FUNCTIONS:
-            return ast.BooleanType()
+            return ast.BooleanType(nullable=node.name.lower() not in _NEVER_NULL_BOOLEAN_FUNCTIONS)
         offset = self._date_offset_of(node)
         if offset is not None:
             amount_type = self._resolve_type(offset.amount)
@@ -1724,6 +1759,16 @@ class TrinoPrinter(PostgresPrinter):
         if isinstance(node, ast.Call) and node.name.lower() in _DATE_FUNCTIONS and node.args:
             argument_type = self._resolve_type(node.args[0])
             return ast.DateType(nullable=argument_type is None or argument_type.nullable)
+        interval_type = self._interval_type(node)
+        if interval_type is not None:
+            return interval_type
+        boolean_branches_type = self._boolean_branches_type(node)
+        if boolean_branches_type is not None:
+            return boolean_branches_type
+        if isinstance(node, ast.Array):
+            array_literal_type = self._array_literal_type(node)
+            if array_literal_type is not None:
+                return array_literal_type
         if isinstance(node, (ast.SelectQuery, ast.SelectSetQuery)):
             return self._subquery_scalar_type(node)
         if isinstance(node, ast.TypeCast) and isinstance(
@@ -1739,15 +1784,14 @@ class TrinoPrinter(PostgresPrinter):
         ):
             division_type = node.type.resolve_constant_type(self.context) if node.type is not None else None
             return ast.FloatType(nullable=division_type.nullable if division_type is not None else True)
+        operands = _arithmetic_operands(node)
         sides: tuple[ast.Expr, ast.Expr] | None = None
-        if isinstance(node, ast.ArithmeticOperation) and node.op in (
+        if operands is not None and operands[0] in (
             ast.ArithmeticOperationOp.Add,
             ast.ArithmeticOperationOp.Sub,
             ast.ArithmeticOperationOp.Mult,
         ):
-            sides = (node.left, node.right)
-        elif isinstance(node, ast.Call) and node.name.lower() in {"plus", "minus", "multiply"} and len(node.args) == 2:
-            sides = (node.args[0], node.args[1])
+            sides = (operands[1], operands[2])
         if (
             sides is not None
             and any(isinstance(self._resolve_type(side), ast.FloatType) for side in sides)
@@ -1902,6 +1946,65 @@ class TrinoPrinter(PostgresPrinter):
         ):
             return merged_type
         return resolved
+
+    def _interval_type(self, node: ast.Expr) -> ast.IntervalType | None:
+        operands = _arithmetic_operands(node)
+        if operands is not None:
+            return self._interval_arithmetic_type(*operands)
+        if isinstance(node, ast.Call) and node.name.lower() in _INTERVAL_PRESERVING_AGGREGATES and node.args:
+            argument_type = self._resolve_type(node.args[0])
+            if isinstance(argument_type, ast.IntervalType):
+                return argument_type
+        return None
+
+    def _interval_arithmetic_type(
+        self, op: ast.ArithmeticOperationOp, left: ast.Expr, right: ast.Expr
+    ) -> ast.IntervalType | None:
+        left_type = self._resolve_type(left)
+        right_type = self._resolve_type(right)
+        nullable = any(side_type is None or side_type.nullable for side_type in (left_type, right_type))
+        dates = (ast.DateType, ast.DateTimeType)
+        if op == ast.ArithmeticOperationOp.Sub and isinstance(left_type, dates) and isinstance(right_type, dates):
+            return ast.IntervalType(nullable=nullable)
+        if (
+            op in (ast.ArithmeticOperationOp.Add, ast.ArithmeticOperationOp.Sub)
+            and isinstance(left_type, ast.IntervalType)
+            and isinstance(right_type, ast.IntervalType)
+        ):
+            return ast.IntervalType(nullable=nullable)
+        if op == ast.ArithmeticOperationOp.Mult and (
+            (isinstance(left_type, ast.IntervalType) and self._is_numeric(right))
+            or (isinstance(right_type, ast.IntervalType) and self._is_numeric(left))
+        ):
+            return ast.IntervalType(nullable=nullable)
+        return None
+
+    def _boolean_branches_type(self, node: ast.Expr) -> ast.BooleanType | None:
+        values = _branch_values(node)
+        if values is None:
+            return None
+        typed_values = [value for value in values if not _is_null_constant(value)]
+        value_types = [self._resolve_type(value) for value in typed_values]
+        if not value_types or not all(isinstance(value_type, ast.BooleanType) for value_type in value_types):
+            return None
+        nullable_values = [value_type is None or value_type.nullable for value_type in value_types]
+        if isinstance(node, ast.Call) and node.name.lower() in {"coalesce", "ifnull"}:
+            return ast.BooleanType(nullable=all(nullable_values))
+        return ast.BooleanType(nullable=len(typed_values) < len(values) or any(nullable_values))
+
+    def _array_literal_type(self, node: ast.Array) -> ast.ArrayType | None:
+        typed_items = [item for item in node.exprs if not _is_null_constant(item)]
+        item_types = [item_type for item in typed_items if (item_type := self._resolve_type(item)) is not None]
+        if not item_types or len(item_types) < len(typed_items):
+            return None
+        first_type = item_types[0]
+        if not all(type(item_type) is type(first_type) for item_type in item_types):
+            return None
+        resolved = node.type.resolve_constant_type(self.context) if node.type is not None else None
+        if isinstance(resolved, ast.ArrayType) and type(resolved.item_type) is type(first_type):
+            return None
+        nullable = len(typed_items) < len(node.exprs) or any(item_type.nullable for item_type in item_types)
+        return ast.ArrayType(item_type=replace(first_type, nullable=nullable))
 
     def _is_boolean_column(self, select_type: ast.SelectQueryType | ast.SelectSetQueryType, name: str) -> bool:
         # Column types record the resolver's view of an expression, which reads a view column as its saved integer
@@ -2324,12 +2427,9 @@ class TrinoPrinter(PostgresPrinter):
             if len(node.args) == 3:
                 return constant_integer(node.args[2])
             return self._max_decimal_scale(node.args)
-        if name == "if" and len(node.args) == 3:
-            return self._max_decimal_scale(node.args[1:])
-        if name == "multiif" and len(node.args) % 2 == 1:
-            return self._max_decimal_scale([*node.args[1:-1:2], node.args[-1]])
-        if name in {"coalesce", "ifnull"}:
-            return self._max_decimal_scale(node.args)
+        branch_values = _branch_values(node)
+        if branch_values is not None:
+            return self._max_decimal_scale(branch_values)
         return None
 
     def _max_decimal_scale(self, values: Sequence[ast.Expr]) -> int | None:
