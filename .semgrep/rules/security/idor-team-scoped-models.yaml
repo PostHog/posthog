@@ -343,6 +343,7 @@ rules:
                               |MetricRecordingRule
                               |MetricsDashboardDiscovery
                               |MetricsDashboardSuggestion
+                              |JoinCandidate
                               |RelationshipProposal
                               |UsageSnapshot
                               |MCPAnalyticsSubmission
@@ -903,6 +904,7 @@ rules:
                         |MetricPrecomputedMetric
                         |MetricsDashboardDiscovery
                         |MetricsDashboardSuggestion
+                        |JoinCandidate
                         |RelationshipProposal
                         |UsageSnapshot
                         |MCPAnalyticsWrapped

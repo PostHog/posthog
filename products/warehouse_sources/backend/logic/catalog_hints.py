@@ -7,7 +7,7 @@ credential-shaped text.
 """
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from uuid import UUID
 
 from django.db import transaction
@@ -204,6 +204,19 @@ def _refuse_over_cap(team_id: int, source_id: UUID, keys: set[tuple[str, str]]) 
             f"A source holds at most {MAX_HINTS_PER_SOURCE} descriptions. Send descriptions for the tables "
             "people query most."
         )
+
+
+def listed_source_tables(team_id: int, names: Mapping[UUID, Collection[str]]) -> dict[UUID, dict[str, SourceTable]]:
+    """The tables that the given names can refer to in each given source, keyed by every name a table answers to.
+
+    The result holds only the team's live sources, so a source that is absent from it is deleted or belongs to
+    another team.
+    """
+    source_ids = ExternalDataSource.objects.filter(team_id=team_id, id__in=list(names)).exclude(deleted=True)
+    return {
+        source_id: _source_tables(team_id, source_id, set(names[source_id]))
+        for source_id in source_ids.values_list("id", flat=True)
+    }
 
 
 def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, SourceTable]:

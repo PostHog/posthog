@@ -20,6 +20,14 @@ from ..logic.certifications import (
 )
 from ..logic.drift import compute_drift
 from ..logic.execution import MAX_METRIC_RUN_PAGES, run_metric
+from ..logic.join_candidates import (
+    MAX_CANDIDATES_PER_CALL,
+    JoinCandidateSpec,
+    JoinCandidatesRefused,
+    SourceNotFound,
+    TooManyJoinCandidates,
+    save_join_candidates,
+)
 from ..logic.metric_reads import (
     get_metric_summary,
     live_metric_ids,
@@ -90,6 +98,11 @@ __all__ = [
     "SEARCH_DEFAULT_LIMIT",
     "search_catalog",
     "HogQLMetricDefinition",
+    "JoinCandidateSpec",
+    "JoinCandidatesRefused",
+    "MAX_CANDIDATES_PER_CALL",
+    "SourceNotFound",
+    "TooManyJoinCandidates",
     "Metric",
     "MetricBulkSkip",
     "MetricListFilters",
@@ -137,6 +150,7 @@ __all__ = [
     "relationships_for_team",
     "revoke_certification",
     "run_metric",
+    "save_join_candidates",
     "soft_delete_metric",
     "start_usage_scan",
     "update_metric",

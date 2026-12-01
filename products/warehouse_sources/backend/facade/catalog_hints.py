@@ -1,12 +1,14 @@
-"""Catalog hints from a project's source code, for this product's presentation layer."""
+"""Catalog hints from a project's source code, and the source tables that the hints and the data catalog name."""
 
 from products.warehouse_sources.backend.logic.catalog_hints import (
     MAX_DESCRIPTION_LENGTH,
     MAX_HINTS_PER_CALL,
     DescriptionHint,
     HintsRefused,
+    SourceTable,
     TooManyHints,
     candidate_table_names,
+    listed_source_tables,
     save_description_hints,
 )
 
@@ -15,7 +17,9 @@ __all__ = [
     "MAX_HINTS_PER_CALL",
     "DescriptionHint",
     "HintsRefused",
+    "SourceTable",
     "TooManyHints",
     "candidate_table_names",
+    "listed_source_tables",
     "save_description_hints",
 ]

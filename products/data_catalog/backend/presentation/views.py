@@ -4,6 +4,8 @@ Thin: validate via the serializer, call the facade, serialize the result. Domain
 (name uniqueness, upsert, rename, validation, drift, approval) live in the logic layer behind the facade.
 """
 
+import uuid
+from collections import Counter
 from functools import reduce
 from operator import or_
 from typing import Any, cast
@@ -16,23 +18,25 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action as drf_action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
-from rest_framework.throttling import BaseThrottle
+from rest_framework.throttling import BaseThrottle, SimpleRateThrottle
 from rest_framework.views import APIView
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import PrecountedLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
-from posthog.event_usage import get_request_analytics_properties
+from posthog.event_usage import get_request_analytics_properties, report_user_action
 from posthog.helpers.full_text_search import build_search_vector
 from posthog.models import Team, User
+from posthog.permissions import request_subject
 from posthog.rate_limit import (
+    BurstRateThrottle,
     ClickHouseBurstRateThrottle,
     ClickHouseSustainedRateThrottle,
     HogQLQueryThrottle,
@@ -40,15 +44,29 @@ from posthog.rate_limit import (
     MetricSearchSustainedRateThrottle,
     MetricWriteBurstRateThrottle,
     MetricWriteSustainedRateThrottle,
+    PersonalApiKeyRateThrottle,
+    SustainedRateThrottle,
 )
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+
 from ..facade import api
-from ..facade.enums import HOGQL_DEFINITION_KIND, INSIGHT_DEFINITION_KINDS, NODE_DEFINITION_KINDS
+from ..facade.enums import (
+    HOGQL_DEFINITION_KIND,
+    INSIGHT_DEFINITION_KINDS,
+    NODE_DEFINITION_KINDS,
+    JoinCandidateOrigin,
+    JoinCandidateTargetKind,
+)
 from ..facade.models import Metric, RelationshipProposal, TableCertification
 from .serializers import (
     CatalogAttentionSerializer,
     CertificationCreateSerializer,
     CertificationSerializer,
+    JoinCandidatesRequestSerializer,
+    JoinCandidatesResponseSerializer,
     MetricApproveRequestSerializer,
     MetricAvailabilitySerializer,
     MetricBulkApproveResponseSerializer,
@@ -98,6 +116,39 @@ def _require_usage_enabled(request: Request, team: Team) -> None:
 
 _NO_USAGE_SCAN = "No usage scan has finished for this project yet."
 _USAGE_404 = OpenApiResponse(description="Usage is not enabled for this project, or no scan has finished.")
+
+
+JOIN_CANDIDATES_SAVED_EVENT = "data catalog join candidates saved"
+MAX_LISTED_REFUSALS = 20
+
+
+class JoinCandidatesSourceThrottle(SimpleRateThrottle):
+    """One bucket per source, because each call can store joins that a later probe runs queries for."""
+
+    scope = "data_catalog_join_candidates_source"
+    rate = "30/hour"
+
+    def get_cache_key(self, request: Request, view: APIView) -> str | None:
+        # The project in the key keeps a caller from charging another project's source, and the parsed UUID
+        # gives every spelling of an id the same bucket. A body with no valid id fails validation later.
+        data: object = request.data
+        if not isinstance(data, dict):
+            return None
+        try:
+            source_id = uuid.UUID(str(data.get("source_id")))
+        except ValueError:
+            return None
+        team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
+        return self.cache_format % {"scope": self.scope, "ident": f"{team_id}:{source_id}"}
+
+
+def _join_candidate_refusal_message(reasons: dict[int, str]) -> str:
+    # The API error response carries only the first error it finds, so every refusal goes into one message.
+    # Without that, an agent learns about one bad candidate per call.
+    listed = [f"candidates[{index}]: {reason}" for index, reason in sorted(reasons.items())[:MAX_LISTED_REFUSALS]]
+    if len(reasons) > MAX_LISTED_REFUSALS:
+        listed.append(f"{len(reasons) - MAX_LISTED_REFUSALS} more candidates are refused.")
+    return f"Nothing was stored. Fix or remove these candidates and send the batch again. {' '.join(listed)}"
 
 
 class CatalogSearchFilter(SearchFilter):
@@ -723,6 +774,67 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def metric_availability(self, request: Request, **kwargs) -> Response:
         """Whether the project has any live metric. Skips the list's per-table access checks, which build the whole HogQL schema."""
         return Response(MetricAvailabilitySerializer({"has_metrics": api.metrics_for_team(self.team).exists()}).data)
+
+    @validated_request(
+        request_serializer=JoinCandidatesRequestSerializer,
+        responses={
+            200: OpenApiResponse(response=JoinCandidatesResponseSerializer, description="The candidates are stored."),
+            404: OpenApiResponse(description="This project has no live warehouse source with this id."),
+        },
+        summary="Send joins taken from the project's code",
+        description=(
+            "Stores joins that an agent took from the project's source code, for the tables of a warehouse source: "
+            "a relation the database does not enforce, a column that stores another source's id, or the column the "
+            "code passes to PostHog identify. Each candidate names its tables and columns the way the sources list "
+            "them, so the tables do not need to have synced. After the tables sync, each candidate is probed, and "
+            "the ones that pass become relationship proposals. The call stores nothing when any candidate names a "
+            "table or column that its source does not have."
+        ),
+    )
+    @action(
+        methods=["POST"],
+        detail=False,
+        required_scopes=["data_catalog:write", "external_data_source:read"],
+        throttle_classes=[BurstRateThrottle, SustainedRateThrottle, JoinCandidatesSourceThrottle],
+    )
+    def join_candidates(self, request: ValidatedRequest, **kwargs) -> Response:
+        # required_scopes gates tokens, but session users carry no scopes and AccessControlPermission only checks
+        # the data_catalog resource. The candidates name the tables of warehouse sources, so check that resource.
+        if not authorization.check(
+            resource=Resource(type=ResourceType.EXTERNAL_DATA_SOURCE, project_id=self.team_id),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        ):
+            raise PermissionDenied("You need warehouse source access to send join candidates.")
+        data = request.validated_data
+        candidates = [
+            api.JoinCandidateSpec(
+                **{
+                    **candidate,
+                    "target_kind": JoinCandidateTargetKind(candidate["target_kind"]),
+                    "origin": JoinCandidateOrigin(candidate["origin"]),
+                }
+            )
+            for candidate in data["candidates"]
+        ]
+        try:
+            saved = api.save_join_candidates(
+                team_id=self.team_id, source_id=data["source_id"], candidates=candidates, user=cast(User, request.user)
+            )
+        except api.SourceNotFound:
+            raise NotFound("This project has no live warehouse source with this id.")
+        except api.JoinCandidatesRefused as refused:
+            raise ValidationError({"candidates": [_join_candidate_refusal_message(refused.reasons)]})
+        except api.TooManyJoinCandidates as error:
+            raise ValidationError({"candidates": [str(error)]})
+        report_user_action(
+            cast(User, request.user),
+            JOIN_CANDIDATES_SAVED_EVENT,
+            {"candidates": saved, "origins": dict(Counter(candidate.origin.value for candidate in candidates))},
+            team=self.team,
+            request=request,
+        )
+        return Response(JoinCandidatesResponseSerializer({"saved": saved}).data)
 
 
 class CatalogAttentionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
