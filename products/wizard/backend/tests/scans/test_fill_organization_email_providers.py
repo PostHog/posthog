@@ -85,3 +85,30 @@ def test_sends_the_stored_email_providers_of_each_organization(
 
         # Organizations are sent in id order.
         assert FakeClient.sent == {key: organizations[key] for key in sorted(organizations)[:sent]}
+
+
+@pytest.mark.django_db
+def test_sends_a_list_again_when_a_scan_changes_it_during_the_send(organizations: dict[str, list[str]]) -> None:
+    organization_id = sorted(organizations)[0]
+    flush = FakeClient.flush
+
+    def flush_after_a_scan(client: FakeClient, timeout_seconds: float | None) -> None:
+        flush(client, timeout_seconds)
+        if not WizardDetectedTool.objects.unscoped().filter(kind="Mailgun").exists():
+            team = Team.objects.filter(organization_id=organization_id).first()
+            assert team is not None
+            now = timezone.now()
+            WizardDetectedTool.objects.for_team(team.id).create(
+                team=team, workspace_fingerprint="w", kind="Mailgun", first_seen_at=now, last_seen_at=now
+            )
+
+    with (
+        patch.object(posthoganalytics, "Client", FakeClient),
+        patch.object(posthoganalytics, "disabled", False),
+        patch.object(FakeClient, "sent", {}),
+        patch.object(FakeClient, "failing_from", None),
+        patch.object(FakeClient, "flush", flush_after_a_scan),
+    ):
+        call_command(COMMAND, "--apply")
+
+        assert FakeClient.sent[organization_id] == sorted([*organizations[organization_id], "Mailgun"])

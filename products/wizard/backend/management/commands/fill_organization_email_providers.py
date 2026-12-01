@@ -45,22 +45,31 @@ class Command(BaseCommand):
         organizations_per_provider: Counter[str] = Counter()
         try:
             for batch in organization_ids_with_email_providers(limit=limit, organization_id=options["organization_id"]):
+                queued: dict[str, list[str]] = {}
                 for organization_id in batch:
                     providers = organization_email_providers(organization_id)
                     if not providers:
                         # The replica can still list rows that the writer has deleted.
                         continue
-                    if client and send_organization_email_providers(organization_id, providers, client=client) is None:
-                        raise CommandError("An event was not queued. Run again to resend everything.")
+                    if client:
+                        self._send(client, organization_id, providers)
+                    queued[organization_id] = providers
                     organizations += 1
                     organizations_per_provider.update(providers)
                 if client:
-                    client.flush(timeout_seconds=None)
-                    if errors:
-                        raise CommandError(
-                            f"Sending failed after at most {organizations} organizations: {errors[0]}. "
-                            "Run again to resend everything."
-                        )
+                    self._flush(client, errors, organizations)
+                    # A scan between the read and the flush sends a newer list that this batch can overwrite.
+                    # Sending the current list again after the flush leaves the newer list last.
+                    changed = {
+                        organization_id: current
+                        for organization_id, providers in queued.items()
+                        if (current := organization_email_providers(organization_id)) != providers
+                    }
+                    for organization_id, providers in changed.items():
+                        self._send(client, organization_id, providers)
+                    if changed:
+                        self._flush(client, errors, organizations)
+                        self.stdout.write(f"Sent {len(changed)} organizations again, a scan changed their list")
                 self.stdout.write(f"{'Sent' if client else 'Counted'} {organizations} organizations so far")
         finally:
             if client:
@@ -72,6 +81,20 @@ class Command(BaseCommand):
             f"{'Sent' if client else 'Dry run, nothing sent. Would send'} email_providers "
             f"for {organizations} organizations"
         )
+
+    @staticmethod
+    def _send(client: posthoganalytics.Client, organization_id: str, providers: list[str]) -> None:
+        if send_organization_email_providers(organization_id, providers, client=client) is None:
+            raise CommandError("An event was not queued. Run again to resend everything.")
+
+    @staticmethod
+    def _flush(client: posthoganalytics.Client, errors: list[Exception], organizations: int) -> None:
+        client.flush(timeout_seconds=None)
+        if errors:
+            raise CommandError(
+                f"Sending failed after at most {organizations} organizations: {errors[0]}. "
+                "Run again to resend everything."
+            )
 
     @staticmethod
     def _client(errors: list[Exception]) -> posthoganalytics.Client:
