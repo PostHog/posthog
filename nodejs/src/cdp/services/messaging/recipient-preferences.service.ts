@@ -41,6 +41,9 @@ end
 if redis.call('ZSCORE', KEYS[1], member) then
     return take_slot()
 end
+if deadline > 0 then
+    redis.call('ZADD', KEYS[2], 'NX', deadline, member)
+end
 local ahead = redis.call('ZRANK', KEYS[2], member) or redis.call('ZCARD', KEYS[2])
 if redis.call('ZCARD', KEYS[1]) + ahead < max then
     return take_slot()
@@ -59,7 +62,6 @@ for _ = 0, ahead do
     times[#times + 1] = slot
 end
 if deadline > 0 and slot < deadline then
-    redis.call('ZADD', KEYS[2], 'NX', deadline, member)
     local last = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
     redis.call('PEXPIRE', KEYS[2], tonumber(last[2]) - now)
 else

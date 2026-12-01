@@ -735,7 +735,13 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect((results[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(hogFlow.id)
         })
 
-        it('releases the place in the frequency cap line of a held send whose run is canceled', async () => {
+        it.each([
+            ['is canceled', (invocation: CyclotronJobInvocation) => (invocation.cancelRequestedAt = DateTime.now())],
+            [
+                'lost its workflow',
+                (invocation: CyclotronJobInvocation) => (invocation.functionId = new UUIDT().toString()),
+            ],
+        ])('releases the place in the frequency cap line of a held send whose run %s', async (_label, leave) => {
             const valkey = createFrequencyCapValkeyPool(hub)!
             const line = { key: `@posthog/workflows-frequency-cap/test/${new UUIDT()}/held`, member: 'held-send' }
             await valkey.useClient({ name: 'test' }, (client) =>
@@ -745,7 +751,7 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 event: { distinct_id: 'distinct_A_1', properties: {} } as any,
                 currentAction: { id: 'email', startedAtTimestamp: Date.now(), frequencyCapHoldLine: line },
             })
-            invocation.cancelRequestedAt = DateTime.now()
+            leave(invocation)
 
             await processor.processInvocations([invocation])
 

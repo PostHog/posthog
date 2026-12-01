@@ -851,7 +851,6 @@ describe('RecipientPreferencesService', () => {
                     nextSlotAt: start + 2 * day,
                     hold: { deadlineAt: start + 2 + 2 * day },
                 })
-                // Its slot frees after its hold would end, so it skips and does not join the line.
                 expect(await checkHeld(tooLate, start + 3)).toMatchObject({ capped: true, hold: null })
 
                 // The slot frees before the held sends wake. A new send waits behind both of them.
@@ -865,6 +864,18 @@ describe('RecipientPreferencesService', () => {
                     nextSlotAt: start + 2 * day + 1,
                 })
                 expect(await checkHeld(first, start + day + 1, heldUntil(start + 1 + 2 * day))).toEqual({
+                    capped: false,
+                })
+            })
+
+            it('ranks a held send that has no place in line, such as one held before a deploy, by its deadline', async () => {
+                frequencyCap = { max_messages: 1, window_days: 1, hold_hours: 48 }
+                const [heldEarlier, newer] = [1, 2].map(() => createFunctionStepInvocation(action))
+
+                expect(await sendAt(emailAction(), start)).toBe(false)
+                await checkHeld(newer, start + 2)
+
+                expect(await checkHeld(heldEarlier, start + day + 1, heldUntil(start + 1 + 2 * day))).toEqual({
                     capped: false,
                 })
             })

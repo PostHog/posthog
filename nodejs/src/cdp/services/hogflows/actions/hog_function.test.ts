@@ -739,8 +739,16 @@ describe('HogFunctionHandler', () => {
         )
     })
 
-    it('should not let a capped send that resumes on the email queue hold', async () => {
+    it('should skip, not hold, a capped send that resumes on the email queue', async () => {
         // A hold here would drop the pending send that the email queue continuation carries.
+        ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockImplementationOnce(
+            (_invocation, _action, { canHold }: { canHold: boolean }) =>
+                Promise.resolve({
+                    capped: true,
+                    nextSlotAt: Date.now() + hour,
+                    hold: canHold ? { deadlineAt: Date.now() + 2 * hour, line: heldLine } : null,
+                })
+        )
         invocation.state.currentAction!.hogFunctionState = {
             globals: { ...createExampleHogFlowInvocation(invocation.hogFlow).state.event, inputs: {} } as any,
             timings: [],
@@ -753,11 +761,8 @@ describe('HogFunctionHandler', () => {
 
         await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
 
-        expect(mockRecipientPreferencesService.checkFrequencyCap).toHaveBeenCalledWith(
-            expect.anything(),
-            action,
-            expect.objectContaining({ canHold: false })
-        )
+        expect(invocationResult.invocation.state.currentAction?.frequencyCapHoldDeadlineAt).toBeUndefined()
+        expect(invocationResult.metrics).toMatchObject([{ metric_name: 'message_frequency_capped', count: 1 }])
     })
 
     it.each([

@@ -24,12 +24,14 @@ import { CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
 // Read before the run executes, which replaces the current action state in place.
-function frequencyCapHoldLines(invocations: CyclotronJobInvocation[]): Map<string, FrequencyCapLine> {
-    const lines = new Map<string, FrequencyCapLine>()
+function frequencyCapHoldLines(
+    invocations: CyclotronJobInvocation[]
+): Map<string, { teamId: number; line: FrequencyCapLine }> {
+    const lines = new Map<string, { teamId: number; line: FrequencyCapLine }>()
     for (const item of invocations) {
         const line = (item.state as HogFlowInvocationContext | undefined)?.currentAction?.frequencyCapHoldLine
         if (line) {
-            lines.set(item.id, line)
+            lines.set(item.id, { teamId: item.teamId, line })
         }
     }
     return lines
@@ -60,18 +62,19 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         return results
     }
 
-    // One place for every way a held send leaves its step: sent, skipped, filtered, canceled, or exited.
     private async releaseLeftFrequencyCapHolds(
-        heldLines: Map<string, FrequencyCapLine>,
+        heldLines: Map<string, { teamId: number; line: FrequencyCapLine }>,
         results: CyclotronJobInvocationResult[]
     ): Promise<void> {
+        const resultsById = new Map(results.map((result) => [result.invocation.id, result]))
         await Promise.all(
-            results.map(async (result) => {
-                const line = heldLines.get(result.invocation.id)
-                const lineNow = (result.invocation.state as HogFlowInvocationContext | undefined)?.currentAction
+            [...heldLines].map(async ([id, { teamId, line }]) => {
+                const result = resultsById.get(id)
+                const lineNow = (result?.invocation.state as HogFlowInvocationContext | undefined)?.currentAction
                     ?.frequencyCapHoldLine
-                if (line && (result.finished || lineNow?.member !== line.member)) {
-                    await this.recipientPreferencesService.releaseFrequencyCapHold(result.invocation.teamId, line)
+                // A run dropped while loading has no result and leaves its step too.
+                if (!result || result.finished || lineNow?.member !== line.member || lineNow.key !== line.key) {
+                    await this.recipientPreferencesService.releaseFrequencyCapHold(teamId, line)
                 }
             })
         )

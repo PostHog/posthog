@@ -764,8 +764,7 @@ function retryOrFailRenderTimeout(
 
 type FrequencyCapHold = { until: DateTime; deadlineAt: string; line: FrequencyCapLine; firstHold: boolean }
 
-// Up to a minute past the slot, so a worker whose clock runs behind the clock that recorded the oldest
-// send still finds the slot free when it wakes. The line, not the wake order, decides which send goes first.
+// Up to a minute past the slot, so a worker whose clock runs behind still finds the slot free when it wakes.
 const FREQUENCY_CAP_HOLD_JITTER_MS = 60_000
 function frequencyCapHoldExpired(invocation: CyclotronJobInvocationHogFlow): boolean {
     const currentAction = invocation.state.currentAction
