@@ -2891,7 +2891,7 @@ model-crossings	products.logs.backend.models.LogsRetentionRule	posthog.models.te
 model-crossings	products.logs.backend.models.LogsRetentionRule	posthog.models.team.logs_retention	write(bulk_update)	1
 model-crossings	products.logs.backend.models.TeamLogsConfig	posthog.api.team.integration_config	drf-model-serializer	1
 model-crossings	products.mcp_analytics.backend.models.MCPIntentClusterSnapshot	posthog.temporal.mcp_analytics.intent_clustering.activities	write(update_or_create)	1
-model-crossings	products.mcp_store.backend.models.MCPServerInstallation	ee.hogai.tools.call_mcp_server.installations	instance-single	2
+model-crossings	products.mcp_store.backend.models.MCPServerInstallation	ee.hogai.tools.call_mcp_server.installations	instance-single	1
 model-crossings	products.notebooks.backend.models.Notebook	ee.hogai.context.entity_search.context	in-collection	1
 model-crossings	products.notebooks.backend.models.Notebook	ee.hogai.context.notebook.context	instance-single	1
 model-crossings	products.notebooks.backend.models.Notebook	ee.hogai.tools.read_data.tool	instance-many(aget)	1
@@ -3190,8 +3190,6 @@ model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTab
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.presentation.views.table	construct	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.presentation.views.table	drf-model-serializer	2
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.presentation.views.table	instance-many(all)	1
-model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.presentation.views.table	instance-many(filter)	1
-model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.data_warehouse.backend.presentation.views.table	write(create,delete)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.demo.backend.logic.products.hedgebox.matrix	instance-single	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.demo.backend.logic.products.hedgebox.matrix	write(create)	1
 model-crossings	products.warehouse_sources.backend.models.table.DataWarehouseTable	products.engineering_analytics.backend.management.commands.seed_engineering_analytics	instance-single	1
