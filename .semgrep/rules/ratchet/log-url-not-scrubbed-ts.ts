@@ -37,6 +37,12 @@ function messagesJoinedLater(globals: any) {
     addLog('debug', scrubbed.join(' '))
 }
 
+function scrubbedLocal(url: string) {
+    const scrubbedUrl = scrubUrlForLogs(url)
+    // ok: log-url-not-scrubbed-ts
+    logger.info('fetching', { url: scrubbedUrl })
+}
+
 function resultLogs(result: any, invocation: any) {
     // ruleid: log-url-not-scrubbed-ts
     result.logs.push({ level: 'info', message: `Fetched ${invocation.state.fetchUrl}` })

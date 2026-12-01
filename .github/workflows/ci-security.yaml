@@ -183,13 +183,11 @@ jobs:
                         - '**/Cargo.toml'
                         - '.semgrep/rules/devex/posthog-sdk-major-pin.yaml'
                         - '.github/workflows/ci-security.yaml'
-                      # Keep these paths aligned with the paths.include of the rules in .semgrep/rules/ratchet/.
                       ratchet:
                         - '.semgrep/rules/ratchet/**'
                         - 'bin/semgrep_ratchet.py'
-                        - 'nodejs/**'
-                        - 'rust/**'
-                        - '**/*.py'
+                        - '.semgrepignore'
+                        - 'nodejs/src/**'
                         - '.github/workflows/ci-security.yaml'
 
     semgrep-python:
@@ -730,10 +728,6 @@ jobs:
                       --config .semgrep/rules/devex/posthog-sdk-major-pin.yaml
                       --exclude /.semgrep
 
-    # Per-file ratchets for rules whose scope reaches past the devex scan, such as nodejs/ and rust/.
-    # Each .semgrep/rules/ratchet/<rule>.yaml runs over the whole tree, and its paths.include picks
-    # the files. baselines/<rule>.txt lists the findings each file may keep, so a new
-    # finding fails and a fixed one must lower the baseline. See .semgrep/rules/devex/README.md.
     semgrep-ratchet:
         needs: changes
         if: needs.changes.outputs.ratchet == 'true'

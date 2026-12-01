@@ -32,22 +32,26 @@ const CREDENTIAL_QUERY_PARAMS = new Set([
     'id_token_hint',
 ])
 
-const AUTHORITY = /^([\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/)([^/?#]*)/
+const CREDENTIAL_NAME_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|credential|api_?key)$/
+
+const SCHEME = /^[\x00-\x20]*([A-Za-z][A-Za-z0-9+.-]*):/
+const SCHEME_RELATIVE = /^[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\//
+const SPECIAL_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp', 'file'])
 
 const START = String.raw`(?:(?<=%[0-9A-Fa-f]{2})|\b)`
 const UNDERSCORE = String.raw`(?:_|%5[Ff])`
 const HYPHEN = String.raw`(?:-|%2[Dd])`
-const TOKEN_CHAR = String.raw`(?:[A-Za-z0-9._~+=-]|%[0-9A-Fa-f]{2})`
+const body = (chars: string): string => String.raw`(?:[${chars}]|%[0-9A-Fa-f]{2})`
 
 const SECRET_SHAPES = new RegExp(
     [
-        String.raw`${START}ph[sxarhe]${UNDERSCORE}[A-Za-z0-9]+`,
-        String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)${TOKEN_CHAR}+`,
-        String.raw`${START}gh[pousr]${UNDERSCORE}[A-Za-z0-9]+`,
-        String.raw`${START}github${UNDERSCORE}pat${UNDERSCORE}[A-Za-z0-9_]+`,
-        String.raw`${START}sk${HYPHEN}ant${HYPHEN}[A-Za-z0-9_-]+`,
-        String.raw`${START}sk${HYPHEN}[A-Za-z0-9_-]{16,}`,
-        String.raw`${START}xox[bpa]${HYPHEN}[A-Za-z0-9-]+`,
+        String.raw`${START}ph[sxarhe]${UNDERSCORE}${body('A-Za-z0-9')}+`,
+        String.raw`${START}[Bb][Ee][Aa][Rr][Ee][Rr](?:\s+|%20|\+)${body('A-Za-z0-9._~+/=-')}+`,
+        String.raw`${START}gh[pousr]${UNDERSCORE}${body('A-Za-z0-9')}+`,
+        String.raw`${START}github${UNDERSCORE}pat${UNDERSCORE}${body('A-Za-z0-9_')}+`,
+        String.raw`${START}sk${HYPHEN}ant${HYPHEN}${body('A-Za-z0-9_-')}+`,
+        String.raw`${START}sk${HYPHEN}${body('A-Za-z0-9_-')}{16,}`,
+        String.raw`${START}xox[bpa]${HYPHEN}${body('A-Za-z0-9-')}+`,
     ].join('|'),
     'g'
 )
@@ -63,13 +67,60 @@ const asText = (value: unknown): string => {
     }
 }
 
-const stripUserInfo = (head: string): string => {
-    const match = AUTHORITY.exec(head)
-    if (!match || !match[2].includes('@')) {
-        return head
+const authorityStart = (text: string): { start: number; special: boolean } | null => {
+    const scheme = SCHEME.exec(text)
+    if (scheme && SPECIAL_SCHEMES.has(scheme[1].toLowerCase())) {
+        let start = scheme[0].length
+        while (text[start] === '/' || text[start] === '\\') {
+            start++
+        }
+        return { start, special: true }
     }
-    const host = match[2].slice(match[2].lastIndexOf('@') + 1)
-    return `${match[1]}${host}${head.slice(match[0].length)}`
+    const prefix = SCHEME_RELATIVE.exec(text)
+    return prefix ? { start: prefix[0].length, special: false } : null
+}
+
+const delimiterAfter = (text: string, from: number, special: boolean): number => {
+    const rest = text.slice(from).search(special ? /[/\\?#]/ : /[/?#]/)
+    return rest < 0 ? text.length : from + rest
+}
+
+const hasInvalidPort = (authority: string): boolean => {
+    const port = authority.startsWith('[')
+        ? authority.slice(authority.indexOf(']') + 1).replace(/^:/, '')
+        : authority.slice(authority.indexOf(':') + 1)
+    return authority.includes(':') && !/^\d*$/.test(port)
+}
+
+const stripUserInfo = (text: string): string => {
+    const authority = authorityStart(text)
+    if (!authority) {
+        return text
+    }
+    const { start, special } = authority
+    const end = delimiterAfter(text, start, special)
+    let at = text.lastIndexOf('@', end - 1)
+    if (at < start && hasInvalidPort(text.slice(start, end))) {
+        const next = text.indexOf('@', end)
+        at = next < 0 ? -1 : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
+    }
+    return at < start ? text : `${text.slice(0, start)}${text.slice(at + 1)}`
+}
+
+const clearParsedUserInfo = (text: string): string => {
+    let url: URL
+    try {
+        url = new URL(text)
+    } catch {
+        return text
+    }
+    if (!url.username && !url.password) {
+        return text
+    }
+    url.username = ''
+    url.password = ''
+    url.hash = ''
+    return url.href
 }
 
 const paramName = (name: string): string => {
@@ -82,14 +133,18 @@ const paramName = (name: string): string => {
 
 const redactParam = (param: string): string => {
     const equals = param.indexOf('=')
-    if (equals < 0 || !CREDENTIAL_QUERY_PARAMS.has(paramName(param.slice(0, equals)))) {
+    if (equals < 0) {
+        return param
+    }
+    const name = paramName(param.slice(0, equals))
+    if (!CREDENTIAL_QUERY_PARAMS.has(name) && !CREDENTIAL_NAME_SUFFIX.test(name)) {
         return param
     }
     return `${param.slice(0, equals)}=${REDACTED}`
 }
 
 export const scrubUrlForLogs = (value: unknown): string => {
-    const withoutFragment = asText(value).split('#', 1)[0]
+    const withoutFragment = clearParsedUserInfo(stripUserInfo(asText(value))).split('#', 1)[0]
     const queryStart = withoutFragment.indexOf('?')
     const head = queryStart < 0 ? withoutFragment : withoutFragment.slice(0, queryStart)
     const query =
@@ -100,5 +155,5 @@ export const scrubUrlForLogs = (value: unknown): string => {
                   .split('&')
                   .map(redactParam)
                   .join('&')}`
-    return `${stripUserInfo(head)}${query}`.replace(SECRET_SHAPES, REDACTED)
+    return `${head}${query}`.replace(SECRET_SHAPES, REDACTED)
 }

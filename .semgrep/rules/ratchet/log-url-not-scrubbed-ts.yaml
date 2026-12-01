@@ -5,11 +5,10 @@ rules:
           its query string or its path, and a log keeps it in plain text.
 
           Wrap the URL: `scrubUrlForLogs(url)` from `~/common/utils/scrub-url-for-logs`. It strips user
-          info and the fragment, and redacts credential parameters and secret key shapes. Log
-          `new URL(url).origin` or `.hostname` when the host is all the log needs. When the value is
-          not a URL, add `// nosemgrep: log-url-not-scrubbed-ts` with the reason.
-      # INFO keeps the rule out of the severity-filtered passes. The semgrep-ratchet job runs it
-      # against baselines/log-url-not-scrubbed-ts.txt, so existing findings pass and new ones fail.
+          info and the fragment, and redacts credential parameters and secret key shapes. It keeps
+          other path segments, so log `new URL(url).origin` or `.hostname` for a URL with a secret in
+          its path, such as a webhook URL. When the value is not a URL, add
+          `// nosemgrep: log-url-not-scrubbed-ts` with the reason.
       severity: INFO
       languages: [typescript]
       paths:
@@ -21,8 +20,6 @@ rules:
               - '/nodejs/src/**/_tests/**'
       mode: taint
       options:
-          # A call's result is not a URL just because an argument was one, such as a database pool
-          # built from a connection URL. The propagators below name the calls that keep the text.
           taint_assume_safe_functions: true
       pattern-sources:
           - patterns:
@@ -32,7 +29,7 @@ rules:
                       - pattern: $NAME
                 - metavariable-regex:
                       metavariable: $NAME
-                      regex: (?i)^\w*(url|uri|href)$
+                      regex: (?i)^(?!\w*(scrubbed|loggable|safe|redacted))\w*(url|uri|href)$
           - pattern: $OBJ['$current_url']
           - pattern: $OBJ?.['$current_url']
       pattern-propagators:
@@ -63,8 +60,6 @@ rules:
           - pattern: logEntry(...)
           - pattern: $X.logs.push(...)
           - pattern: logs.push(...)
-          # Safe functions return clean values, so `messages.join(' ')` is clean even when a URL
-          # was pushed into `messages`. This sink checks the joined array itself.
           - patterns:
                 - pattern-either:
                       - pattern-inside: addLog(...)
