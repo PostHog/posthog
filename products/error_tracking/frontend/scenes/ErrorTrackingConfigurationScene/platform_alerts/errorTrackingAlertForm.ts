@@ -41,9 +41,15 @@ export const ALERT_TRIGGERS = Object.values(ErrorTrackingPlatformAlertTriggerApi
 export const ISSUE_FILTER_KEYS = ['name', 'severity', 'assignee', 'first_seen']
 export const UNSUPPORTED_FILTER_KEYS = ['description', 'issue_description', 'fingerprint']
 
-export type AlertEditorView = 'overview' | 'filters' | 'destinations'
 export const MAX_ALERT_NAME_LENGTH = 255
 export const MAX_ALERT_COOLDOWN = 2147483647
+
+export const ALERT_EDITOR_PAGE_TITLES = {
+    filters: 'Filters',
+    destinations: 'Destinations',
+    advanced: 'Advanced options',
+}
+export type AlertEditorView = 'overview' | keyof typeof ALERT_EDITOR_PAGE_TITLES
 
 export interface ErrorTrackingAlertForm {
     name: string

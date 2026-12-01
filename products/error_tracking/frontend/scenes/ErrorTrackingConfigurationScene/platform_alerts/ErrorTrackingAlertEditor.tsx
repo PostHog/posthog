@@ -4,12 +4,11 @@ import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId, useState } from 'react'
 
-import { IconChevronDown, IconChevronRight } from '@posthog/icons'
+import { IconChevronDown } from '@posthog/icons'
 import {
     LemonBanner,
     LemonButton,
     LemonCheckbox,
-    LemonCollapse,
     LemonDropdown,
     LemonInput,
     LemonModal,
@@ -25,6 +24,7 @@ import { ErrorTrackingAlertEditorLogicProps, errorTrackingAlertEditorLogic } fro
 import { ErrorTrackingAlertFilters } from './ErrorTrackingAlertFilters'
 import {
     ALERT_DESTINATION_DESCRIPTION,
+    ALERT_EDITOR_PAGE_TITLES,
     ALERT_TRIGGER_LABELS,
     ALERT_TRIGGERS,
     AlertEditorView,
@@ -41,8 +41,7 @@ export interface ErrorTrackingAlertEditorProps extends ErrorTrackingAlertEditorL
 export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAlertEditorProps): JSX.Element {
     const { alert } = props
     const logic = errorTrackingAlertEditorLogic(props)
-    const { alertForm, alertFormAllErrors, showAlertFormErrors, alertFormChanged, saving, createdAlertId, saveError } =
-        useValues(logic)
+    const { alertForm, alertFormChanged, saving, createdAlertId, saveError } = useValues(logic)
     const { setAlertFormValue, setTrigger } = useActions(logic)
     const { destinations, pendingDestinations, savingDestinations, deletingDestinationIds } = useValues(
         platformAlertDestinationsLogic({ alertId: alert?.id, sourceKind: ERROR_TRACKING_SOURCE })
@@ -51,11 +50,9 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
     const busy = saving || savingDestinations || deletingDestinationIds.size > 0
     const busyReason = busy ? 'Wait for the current changes to finish' : undefined
     const [page, setPage] = useState<AlertEditorView>('overview')
-    const [advancedOpen, setAdvancedOpen] = useState(alertForm.cooldownMinutes !== 0)
     const view = createdAlertId ? 'destinations' : page
-    const title =
-        view === 'filters' ? 'Filters' : view === 'destinations' ? 'Destinations' : alert ? 'Edit alert' : 'New alert'
-    const advancedHasError = showAlertFormErrors && !!alertFormAllErrors.cooldownMinutes
+    const title = view === 'overview' ? (alert ? 'Edit alert' : 'New alert') : ALERT_EDITOR_PAGE_TITLES[view]
+    const cooldownMinutes = alertForm.cooldownMinutes ?? 0
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
 
@@ -154,7 +151,7 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                                 <LemonButton
                                     type="secondary"
                                     fullWidth
-                                    sideIcon={<IconChevronRight />}
+                                    sideIcon={<IconChevronDown className="-rotate-90" />}
                                     onClick={() => setPage('filters')}
                                 >
                                     {alertForm.properties.length
@@ -168,41 +165,49 @@ export function ErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAle
                                 id={`${formId}-destinations`}
                                 type="secondary"
                                 fullWidth
-                                sideIcon={<IconChevronRight />}
+                                sideIcon={<IconChevronDown className="-rotate-90" />}
                                 onClick={() => setPage('destinations')}
                             >
                                 {`Manage destinations (${destinations.length + pendingDestinations.length})`}
                             </LemonButton>
                         </LemonField.Pure>
-                        <LemonCollapse
-                            embedded
-                            size="small"
-                            activeKey={advancedOpen || advancedHasError ? 'advanced' : null}
-                            onChange={(key) => setAdvancedOpen(key === 'advanced')}
-                            panels={[
-                                {
-                                    key: 'advanced',
-                                    header: 'Advanced options',
-                                    content: (
-                                        <LemonField
-                                            name="cooldownMinutes"
-                                            label="Notification cooldown"
-                                            help="Wait between notifications for the same issue. Set to 0 for no cooldown."
-                                        >
-                                            <LemonInput
-                                                type="number"
-                                                min={0}
-                                                max={MAX_ALERT_COOLDOWN}
-                                                step={1}
-                                                className="w-40"
-                                                suffix={<span className="text-muted text-sm">minutes</span>}
-                                            />
-                                        </LemonField>
-                                    ),
-                                },
-                            ]}
-                        />
+                        <LemonField name="cooldownMinutes">
+                            {() => (
+                                <LemonButton
+                                    type="secondary"
+                                    fullWidth
+                                    sideIcon={<IconChevronDown className="-rotate-90" />}
+                                    onClick={() => setPage('advanced')}
+                                    data-attr="error-tracking-platform-alert-advanced-options"
+                                >
+                                    <span className="flex items-center justify-between gap-2 w-full">
+                                        <span>Advanced options</span>
+                                        {cooldownMinutes > 0 && (
+                                            <span className="text-xs font-normal text-muted">
+                                                {`Cooldown: ${cooldownMinutes} min`}
+                                            </span>
+                                        )}
+                                    </span>
+                                </LemonButton>
+                            )}
+                        </LemonField>
                     </fieldset>
+                )}
+                {view === 'advanced' && (
+                    <LemonField
+                        name="cooldownMinutes"
+                        label="Notification cooldown"
+                        help="Wait between notifications for the same issue. Set to 0 for no cooldown."
+                    >
+                        <LemonInput
+                            type="number"
+                            min={0}
+                            max={MAX_ALERT_COOLDOWN}
+                            step={1}
+                            className="w-40"
+                            suffix={<span className="text-muted text-sm">minutes</span>}
+                        />
+                    </LemonField>
                 )}
                 {view === 'filters' && (
                     <LemonField name="properties" help="All filters must match.">

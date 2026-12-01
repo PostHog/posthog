@@ -62,8 +62,9 @@ The error tracking flag also opens this source's configuration and destination A
 Email destinations accept up to 20 arbitrary addresses, including addresses outside the organization, in `email_addresses`.
 In-app destinations name up to 20 project members in `in_app_user_ids`; recipients must have Error tracking access when added and when delivery runs.
 In-app delivery uses the existing notification inbox, including its `real-time-notifications` flag and member notification preferences.
-The alert editor puts the enabled switch beside the save controls and keeps cooldown under **Advanced options**.
-**Filters** and **Destinations** open separate views within the editor. Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
+The alert editor puts the enabled switch beside the save controls.
+**Filters**, **Destinations**, and **Advanced options** open separate views within the editor. Configure the notification cooldown in **Advanced options**.
+Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 

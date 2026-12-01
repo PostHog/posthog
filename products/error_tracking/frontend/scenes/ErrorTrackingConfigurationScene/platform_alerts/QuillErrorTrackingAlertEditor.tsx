@@ -4,12 +4,9 @@ import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId, useState } from 'react'
 
-import { IconChevronDown, IconChevronRight } from '@posthog/icons'
+import { IconChevronDown } from '@posthog/icons'
 import {
     Button,
-    Collapsible,
-    CollapsibleContent,
-    CollapsibleTrigger,
     Dialog,
     DialogBody,
     DialogContent,
@@ -44,6 +41,7 @@ import { errorTrackingAlertEditorLogic } from './errorTrackingAlertEditorLogic'
 import { ErrorTrackingAlertFilters } from './ErrorTrackingAlertFilters'
 import {
     ALERT_DESTINATION_DESCRIPTION,
+    ALERT_EDITOR_PAGE_TITLES,
     ALERT_TRIGGER_LABELS,
     ALERT_TRIGGERS,
     AlertEditorView,
@@ -66,10 +64,9 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
     const busy = saving || savingDestinations || deletingDestinationIds.size > 0
     const busyReason = busy ? 'Wait for the current changes to finish' : undefined
     const [page, setPage] = useState<AlertEditorView>('overview')
-    const [advancedOpen, setAdvancedOpen] = useState(alertForm.cooldownMinutes !== 0)
     const view = createdAlertId ? 'destinations' : page
-    const title =
-        view === 'filters' ? 'Filters' : view === 'destinations' ? 'Destinations' : alert ? 'Edit alert' : 'New alert'
+    const title = view === 'overview' ? (alert ? 'Edit alert' : 'New alert') : ALERT_EDITOR_PAGE_TITLES[view]
+    const cooldownMinutes = alertForm.cooldownMinutes ?? 0
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
     const errors = showAlertFormErrors ? alertFormAllErrors : {}
@@ -143,7 +140,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                                     ? `${alertForm.triggers.length} selected`
                                                     : 'Select triggers'}
                                             </span>
-                                            <IconChevronDown />
+                                            <IconChevronDown className="size-3.5 text-muted-foreground" />
                                         </DropdownMenuTrigger>
                                         <DropdownMenuContent align="start">
                                             {ALERT_TRIGGERS.map((trigger) => (
@@ -173,7 +170,7 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                                 ? `Edit filters (${alertForm.properties.length})`
                                                 : 'Add filters'}
                                         </span>
-                                        <IconChevronRight />
+                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
                                     </Button>
                                     <FieldError>{errors.properties}</FieldError>
                                 </Field>
@@ -186,52 +183,57 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                         onClick={() => setPage('destinations')}
                                     >
                                         <span>{`Manage destinations (${destinations.length + pendingDestinations.length})`}</span>
-                                        <IconChevronRight />
+                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
                                     </Button>
                                 </Field>
-                                <Collapsible
-                                    open={advancedOpen || !!errors.cooldownMinutes}
-                                    onOpenChange={setAdvancedOpen}
-                                >
-                                    <CollapsibleTrigger className="w-full justify-between">
-                                        Advanced options
-                                    </CollapsibleTrigger>
-                                    <CollapsibleContent className="pt-3">
-                                        <Field data-invalid={!!errors.cooldownMinutes}>
-                                            <FieldLabel htmlFor={`${formId}-cooldown`}>
-                                                Notification cooldown
-                                            </FieldLabel>
-                                            <div className="flex items-center gap-2">
-                                                <Input
-                                                    id={`${formId}-cooldown`}
-                                                    type="number"
-                                                    min={0}
-                                                    max={MAX_ALERT_COOLDOWN}
-                                                    step={1}
-                                                    className="w-24"
-                                                    value={alertForm.cooldownMinutes ?? ''}
-                                                    onChange={(event) =>
-                                                        setAlertFormValue(
-                                                            'cooldownMinutes',
-                                                            event.target.value === ''
-                                                                ? undefined
-                                                                : event.target.valueAsNumber
-                                                        )
-                                                    }
-                                                    aria-invalid={!!errors.cooldownMinutes}
-                                                />
-                                                <Text size="sm" variant="muted">
-                                                    minutes
-                                                </Text>
-                                            </div>
-                                            <FieldDescription>
-                                                Wait between notifications for the same issue. Set to 0 for no cooldown.
-                                            </FieldDescription>
-                                            <FieldError>{errors.cooldownMinutes}</FieldError>
-                                        </Field>
-                                    </CollapsibleContent>
-                                </Collapsible>
+                                <Field data-invalid={!!errors.cooldownMinutes}>
+                                    <Button
+                                        variant="outline"
+                                        className="w-full justify-between"
+                                        onClick={() => setPage('advanced')}
+                                        data-attr="error-tracking-platform-alert-advanced-options"
+                                    >
+                                        <span className="flex-1 text-left">Advanced options</span>
+                                        {cooldownMinutes > 0 && (
+                                            <Text size="xs" variant="muted" render={<span />}>
+                                                {`Cooldown: ${cooldownMinutes} min`}
+                                            </Text>
+                                        )}
+                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
+                                    </Button>
+                                    <FieldError>{errors.cooldownMinutes}</FieldError>
+                                </Field>
                             </FieldSet>
+                        )}
+                        {view === 'advanced' && (
+                            <Field data-invalid={!!errors.cooldownMinutes}>
+                                <FieldLabel htmlFor={`${formId}-cooldown`}>Notification cooldown</FieldLabel>
+                                <div className="flex items-center gap-2">
+                                    <Input
+                                        id={`${formId}-cooldown`}
+                                        type="number"
+                                        min={0}
+                                        max={MAX_ALERT_COOLDOWN}
+                                        step={1}
+                                        className="w-24"
+                                        value={alertForm.cooldownMinutes ?? ''}
+                                        onChange={(event) =>
+                                            setAlertFormValue(
+                                                'cooldownMinutes',
+                                                event.target.value === '' ? undefined : event.target.valueAsNumber
+                                            )
+                                        }
+                                        aria-invalid={!!errors.cooldownMinutes}
+                                    />
+                                    <Text size="sm" variant="muted">
+                                        minutes
+                                    </Text>
+                                </div>
+                                <FieldDescription>
+                                    Wait between notifications for the same issue. Set to 0 for no cooldown.
+                                </FieldDescription>
+                                <FieldError>{errors.cooldownMinutes}</FieldError>
+                            </Field>
                         )}
                         {view === 'filters' && (
                             <Field data-invalid={!!errors.properties}>
