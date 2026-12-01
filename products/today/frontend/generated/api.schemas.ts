@@ -882,6 +882,11 @@ export interface SeasonalChecklistItemApi {
     done: boolean | null
     /** Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action. */
     choices: SeasonalChoiceApi[]
+    /**
+     * Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.
+     * @nullable
+     */
+    choices_title: string | null
 }
 
 export interface SeasonalChecklistApi {

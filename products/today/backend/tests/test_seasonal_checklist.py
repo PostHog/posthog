@@ -342,6 +342,7 @@ class TestCampaigns(SimpleTestCase):
                     assert action.button_text, entry.key
                     assert action.path and action.path.startswith("/"), entry.key
                     assert not action.path.startswith("//") and "\\" not in action.path, entry.key
+                assert entry.choices is None or entry.choices_title, entry.key
                 for choice in resolve_choices(entry, viewer):
                     assert choice.path.startswith("/") and not choice.path.startswith("//"), entry.key
 

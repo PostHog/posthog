@@ -11,10 +11,13 @@ import { todaySeasonalChecklistLogic } from './todaySeasonalChecklistLogic'
 export function TodaySeasonalChoices({ item }: { item: SeasonalChecklistItemApi }): JSX.Element {
     const { choiceClicked } = useActions(todaySeasonalChecklistLogic)
     return (
-        <ul className="mt-2 flex flex-col gap-1" data-attr="today-seasonal-checklist-choices">
+        <ul
+            className="ms-12 flex-1 basis-full divide-y divide-border border-t border-border"
+            data-attr="today-seasonal-checklist-choices"
+        >
             {item.choices.map((choice, position) => (
-                <li key={choice.key} className="flex items-center gap-2">
-                    <span className="min-w-0 truncate font-medium">{choice.title}</span>
+                <li key={choice.key} className="flex min-h-10 items-center gap-2 py-1">
+                    <span className="min-w-0 truncate">{choice.title}</span>
                     <span className="text-muted-foreground shrink-0 text-xs">{choice.detail}</span>
                     <span className="ml-auto shrink-0">
                         {choice.done ? (

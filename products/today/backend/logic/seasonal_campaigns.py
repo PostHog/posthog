@@ -30,6 +30,7 @@ class CampaignItem:
     rule: SeasonalItemRule
     action: SeasonalAction | ActionFor
     choices: ChoicesFor | None = None
+    choices_title: str | None = None
 
 
 @frozen
@@ -180,6 +181,7 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 rule=SeasonalItemRule.METRIC_ALERT,
                 action=_key_insight_alerts,
                 choices=_key_insight_choices,
+                choices_title="Your key insights",
             ),
             CampaignItem(
                 key="scout",
@@ -192,11 +194,12 @@ CAMPAIGNS: tuple[Campaign, ...] = (
             CampaignItem(
                 key="flags",
                 title="Check your rollouts before you go",
-                description="These flags are only partly rolled out. Finish, pause, or leave each one as it is.",
+                description="Finish or pause the flags you are still rolling out.",
                 icon=SeasonalItemIcon.TOGGLE,
                 rule=SeasonalItemRule.ROLLING_OUT_FLAGS,
                 action=_own_flags,
                 choices=_rolling_out_flag_choices,
+                choices_title="Your rollouts",
             ),
             CampaignItem(
                 key="experiments",
@@ -206,6 +209,7 @@ CAMPAIGNS: tuple[Campaign, ...] = (
                 rule=SeasonalItemRule.RUNNING_EXPERIMENTS,
                 action=_own_running_experiments,
                 choices=_running_experiment_choices,
+                choices_title="Your running experiments",
             ),
         ),
     ),

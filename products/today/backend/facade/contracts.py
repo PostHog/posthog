@@ -264,6 +264,7 @@ class SeasonalChecklistItem:
     action: SeasonalAction
     done: bool | None
     choices: list[SeasonalChoice] = field(default_factory=list)
+    choices_title: str | None = None
 
 
 @dataclass(frozen=True)

@@ -45,6 +45,7 @@ const checklist: SeasonalChecklistApi = {
                     done: true,
                 },
             ],
+            choices_title: 'Your key insights',
         },
         {
             key: 'errors',
@@ -54,6 +55,7 @@ const checklist: SeasonalChecklistApi = {
             action: { kind: 'open_page', path: '/error_tracking/configuration/alerting', button_text: 'Set up alerts' },
             done: null,
             choices: [],
+            choices_title: null,
         },
         {
             key: 'flags',
@@ -63,6 +65,7 @@ const checklist: SeasonalChecklistApi = {
             action: { kind: 'open_page', path: '/feature_flags', button_text: 'Review flags' },
             done: null,
             choices: [],
+            choices_title: null,
         },
         {
             key: 'mcp',
@@ -72,6 +75,7 @@ const checklist: SeasonalChecklistApi = {
             action: { kind: 'ask_ai', prompt: 'Help me connect PostHog to the Claude app.' },
             done: true,
             choices: [],
+            choices_title: null,
         },
     ],
 }

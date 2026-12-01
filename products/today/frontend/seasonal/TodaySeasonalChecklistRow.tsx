@@ -4,6 +4,7 @@ import {
     IconBell,
     IconBug,
     IconCheck,
+    IconChevronDown,
     IconExternal,
     IconFlag,
     IconGraph,
@@ -102,18 +103,12 @@ function TodaySeasonalActionButton({
 }
 
 export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistItemApi }): JSX.Element {
-    const { doneKeys, nextItemKey } = useValues(todaySeasonalChecklistLogic)
-    const { setItemDone, itemActionClicked } = useActions(todaySeasonalChecklistLogic)
+    const { doneKeys, nextItemKey, openChoicesKey } = useValues(todaySeasonalChecklistLogic)
+    const { setItemDone, itemActionClicked, toggleChoices } = useActions(todaySeasonalChecklistLogic)
     const done = doneKeys.has(item.key)
     const Icon = item.icon ? ICONS[item.icon] : null
     const withChoices = item.choices.length > 0 && !done
-    const actionButton = (
-        <TodaySeasonalActionButton
-            item={item}
-            primary={nextItemKey === item.key}
-            onClick={() => itemActionClicked(item.key)}
-        />
-    )
+    const choicesOpen = withChoices && openChoicesKey === item.key
 
     return (
         <Item data-attr="today-seasonal-checklist-item">
@@ -135,15 +130,31 @@ export function TodaySeasonalChecklistRow({ item }: { item: SeasonalChecklistIte
                 <ItemTitle className={done ? 'text-muted-foreground' : undefined}>{item.title}</ItemTitle>
                 <ItemDescription className="line-clamp-none">{item.description}</ItemDescription>
                 {withChoices ? (
-                    <>
-                        <TodaySeasonalChoices item={item} />
-                        <div className="mt-2">{actionButton}</div>
-                    </>
+                    <Button
+                        variant="link-muted"
+                        size="sm"
+                        className="-ms-2 w-fit"
+                        aria-expanded={choicesOpen}
+                        onClick={() => toggleChoices(item.key)}
+                        data-attr="today-seasonal-checklist-choices-toggle"
+                    >
+                        {item.choices_title} · {item.choices.length}
+                        <IconChevronDown className={choicesOpen ? 'rotate-180' : undefined} />
+                    </Button>
                 ) : null}
             </ItemContent>
             <ItemActions>
-                {done ? <Badge variant="completed">Done</Badge> : withChoices ? null : actionButton}
+                {done ? (
+                    <Badge variant="completed">Done</Badge>
+                ) : (
+                    <TodaySeasonalActionButton
+                        item={item}
+                        primary={nextItemKey === item.key}
+                        onClick={() => itemActionClicked(item.key)}
+                    />
+                )}
             </ItemActions>
+            {choicesOpen ? <TodaySeasonalChoices item={item} /> : null}
         </Item>
     )
 }

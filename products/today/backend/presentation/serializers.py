@@ -627,6 +627,10 @@ class SeasonalChecklistItemSerializer(DataclassSerializer):
         many=True,
         help_text="Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action.",
     )
+    choices_title = serializers.CharField(
+        allow_null=True,
+        help_text="Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.",
+    )
 
     class Meta:
         dataclass = SeasonalChecklistItem
