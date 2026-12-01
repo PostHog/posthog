@@ -11,6 +11,7 @@ from parameterized import parameterized
 from products.replay_vision.backend.models import ReplayObservation, ReplayScanner
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ObservationTrigger
 from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerProvider, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import SWEEP_STATE_FIELDS, ReplayScannerSweepState
 from products.replay_vision.backend.tests.helpers import snapshot_for as _snapshot_for
 
 
@@ -239,6 +240,87 @@ class TestReplayScanner(BaseTest):
         self.assertEqual(scanner.primed_at, stamp)
         self.assertEqual(scanner.estimated_at, stamp)
         self.assertEqual(scanner.estimated_monthly_observations, 1234)
+
+
+def _conditional_update(scanner: ReplayScanner) -> None:
+    stamp = timezone.now() - timedelta(hours=1)
+    moved = ReplayScanner.objects.filter(pk=scanner.pk, last_swept_at=scanner.last_swept_at).update(
+        last_swept_at=stamp, last_seen_session_id="sess-tie", primed_at=stamp, filter_error="bad filter"
+    )
+    assert moved == 1
+
+
+def _bulk_update(scanner: ReplayScanner) -> None:
+    scanner.fast_read_bytes_by_hour = {"2026-01-01T00": 5}
+    scanner.sweep_throttle_factor = 4
+    ReplayScanner.objects.bulk_update([scanner], ["fast_read_bytes_by_hour", "sweep_throttle_factor"])
+
+
+def _targeted_save(scanner: ReplayScanner) -> None:
+    scanner.estimated_monthly_observations = 77
+    scanner.estimated_at = timezone.now()
+    scanner.save(update_fields=["estimated_monthly_observations", "estimated_at"])
+
+
+def _reenable(scanner: ReplayScanner) -> None:
+    ReplayScanner.objects.filter(pk=scanner.pk).update(
+        enabled=False, last_swept_at=timezone.now() - timedelta(days=9), last_seen_session_id="sess-old"
+    )
+    scanner.refresh_from_db()
+    scanner.enabled = True
+    scanner.save()
+
+
+def _edit_the_filter(scanner: ReplayScanner) -> None:
+    ReplayScanner.objects.filter(pk=scanner.pk).update(filter_error="bad filter", filter_error_at=timezone.now())
+    scanner.refresh_from_db()
+    scanner.sampling_rate = 0.5
+    scanner.save()
+
+
+class TestSweepStateMirror(BaseTest):
+    def _state(self, scanner: ReplayScanner) -> ReplayScannerSweepState:
+        return ReplayScannerSweepState.objects.for_team(self.team.id).get(pk=scanner.pk)
+
+    @parameterized.expand(
+        [
+            ("created", lambda scanner: None),
+            ("conditional_update", _conditional_update),
+            ("bulk_update", _bulk_update),
+            ("targeted_save", _targeted_save),
+            ("reenabled", _reenable),
+            ("filter_edited", _edit_the_filter),
+        ]
+    )
+    def test_every_write_path_copies_the_sweep_state(self, _name: str, write) -> None:
+        # Readers will switch to the sweep-state table, so a write path that skips it leaves them stale.
+        scanner = _make_scanner(self.team, sweep_paused_until=timezone.now() + timedelta(hours=1))
+
+        write(scanner)
+
+        scanner.refresh_from_db()
+        state = self._state(scanner)
+        assert {name: getattr(state, name) for name in SWEEP_STATE_FIELDS} == {
+            name: getattr(scanner, name) for name in SWEEP_STATE_FIELDS
+        }
+
+    def test_a_conditional_update_that_matches_nothing_leaves_the_sweep_state_alone(self) -> None:
+        scanner = _make_scanner(self.team)
+        stale_watermark = scanner.last_swept_at - timedelta(days=1)
+
+        moved = ReplayScanner.objects.filter(pk=scanner.pk, last_swept_at=stale_watermark).update(
+            last_swept_at=timezone.now()
+        )
+
+        assert moved == 0
+        assert self._state(scanner).last_swept_at == scanner.last_swept_at
+
+    def test_deleting_a_scanner_deletes_its_sweep_state(self) -> None:
+        scanner = _make_scanner(self.team)
+
+        scanner.delete()
+
+        assert not ReplayScannerSweepState.objects.for_team(self.team.id).exists()
 
 
 class TestReplayObservation(BaseTest):
