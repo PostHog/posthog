@@ -63,7 +63,6 @@ pub struct FrameMissBreakerConfig {
 pub enum FrameLookup {
     Fresh,
     Stale,
-    // No row, or the read failed.
     Miss,
 }
 
@@ -167,14 +166,14 @@ struct TeamBreaker {
 }
 
 // Per-team breaker on the share of Postgres frame lookups that find no stored frame. Each
-// such lookup costs a resolve and an INSERT, and a failed lookup counts as one. A stale row
-// counts as a lookup but not a miss. The in-memory frame TTL equals the row freshness TTL,
-// so every known frame that leaves a pod's cache finds its row stale, while a flood of new
-// frames finds no rows. In-memory cache hits do not count, so repeated frames cannot dilute
-// a flood, and frames cached while the breaker was open cannot close it. While open in
-// `enforce`, cache misses skip the frame store. After the cooldown, at most `probe_lookups`
-// cache misses reach Postgres. Their results close the breaker or open it again, and a
-// probe with no result by the next cooldown counts as failed.
+// such lookup costs a resolve and an INSERT, and a failed lookup counts as one. In-memory
+// cache hits do not count, so repeated frames cannot dilute a flood, and frames cached
+// while the breaker was open cannot close it. While open in `enforce`, cache misses skip
+// the frame store. After the cooldown, at most `probe_lookups` misses reach Postgres. Their
+// results close the breaker or open it again, and a probe with no result by the next
+// cooldown counts as failed.
+// A stale row is a lookup but not a miss. The in-memory frame TTL equals the row freshness
+// TTL, so every known frame that leaves a pod's cache finds its own row stale.
 #[derive(Clone)]
 pub struct FrameMissBreaker {
     config: FrameMissBreakerConfig,
@@ -229,7 +228,6 @@ impl FrameMissBreaker {
         !(open && self.config.mode == FrameMissBreakerMode::Enforce)
     }
 
-    // Records one Postgres lookup. Lookups while open do not count.
     pub fn record(&self, team_id: TeamId, lookup: FrameLookup, now: Instant) {
         if self.config.mode == FrameMissBreakerMode::Off {
             return;
@@ -403,9 +401,8 @@ mod test {
             );
             record_stale(&breaker, FLOOD_TEAM, probe_stale, probe_at);
 
-            // A breaker still half-open stops admitting at the probe size, so only a closed
-            // one admits a sixth cache miss.
-            let admits_past_the_probe = (0..6).all(|_| breaker.admits(FLOOD_TEAM, probe_at));
+            let admits_past_the_probe = (0..=config(FrameMissBreakerMode::Enforce).probe_lookups)
+                .all(|_| breaker.admits(FLOOD_TEAM, probe_at));
             assert_eq!(
                 !admits_past_the_probe, expect_open_after_probe,
                 "{probe_misses} probe misses, {probe_stale} stale"

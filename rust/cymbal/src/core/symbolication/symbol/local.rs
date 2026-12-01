@@ -1092,14 +1092,16 @@ mod test {
                 .unwrap();
         }
 
-        // An open breaker skips the save, so any frame it skipped keeps its day-old row.
         let refreshed: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM posthog_errortrackingstackframe WHERE created_at > now() - interval '1 hour'",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(refreshed, 10);
+        assert_eq!(
+            refreshed, 10,
+            "an open breaker skips the save, so a skipped frame keeps its day-old row"
+        );
     }
 
     async fn insert_release(pool: &PgPool, team_id: i32, days_ago: i32) -> Uuid {
