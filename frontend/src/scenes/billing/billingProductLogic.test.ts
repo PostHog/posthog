@@ -314,6 +314,7 @@ describe('billingProductLogic', () => {
                             {
                                 ...billingJson,
                                 subscription_level: subscriptionLevel,
+                                billing_plan: subscriptionLevel === 'custom' ? BillingPlan.Free : BillingPlan.Paid,
                                 products: billingJson.products.map((product) =>
                                     product.type === 'platform_and_support'
                                         ? { ...product, addons: [subscribedScale] }
@@ -334,6 +335,36 @@ describe('billingProductLogic', () => {
                 expect(
                     logic.values.eventsRetentionPlansAfterUnsubscribe?.map((plan) => plan?.plan_key ?? null) ?? null
                 ).toEqual(expected)
+            }
+        )
+
+        it.each([
+            { subscriptionLevel: 'paid' as const, billingPlan: BillingPlan.Paid, expected: 'all_products' },
+            { subscriptionLevel: 'custom' as const, billingPlan: BillingPlan.Paid, expected: 'all_products' },
+            { subscriptionLevel: 'custom' as const, billingPlan: BillingPlan.Scale, expected: 'all_products' },
+            {
+                subscriptionLevel: 'custom' as const,
+                billingPlan: BillingPlan.Enterprise,
+                expected: 'platform_and_support',
+            },
+            { subscriptionLevel: 'free' as const, billingPlan: BillingPlan.Free, expected: 'platform_and_support' },
+        ])(
+            'deactivates $expected when a $subscriptionLevel level org on the $billingPlan plan leaves Platform and support',
+            async ({ subscriptionLevel, billingPlan, expected }) => {
+                useMocks({
+                    get: {
+                        '/api/organizations/:organization_id/billing/': () => [
+                            200,
+                            { ...billingJson, subscription_level: subscriptionLevel, billing_plan: billingPlan },
+                        ],
+                    },
+                })
+                billingLogic.mount()
+                await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+                const logic = mountProduct('platform_and_support')
+
+                expect(billingLogic.values.canDowngradeToFree).toBe(expected === 'all_products')
+                expect(logic.values.productsToDeactivate).toEqual(expected)
             }
         )
 
