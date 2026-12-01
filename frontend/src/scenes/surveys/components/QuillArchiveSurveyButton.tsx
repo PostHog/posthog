@@ -3,7 +3,6 @@ import { DropdownMenuItem } from '@posthog/quill'
 
 import { useArchiveSurveyResponse } from './useArchiveSurveyResponse'
 
-/** The quill menu row that archives or restores a survey response. */
 export function QuillArchiveSurveyButton({
     surveyId,
     responseUuid,

@@ -171,7 +171,6 @@ export function QuillDataTableView({
 
     const rowIndexByRow = useMemo(() => new Map(rows.map((row, index) => [row, index] as const)), [rows])
     const rowIndexOf = useCallback((row: DataTableRow) => rowIndexByRow.get(row) ?? -1, [rowIndexByRow])
-    // The quill table memoizes its body on these callbacks, so each keeps its identity until what it reads changes.
     const rowProps = useCallback((row: DataTableRow) => onRow(row) as React.ComponentProps<'tr'>, [onRow])
     const renderExpandedRow = useCallback(
         (row: DataTableRow) => expandable?.expandedRowRender?.(row, rowIndexOf(row)) ?? null,
@@ -213,7 +212,6 @@ export function QuillDataTableView({
             columns={quillColumns}
             data={rows}
             size="sm"
-            // No column expands, so the spare width spreads across the columns, as in the Lemon table.
             fullWidth
             stickyHeader={stickyHeader}
             className={allowContentScroll ? 'h-full' : undefined}

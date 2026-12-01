@@ -50,7 +50,6 @@ export function EventsFilter({ query, setQuery, includeHiddenEvents }: EventsFil
     }
 
     if (quillSurface) {
-        // Each event is a picker that replaces it, with a clear button that removes it.
         const shared = {
             groupType: TaxonomicFilterGroupType.Events,
             groupTypes: [TaxonomicFilterGroupType.Events],

@@ -27,7 +27,6 @@ export function copyEventLink(event: Pick<EventType, 'uuid' | 'timestamp' | 'eve
     )
 }
 
-/** The error tracking issue of an exception event. */
 export function errorTrackingIssueUrlForEvent(event: EventType): string | null {
     if (event.event !== '$exception' || !('$exception_issue_id' in event.properties)) {
         return null
@@ -38,7 +37,6 @@ export function errorTrackingIssueUrlForEvent(event: EventType): string | null {
     })
 }
 
-/** The LLM trace an AI event belongs to. */
 export function llmTraceUrlForEvent(event: EventType): string | null {
     if (!('$ai_trace_id' in event.properties)) {
         return null

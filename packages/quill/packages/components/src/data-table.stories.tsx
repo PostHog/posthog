@@ -422,8 +422,6 @@ const visitColumns: ColumnDef<Visit>[] = [
     { accessorKey: 'visitor', header: 'Visitor', enableSorting: false },
 ]
 
-// Rows that head a group render across every column, a row with a referrer can show its details below it, and a footer
-// row offers to load more. Toggle "Loading" to see the bar the table shows while new rows load.
 export const GroupsDetailsAndFooter: Story = {
     render: function Render() {
         const [loading, setLoading] = React.useState(false)

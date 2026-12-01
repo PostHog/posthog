@@ -3,7 +3,6 @@ import { useState } from 'react'
 import { IconEllipsis } from '@posthog/icons'
 import { Button, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 
-/** A cell's actions behind a "…" button, as LemonTable shows `cellActions` in a `More` popover. */
 export function QuillDataTableCellActions({ children }: { children: React.ReactNode }): JSX.Element {
     const [open, setOpen] = useState(false)
 

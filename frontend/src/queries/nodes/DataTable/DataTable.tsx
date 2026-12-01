@@ -821,7 +821,6 @@ export function DataTable({
             />
         ) : null
     const hasPinnedColumns = (query.pinnedColumns ?? []).length > 0
-    // Stable between refreshes, because the quill table memoizes its rows on it.
     const rowClassName = useCallback(
         ({ result, label }: DataTableRow): string =>
             clsx('DataTable__row', {

@@ -16,7 +16,6 @@ export function ArchiveSurveyButton({ surveyId, responseUuid }: ArchiveSurveyBut
     const quillSurface = useQuillSurface()
 
     if (quillSurface) {
-        // Rendered as a row of the query table's quill row menu.
         return <QuillArchiveSurveyButton surveyId={surveyId} responseUuid={responseUuid} />
     }
 

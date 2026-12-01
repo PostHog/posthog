@@ -8,7 +8,6 @@ import { LemonDivider } from 'lib/lemon-ui/LemonDivider'
 import { DataTableColumnMenu as DataTableColumnMenuModel } from '~/queries/nodes/DataTable/buildDataTableColumnMenu'
 import { AnyDataNode } from '~/queries/schema/schema-general'
 
-/** The Lemon table's column header menu. */
 export function DataTableColumnMenu({
     menu,
     groupTypes,

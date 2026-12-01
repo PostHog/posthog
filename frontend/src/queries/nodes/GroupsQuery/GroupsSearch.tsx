@@ -24,7 +24,6 @@ export function GroupsSearch({ query, setQuery, groupTypeLabel = 'groups' }: Gro
     const quillSurface = useQuillSurface()
 
     if (quillSurface) {
-        // The hint the Lemon field shows in a tooltip becomes the field's accessible name.
         return (
             <QuillSearchInput
                 value={value}
