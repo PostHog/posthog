@@ -129,6 +129,13 @@ function visibleOf(options: ViewRefreshOptions): RefreshItem[] {
     return visibleKeys ? items.filter((item) => visibleKeys.has(item.key)) : items.slice(0, INITIAL_VISIBLE_ROWS)
 }
 
+function visibleStatus(options: ViewRefreshOptions, busy: boolean): StatusLine {
+    return statusLine(
+        visibleOf(options).map((item) => item.snapshot()),
+        busy
+    )
+}
+
 function drawable(item: RefreshItem): boolean {
     return item.drawable?.() !== false
 }
@@ -470,11 +477,13 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
             }
         }
         const [results] = await Promise.all([Promise.all(counters.jobs), listReads])
+        const settledStatus = visibleStatus(optionsRef.current, false)
         const hintShown =
             current.screen === 'dashboard' &&
             stillActive(generation, passGroup) &&
             results.length > 0 &&
-            results.every((result) => result.status === 'ok' && !result.forced)
+            results.every((result) => result.status === 'ok' && !result.forced) &&
+            !(settledStatus.kind === 'age' && settledStatus.failed)
         if (hintShown) {
             setHint({ text: refreshHintText(blocked.until), generation })
         }
@@ -643,13 +652,8 @@ export function useViewRefresh(options: ViewRefreshOptions): ViewRefresh {
         }
     }, [readContainer, send])
 
-    const status = statusLine(
-        visibleOf(options).map((item) => item.snapshot()),
-        busy
-    )
-
     return {
-        status: enabled ? status : { kind: 'hidden', text: null },
+        status: enabled ? visibleStatus(options, busy) : { kind: 'hidden', text: null },
         busy,
         hint: hint && hint.generation === passGeneration.current && enabled && isFocused ? hint.text : null,
         blocked,

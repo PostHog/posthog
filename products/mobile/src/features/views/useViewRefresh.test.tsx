@@ -682,15 +682,22 @@ describe('useViewRefresh on a dashboard', () => {
         }
     )
 
-    test.each(['failure', 'blur'])('a dashboard pull shows no hint after %s', async (scenario) => {
+    test.each(['read failure', 'tile error', 'blur'])('a dashboard pull shows no hint after %s', async (scenario) => {
         const track = jest.spyOn(analytics, 'track')
-        const props = options('7d', [])
+        let snapshot = {
+            ...oldValue(),
+            cacheTargetAge: new Date(Date.now() + 3_600_000).toISOString(),
+            nextAllowedRefreshAt: new Date(Date.now() + 60_000).toISOString(),
+        }
+        const items = tiles('7d', 1, false).map((tile) => ({ ...tile, snapshot: () => snapshot }))
+        const props = options('7d', scenario === 'tile error' ? items : [])
         props.container = {
             ...dashboard('7d'),
             readAt: () => Date.now(),
             read: async () => {
                 await read('dashboard', true)()
-                return { status: scenario === 'failure' ? 'failed' : 'ok', computed: false }
+                snapshot = { ...snapshot, readAt: Date.now(), refreshFailed: scenario === 'tile error' }
+                return { status: scenario === 'read failure' ? 'failed' : 'ok', computed: false }
             },
         }
         const { result, rerender, unmount } = renderHook(() => useViewRefresh(props))

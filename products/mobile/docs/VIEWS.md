@@ -81,7 +81,7 @@ The app holds itself to the published API rate limits.
 The status line shows loading, errors, or the age of the oldest visible result (`last_refresh`).
 Dashboards show the remaining cooldown, or “Showing the latest available data.” if the wait is unknown.
 When ready, they use “Pull down to refresh.” instead of “Updated just now”.
-`mobile_views_refreshed.hint_shown` marks successful dashboard pulls that forced no tile refresh.
+`mobile_views_refreshed.hint_shown` marks cached dashboard pulls that display refresh feedback. A visible tile error takes priority over that feedback.
 
 ## Date ranges
 
