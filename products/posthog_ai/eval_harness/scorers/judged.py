@@ -70,6 +70,8 @@ def responses_completion(client: AsyncOpenAI) -> Callable[..., Awaitable[dict[st
             request["tool_choice"] = "required"
         if effort := kwargs.get("reasoning_effort"):
             request["reasoning"] = {"effort": effort}
+        if max_tokens := kwargs.get("max_tokens") or kwargs.get("max_completion_tokens"):
+            request["max_output_tokens"] = max_tokens
         response = await client.responses.create(**request)
         tool_calls = [
             {"id": item.call_id, "type": "function", "function": {"name": item.name, "arguments": item.arguments}}

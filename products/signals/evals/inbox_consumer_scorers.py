@@ -302,7 +302,6 @@ class _BinaryJudge(JudgedScorer):
             prompt_template=prompt_template.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=INBOX_JUDGE_MODEL,
-            max_completion_tokens=256,
             **kwargs,
         )
 
