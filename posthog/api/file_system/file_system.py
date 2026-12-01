@@ -1129,26 +1129,31 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     @action(methods=["GET"], detail=False, pagination_class=None)
     def agent_recents_preview(self, request: Request, **kwargs: object) -> Response:
         history = self._agent_history
-        data: dict[str, Any] = {
-            "browser_recents": self._list_recents(
-                request, descending=True, include_agent=False, limit_override=20
-            ).data["results"],
-            "combined_recents": self._list_recents(
-                request, descending=True, include_agent=True, limit_override=20
-            ).data["results"],
-            "frequent": self._list_frequent(request, include_agent=False).data,
-            "combined_frequent": self._list_frequent(request, include_agent=True).data,
-            "agent_history_checked_at": history.checked_at,
-            "captured_at": timezone.now(),
-        }
+        browser_recents = self._list_recents(request, descending=True, include_agent=False, limit_override=20).data[
+            "results"
+        ]
+        combined_recents = self._list_recents(request, descending=True, include_agent=True, limit_override=20).data[
+            "results"
+        ]
+        frequent = self._list_frequent(request, include_agent=False).data
+        combined_frequent = self._list_frequent(request, include_agent=True).data
         displayed_keys = {
-            (item["type"], item["ref"]) for key in ("combined_recents", "combined_frequent") for item in data[key]
+            (item["type"], item["ref"]) for items in (combined_recents, combined_frequent) for item in items
         }
-        data["latest_agent_access_at"] = max(
-            (access.viewed_at for access in history.accesses if (access.type, access.ref) in displayed_keys),
-            default=None,
+        return Response(
+            {
+                "browser_recents": browser_recents,
+                "combined_recents": combined_recents,
+                "frequent": frequent,
+                "combined_frequent": combined_frequent,
+                "agent_history_checked_at": history.checked_at,
+                "captured_at": timezone.now(),
+                "latest_agent_access_at": max(
+                    (access.viewed_at for access in history.accesses if (access.type, access.ref) in displayed_keys),
+                    default=None,
+                ),
+            }
         )
-        return Response(data)
 
     def _created_by_users(self, results: builtins.list[dict[str, Any]]) -> builtins.list[dict[str, Any]]:
         # Collect user IDs from the "created_by" meta field so the client can render avatars
