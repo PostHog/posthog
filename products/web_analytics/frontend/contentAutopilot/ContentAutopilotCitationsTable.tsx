@@ -14,11 +14,16 @@ import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 export const ContentAutopilotCitationsTable = ({
     citations,
     loading,
+    fullAnswers,
     onOpenPrompt,
+    onExpand,
 }: {
     citations: AEOPromptCitationApi[]
     loading: boolean
+    /** Whole answers by check id. A row shows the start of its answer until its whole answer is here. */
+    fullAnswers: Record<string, string>
     onOpenPrompt: (promptId: string) => void
+    onExpand: (citation: AEOPromptCitationApi) => void
 }): JSX.Element => (
     <AiVisibilityTable<AEOPromptCitationApi>
         size="small"
@@ -29,10 +34,15 @@ export const ContentAutopilotCitationsTable = ({
         emptyState="No answers in this window. Older answers are left out."
         expandable={{
             noIndent: true,
-            rowExpandable: (citation) => citation.answer_text !== null,
+            rowExpandable: (citation) => citation.answer_snippet !== null,
+            onRowExpand: onExpand,
             expandedRowRender: (citation) => (
                 <div className="p-2">
-                    <ContentAutopilotAnswerText text={citation.answer_text ?? ''} mentions={null} sentences={[]} />
+                    <ContentAutopilotAnswerText
+                        text={fullAnswers[citation.id] ?? citation.answer_snippet ?? ''}
+                        mentions={null}
+                        sentences={[]}
+                    />
                 </div>
             ),
         }}

@@ -110,7 +110,6 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'signals-report-monitoring': true,
         'signals-monitor-pr': true,
         'inbox-report-actions-mcp': true,
-        'inbox-reports-create-mcp': true,
         'inbox-plan-edits-mcp': true,
         'workflows-bulk-suppressions-mcp': true,
         'signals-reviewer-exclusions-mcp': true,
@@ -143,6 +142,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'signals-source-filters': true,
         'release-objects': true,
         'workflows-email-activity': true,
+        'data-warehouse-rename-saved-view': true,
     }
     return [...(await getToolsFromContext(createMockContext(), { featureFlags }))].sort((a, b) =>
         a.name.localeCompare(b.name)

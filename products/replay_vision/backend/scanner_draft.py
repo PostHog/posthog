@@ -28,7 +28,7 @@ from django.db import connections
 from django.db.models import Q
 
 import structlog
-from google.genai.types import FinishReason, GenerateContentConfig, GenerateContentResponse, ThinkingConfig
+from google.genai.types import GenerateContentResponse, ThinkingConfig
 from pydantic import BaseModel, Field
 
 from posthog.schema import RecordingsQuery
@@ -51,7 +51,13 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.replay import targetable_experiments
 from products.replay_vision.backend.billing import observation_credits_for_model
-from products.replay_vision.backend.gemini_client import gemini_text_models
+from products.replay_vision.backend.gemini_client import (
+    REASONING_TEXT_MODEL,
+    StructuredOutputError,
+    gemini_text_models,
+    json_output_config,
+    parse_json_output,
+)
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerModel,
@@ -79,7 +85,7 @@ from ee.hogai.utils.untrusted import as_untrusted_data
 logger = structlog.get_logger(__name__)
 
 # Interactive request path, but drafting a whole scanner well needs more model than the tag helper.
-_DRAFT_MODEL = "gemini-3.8-flash"
+_DRAFT_MODEL = REASONING_TEXT_MODEL
 _MODEL_CALL_TIMEOUT_MS = 90_000
 # A slower failure already cost most of a draft's wait, so a retry would double it.
 _MAX_RETRYABLE_FAILURE_S = 10
@@ -1542,14 +1548,6 @@ def _finalize(
     )
 
 
-def _hit_output_cap(response: GenerateContentResponse) -> bool:
-    """Whether the model stopped because it ran out of output budget, leaving the JSON unfinished."""
-    for candidate in response.candidates or []:
-        if candidate.finish_reason == FinishReason.MAX_TOKENS:
-            return True
-    return False
-
-
 def _generate(
     *,
     user_content: str,
@@ -1564,10 +1562,9 @@ def _generate(
         # A missing gateway config raises at construction. Wrap it so the API returns
         # the friendly 503 instead of a 500.
         raise DraftError("model_client_unavailable") from e
-    config = GenerateContentConfig(
+    config = json_output_config(
+        _LlmDraft,
         system_instruction=_SYSTEM_PROMPT,
-        response_mime_type="application/json",
-        response_json_schema=_LlmDraft.model_json_schema(),
         max_output_tokens=_MAX_OUTPUT_TOKENS,
         thinking_config=ThinkingConfig(thinking_budget=thinking_budget) if thinking_budget is not None else None,
     )
@@ -1603,17 +1600,12 @@ def _generate(
             logger.exception("replay_vision.scanner_draft.generate_failed", team_id=team_id)
             raise DraftError("model_call_failed") from e
 
-    if _hit_output_cap(response):
-        # Truncated JSON parses as invalid, but the cause is our budget rather than the model
-        # writing nonsense — keep the two apart so a recurrence is recognizable.
-        logger.warning("replay_vision.scanner_draft.output_truncated", team_id=team_id)
-        raise DraftError("output_truncated")
-    if not response.text:
-        raise DraftError("empty_response")
     try:
-        return _LlmDraft.model_validate_json(response.text)
-    except Exception as e:
-        raise DraftError("invalid_response") from e
+        return parse_json_output(response, _LlmDraft)
+    except StructuredOutputError as e:
+        if e.reason == "output_truncated":
+            logger.warning("replay_vision.scanner_draft.output_truncated", team_id=team_id)
+        raise DraftError(e.reason) from e
 
 
 def _normalized_config(parsed: _LlmDraft) -> dict[str, Any]:

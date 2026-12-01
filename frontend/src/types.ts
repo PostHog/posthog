@@ -378,6 +378,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
+    readonly type?: 'human' | 'service_account'
     uuid: string
     distinct_id: string
     first_name: string
@@ -4322,7 +4323,9 @@ export interface FeatureFlagType extends Omit<FeatureFlagBasicType, 'id' | 'team
     version: number | null
     last_modified_by: UserBasicType | null
     experiment_set: number[] | null
-    experiment_set_metadata: { id: number; name: string; is_running: boolean }[] | null
+    experiment_set_metadata:
+        | { id: number; name: string; is_running: boolean; feature_flag_rule_id?: string | null }[]
+        | null
     features: MinimalEarlyAccessFeatureType[] | null
     surveys: Survey[] | null
     /** Archived flags are hidden from the flag list by default and must be disabled. */
@@ -4894,6 +4897,8 @@ export interface Experiment {
     description?: string
     feature_flag_key: string
     feature_flag?: FeatureFlagBasicType
+    /** The experiment rule this experiment runs on, when its flag has rules. Set on create only. */
+    feature_flag_rule_id?: string | null
     /**
      * Draft flag config for an unsaved experiment, in the flag's own input shape. Client-only:
      * `toExperimentWritePayload` extracts it into the `feature_flag` write field and strips it.
@@ -4914,6 +4919,7 @@ export interface Experiment {
     saved_metrics: any[]
     parameters: {
         custom_exposure_filter?: FilterType
+        minimum_detectable_effect?: number
         variant_screenshot_media_ids?: Record<string, string[]>
         variant_notes?: Record<string, string>
         /** Present when the experiment was created from an LLM prompt via /create_from_prompt/. */
@@ -5244,7 +5250,11 @@ export interface InstanceSetting {
     value_type: 'bool' | 'str' | 'int' | 'list[int]'
     description?: string
     editable: boolean
-    is_secret: boolean
+}
+
+export interface MovedInstanceSetting {
+    key: string
+    status: 'env_var_not_set' | 'env_var_differs'
 }
 
 export enum FunnelMathType {
