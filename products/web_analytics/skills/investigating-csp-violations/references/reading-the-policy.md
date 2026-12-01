@@ -14,7 +14,7 @@ SELECT
     uniq(replaceRegexpAll(JSONExtractString(properties, '$csp_original_policy'), '\'nonce-[^\']+\'', '\'nonce-N\'')) AS distinct_policies,
     countIf(JSONExtractString(properties, '$csp_original_policy') = '') AS missing_policy,
     count() AS occurrences,
-    uniq(person_id) AS distinct_users
+    uniq(properties.$ip) AS distinct_users  -- or uniq(person_id); see "Count people, not reports" in SKILL.md
 FROM events
 WHERE event = '$csp_violation'
   AND timestamp > now() - INTERVAL 7 DAY

@@ -11,18 +11,36 @@ A Content Security Policy tells the browser which domains a page may load script
 
 This skill covers how to spot meaningful changes in this team's `$csp_violation` event stream — fresh blocked-URL domains, per-directive bursts, deploy-correlated page regressions, suspicious third-party scripts — and report only a cluster that clears the bar.
 
-CSP violations are unusual on the noise/signal spectrum: a single user with a misbehaving browser extension can pollute thousands of reports, while a genuine script compromise might surface as five carefully crafted requests from a fresh domain. **Reach (distinct users + distinct documents) matters more than raw count**. Internalize that shape.
+CSP violations are unusual on the noise/signal spectrum: a single user with a misbehaving browser extension can pollute thousands of reports, while a genuine script compromise might surface as five carefully crafted requests from a fresh domain. **Reach (distinct users + distinct documents) matters more than raw count**, and measuring users needs the check in "Count people, not reports". Internalize that shape.
 
 ## Check that reports arrive
 
 ```sql
-SELECT count() AS reports_7d, uniq(person_id) AS users_7d, max(timestamp) AS last_seen
+SELECT count() AS reports_7d,
+       uniq(distinct_id) AS distinct_ids_7d,
+       uniq(properties.$ip) AS ips_7d,
+       countIf(properties.$csp_csp_sampled IS NOT NULL) AS sampled_reports,
+       max(timestamp) AS last_seen
 FROM events
 WHERE event = '$csp_violation'
   AND timestamp > now() - INTERVAL 7 DAY
 ```
 
 Zero rows means the site sends no CSP reports to this project.
+
+### Count people, not reports
+
+A browser sends a CSP report without any PostHog identity. Unless the team adds `distinct_id` to the report URL (an option in the CSP reporting settings), PostHog gives every report a new random `distinct_id`. Then `uniq(person_id)` counts reports, not people: one extension that sends 1,000 reports looks like 1,000 users.
+
+Read the arrival query before you measure reach:
+
+- **`distinct_ids_7d` close to `reports_7d`**: the IDs are random. The queries below use `uniq(properties.$ip)` as `distinct_users`, which is the best estimate of how many browsers reported. An office or mobile network shares one address, so it undercounts.
+- **`distinct_ids_7d` well below `reports_7d`**: the report URL carries a real `distinct_id`. Swap `uniq(properties.$ip)` for `uniq(person_id)` in the queries below.
+- **`ips_7d` is 0**: the project discards IP addresses, and with random IDs there is no per-user reach. Use `distinct_documents` as the only reach measure, and say so in what you report.
+
+To get real per-user reach, the team can add `distinct_id` to the report URL.
+
+If `sampled_reports` is above 0, the report URL carries a `sample_rate` and PostHog dropped part of the reports, so counts are a sample. Compare counts with each other, not with traffic.
 
 ### Profile shape — count vs distinct_users
 
@@ -48,7 +66,7 @@ The single highest-value CSP pattern. Group by `domain(properties.$csp_blocked_u
 SELECT
     domain(JSONExtractString(properties, '$csp_blocked_url')) AS blocked_domain,
     count() AS occurrences,
-    uniq(person_id) AS distinct_users,
+    uniq(properties.$ip) AS distinct_users,
     uniq(JSONExtractString(properties, '$csp_document_url')) AS distinct_documents,
     min(timestamp) AS first_seen,
     max(timestamp) AS last_seen,
@@ -86,7 +104,7 @@ SELECT
     JSONExtractString(properties, '$csp_effective_directive') AS directive,
     domain(JSONExtractString(properties, '$csp_blocked_url')) AS blocked_domain,
     count() AS occurrences_7d,
-    uniq(person_id) AS distinct_users,
+    uniq(properties.$ip) AS distinct_users,
     uniq(JSONExtractString(properties, '$csp_document_url')) AS distinct_documents
 FROM events
 WHERE event = '$csp_violation'
@@ -170,4 +188,4 @@ When the affected document hosts sit outside the surfaces this team runs, the re
 
 - `execute-sql` against `events` (filtered to `event = '$csp_violation'`) — primary drill-down. Group by `domain($csp_blocked_url)`, `$csp_effective_directive`, `$csp_document_url`, `$csp_source_file`, and `$csp_original_policy` (nonces normalized out). The full property list is in `posthog/api/csp.py`.
 - `read-data-schema` (`kind: event_properties`, `event_name: '$csp_violation'`) — discover the team's actual `$csp_*` property surface and sample values.
-- `advanced-activity-logs-list` — pair burst timestamps with recent deploys or feature-flag changes for cross-source convergence.
+- `advanced-activity-logs-list` — pair burst timestamps with recent deploys or feature-flag changes for cross-source convergence. It needs the audit logs feature on the organization's plan. Without it, ask the user when they deployed, or check the project's annotations.

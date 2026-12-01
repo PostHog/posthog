@@ -90,6 +90,8 @@ Four cheap reads cold-start a run:
 
 ### Profile shape — count vs distinct_users
 
+Run the product skill's "Count people, not reports" check first. When the reports carry random IDs, `distinct_users` in the profile counts reports, not people, so read reach from the product skill's queries instead.
+
 | Pattern                                                 | What it usually means                                               |
 | ------------------------------------------------------- | ------------------------------------------------------------------- |
 | Both `count` and `distinct_users` spike in 24h          | Fresh broad-impact CSP regression — deploy missed an allowlist      |
