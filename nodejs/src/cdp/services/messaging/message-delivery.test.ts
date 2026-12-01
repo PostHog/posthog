@@ -458,10 +458,10 @@ describe('MessageDelivery', () => {
         })
     })
 
-    it.each<[DeliveryMode, string, number]>([
-        ['shadow', 'attempt_started', 2],
-        ['enforce', 'sent', 3],
-    ])('a settle refused once is retried only in %s mode', async (mode, expectedState, checkouts) => {
+    it.each<[DeliveryMode, string, string, number]>([
+        ['shadow', 'leaves the row attempt_started', 'attempt_started', 2],
+        ['enforce', 'retries it and settles the row sent', 'sent', 3],
+    ])('in %s mode, a settle refused once %s', async (mode, _outcome, expectedState, checkouts) => {
         const messageId = uuidv7()
         const firstSettleRefused = instrumentedPool({ 2: 'refuse' })
 
