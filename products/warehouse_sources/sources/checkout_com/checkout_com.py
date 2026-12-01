@@ -53,6 +53,9 @@ class CheckoutComResumeConfig:
     issuing_range_end: str | None = None
     # Boundary rows of the previous issuing range that the current range reads again.
     issuing_boundary_ids: list[str] | None = None
+    # Rows of the current issuing range, yielded before this checkpoint, that share its oldest
+    # second. Only those can fall into the next range's boundary.
+    issuing_range_tail_ids: list[str] | None = None
 
 
 def _hosts(environment: str) -> dict[str, str]:

@@ -187,6 +187,46 @@ class TestIssuingTransactions:
             CheckoutComResumeConfig(skip=0, issuing_range_end="2024-03-01T10:00:01Z", issuing_boundary_ids=["trx_1"])
         ]
 
+    @mock.patch(f"{ISSUING_MODULE}.ISSUING_MAX_SKIP", 2)
+    @mock.patch(f"{ISSUING_MODULE}.ISSUING_PAGE_LIMIT", 2)
+    def test_a_mid_range_resume_still_drops_boundary_rows_yielded_before_it(self) -> None:
+        result = _driver().run(
+            "issuing_transactions",
+            _script(
+                {
+                    "/issuing/transactions": [
+                        _transactions_page(
+                            _transaction("trx_4", "2024-03-01T10:00:00.500Z"),
+                            _transaction("trx_3", "2024-03-01T10:00:00.200Z"),
+                        ),
+                        _transactions_page(
+                            _transaction("trx_5", "2024-03-01T10:00:00.900Z"),
+                            _transaction("trx_4", "2024-03-01T10:00:00.500Z"),
+                        ),
+                        _transactions_page(
+                            _transaction("trx_3", "2024-03-01T10:00:00.200Z"),
+                            _transaction("trx_2", "2024-03-01T09:00:00Z"),
+                        ),
+                        _transactions_page(_transaction("trx_2", "2024-03-01T09:00:00Z")),
+                    ]
+                }
+            ),
+            resume_state=CheckoutComResumeConfig(
+                skip=2, issuing_range_end="2024-03-05T00:00:00Z", issuing_range_tail_ids=["trx_5"]
+            ),
+            incremental_field="created_on",
+            should_use_incremental_field=False,
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["trx_4", "trx_3", "trx_2"]
+        assert result.saved_states[1] == CheckoutComResumeConfig(
+            skip=2,
+            issuing_range_end="2024-03-01T10:00:01Z",
+            issuing_boundary_ids=["trx_3", "trx_4", "trx_5"],
+            issuing_range_tail_ids=["trx_4", "trx_5"],
+        )
+
 
 def _dispute(dispute_id: str, last_update: str) -> dict[str, Any]:
     return {

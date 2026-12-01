@@ -64,6 +64,18 @@ def _next_range_end(
     return next_end
 
 
+def _oldest_second_ids(range_rows: list[tuple[Any, Optional[datetime]]]) -> set[str]:
+    created = [created_on for _, created_on in range_rows if created_on is not None]
+    if not created:
+        return set()
+    oldest_second = _whole_second(min(created))
+    return {
+        str(row_id)
+        for row_id, created_on in range_rows
+        if created_on is not None and _whole_second(created_on) == oldest_second
+    }
+
+
 def _get_rows(
     environment: str,
     client_id: str,
@@ -83,11 +95,13 @@ def _get_rows(
     skip = 0
     # A full refresh does not dedupe on primary key, so boundary rows that an earlier range yielded are dropped.
     yielded_boundary_ids: set[str] = set()
+    resumed_tail_ids: set[str] = set()
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None:
         range_end = _to_datetime(resume.issuing_range_end)
         skip = resume.skip
         yielded_boundary_ids = set(resume.issuing_boundary_ids or ())
+        resumed_tail_ids = set(resume.issuing_range_tail_ids or ())
     range_rows: list[tuple[Any, Optional[datetime]]] = []
 
     while True:
@@ -121,11 +135,12 @@ def _get_rows(
                 next_end = _next_range_end(min(created) if created else None, range_start, range_end, logger)
                 if next_end is not None:
                     next_page = (next_end, 0)
-                    yielded_boundary_ids = {
+                    yielded_boundary_ids = resumed_tail_ids | {
                         str(row_id)
                         for row_id, created_on in range_rows
                         if created_on is not None and created_on <= next_end
                     }
+                    resumed_tail_ids = set()
                     range_rows = []
 
         if next_page is not None:
@@ -134,6 +149,7 @@ def _get_rows(
                     skip=next_page[1],
                     issuing_range_end=format_datetime(next_page[0]) if next_page[0] is not None else None,
                     issuing_boundary_ids=sorted(yielded_boundary_ids) or None,
+                    issuing_range_tail_ids=sorted(resumed_tail_ids | _oldest_second_ids(range_rows)) or None,
                 )
             )
         if new_rows:
