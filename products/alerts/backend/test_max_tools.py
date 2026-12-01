@@ -925,17 +925,27 @@ class TestUpsertAlertTool(BaseTest):
         assert alert.next_check_at is not None
         assert (alert.next_check_at != datetime(2027, 1, 1, tzinfo=UTC)) is reschedules
 
-    @parameterized.expand([("as_the_user", False), ("impersonated", True)])
+    @parameterized.expand(
+        [
+            ("row_drifted", False, False),
+            ("row_drifted_impersonated", False, True),
+            ("row_deleted", True, False),
+        ]
+    )
     @pytest.mark.django_db
     @pytest.mark.asyncio
     async def test_an_edit_to_a_moved_alert_starts_from_its_copy_and_writes_only_the_copy(
-        self, _name: str, impersonated: bool
+        self, _name: str, row_deleted: bool, impersonated: bool
     ):
         insight = await self._create_insight()
         alert = await self._create_alert(insight, lower_threshold=100.0)
         await sync_to_async(move_to_platform)(alert)
-        # A write that bypasses every API leaves the row apart from the copy.
-        await sync_to_async(AlertConfiguration.objects.filter(id=alert.id).update)(skip_weekend=True)
+        rows = AlertConfiguration.objects.filter(id=alert.id)
+        if row_deleted:
+            await rows.adelete()
+        else:
+            # A write that bypasses every API leaves the row apart from the copy.
+            await rows.aupdate(skip_weekend=True)
 
         config: RunnableConfig = {
             "configurable": {**self._config.get("configurable", {}), "is_impersonated": impersonated}
@@ -957,9 +967,10 @@ class TestUpsertAlertTool(BaseTest):
             {"lower": 100.0, "upper": 200.0},
             False,
         )
-        row = await AlertConfiguration.objects.select_related("threshold").aget(id=alert.id)
-        assert row.threshold is not None
-        assert (row.skip_weekend, row.threshold.configuration["bounds"]) == (True, {"lower": 100.0})
+        if not row_deleted:
+            row = await AlertConfiguration.objects.select_related("threshold").aget(id=alert.id)
+            assert row.threshold is not None
+            assert (row.skip_weekend, row.threshold.configuration["bounds"]) == (True, {"lower": 100.0})
         logged = {
             detail_type: (user_id, was_impersonated, [change["field"] for change in changes])
             async for detail_type, user_id, was_impersonated, changes in ActivityLog.objects.filter(

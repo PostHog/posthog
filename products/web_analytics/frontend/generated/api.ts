@@ -21,6 +21,7 @@ import type {
     AEOKeywordReportApi,
     AEOKeywordSuggestRequestApi,
     AEOKeywordSuggestionJobApi,
+    AEOLastRunApi,
     AEOPromptApi,
     AEOPromptBulkImportRequestApi,
     AEOPromptBulkSetTopicRequestApi,
@@ -334,6 +335,21 @@ export const aeoEnginesPartialUpdate = async (
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(patchedAEOEngineSettingUpdateRequestApi),
+    })
+}
+
+export const getAeoEnginesLastRunUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/aeo_engines/last_run/`
+}
+
+/**
+ * Gets when the project's latest run finished, so a report can say how fresh its counts are. Read with the engine list, which says how often each engine runs.
+ * @summary Get when the AEO engines last ran
+ */
+export const aeoEnginesLastRun = async (projectId: string, options?: RequestInit): Promise<AEOLastRunApi> => {
+    return apiMutator<AEOLastRunApi>(getAeoEnginesLastRunUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }
 
