@@ -165,6 +165,7 @@ class _ErrorAlerts(Rule):
 
 class _MetricAlert(Rule):
     scopes = ("insight:read", "alert:read")
+    reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
         if not facts.key_trends_insights:

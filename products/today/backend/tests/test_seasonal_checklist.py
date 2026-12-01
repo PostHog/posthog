@@ -207,6 +207,14 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             ("flags, key scoped to the project", R.ROLLING_OUT_FLAGS, ["feature_flag:read"], True, True),
             ("flags, key scoped only to the environment", R.ROLLING_OUT_FLAGS, ["feature_flag:read"], False, False),
             ("errors, key scoped only to the environment", R.ERROR_ALERTS, ["error_tracking:read"], False, False),
+            ("metric, key scoped to the project", R.METRIC_ALERT, ["insight:read", "alert:read"], True, True),
+            (
+                "metric, key scoped only to the environment",
+                R.METRIC_ALERT,
+                ["insight:read", "alert:read"],
+                False,
+                False,
+            ),
             (
                 "experiments, key scoped only to the environment",
                 R.RUNNING_EXPERIMENTS,
@@ -233,6 +241,8 @@ class TestSeasonalChecklistAPI(APIBaseTest):
             "rolling_out_flags": [ROLLING_OUT],
             "uses_error_tracking": True,
             "running_experiments": [RUNNING],
+            "key_trends_insights": [KEY_INSIGHT],
+            "alerted_insight_ids": set(),
         }
 
         items = self._get_items(
