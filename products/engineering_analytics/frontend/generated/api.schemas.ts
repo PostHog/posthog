@@ -1994,7 +1994,7 @@ export interface RevertShareBucketApi {
     bucket_start: string
     /** PRs merged in this bucket, all authors and bots included. */
     merged_pr_count: number
-    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
+    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
     reverting_pr_count: number
     /**
      * reverting_pr_count divided by merged_pr_count. Null when nothing merged in the bucket.
@@ -2040,7 +2040,7 @@ export interface RepoOverviewApi {
     merged_pr_count: number
     /** Merged-PR count over the previous window. */
     merged_pr_count_prev: number
-    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
+    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
     reverting_pr_count: number
     /** Reverting-PR count over the previous window. */
     reverting_pr_count_prev: number
