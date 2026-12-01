@@ -68,6 +68,15 @@ WAREHOUSE_MERGE_AUTO_COARSEN_FLAG = "data-warehouse-merge-auto-coarsen"
 # whatever its stored policy, so turning the flag off is always safe.
 WAREHOUSE_PARTITIONING_CONTROLS_FLAG = "warehouse-partitioning-controls"
 
+# The most md5 buckets a customer can ask for. More buckets always pass the size check, but past the row count
+# each bucket holds about one row, and every later merge touches every bucket.
+MAX_USER_PARTITION_COUNT = 1024
+# The most partitions a customer's rewrite can write before it stops without a swap. The API bounds a
+# numerical width by the row count, which bounds the partitions only for a dense key, and a datetime key
+# can hold any range of values. The margin above `MAX_USER_PARTITION_COUNT` lets a table grow after the
+# request, and lets a daily layout cover about 11 years.
+MAX_USER_REWRITE_PARTITIONS = 4 * MAX_USER_PARTITION_COUNT
+
 # Coarsening gates. The two directions deliberately don't meet: a table is split finer above the budget
 # and merged coarser only below an eighth of it, and a coarsen aims at half the budget. So a freshly
 # coarsened table has to double before the finer path can claim it, and a freshly split one has to

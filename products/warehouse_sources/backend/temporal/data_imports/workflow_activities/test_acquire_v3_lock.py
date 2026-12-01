@@ -327,6 +327,66 @@ class TestCDCConsumerTickGate:
         assert mock_acquire.called is not stands_down
 
 
+@pytest.mark.django_db
+class TestSkippedRunResumesPausedSchedule:
+    @pytest.mark.parametrize("unpause_error", [None, RuntimeError("temporal down")], ids=["unpauses", "unpause_fails"])
+    @pytest.mark.parametrize(
+        "marker",
+        ["wf-ad-hoc", "wf-other", True],
+        ids=["own_marker", "other_run_marker", "legacy_marker"],
+    )
+    @pytest.mark.parametrize("outcome", ["deferred", "cdc_stood_down", "not_acquired", "acquired"])
+    @patch(f"{MODULE}.write_v3_pipeline_lock_meta")
+    @patch(f"{MODULE}._take_over_lock_if_holder_finished", return_value=False)
+    @patch(f"{MODULE}.acquire_v3_pipeline_lock")
+    @patch(f"{MODULE}.activity")
+    @patch(f"{MODULE}.bind_contextvars")
+    def test_schedule_resume(
+        self,
+        _bind: MagicMock,
+        mock_activity: MagicMock,
+        mock_acquire: MagicMock,
+        _mock_take_over: MagicMock,
+        _mock_write_meta: MagicMock,
+        outcome: str,
+        marker: str | bool,
+        unpause_error: Exception | None,
+    ) -> None:
+        mock_activity.info.return_value.workflow_run_id = WORKFLOW_RUN_ID
+        mock_activity.info.return_value.workflow_id = "wf-ad-hoc"
+        mock_acquire.return_value = outcome == "acquired"
+        config: dict = {"admin_unpause_schedule_after_run": marker}
+        if outcome == "deferred":
+            config["failure_streak"] = _streak(5, timedelta(minutes=2))
+        schema = _schema_with_config(config)
+        if outcome == "cdc_stood_down":
+            ExternalDataSchema.objects.filter(id=schema.id).update(sync_type=ExternalDataSchema.SyncType.CDC)
+
+        with (
+            patch(_GATE, return_value=outcome == "cdc_stood_down"),
+            patch(
+                "products.warehouse_sources.backend.ad_hoc_sync.a_unpause_external_data_schedule",
+                side_effect=unpause_error,
+            ) as mock_unpause,
+        ):
+            result = acquire_v3_pipeline_lock_activity(
+                AcquireV3LockActivityInputs(team_id=schema.team_id, schema_id=schema.id)
+            )
+
+        skipped = outcome != "acquired"
+        assert (result.acquired, result.deferred, result.stood_down_reason) == (
+            outcome == "acquired",
+            outcome in ("deferred", "cdc_stood_down"),
+            CDC_NOTHING_TO_LOAD if outcome == "cdc_stood_down" else None,
+        )
+        assert result.token == WORKFLOW_RUN_ID
+        should_unpause = skipped and marker == "wf-ad-hoc"
+        assert mock_unpause.called is should_unpause
+        schema.refresh_from_db()
+        marker_removed = should_unpause and unpause_error is None
+        assert ("admin_unpause_schedule_after_run" not in schema.sync_type_config) is marker_removed
+
+
 class TestTakeOverStaleLock:
     HOLDER_TOKEN = "stale-run-999"
 

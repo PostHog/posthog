@@ -283,6 +283,10 @@ export const ExternalDataSchemasRepartitionCreateParams = () => zod.object({
         ),
 })
 
+export const externalDataSchemasRepartitionCreateBodyPartitioningKeysItemMax = 1024
+
+export const externalDataSchemasRepartitionCreateBodyPartitioningKeysMax = 32
+
 export const ExternalDataSchemasRepartitionCreateBody = () => zod.object({
     partition_mode: zod
         .union([
@@ -315,10 +319,11 @@ export const ExternalDataSchemasRepartitionCreateBody = () => zod.object({
         .nullish()
         .describe('Width of each numerical bucket. Required for `numerical` mode.'),
     partitioning_keys: zod
-        .array(zod.string())
+        .array(zod.string().max(externalDataSchemasRepartitionCreateBodyPartitioningKeysItemMax))
+        .max(externalDataSchemasRepartitionCreateBodyPartitioningKeysMax)
         .optional()
         .describe(
-            'Columns to compute the partition key from. Omit to keep the current keys. `datetime` and `numerical` take exactly one column, and need it when the mode changes.'
+            'Columns to compute the partition key from. Omit to keep the current keys. Each column at most once, up to 32 columns. `datetime` and `numerical` take exactly one column, and need it when the mode changes.'
         ),
 })
 

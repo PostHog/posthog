@@ -46,6 +46,7 @@ from products.data_warehouse.backend.facade.api import (
     sync_external_data_job_workflow,
 )
 from products.data_warehouse.backend.facade.contracts import WebhookHogFunctionCreateResult
+from products.warehouse_sources.backend.facade.contracts import MAX_PARTITIONING_KEY_LENGTH, MAX_PARTITIONING_KEYS
 from products.warehouse_sources.backend.facade.incremental_field_model import WIZARD_PATH, recommend_for_candidates
 from products.warehouse_sources.backend.facade.models import (
     INCREMENTAL_HISTORY_KEY,
@@ -63,10 +64,12 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     SCHEMA_PINNED_METADATA_KEY,
 )
 from products.warehouse_sources.backend.models.repartition_history import ExternalDataSchemaRepartition
+from products.warehouse_sources.backend.presentation.partitioning_serializers import RepartitionSchemaRequestSerializer
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
     UNREADABLE_SOURCE_CONFIG_ERROR,
     ExternalDataSchemaSerializer,
     ExternalDataSchemaViewset,
+    RepartitionRateThrottle,
     live_query_unavailable_reason,
     masked_columns_error,
     schema_display_status,
@@ -7548,6 +7551,29 @@ _PARTITIONING_FLAG_EVALUATION = (
 _PARTITIONING_LOGIC = "products.warehouse_sources.backend.logic.partitioning"
 
 
+class TestRepartitionSchemaRequestSerializer(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("at_the_key_cap", [f"c{i}" for i in range(MAX_PARTITIONING_KEYS)], None),
+            ("one_over_the_key_cap", [f"c{i}" for i in range(MAX_PARTITIONING_KEYS + 1)], "max_length"),
+            ("longest_key", ["k" * MAX_PARTITIONING_KEY_LENGTH], None),
+            ("key_one_too_long", ["k" * (MAX_PARTITIONING_KEY_LENGTH + 1)], "max_length"),
+        ]
+    )
+    def test_partitioning_keys_limits(self, _name: str, keys: list[str], error_code: str | None) -> None:
+        serializer = RepartitionSchemaRequestSerializer(data={"partition_count": 8, "partitioning_keys": keys})
+
+        if error_code is None:
+            assert serializer.is_valid(), serializer.errors
+        else:
+            assert not serializer.is_valid()
+            errors = serializer.errors["partitioning_keys"]
+            codes = (
+                [e.code for e in errors] if isinstance(errors, list) else [e.code for v in errors.values() for e in v]
+            )
+            assert error_code in codes
+
+
 class TestExternalDataSchemaPartitioning(APIBaseTest):
     def _schema(self, **config: Any) -> ExternalDataSchema:
         source = ExternalDataSource.objects.create(
@@ -7661,6 +7687,14 @@ class TestExternalDataSchemaPartitioning(APIBaseTest):
             ),
             ("md5_needs_a_count", {}, {"partition_mode": "md5"}, None, 400, "invalid_scheme"),
             ("md5_count_over_the_cap", {}, {"partition_count": 1025}, None, 400, "invalid_scheme"),
+            (
+                "duplicate_keys_in_another_case",
+                {},
+                {"partition_count": 8, "partitioning_keys": ["id", "ID"]},
+                None,
+                400,
+                "invalid_scheme",
+            ),
             # Merging four buckets into one puts 1,220 bytes in one partition against a 1,000 byte budget.
             ("over_budget", {}, {"partition_count": 1}, {"0": 600, "1": 600, "2": 10, "3": 10}, 400, "over_budget"),
             (
@@ -7820,6 +7854,50 @@ class TestExternalDataSchemaPartitioning(APIBaseTest):
         start.assert_not_called()
         schema.refresh_from_db()
         assert schema.repartition_pending is None
+
+    @parameterized.expand([("session",), ("personal_api_key",)])
+    def test_repartition_is_throttled_per_user_and_refused_requests_count(self, auth: str) -> None:
+        schema = self._schema()
+        headers: dict[str, str] = {}
+        if auth == "personal_api_key":
+            value = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user, label="test", secure_value=hash_key_value(value), scopes=["external_data_source:write"]
+            )
+            self.client.logout()
+            headers = {"authorization": f"Bearer {value}"}
+        allowed = RepartitionRateThrottle().num_requests
+
+        with self._flag(), self._repartition_boundaries({"0": 100}) as start:
+            refused = [
+                self.client.post(
+                    self._url(schema, "repartition/"), data={"partition_count": 1025}, format="json", headers=headers
+                ).status_code
+                for _ in range(allowed)
+            ]
+            throttled = self.client.post(
+                self._url(schema, "repartition/"), data={"partition_count": 8}, format="json", headers=headers
+            )
+
+        assert refused == [400] * allowed
+        assert throttled.status_code == 429, throttled.json()
+        start.assert_not_called()
+        schema.refresh_from_db()
+        assert schema.repartition_pending is None
+
+    def test_repartition_throttle_counts_each_user_on_its_own(self) -> None:
+        schema = self._schema()
+        other = create_user("other@example.com", "password", self.organization)
+        allowed = RepartitionRateThrottle().num_requests
+
+        with self._flag(), self._repartition_boundaries({"0": 100}) as start:
+            for _ in range(allowed):
+                self.client.post(self._url(schema, "repartition/"), data={"partition_count": 1025}, format="json")
+            self.client.force_login(other)
+            response = self.client.post(self._url(schema, "repartition/"), data={"partition_count": 8}, format="json")
+
+        assert response.status_code == 202, response.json()
+        start.assert_called_once()
 
     @parameterized.expand([("user", True), ("admin", False)])
     def test_partitioning_history_shows_the_requester_only_for_user_repartitions(

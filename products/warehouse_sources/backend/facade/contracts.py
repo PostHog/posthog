@@ -809,6 +809,14 @@ class RepartitionRefusal(StrEnum):
     PAUSE_FAILED = "pause_failed"
 
 
+# The most partitioning keys a repartition takes. 32 is the most columns an index key can hold in
+# Postgres and SQL Server, so a real composite primary key always fits. Every key costs a string
+# build and a hash per row in the rewrite.
+MAX_PARTITIONING_KEYS = 32
+# The longest column name a repartition request takes as a partitioning key.
+MAX_PARTITIONING_KEY_LENGTH = 1024
+
+
 @frozen
 class RepartitionRequest:
     """Partition settings staff chose. A value left empty keeps the schema's current one where that is allowed."""

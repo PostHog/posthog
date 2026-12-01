@@ -14,6 +14,7 @@ from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import MethodNotAllowed, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 
 from posthog.hogql.database.database import Database
 
@@ -21,9 +22,11 @@ from posthog.api.log_entries import LogEntryPagination, LogEntryRequestSerialize
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
+from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.exceptions_capture import capture_exception
 from posthog.models.user import User
 from posthog.permissions import AccessControlPermission, is_service_auth, scopes_caller_lacks
+from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
 from posthog.utils import str_to_bool
 
 from products.access_control.backend.facade.api import InvalidObjectAccessControlError
@@ -230,6 +233,25 @@ REPARTITION_REFUSAL_STATUS: dict[RepartitionRefusal, int] = {
     RepartitionRefusal.READ_FAILED: status.HTTP_503_SERVICE_UNAVAILABLE,
     RepartitionRefusal.PAUSE_FAILED: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
+
+
+class RepartitionRateThrottle(UserRateThrottle):
+    """Counts every repartition request per user, refused ones included, for session users and API keys.
+
+    A request reads the table's Delta log before it can refuse, and a refused request stages nothing, so the
+    cooldown does not limit it. The default throttles count personal API key requests only.
+    """
+
+    scope = "warehouse_repartition"
+    rate = "10/hour"
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        authenticator = request.successful_authenticator
+        # Every project secret key acts as the same synthetic user, so count each key on its own.
+        if isinstance(authenticator, ProjectSecretAPIKeyAuthentication):
+            return self.cache_format % {"scope": self.scope, "ident": f"psak:{authenticator.project_secret_api_key.id}"}
+        return super().get_cache_key(request, view)
+
 
 PINNED_TABLE_IDS_CONTEXT_KEY = "pinned_table_ids"
 WEBHOOK_ISSUES_CONTEXT_KEY = "webhook_issues"
@@ -3735,6 +3757,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 description="A repartition is already queued or running, or the table was repartitioned in the "
                 "last 24 hours.",
             ),
+            429: OpenApiResponse(description="Too many repartition requests. Try again later."),
         },
         summary="Repartition one table now",
         description=(
@@ -3743,7 +3766,11 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             "the chosen layout. One repartition at a time per table, at most one a day."
         ),
     )
-    @action(methods=["POST"], detail=True)
+    @action(
+        methods=["POST"],
+        detail=True,
+        throttle_classes=[BurstRateThrottle, SustainedRateThrottle, RepartitionRateThrottle],
+    )
     def repartition(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         instance: ExternalDataSchema = self.get_object()
         if not partitioning_controls_enabled_for_team(self.team):

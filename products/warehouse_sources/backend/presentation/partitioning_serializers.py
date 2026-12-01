@@ -8,7 +8,12 @@ from rest_framework import serializers
 
 from posthog.api.shared import UserBasicSerializer
 
-from products.warehouse_sources.backend.facade.contracts import PartitionPolicy, RepartitionStatus
+from products.warehouse_sources.backend.facade.contracts import (
+    MAX_PARTITIONING_KEY_LENGTH,
+    MAX_PARTITIONING_KEYS,
+    PartitionPolicy,
+    RepartitionStatus,
+)
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema
 
 PARTITION_POLICY_HELP_TEXT = (
@@ -178,11 +183,13 @@ class RepartitionSchemaRequestSerializer(serializers.Serializer):
         help_text="Width of each numerical bucket. Required for `numerical` mode.",
     )
     partitioning_keys = serializers.ListField(
-        child=serializers.CharField(),
+        child=serializers.CharField(max_length=MAX_PARTITIONING_KEY_LENGTH),
         required=False,
         default=list,
-        help_text="Columns to compute the partition key from. Omit to keep the current keys. `datetime` and "
-        "`numerical` take exactly one column, and need it when the mode changes.",
+        max_length=MAX_PARTITIONING_KEYS,
+        help_text="Columns to compute the partition key from. Omit to keep the current keys. Each column at "
+        f"most once, up to {MAX_PARTITIONING_KEYS} columns. `datetime` and `numerical` take exactly one column, "
+        "and need it when the mode changes.",
     )
 
 

@@ -16,7 +16,7 @@ from django.utils import timezone
 import pyarrow as pa
 import deltalake as deltalake
 import structlog
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -37,8 +37,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core imp
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition import (
     RepartitionAttemptsExhausted,
+    RepartitionPartitionTooLargeError,
     RepartitionSupersededError,
     RepartitionTooLargeForBudgetError,
+    RepartitionTooManyPartitionsError,
     RepartitionUnpartitionableError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition_controller import (
@@ -1513,6 +1515,45 @@ class TestRepartitionActivity:
             assert row.rows_rewritten == 6
             assert row.max_partition_bytes_before == 900
             assert row.scheme_after is not None and row.scheme_after["count"] == 4
+
+    @pytest.mark.parametrize("error_type", [RepartitionTooManyPartitionsError, RepartitionPartitionTooLargeError])
+    @pytest.mark.parametrize("superseded", [False, True], ids=["holds_the_claim", "superseded"])
+    def test_a_rewrite_over_a_partition_limit_drops_its_target_and_records_the_failure(
+        self, team, error_type, superseded
+    ):
+        schema = _make_schema(team, {"partition_mode": "md5", "partition_count": 2, "partitioning_keys": ["id"]})
+        target = {"partition_mode": "numerical", "partition_size": 10, "partition_keys": ["id"], "attempts": 0}
+        schema.set_repartition_pending({**target, "trigger_reason": "user"})
+        schema.set_repartition_rewrite({"temp_uri": "s3://bucket/t__repartitioned_1a2b3c4d", "rows_written": 3})
+
+        def steal_claim() -> None:
+            ExternalDataSchema.objects.get(id=schema.id).set_repartition_claim({"token": "newer-attempt"})
+
+        async def rewrite(**kwargs):
+            if superseded:
+                await sync_to_async(steal_claim)()
+            raise error_type("the rewritten table breaks a partition limit")
+
+        with patch.object(repartition_table, "purge_abandoned_rewrite_temp", new=AsyncMock(return_value=True)) as purge:
+            self._run_recording_history(self._inputs(team, schema), AsyncMock(side_effect=rewrite))
+
+        schema.refresh_from_db()
+        rows = list(ExternalDataSchemaRepartition.objects.for_team(team.id).filter(schema=schema))
+        if superseded:
+            assert schema.repartition_pending is not None
+            assert schema.repartition_pending["attempts"] == 0
+            assert schema.repartition_rewrite is not None
+            assert schema.last_repartition_at is None
+            purge.assert_not_awaited()
+            assert all(row.status != "failed" for row in rows)
+            return
+        assert schema.repartition_pending is None
+        assert schema.repartition_rewrite is None
+        assert schema.last_repartition_at is not None
+        purge.assert_awaited_once()
+        assert [(row.status, row.trigger_reason, row.error_type) for row in rows] == [
+            ("failed", "user", error_type.__name__)
+        ]
 
     def test_a_resumable_stand_down_keeps_one_history_row_for_the_repartition(self, team):
         schema = _make_schema(team, {"partition_mode": "md5", "partition_count": 2, "partitioning_keys": ["id"]})

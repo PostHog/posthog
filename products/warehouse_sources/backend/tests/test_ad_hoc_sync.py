@@ -8,6 +8,7 @@ from products.warehouse_sources.backend.ad_hoc_sync import (
     SyncStillRunningError,
     WorkflowStartError,
     resume_schedule_after_ad_hoc_run,
+    resume_schedule_after_skipped_ad_hoc_run,
     trigger_ad_hoc_sync,
 )
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
@@ -194,3 +195,43 @@ def test_a_cdc_reset_is_refused_while_the_tables_sync_can_still_hand_over(schema
     start.assert_not_called()
     schema.refresh_from_db()
     assert schema.sync_type_config == {"cdc_mode": "streaming"}
+
+
+@pytest.mark.parametrize(
+    "config,workflow_id,unpause_error,expect_resume,marker_kept",
+    [
+        ({"admin_unpause_schedule_after_run": "wf-ad-hoc"}, "wf-ad-hoc", None, True, False),
+        ({"admin_unpause_schedule_after_run": "wf-other"}, "wf-ad-hoc", None, False, True),
+        ({"admin_unpause_schedule_after_run": True}, "wf-ad-hoc", None, False, True),
+        ({}, "wf-ad-hoc", None, False, False),
+        ({"admin_unpause_schedule_after_run": "wf-ad-hoc"}, "", None, False, True),
+        ({"admin_unpause_schedule_after_run": "wf-ad-hoc", "reset_pipeline": True}, "wf-ad-hoc", None, False, True),
+        ({"admin_unpause_schedule_after_run": "wf-ad-hoc"}, "wf-ad-hoc", RuntimeError("temporal down"), None, True),
+    ],
+    ids=[
+        "own_run",
+        "other_run",
+        "legacy_marker",
+        "no_marker",
+        "empty_workflow_id",
+        "staged_reset",
+        "unpause_fails",
+    ],
+)
+def test_resume_schedule_after_skipped_ad_hoc_run(
+    schema, config, workflow_id, unpause_error, expect_resume, marker_kept
+):
+    schema.sync_type_config = config
+    schema.save()
+
+    with patch(f"{MODULE}.a_unpause_external_data_schedule", side_effect=unpause_error) as mock_unpause:
+        if unpause_error:
+            with pytest.raises(RuntimeError):
+                resume_schedule_after_skipped_ad_hoc_run(schema.id, schema.team_id, workflow_id)
+        else:
+            assert resume_schedule_after_skipped_ad_hoc_run(schema.id, schema.team_id, workflow_id) is expect_resume
+
+    assert mock_unpause.called is (expect_resume is not False)
+    schema.refresh_from_db()
+    assert ("admin_unpause_schedule_after_run" in schema.sync_type_config) is marker_kept
+    assert schema.sync_type_config.get("reset_pipeline") == config.get("reset_pipeline")

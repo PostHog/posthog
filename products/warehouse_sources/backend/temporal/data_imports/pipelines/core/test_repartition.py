@@ -39,12 +39,15 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.par
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition import (
     RepartitionBudgetExceededError,
+    RepartitionPartitionTooLargeError,
     RepartitionSliceEndedError,
     RepartitionStoppedError,
     RepartitionSupersededError,
     RepartitionTarget,
     RepartitionTooLargeForBudgetError,
+    RepartitionTooManyPartitionsError,
     RepartitionUnpartitionableError,
+    _check_partition_limits,
     _rewrite_into_temp,
     is_temp_uri_of,
     measure_partition_bytes,
@@ -55,6 +58,8 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.rep
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition_stream import (
     SOURCE_FILES_METADATA_KEY,
+    PartitionedFileWriter,
+    PartitionLimitExceededError,
     SourceFile,
     SourceReader,
     StreamBudget,
@@ -1526,6 +1531,79 @@ class TestStreamingRewrite:
         assert rows_written == rebuilt.num_rows == rows
         assert sorted(cast(list[str], rebuilt.column("id").to_pylist())) == sorted(f"key-{i}" for i in range(rows))
         assert len(set(rebuilt.column(PARTITION_KEY).to_pylist())) <= partition_count
+
+
+def _keyed_rows(keys: list[str | None]) -> pa.Table:
+    return pa.table(
+        {"id": pa.array(range(len(keys)), pa.int64()), PARTITION_KEY: pa.array(keys, pa.string())},
+    )
+
+
+class TestPartitionCap:
+    def _writer(self, uri: str, **kwargs) -> tuple[TempTableCommitter, PartitionedFileWriter]:
+        committer = TempTableCommitter(temp_uri=uri, storage_options={}, configuration=None)
+        file_schema = committer.open_or_create(_keyed_rows(["a"]).schema)
+        writer = PartitionedFileWriter(
+            filesystem=repartition_module.storage_filesystem(uri, {}),
+            schema=file_schema,
+            budget=kwargs.pop("budget", _budget()),
+            configuration={},
+            **kwargs,
+        )
+        return committer, writer
+
+    @pytest.mark.parametrize(
+        "max_partitions,existing,batches,max_open_files,raises",
+        [
+            pytest.param(3, [], [["a", "b", "c"]], 8, False, id="at_the_cap"),
+            pytest.param(3, [], [["a", "b", "c", "d"]], 8, True, id="one_over_the_cap"),
+            pytest.param(3, [], [["a", "b"], ["c"], ["d"]], 8, True, id="one_over_the_cap_across_batches"),
+            pytest.param(1, [], [["a", None]], 8, True, id="a_null_key_is_a_partition"),
+            pytest.param(3, ["x", "y"], [["a", "b"]], 8, True, id="committed_partitions_count_toward_the_cap"),
+            pytest.param(2, ["a", "b"], [["a", "b", "a"]], 8, False, id="committed_partitions_written_again"),
+            pytest.param(
+                2, [], [["a"], ["b"], ["a"], ["b"], ["a"]], 1, False, id="evicted_partitions_reopened_are_not_new"
+            ),
+            pytest.param(None, ["x"], [[f"k{i}" for i in range(50)]], 8, False, id="no_cap"),
+        ],
+    )
+    def test_caps_distinct_partitions(self, max_partitions, existing, batches, max_open_files, raises, tmp_path):
+        _, writer = self._writer(
+            str(tmp_path / "temp"),
+            budget=_budget(max_open_files=max_open_files),
+            max_partitions=max_partitions,
+            existing_partition_dirs=[f"{PARTITION_KEY}={key}" for key in existing],
+        )
+
+        def write_all() -> None:
+            for keys in batches:
+                writer.write(_keyed_rows(keys))
+
+        if raises:
+            with pytest.raises(PartitionLimitExceededError):
+                write_all()
+        else:
+            write_all()
+            assert sum(written.num_records for written in writer.finish()) == sum(len(keys) for keys in batches)
+
+    def test_a_resumed_writer_counts_what_temp_committed_once(self, tmp_path):
+        # A resume seeds the cap from the temp log. A key whose directory name reads back differently from
+        # the one the writer builds would count twice, and a resumed rewrite would fail under its cap.
+        uri = str(tmp_path / "temp")
+        keys = ["2024-01-05", "needs encoding/é", None]
+        committer, writer = self._writer(uri)
+        writer.write(_keyed_rows(keys))
+        committer.commit(writer.finish(), ["source-0"])
+
+        resumed = TempTableCommitter(temp_uri=uri, storage_options={}, configuration=None)
+        resumed.open_or_create(_keyed_rows(["a"]).schema)
+        committed = resumed.partition_dirs()
+        _, seeded = self._writer(uri, max_partitions=len(keys), existing_partition_dirs=committed)
+
+        assert len(committed) == len(keys)
+        seeded.write(_keyed_rows(keys))
+        with pytest.raises(PartitionLimitExceededError):
+            seeded.write(_keyed_rows(["2024-01-06"]))
 
 
 _D = decimal.Decimal
@@ -3512,6 +3590,128 @@ class TestClaimFencing:
         valid.assert_awaited_once_with("s3://bucket/live__repartitioned", {})
         assert swap.await_args is not None
         assert swap.await_args.kwargs["temp_uri"] == "s3://bucket/live__repartitioned"
+
+
+_LIMIT_CLAIM = "abc12345"
+_DAY_TARGET = RepartitionTarget(
+    partition_keys=["created_at"], trigger_reason="user", partition_mode="datetime", partition_format="day"
+)
+_SPARSE_NUMERICAL_TARGET = RepartitionTarget(
+    partition_keys=["id"], trigger_reason="user", partition_mode="numerical", partition_size=10
+)
+
+
+class TestPartitionLimits:
+    # Six rows, six days over three months, ids 1000 apart: six day partitions and six numerical buckets.
+    ROWS = [(i * 1000, datetime.datetime(2024, 1 + i % 3, 1 + i)) for i in range(6)]
+
+    @pytest.mark.parametrize(
+        "max_partitions,max_partition_bytes,expected_error",
+        [
+            pytest.param(None, None, None, id="no_limits"),
+            pytest.param(6, None, None, id="at_the_partition_limit"),
+            pytest.param(5, None, RepartitionTooManyPartitionsError, id="one_partition_over_the_limit"),
+            pytest.param(None, "largest", None, id="largest_partition_at_the_byte_budget"),
+            pytest.param(None, "largest-1", RepartitionPartitionTooLargeError, id="one_byte_over_the_budget"),
+            pytest.param(5, 1, RepartitionTooManyPartitionsError, id="count_is_checked_first"),
+        ],
+    )
+    def test_check_partition_limits(self, max_partitions, max_partition_bytes, expected_error, tmp_path):
+        temp_uri = str(tmp_path / "temp")
+        largest = max(measure_partition_bytes(_write_datetime_partitioned(temp_uri, self.ROWS, "day")).values())
+        if max_partition_bytes == "largest":
+            max_partition_bytes = largest
+        elif max_partition_bytes == "largest-1":
+            max_partition_bytes = largest - 1
+
+        check = _check_partition_limits(
+            temp_uri, {}, max_partitions=max_partitions, max_partition_bytes=max_partition_bytes
+        )
+        if expected_error is None:
+            asyncio.run(check)
+        else:
+            with pytest.raises(expected_error):
+                asyncio.run(check)
+
+    def _schema(self):
+        return _schema(
+            id="s1",
+            repartition_swap=None,
+            set_repartition_swap=Mock(),
+            clear_repartition_swap=Mock(),
+            clear_repartition_pending=Mock(),
+            set_partitioning_enabled=Mock(),
+            stamp_last_repartition_at=Mock(),
+        )
+
+    @pytest.mark.parametrize(
+        "target,max_partitions,max_partition_bytes,expected_error",
+        [
+            pytest.param(_DAY_TARGET, 6, 1 << 40, None, id="day_layout_under_both_limits"),
+            pytest.param(_SPARSE_NUMERICAL_TARGET, 6, None, None, id="sparse_numerical_at_the_partition_limit"),
+            pytest.param(_DAY_TARGET, None, 1, RepartitionPartitionTooLargeError, id="partition_over_the_byte_budget"),
+            pytest.param(
+                _SPARSE_NUMERICAL_TARGET,
+                5,
+                None,
+                RepartitionTooManyPartitionsError,
+                id="sparse_numerical_over_the_partition_limit",
+            ),
+            pytest.param(_DAY_TARGET, 5, None, RepartitionTooManyPartitionsError, id="days_over_the_partition_limit"),
+        ],
+    )
+    def test_a_rewrite_over_a_limit_is_discarded_before_the_swap(
+        self, target, max_partitions, max_partition_bytes, expected_error, tmp_path
+    ):
+        live_uri = str(tmp_path / "live")
+        live = _write_month_partitioned(live_uri, self.ROWS)
+        live_before = live.to_pyarrow_table().sort_by("id")
+        table_ref = _make_table_ref(
+            get_table_uri=AsyncMock(return_value=live_uri), get_delta_table=AsyncMock(return_value=live)
+        )
+        schema = self._schema()
+
+        def run():
+            return asyncio.run(
+                repartition_table_in_place(
+                    table_ref=table_ref,
+                    schema=schema,
+                    target=target,
+                    logger=logger,
+                    claim_token=_LIMIT_CLAIM,
+                    budget=_budget(),
+                    max_partitions=max_partitions,
+                    max_partition_bytes=max_partition_bytes,
+                )
+            )
+
+        with (
+            patch.object(repartition_module, "aget_s3_client", return_value=_FakeS3CM(_LocalS3(Path("/")))),
+            patch.object(repartition_module, "_current_claim_token", return_value=_LIMIT_CLAIM),
+            patch.object(repartition_module, "save_repartition_checkpoint_if_claimed", return_value=True),
+            _patch_finalize(),
+            patch.object(repartition_module, "_swap_temp_into_live", new=AsyncMock()) as swap,
+        ):
+            if expected_error is None:
+                result = run()
+            else:
+                with pytest.raises(expected_error):
+                    run()
+
+        if expected_error is None:
+            assert result["outcome"] == "completed"
+            assert swap.await_args is not None
+            temp = deltalake.DeltaTable(swap.await_args.kwargs["temp_uri"]).to_pyarrow_table()
+            assert len(set(temp.column(PARTITION_KEY).to_pylist())) == len(self.ROWS)
+            schema.set_repartition_swap.assert_called_once()
+            return
+
+        swap.assert_not_awaited()
+        schema.set_repartition_swap.assert_not_called()
+        assert glob.glob(f"{live_uri}__repartitioned*") == []
+        live_after = deltalake.DeltaTable(live_uri).to_pyarrow_table().sort_by("id")
+        assert live_after.equals(live_before)
+        assert set(live_after.column(PARTITION_KEY).to_pylist()) == {"2024-01", "2024-02", "2024-03"}
 
 
 class TestDeferToFullRefresh:

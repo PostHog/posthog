@@ -12,6 +12,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, assert_never, cast, get_args
 
+from django.core.cache import cache
 from django.db.models import Q
 
 import deltalake
@@ -23,11 +24,16 @@ from posthog.temporal.utils import ExternalDataWorkflowInputs
 
 from products.data_warehouse.backend.facade.api import pause_external_data_schedule, unpause_external_data_schedule
 from products.warehouse_sources.backend.ad_hoc_sync import is_schedule_paused, start_external_data_workflow
-from products.warehouse_sources.backend.facade.contracts import RepartitionRefusal, RepartitionRequest
+from products.warehouse_sources.backend.facade.contracts import (
+    MAX_PARTITIONING_KEYS,
+    RepartitionRefusal,
+    RepartitionRequest,
+)
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
     ExternalDataSchema,
     PartitionPolicy,
+    request_manual_runs,
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.repartition_history import (
@@ -46,6 +52,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.rep
     simulate_numerical_coarsening,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition_controller import (
+    MAX_USER_PARTITION_COUNT,
     WAREHOUSE_PARTITIONING_CONTROLS_FLAG,
     base_event_props,
     capture_repartition_event,
@@ -74,9 +81,9 @@ RepartitionTrigger = Literal["admin", "user"]
 HISTORY_LIMIT = 50
 # The jobs the sync stats read, newest first, so one busy table cannot make the request slow.
 SYNC_STATS_JOB_LIMIT = 2000
-# The most md5 buckets a customer can ask for. More buckets always pass the size check, but past the row count
-# each bucket holds about one row, and every later merge touches every bucket.
-MAX_USER_PARTITION_COUNT = 1024
+# How long a request reuses the partition sizes an earlier request read from the Delta log. A completed sync
+# or repartition changes the cache key, so new data never reads a stale size.
+LIVE_PARTITION_BYTES_CACHE_SECONDS = 10 * 60
 
 
 def partitioning_controls_enabled_for_team(team: "Team") -> bool:
@@ -138,6 +145,17 @@ def build_repartition_target(
     # datetime or numerical they are required, because the existing composite PK is usually unsuitable for
     # single-column bucketing.
     keys = list(request.partitioning_keys)
+    if len(keys) > MAX_PARTITIONING_KEYS:
+        return f"Choose at most {MAX_PARTITIONING_KEYS} partitioning keys."
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for key in keys:
+        # Column lookups ignore case, so `ID` and `id` name the same column.
+        if key.lower() in seen:
+            duplicates.append(key)
+        seen.add(key.lower())
+    if duplicates:
+        return f"Each partitioning key must be a different column. Remove the repeated keys: {', '.join(duplicates)}."
     if trigger_reason == "user" and keys:
         unknown = _unknown_columns(schema, keys)
         if unknown:
@@ -248,15 +266,53 @@ def measure_live_partition_bytes(schema: ExternalDataSchema) -> dict[str | None,
     return measure_partition_bytes(deltalake.DeltaTable(uri, storage_options=storage_options))
 
 
+def _live_partition_bytes_cache_key(schema: ExternalDataSchema) -> str:
+    latest_job_id = (
+        ExternalDataJob.objects.filter(
+            team_id=schema.team_id, schema_id=schema.id, status=ExternalDataJob.Status.COMPLETED
+        )
+        .order_by("-created_at")
+        .values_list("id", flat=True)
+        .first()
+    )
+    return f"warehouse_repartition_partition_bytes:v1:{schema.id}:{latest_job_id}:{schema.last_repartition_at}"
+
+
+def cached_live_partition_bytes(schema: ExternalDataSchema) -> dict[str | None, int] | None:
+    """`measure_live_partition_bytes`, reused for a few minutes while no new data reaches the table.
+
+    The Delta log read runs in the web request, so a repeated request must not read it again. A read that
+    raises is not cached.
+    """
+    key = _live_partition_bytes_cache_key(schema)
+    try:
+        cached = cache.get(key)
+    except Exception:
+        logger.warning("repartition_partition_bytes_cache_read_failed", schema_id=str(schema.id), exc_info=True)
+        cached = None
+    if cached is not None:
+        return cached["partition_bytes"]
+    partition_bytes = measure_live_partition_bytes(schema)
+    try:
+        # Wrapped, so a table with no Delta log yet (None) is cached too.
+        cache.set(key, {"partition_bytes": partition_bytes}, LIVE_PARTITION_BYTES_CACHE_SECONDS)
+    except Exception:
+        logger.warning("repartition_partition_bytes_cache_write_failed", schema_id=str(schema.id), exc_info=True)
+    return partition_bytes
+
+
 def estimate_largest_partition_bytes(
     schema: ExternalDataSchema, partition_bytes: dict[str | None, int], target: dict[str, Any]
 ) -> int | None:
-    """An upper estimate of the largest partition after rewriting into `target`, or None when unknown.
+    """An estimate of the largest partition after rewriting into `target`, or None when unknown.
 
-    Exact where the new partitions are unions of the old ones (a coarser datetime tier, an md5 count that
-    divides the current one, a numerical size that is a multiple of the current one). A finer layout of the
-    same scheme cannot grow a partition, except month to week. An md5 layout over the primary key spreads rows
-    evenly. Any other change depends on values the Delta log does not record.
+    An upper bound where the new partitions are unions of the old ones (a coarser datetime tier, an md5 count
+    that divides the current one, a numerical size that is a multiple of the current one), and where a finer
+    layout of the same scheme cannot grow a partition (every finer tier except month to week). The other md5
+    branches are averages, not bounds: a new md5 layout over the primary key assumes an even spread, and a new
+    md5 count that does not divide the current one assumes the current skew. Keys can hash unevenly, so a
+    customer's rewrite measures its result and refuses the swap when a partition is over the budget (see
+    `repartition_table_in_place`). Any other change depends on values the Delta log does not record.
     """
     if not partition_bytes:
         return 0
@@ -323,11 +379,11 @@ def _budget_refusal(
 ) -> tuple[RepartitionRefusal, str] | None:
     """Why the target must not be staged because of its partition sizes, or None when it fits.
 
-    The rewrite has no size check of its own for a chosen target, and a partition over the budget is what
-    makes a merge run out of memory.
+    A partition over the budget is what makes a merge run out of memory. A customer's rewrite also checks
+    its result before the swap, but a refusal here costs no rewrite.
     """
     try:
-        partition_bytes = measure_live_partition_bytes(schema)
+        partition_bytes = cached_live_partition_bytes(schema)
     except Exception as e:
         return RepartitionRefusal.READ_FAILED, f"Could not read the table's current partitions: {type(e).__name__}."
     if not partition_bytes:
@@ -497,6 +553,14 @@ def _pause_save_and_resync(
 
     # Before the run starts, so the worker's first transition finds this row and its requester.
     on_staged()
+
+    # A run of a schema in a failure streak stands down before it makes a job, and nothing then resumes the
+    # schedule this call paused. The lock activity also resumes it for a run that stands down anyway, so a
+    # failed write here does not stop the run.
+    try:
+        request_manual_runs([schema.id], schema.team_id)
+    except Exception:
+        logger.exception("repartition_manual_run_request_failed", schema_id=str(schema.id))
 
     inputs = ExternalDataWorkflowInputs(
         team_id=schema.team_id,

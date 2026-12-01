@@ -19,6 +19,7 @@ from posthog.temporal.common.db_errors import is_transient_db_error
 from posthog.temporal.common.logger import get_logger
 
 from products.data_warehouse.backend.facade.api import update_external_job_status
+from products.warehouse_sources.backend.ad_hoc_sync import resume_schedule_after_skipped_ad_hoc_run
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.metrics import (
@@ -115,11 +116,13 @@ def acquire_v3_pipeline_lock_activity(inputs: AcquireV3LockActivityInputs) -> Ac
 
     schema = _read_schema(inputs, logger)
     if _defer_failing_schema(schema, inputs, logger):
+        _resume_schedule_paused_for_this_run(inputs, logger)
         return AcquireV3LockActivityOutputs(acquired=False, token=token, deferred=True)
     if schema is not None and schema.is_cdc:
         from products.warehouse_sources.backend.temporal.data_imports.cdc.dispatch import consumer_tick_stands_down
 
         if consumer_tick_stands_down(inputs.schema_id, inputs.team_id, logger):
+            _resume_schedule_paused_for_this_run(inputs, logger)
             return AcquireV3LockActivityOutputs(
                 acquired=False, token=token, deferred=True, stood_down_reason=CDC_NOTHING_TO_LOAD
             )
@@ -127,6 +130,8 @@ def acquire_v3_pipeline_lock_activity(inputs: AcquireV3LockActivityInputs) -> Ac
     acquired = acquire_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), token)
     if not acquired:
         acquired = _take_over_lock_if_holder_finished(inputs, token, logger)
+    if not acquired:
+        _resume_schedule_paused_for_this_run(inputs, logger)
 
     if acquired:
         # Best-effort: lets a later contender describe this workflow even before
@@ -146,6 +151,25 @@ def acquire_v3_pipeline_lock_activity(inputs: AcquireV3LockActivityInputs) -> Ac
     )
 
     return AcquireV3LockActivityOutputs(acquired=acquired, token=token)
+
+
+def _resume_schedule_paused_for_this_run(inputs: AcquireV3LockActivityInputs, logger: Any) -> None:
+    """Unpause the schedule when an ad-hoc run that paused it skips without a job.
+
+    The workflow returns without a job when this activity does not take the lock, so the job's completion
+    never resumes the schedule. Best effort: a failure must not change what this activity returns.
+    """
+    try:
+        resumed = resume_schedule_after_skipped_ad_hoc_run(
+            inputs.schema_id, inputs.team_id, activity.info().workflow_id or ""
+        )
+    except Exception as e:
+        logger.warning("data_import_skipped_run_schedule_resume_failed", schema_id=str(inputs.schema_id), error=str(e))
+        if not is_transient_db_error(e):
+            capture_exception(e)
+        return
+    if resumed:
+        logger.info("data_import_skipped_run_schedule_resumed", schema_id=str(inputs.schema_id))
 
 
 def _organization_deactivated(inputs: AcquireV3LockActivityInputs, logger: Any) -> bool:

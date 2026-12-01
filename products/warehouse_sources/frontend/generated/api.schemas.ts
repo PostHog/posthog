@@ -1378,7 +1378,11 @@ export interface RepartitionSchemaRequestApi {
      * @nullable
      */
     partition_size?: number | null
-    /** Columns to compute the partition key from. Omit to keep the current keys. `datetime` and `numerical` take exactly one column, and need it when the mode changes. */
+    /**
+     * Columns to compute the partition key from. Omit to keep the current keys. Each column at most once, up to 32 columns. `datetime` and `numerical` take exactly one column, and need it when the mode changes.
+     * @maxItems 32
+     * @items.maxLength 1024
+     */
     partitioning_keys?: string[]
 }
 
