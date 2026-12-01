@@ -4,15 +4,15 @@ import type { WidgetGenerateRequestApi } from 'products/notebooks/frontend/gener
 
 export type WidgetModel = NonNullable<WidgetGenerateRequestApi['model']>
 
-export const DEFAULT_WIDGET_MODEL: WidgetModel = 'claude-sonnet-5'
+export const DEFAULT_WIDGET_MODEL: WidgetModel = 'claude-opus-5-5'
 export const DEFAULT_WIDGET_PROMPT = 'Create an interactive visualization of the data in this notebook.'
 export const MAX_WIDGET_PROMPT_LENGTH = 20_000
 export const MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH = 50_000
 
 export type WidgetModelInfo = {
     name: string
-    estimateLabel: string
-    estimatedSeconds: number
+    estimateLabel?: string
+    estimatedSeconds?: number
 }
 
 export const WIDGET_MODEL_INFO: Record<WidgetModel, WidgetModelInfo> = {
@@ -35,6 +35,9 @@ export const WIDGET_MODEL_INFO: Record<WidgetModel, WidgetModelInfo> = {
         name: 'Claude Opus 5',
         estimateLabel: '~5 min',
         estimatedSeconds: 300,
+    },
+    'claude-opus-5-5': {
+        name: 'Claude Opus 5.5',
     },
 }
 
@@ -60,7 +63,10 @@ export const WIDGET_MODEL_OPTIONS: LemonSelectOptions<WidgetModel> = [
     },
     {
         value: 'claude-opus-5',
-        label: `Highest quality - ${WIDGET_MODEL_INFO['claude-opus-5'].name} (${WIDGET_MODEL_INFO['claude-opus-5'].estimateLabel})`,
-        tooltip: 'Produces the most detailed widgets and may take the longest.',
+        label: 'Claude Opus 5',
+    },
+    {
+        value: 'claude-opus-5-5',
+        label: 'Claude Opus 5.5 (default)',
     },
 ]

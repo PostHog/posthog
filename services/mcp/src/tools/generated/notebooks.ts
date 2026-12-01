@@ -534,6 +534,9 @@ const notebooksWidgetGenerate = (): ToolBase<
         if (params.expected_current_version_id !== undefined) {
             body['expected_current_version_id'] = params.expected_current_version_id
         }
+        if (params.dataframes !== undefined) {
+            body['dataframes'] = params.dataframes
+        }
         const result = await context.api.request<unknown>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/notebooks/${encodeURIComponent(String(params.short_id))}/widgets/${encodeURIComponent(String(params.node_id))}/generate/`,

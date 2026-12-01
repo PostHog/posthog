@@ -103,19 +103,29 @@ async function executeViewerQuery(
     }
 }
 
+function frameGeneration(previous: ViewerOutput | undefined, result: HogQLQueryResponse): number {
+    if (!previous) {
+        return 1
+    }
+    const before = previous.result
+    const fields = ['columns', 'types', 'results', 'hasMore'] as const
+    return fields.every((key) => objectsEqual(before[key], result[key])) ? previous.generation : previous.generation + 1
+}
+
 async function resolveViewerOutputs(
     plans: NotebookAppViewerQueryApi[],
     previousOutputs: Record<string, ViewerOutput> | undefined,
     project: string,
     force: boolean,
-    controller: AbortController
+    controller: AbortController,
+    canvas: boolean
 ): Promise<{ outputs: Record<string, ViewerOutput>; queried: boolean }> {
     const outputs: Record<string, ViewerOutput> = {}
     const queries = new ConcurrencyController(4)
     const pending: Promise<void>[] = []
     for (const plan of plans) {
         const previous = previousOutputs?.[plan.node_id]
-        if (!force && !previous && plan.matches_defaults) {
+        if (!canvas && !force && !previous && plan.matches_defaults) {
             continue
         }
         const needsWidgetRows = !!plan.widget_slots?.length && !previous?.widgetSlots.length
@@ -131,7 +141,7 @@ async function resolveViewerOutputs(
                     outputs[plan.node_id] = {
                         query: plan.query,
                         result,
-                        generation: (previous?.generation ?? 0) + 1,
+                        generation: canvas ? frameGeneration(previous, result) : (previous?.generation ?? 0) + 1,
                         widgetSlots: plan.widget_slots ?? [],
                     }
                 },
@@ -334,7 +344,8 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
                             results?.outputs,
                             props.project,
                             force,
-                            controller
+                            controller,
+                            release.layout.blocks.some((block) => block.canvas_exports !== undefined)
                         )
                         breakpoint()
                         if (queried) {
@@ -461,7 +472,7 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
         },
         loadReleaseSuccess: ({ release }) => {
             actions.restore(release)
-            if (values.dirty) {
+            if (values.dirty || release.layout.blocks.some((block) => block.canvas_exports?.length)) {
                 actions.refresh()
             }
             posthog.capture(props.draft ? 'notebook app draft previewed' : 'notebook app viewed', {
@@ -469,7 +480,12 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
                 revision: release.revision,
             })
         },
-        changeInput: ({ name, value }) => actions.changeInputs({ [name]: value }),
+        changeInput: ({ name, value }) => {
+            const current = values.variables.find((variable) => variable.name === name)
+            if (current && !objectsEqual(current.value, coerceNotebookVariableValue(current.type, value))) {
+                actions.changeInputs({ [name]: value })
+            }
+        },
         changeInputs: () => {
             if (values.auto) {
                 actions.refresh()

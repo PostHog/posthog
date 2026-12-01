@@ -54,6 +54,15 @@ class WidgetGenerateRequestSerializer(serializers.Serializer):
         return attrs
 
 
+class NotebookWidgetGenerateRequestSerializer(WidgetGenerateRequestSerializer):
+    dataframes = serializers.ListField(
+        child=serializers.CharField(max_length=128),
+        required=False,
+        max_length=32,
+        help_text="Exact source dataframe names to inspect for this generation. Use [] for a canvas without data. Omit to use completed notebook dataframes.",
+    )
+
+
 class WidgetCancelRequestSerializer(serializers.Serializer):
     generation_id = serializers.UUIDField(help_text="Generation job to cancel.")
 

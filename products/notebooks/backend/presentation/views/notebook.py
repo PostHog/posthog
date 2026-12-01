@@ -163,11 +163,11 @@ from products.notebooks.backend.presentation.reusable_widget_serializers import 
 from products.notebooks.backend.presentation.widget_analytics import reusable_widget_origin
 from products.notebooks.backend.presentation.widget_serializers import (
     LiveWidgetFrameQuerySerializer,
+    NotebookWidgetGenerateRequestSerializer,
     WidgetCancelRequestSerializer,
     WidgetErrorSerializer,
     WidgetFrameQuerySerializer,
     WidgetFrameSerializer,
-    WidgetGenerateRequestSerializer,
     WidgetPinRequestSerializer,
     WidgetRevertRequestSerializer,
     WidgetSourceQuerySerializer,
@@ -950,7 +950,10 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         layout = NotebookAppLayoutSerializer(data=request.data)
         layout.is_valid(raise_exception=True)
         review = review_release(
-            notebook.team_id, notebook.pk, [AppBlockSource(**block) for block in layout.validated_data["blocks"]]
+            notebook.team_id,
+            notebook.pk,
+            [AppBlockSource(**block) for block in layout.validated_data["blocks"]],
+            canvas=layout.validated_data.get("presentation") == "canvas",
         )
         return Response(NotebookAppReleaseReviewSerializer(review).data)
 
@@ -1238,7 +1241,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
     @extend_schema(
         operation_id="notebooks_widget_generate",
-        request=WidgetGenerateRequestSerializer,
+        request=NotebookWidgetGenerateRequestSerializer,
         responses={
             202: WidgetStatusSerializer,
             400: WidgetErrorSerializer,
@@ -1268,18 +1271,19 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         user = self._current_user()
         if user is None:
             raise PermissionDenied("A user is required to generate a widget.")
-        serializer = WidgetGenerateRequestSerializer(data=request.data)
+        serializer = NotebookWidgetGenerateRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         notebook = self.get_object()
         self._require_query_access()
         try:
-            input_candidates = infer_widget_inputs(notebook, node_id)
+            requested_frames = serializer.validated_data.get("dataframes")
+            input_candidates = infer_widget_inputs(notebook, node_id) if requested_frames is None else requested_frames
             inspection = inspect_widget_inputs(
                 notebook,
                 input_candidates,
                 self._authorize_widget_run,
                 node_id=node_id,
-                skip_unready=True,
+                skip_unready=requested_frames is None,
             )
             result = start_widget_generation(
                 notebook=notebook,
@@ -1291,6 +1295,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                 generation_id=serializer.validated_data["generation_id"],
                 operation=serializer.validated_data["generation_operation"],
                 expected_current_version_id=serializer.validated_data.get("expected_current_version_id"),
+                requested_frames=requested_frames,
             )
         except WidgetError as error:
             return self._widget_error_response(error)

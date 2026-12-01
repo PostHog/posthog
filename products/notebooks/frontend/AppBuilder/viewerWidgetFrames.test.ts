@@ -27,6 +27,23 @@ const authorized: WidgetFrameApi = {
 }
 
 describe('viewer widget frames', () => {
+    it('serves canvas rows only for a matching export, placement, version and pinned source run', async () => {
+        const load = jest.fn(async () => authorized)
+        const exports = [{ slot: 'records', source_node_id: 'weekly' }]
+        const session = viewerWidgetSession({ weekly: output }, 'card', 'active', exports)
+        expect((await session.read('records', 0, 1, load)).rows).toEqual([['first']])
+        expect(load).toHaveBeenCalledWith(0, 0, 'pinned')
+        load.mockClear()
+        for (const unavailable of [
+            viewerWidgetSession({}, 'card', 'active', exports),
+            viewerWidgetSession({ weekly: output }, 'card', 'active', []),
+            viewerWidgetSession({ weekly: output }, 'card', 'other-version', exports),
+            viewerWidgetSession({ other: output }, 'card', 'active', exports),
+        ]) {
+            await expect(unavailable.read('records', 0, 1, load)).rejects.toThrow('unavailable')
+        }
+        expect(load).not.toHaveBeenCalled()
+    })
     it('routes results to the declared placement, version and logical slot', () => {
         expect(viewerWidgetFrames({ weekly: output }, 'other', 'active').size).toBe(0)
         expect(viewerWidgetFrames({ weekly: output }, 'card', 'older').size).toBe(0)

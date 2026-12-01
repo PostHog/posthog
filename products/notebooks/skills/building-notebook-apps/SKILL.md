@@ -3,7 +3,7 @@ name: building-notebook-apps
 metadata:
   audience: customer
   feature_flag: notebook-app-builder
-description: Build or edit an interactive app from a PostHog notebook. Use when someone asks to build an app, turn analysis into an app, arrange notebook outputs into a presentation, add app controls or widgets, or publish an app layout.
+description: Build or edit an interactive app or React canvas backed by a PostHog notebook. Use for an analytical app from a prompt, a canvas with reactive filters, a presentation of notebook results, or a request to publish a notebook app.
 ---
 
 # Build a notebook app
@@ -19,6 +19,17 @@ Carry the request through to a saved, usable app draft. Choose sensible defaults
 
 ## Build the pieces
 
+### Build a React canvas from a prompt
+
+For a new analytical app or canvas, create one notebook and keep using its short ID for the app. If the notebook has no draft yet, save one with `notebooks-app-update`, its current revision, `presentation: "canvas"`, one tab and an empty block list. The builder uses the same operation. Update that draft as the notebook and app take shape. For an existing grid app, preserve the current presentation unless the user asks to convert it. An explicit canvas ID refers to an existing standalone canvas.
+
+Put each control inside the React interface. Name the approved variables in the generation request. Use `ph.watchInput(name, callback)` and `ph.setInput(name, value)` for session-local controls. Each chart or table subscribes to its own exported slot using `ph.watchFrame(slot, onFrame, onError)`. Return the unsubscribe functions from React effects. Use the built-in data toolbar or render its auto-update, manual apply, loading, and retry states inside the app with `ph.watchRefresh`, `ph.setAutoRefresh`, and `ph.refresh`. When checking a filter, keep a detail view open and verify it stays open as its data changes.
+
+1. Make native SQL cells for the analysis. Keep intermediate cells private to the renderer. Give each final result a dataframe name and project only the aggregate columns the app needs. Bind filters to typed notebook variables and run each output.
+2. Add one Widget cell for the entire React presentation. Call `notebooks-widget-generate` with `dataframes` set to the exact final dataframe names. Use an empty list for a canvas without data. Describe the composition and how it should handle missing or empty data. Follow the tool's consent and review requirements. Use `improve` and the current version ID for further design changes.
+3. Update the canvas draft with one tab, one output cell block for this Widget, and an input block for each exposed variable. On the output block, include `canvas_exports`, even when empty. For example, if the widget reads `ph.readFrame("weekly_totals")` and the native SQL cell that supplies it has node ID `weekly-query`, the entry is `{"slot":"weekly_totals","source_node_id":"weekly-query"}`. Use the IDs returned by the notebook tools. The app builder and the published viewer enforce the same bindings. Use the widget's logical slot name when a reusable widget has a mapped input.
+4. Open the saved builder link, review the exported cells and exercise a control. Check a second input value against the notebook. Link the notebook and app when returning the draft. The user approves generated code and chooses when to publish.
+
 Reuse useful source cells before creating new ones. Every app cell must reference a real, stable component node ID. The cell tools' component catalog describes the available charts, tables, insights, images, embeds, and widgets, with their supported properties.
 
 - **Data and analysis:** use `posthog:notebooks-add-cell` and `posthog:notebooks-update-cell` for SQL, Python, and component cells. Use `posthog:notebooks-run-cell` in dependency order and poll `posthog:notebooks-run-cell-result` when a run is still running. Check errors and actual results before presenting an output as ready.
@@ -32,9 +43,9 @@ In a published app, inputs apply to the visitor's browser session. Native HogQL 
 
 Each input must also be used by the source calculation: a SQL variable placeholder such as `{region}`, or the corresponding Python variable. Verify a different input value changes the intended output after a run, then restore the chosen defaults. A control that only saves a variable is not a working filter.
 
-## Connect generated widgets to controls
+## Connect grid widgets to controls
 
-Generated widgets read named dataframe snapshots with `await ph.readFrame("frame_name")`. They do not receive notebook variables directly and cannot change notebook variables or run queries. Keep shared controls in app input blocks.
+In a grid, widgets read named dataframe snapshots with `await ph.readFrame("frame_name")`. Keep shared controls in app input blocks.
 
 To give a widget both results and control values:
 

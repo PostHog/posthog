@@ -8,6 +8,76 @@
         align-items: start;
     }
 
+    &__canvas {
+        position: relative;
+        background: var(--color-bg-primary);
+
+        .MarkdownNotebook__real-node-content {
+            height: clamp(24rem, 74dvh, 64rem) !important;
+        }
+
+        &:fullscreen .MarkdownNotebook__real-node-content {
+            height: 100dvh !important;
+        }
+
+        &[data-legacy-controls]:fullscreen {
+            display: flex;
+            flex-direction: column;
+            overflow: auto;
+
+            .MarkdownNotebook__real-node-content {
+                height: calc(100dvh - 5rem) !important;
+            }
+        }
+    }
+
+    &__canvas-start {
+        display: grid;
+        place-items: center;
+        min-height: clamp(24rem, 68dvh, 60rem);
+        padding: 2rem;
+        margin-block-end: 1rem;
+        border: 1px solid var(--color-border-primary);
+        border-radius: var(--radius);
+    }
+
+    &__canvas-legacy {
+        padding-inline-start: 8rem;
+    }
+
+    &__canvas-loading {
+        display: flex;
+        gap: 0.5rem;
+        align-items: center;
+        justify-content: center;
+        min-height: 24rem;
+    }
+
+    &__canvas-tools {
+        position: absolute;
+        bottom: 0.25rem;
+        left: 0.5rem;
+        display: flex;
+        gap: 0.25rem;
+        align-items: center;
+        padding-inline: 0.25rem;
+        background: var(--color-bg-primary);
+        border-radius: 0.375rem;
+
+        summary {
+            padding: 0.25rem;
+            font-size: 0.75rem;
+            cursor: pointer;
+        }
+    }
+
+    &__canvas-menu {
+        position: absolute;
+        bottom: 100%;
+        left: 0;
+        width: min(20rem, 85cqw);
+    }
+
     &__grid {
         display: grid;
         grid-template-columns: repeat(12, minmax(0, 1fr));

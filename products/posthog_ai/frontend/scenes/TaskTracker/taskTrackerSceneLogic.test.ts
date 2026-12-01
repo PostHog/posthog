@@ -1683,10 +1683,19 @@ describe('taskTrackerSceneLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        composerSeedLogic().actions.setSeed({ prompt: 'summarize experiment', autoSubmit: true })
+        composerSeedLogic().actions.setSeed({
+            prompt: 'summarize experiment',
+            autoSubmit: true,
+            model: 'claude-opus-5-5',
+        })
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(createBody).toMatchObject({ description: 'summarize experiment', repository: null })
+        expect(createBody).toMatchObject({
+            description: 'summarize experiment',
+            repository: null,
+            model: 'claude-opus-5-5',
+            runtime_adapter: 'claude',
+        })
         expect(logic.values.activeCreation).toMatchObject({ taskId: 'new-task' })
         expect(composerSeedLogic().values.seed).toBeNull()
         expect(createCount).toBe(1)

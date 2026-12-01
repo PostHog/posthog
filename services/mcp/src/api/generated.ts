@@ -80365,6 +80365,18 @@ export namespace Schemas {
       value?: unknown;
     }
 
+    /**
+     * * `canvas` - Canvas
+     * * `grid` - Grid
+     */
+    export type NotebookAppPresentationEnum = typeof NotebookAppPresentationEnum[keyof typeof NotebookAppPresentationEnum];
+
+
+    export const NotebookAppPresentationEnum = {
+      Canvas: 'canvas',
+      Grid: 'grid',
+    } as const;
+
     export interface NotebookAppTab {
       /**
          * Stable tab identifier.
@@ -80393,6 +80405,19 @@ export namespace Schemas {
       Input: 'input',
       Divider: 'divider',
     } as const;
+
+    export interface NotebookCanvasExport {
+      /**
+         * Dataframe slot read by the React canvas.
+         * @maxLength 128
+         */
+      slot: string;
+      /**
+         * Stable ID of the notebook SQL cell supplying this slot.
+         * @maxLength 160
+         */
+      source_node_id: string;
+    }
 
     /**
      * * `auto` - Automatic
@@ -80493,6 +80518,8 @@ export namespace Schemas {
          * @maxLength 160
          */
       node_id?: string;
+      /** Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data. */
+      canvas_exports?: NotebookCanvasExport[];
       /**
          * Markdown for a text component.
          * @maxLength 20000
@@ -80554,6 +80581,11 @@ export namespace Schemas {
     }
 
     export interface NotebookAppLayout {
+      /** A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.
+       *
+       * * `canvas` - Canvas
+       * * `grid` - Grid */
+      presentation?: NotebookAppPresentationEnum;
       /**
          * App title, falling back to the notebook title.
          * @maxLength 256
@@ -81399,6 +81431,56 @@ export namespace Schemas {
       required_product_access?: string | null;
       /** Whether tiles of this type self-update in real time after load. Live tiles show a fixed real-time window and cannot apply test-account filtering to the stream, so their config takes neither dateRange nor filterTestAccounts. */
       live: boolean;
+    }
+
+    /**
+     * * `claude-haiku-4-5` - claude-haiku-4-5
+     * * `claude-sonnet-4-6` - claude-sonnet-4-6
+     * * `claude-sonnet-5` - claude-sonnet-5
+     * * `claude-opus-5` - claude-opus-5
+     * * `claude-opus-5-5` - claude-opus-5-5
+     */
+    export type WidgetGenerateRequestModelEnum = typeof WidgetGenerateRequestModelEnum[keyof typeof WidgetGenerateRequestModelEnum];
+
+
+    export const WidgetGenerateRequestModelEnum = {
+      ClaudeHaiku45: 'claude-haiku-4-5',
+      ClaudeSonnet46: 'claude-sonnet-4-6',
+      ClaudeSonnet5: 'claude-sonnet-5',
+      ClaudeOpus5: 'claude-opus-5',
+      ClaudeOpus55: 'claude-opus-5-5',
+    } as const;
+
+    export interface NotebookWidgetGenerateRequest {
+      /**
+         * Instructions for the generated widget. Initial and improvement instructions accept up to 20,000 characters; regeneration accepts complete instructions up to 50,000 characters.
+         * @maxLength 50000
+         */
+      prompt: string;
+      /** Idempotency key for this generation job. */
+      generation_id: string;
+      /** AI model used to generate the widget.
+       *
+       * * `claude-haiku-4-5` - claude-haiku-4-5
+       * * `claude-sonnet-4-6` - claude-sonnet-4-6
+       * * `claude-sonnet-5` - claude-sonnet-5
+       * * `claude-opus-5` - claude-opus-5
+       * * `claude-opus-5-5` - claude-opus-5-5 */
+      model?: WidgetGenerateRequestModelEnum;
+      /** Whether to generate from scratch or improve the current source.
+       *
+       * * `initial` - initial
+       * * `regenerate` - regenerate
+       * * `improve` - improve */
+      generation_operation?: GenerationOperationEnum;
+      /** Current widget version the improvement is based on. Required for improve operations. */
+      expected_current_version_id?: string;
+      /**
+         * Exact source dataframe names to inspect for this generation. Use [] for a canvas without data. Omit to use completed notebook dataframes.
+         * @maxItems 32
+         * @items.maxLength 128
+         */
+      dataframes?: string[];
     }
 
     /**
@@ -136673,22 +136755,6 @@ export namespace Schemas {
       truncated: boolean;
     }
 
-    /**
-     * * `claude-haiku-4-5` - claude-haiku-4-5
-     * * `claude-sonnet-4-6` - claude-sonnet-4-6
-     * * `claude-sonnet-5` - claude-sonnet-5
-     * * `claude-opus-5` - claude-opus-5
-     */
-    export type WidgetGenerateRequestModelEnum = typeof WidgetGenerateRequestModelEnum[keyof typeof WidgetGenerateRequestModelEnum];
-
-
-    export const WidgetGenerateRequestModelEnum = {
-      ClaudeHaiku45: 'claude-haiku-4-5',
-      ClaudeSonnet46: 'claude-sonnet-4-6',
-      ClaudeSonnet5: 'claude-sonnet-5',
-      ClaudeOpus5: 'claude-opus-5',
-    } as const;
-
     export interface WidgetGenerateRequest {
       /**
          * Instructions for the generated widget. Initial and improvement instructions accept up to 20,000 characters; regeneration accepts complete instructions up to 50,000 characters.
@@ -136702,7 +136768,8 @@ export namespace Schemas {
        * * `claude-haiku-4-5` - claude-haiku-4-5
        * * `claude-sonnet-4-6` - claude-sonnet-4-6
        * * `claude-sonnet-5` - claude-sonnet-5
-       * * `claude-opus-5` - claude-opus-5 */
+       * * `claude-opus-5` - claude-opus-5
+       * * `claude-opus-5-5` - claude-opus-5-5 */
       model?: WidgetGenerateRequestModelEnum;
       /** Whether to generate from scratch or improve the current source.
        *

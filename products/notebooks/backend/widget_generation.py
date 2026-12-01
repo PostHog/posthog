@@ -4,7 +4,7 @@ from collections.abc import Callable
 from time import monotonic
 from typing import Self
 
-from anthropic import Anthropic, AnthropicError, APIConnectionError, APIStatusError, APITimeoutError, Stream
+from anthropic import Anthropic, AnthropicError, APIConnectionError, APIStatusError, APITimeoutError, Stream, omit
 from anthropic.types import OutputConfigParam, RawMessageStreamEvent
 
 from posthog.dataclasses import frozen
@@ -28,18 +28,21 @@ WIDGET_MODEL_TIMEOUT_SECONDS: dict[str, float] = {
     "claude-sonnet-4-6": 210.0,
     "claude-sonnet-5": 300.0,
     "claude-opus-5": 420.0,
+    "claude-opus-5-5": 420.0,
 }
 WIDGET_MODEL_TOTAL_BUDGET_SECONDS: dict[str, float] = {
     "claude-haiku-4-5": 120.0,
     "claude-sonnet-4-6": 210.0,
     "claude-sonnet-5": 300.0,
     "claude-opus-5": 420.0,
+    "claude-opus-5-5": 420.0,
 }
 WIDGET_MODEL_MAX_TOKENS: dict[str, int] = {
     "claude-haiku-4-5": 8_192,
     "claude-sonnet-4-6": 12_288,
     "claude-sonnet-5": 16_384,
     "claude-opus-5": 16_384,
+    "claude-opus-5-5": 32_768,
 }
 WIDGET_MODEL_TEMPERATURE: dict[str, float] = {
     "claude-haiku-4-5": 0.2,
@@ -249,8 +252,8 @@ The source must:
 - Default-export one React component that takes no props. Do not import `react-dom` or call `createRoot`.
 - Use only static imports from `react`, `@posthog/quill`, `recharts`, `lucide-react`, `dayjs`, `d3`, `three`, or `framer-motion`. Do not import package subpaths.
 - Do not import `usePostHog` or any other analytics hook from `@posthog/quill`. Use React state and the provided `ph` bridge only.
-- For live data use React's useEffect(() => ph.watchFrame("literal_name", setFrame, onError), []). Return the unsubscribe function from the effect. Each update contains the same frame shape as readFrame. Pass {{ onLoadingChange: setLoading }} as the fourth argument to show an updating indicator inside the widget while the affected query runs. Keep previous data visible. For a requested notebook variable control, use ph.watchInput(name, listener) and ph.setInput(name, typedValue). Only variables enabled by the editor are available. An undefined value means the input is unavailable; hide the control. Request a change when the user commits an edit (for a slider, on release). The notebook shows the proposed value for the editor to apply. Await the save and handle rejection.
-- For a one-time or paginated read, use `await ph.readFrame("literal_name", {{ offset, limit }})`, using one of {json.dumps(input_names)}.
+- Use only these notebook dataframe names: {json.dumps(input_names)}. For a live component use `useEffect(() => ph.watchFrame("literal_name", setFrame, onError), [])`; the subscription loads immediately and updates only that frame. Use `await ph.readFrame("literal_name", {{ offset, limit }})` for one-shot or paged reads.
+- For a notebook app, render requested controls inside the React interface. Subscribe to each declared input with `useEffect(() => ph.watchInput("name", setValue), [])` and write its typed value with `await ph.setInput("name", value)`. In the notebook editor, propose an enabled variable change when the user commits an edit (for a slider, on release). The editor confirms the proposed value and ph.setInput resolves after the save. In a published app the change applies only to the viewer’s session. Hide controls when the watched value is undefined and handle rejected writes in the UI. Keep existing rows and local UI state during updates. To show progress for one frame, pass {{ onLoadingChange: setLoading }} as the fourth argument to ph.watchFrame. The canvas supplies in-app refresh controls. If a custom toolbar is requested, subscribe with ph.watchRefresh(listener) to {{ auto, busy, dirty, failed }}, return the unsubscribe function, and implement apply/retry with ph.refresh() and the auto-update toggle with ph.setAutoRefresh(boolean).
 - Read only the available frames that help answer the request. Do not read every frame by default, and use none when the request does not need notebook data.
 - Treat `ph.readFrame` as returning {json.dumps(read_frame_contract, separators=(",", ":"))}.
 - A frame response is bounded. Follow `nextOffset` only while the visible interaction needs more rows; each dataframe stops after 5,000 rows.
@@ -576,10 +579,10 @@ def generate_widget_source(
                 system="You are an expert widget engineer and technical artist. You generate secure, polished, self-contained React TypeScript widgets for PostHog notebooks.",
                 messages=[{"role": "user", "content": request}],
                 output_config=WIDGET_SOURCE_OUTPUT_CONFIG,
-                temperature=WIDGET_MODEL_TEMPERATURE[model],
+                temperature=WIDGET_MODEL_TEMPERATURE.get(model, omit),
                 max_tokens=WIDGET_MODEL_MAX_TOKENS[model],
                 metadata={"user_id": f"team-{team_id}"},
-                thinking={"type": "disabled"},
+                thinking=omit if model == "claude-opus-5-5" else {"type": "disabled"},
                 stream=True,
                 timeout=min(WIDGET_MODEL_TIMEOUT_SECONDS[model], remaining_seconds),
             )

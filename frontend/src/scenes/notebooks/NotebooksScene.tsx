@@ -33,6 +33,8 @@ export const scene: SceneExport = {
 export function NotebooksScene(): JSX.Element {
     const { searchParams } = useValues(router)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const appBuilder = useFeatureFlag('NOTEBOOK_APP_BUILDER')
+    const newAppUrl = `${urls.notebook('new')}?view=builder`
     const activeTab = searchParams.tab === 'widgets' ? 'widgets' : 'notebooks'
 
     return (
@@ -43,39 +45,57 @@ export function NotebooksScene(): JSX.Element {
                     type: 'notebook',
                 }}
                 actions={
-                    <AccessControlAction
-                        resourceType={AccessControlResourceType.Notebook}
-                        minAccessLevel={AccessControlLevel.Editor}
-                    >
-                        <Shortcut
-                            name="NewNotebook"
-                            keybind={[keyBinds.new]}
-                            intent="New notebook"
-                            interaction="click"
-                            scope={Scene.Notebooks}
+                    <>
+                        {appBuilder && (
+                            <AccessControlAction
+                                resourceType={AccessControlResourceType.Notebook}
+                                minAccessLevel={AccessControlLevel.Editor}
+                            >
+                                {todayRailNav ? (
+                                    <Button data-attr="new-notebook-app" render={<LinkPrimitive to={newAppUrl} />}>
+                                        Build an app
+                                    </Button>
+                                ) : (
+                                    <LemonButton type="secondary" data-attr="new-notebook-app" to={newAppUrl}>
+                                        Build an app
+                                    </LemonButton>
+                                )}
+                            </AccessControlAction>
+                        )}
+                        <AccessControlAction
+                            resourceType={AccessControlResourceType.Notebook}
+                            minAccessLevel={AccessControlLevel.Editor}
                         >
-                            {todayRailNav ? (
-                                <Button
-                                    data-attr="new-notebook"
-                                    render={<LinkPrimitive to={urls.notebook('new')} />}
-                                    variant="primary"
-                                    tooltip="New notebook"
-                                >
-                                    New notebook
-                                </Button>
-                            ) : (
-                                <LemonButton
-                                    size="small"
-                                    data-attr="new-notebook"
-                                    to={urls.notebook('new')}
-                                    type="primary"
-                                    tooltip="New notebook"
-                                >
-                                    New notebook
-                                </LemonButton>
-                            )}
-                        </Shortcut>
-                    </AccessControlAction>
+                            <Shortcut
+                                name="NewNotebook"
+                                keybind={[keyBinds.new]}
+                                intent="New notebook"
+                                interaction="click"
+                                scope={Scene.Notebooks}
+                            >
+                                {todayRailNav ? (
+                                    <Button
+                                        data-attr="new-notebook"
+                                        render={<LinkPrimitive to={urls.notebook('new')} />}
+                                        variant="primary"
+                                        tooltip="New notebook"
+                                    >
+                                        New notebook
+                                    </Button>
+                                ) : (
+                                    <LemonButton
+                                        size="small"
+                                        data-attr="new-notebook"
+                                        to={urls.notebook('new')}
+                                        type="primary"
+                                        tooltip="New notebook"
+                                    >
+                                        New notebook
+                                    </LemonButton>
+                                )}
+                            </Shortcut>
+                        </AccessControlAction>
+                    </>
                 }
             />
             <LemonTabs

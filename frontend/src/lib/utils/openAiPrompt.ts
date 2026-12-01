@@ -8,7 +8,7 @@ import { retryImport } from 'lib/utils/retryImport'
 import type { AiPromptRequest } from '~/layout/ai/aiPromptRequest'
 
 export interface OpenAiPromptOptions extends Partial<
-    Pick<AiPromptRequest, 'autoSubmit' | 'mode' | 'uiContext' | 'contextItems' | 'files'>
+    Pick<AiPromptRequest, 'autoSubmit' | 'mode' | 'model' | 'uiContext' | 'contextItems' | 'files'>
 > {
     target?: 'scene' | 'sidepanel' | 'new-tab'
     isCancelled?: () => boolean
@@ -42,7 +42,7 @@ export function openAiPrompt(prompt: string, options: OpenAiPromptOptions = {}):
 }
 
 function launchOnce(prompt: string, options: OpenAiPromptOptions): Promise<boolean> {
-    const key = `${options.target ?? 'sidepanel'}:${prompt}`
+    const key = JSON.stringify([options.target ?? 'sidepanel', options.model, prompt])
     const pending = pendingLaunches.get(key)
     if (pending) {
         return pending.then((result) =>

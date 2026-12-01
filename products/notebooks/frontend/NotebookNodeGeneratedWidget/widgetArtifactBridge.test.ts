@@ -1,6 +1,12 @@
 import type { WidgetFrameApi } from 'products/notebooks/frontend/generated/api.schemas'
 
-import { NOTEBOOK_FRAME_KEY_PREFIX, createWidgetHostMessageRouter, readWidgetFrame } from './widgetArtifactBridge'
+import {
+    NOTEBOOK_FRAME_KEY_PREFIX,
+    createWidgetHostMessageRouter,
+    readWidgetFrame,
+    updateCanvasSession,
+} from './widgetArtifactBridge'
+import type { NotebookCanvasSession } from './widgetFrameSession'
 
 const frame: WidgetFrameApi = {
     name: 'pandas_df',
@@ -15,6 +21,62 @@ const frame: WidgetFrameApi = {
 }
 
 describe('widgetArtifactBridge', () => {
+    it('applies only valid changes to a published viewer input and rejects other storage keys', async () => {
+        const changes: unknown[] = []
+        const replies: Record<string, unknown>[] = []
+        const session: NotebookCanvasSession = {
+            inputs: [{ name: 'weeks', label: 'Weeks', type: 'number', kind: 'slider', value: 2, min: 1, max: 6 }],
+            frames: {},
+            refreshState: { auto: false, busy: false, dirty: true, failed: false },
+            apply: () => changes.push('apply'),
+            setAuto: (value) => changes.push(['auto', value]),
+            setLegacyControls: jest.fn(),
+            changeInput: (name, value) => changes.push([name, value]),
+        }
+        const router = createWidgetHostMessageRouter(
+            (message) => replies.push(message),
+            () => ({
+                onCanvasCommand: (payload) => updateCanvasSession(session, payload),
+                onDataRequest: () => {
+                    throw new Error('Unexpected dataframe read')
+                },
+            })
+        )
+        for (const [key, value] of [
+            ['__posthog_notebook_input__:weeks', 3],
+            ['__posthog_notebook_input__:weeks', 2],
+            ['__posthog_notebook_input__:weeks', 9],
+            ['__posthog_notebook_input__:weeks', '3'],
+            ['__posthog_notebook_input__:private', 3],
+            ['other-storage', 3],
+            ['__posthog_notebook_refresh__:auto', false],
+            ['__posthog_notebook_refresh__:apply', true],
+            ['__posthog_notebook_refresh__:auto', 'true'],
+            ['__posthog_notebook_refresh__:apply', false],
+        ]) {
+            await router.route({
+                channel: 'posthog-canvas',
+                type: 'data-request',
+                id: String(replies.length),
+                method: 'stateSet',
+                payload: { key, value },
+            })
+        }
+        expect(changes).toEqual([['weeks', 3], ['weeks', 2], ['auto', false], 'apply'])
+        expect(replies.map((reply) => reply.ok)).toEqual([
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            false,
+        ])
+        router.dispose()
+    })
     it('serves bounded pages for dataframes allowed by the widget version', async () => {
         const loadFrame = jest.fn().mockResolvedValue(frame)
         const signal = new AbortController().signal

@@ -20,6 +20,22 @@ Generate or improve the widget with a request such as “Add a lookback slider t
 
 ## Notebook apps and variables
 
+### Canvas apps
+
+With the notebook app builder enabled, choose **Create app** on a notebook to save its first canvas draft. Describe the app under **Build an app with AI**, then choose **Send to AI**. Alternatively, expand **Use an existing notebook widget** to choose a starting design, or choose **Build a grid of notebook cells**. The notebook owns the draft. It references cells by ID, so reordering them leaves the app intact. This opens PostHog AI with Claude Opus 5.5 and the current notebook in context. An external agent with the notebook MCP tools can edit the same draft using its notebook short ID and app revision.
+
+For an existing canvas, enter a follow-up under **Ask AI to change this app**. Choose **Improve widget** for a design change. Opus 5.5 edits the current React source using the selected dataframe schemas. A successful edit creates a widget version and keeps the previous version in the notebook's widget history. An app that displays the same widget version selection can pick up the edit before its layout is republished. Choose **Ask AI about notebook data** for requests that need changes to queries, variables, or other cells.
+
+Expand **Canvas data and widget**. Under **Widget shown as the app**, choose the notebook widget that fills the app. **Open widget in notebook** takes you to its cell. Select the native SQL dataframes it can read and the variables viewers can change. **Switch to grid of cards** replaces the widget layout in the draft and keeps the inputs. Add notebook cells as cards, or use **Edit history → Undo** to restore the previous layout. Preview uses the viewer's query permissions and separate input values. Review and publish when the layout is ready.
+
+Each export binds a widget slot to one SQL cell ID. Write a final projection containing just the columns the canvas needs. The published URL requires notebook access. A renamed or rebound source requires a new export review.
+
+Controls live inside the canvas. A generated React component can subscribe to an input with `ph.watchInput(name, callback)` and change its viewer-local value with `ph.setInput(name, value)`. Each selected variable also has a built-in control when the React source does not supply one. Subscribe to each result with `ph.watchFrame(slot, onFrame, onError)` and return its unsubscribe function from the React effect. The notebook host reruns changed queries and sends updates to the affected slots. The iframe stays mounted so focus, selected tabs, and other local state survive. Regenerate older one-shot widgets to subscribe to changes.
+
+The canvas includes auto-update, manual apply, refresh, and retry controls. Slow queries show progress inside the app while its last results remain visible. For a custom data toolbar, subscribe with `ph.watchRefresh(listener)` from a React effect and return its unsubscribe function. The listener receives `{ auto, busy, dirty, failed }`. Call `ph.setAutoRefresh(boolean)` to change modes and `ph.refresh()` to apply pending inputs or refresh current results. These commands acknowledge the request; observe the next state for completion. The built-in toolbar returns when the last subscriber unmounts.
+
+For agent authors, the generation tool's optional `dataframes` parameter limits the schemas the generator sees. The layout's `canvas_exports` list separately limits data delivered to the running app. An empty list grants no data at either step. Existing grid apps retain their own layout and widget behavior.
+
 Drag the bottom-right corner of an app card to resize it. In **Component settings**, you can also adjust **Width** in grid columns and enter a **Height** in pixels. Clear the height to restore automatic sizing. Publishing includes these sizes in the app release.
 
 To filter on several values, add a **List of text** notebook variable, then bind an app input to it. Choose **Multi-select dropdown** and enter one option per line. The variable holds the selected strings, including an empty list when cleared. For a variable named `regions`, use `WHERE region IN {regions}` in a native SQL cell. To show all regions when the selection is empty, use `WHERE empty({regions}) OR region IN {regions}`. A Python cell receives `regions` as a list.

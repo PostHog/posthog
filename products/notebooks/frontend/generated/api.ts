@@ -40,6 +40,7 @@ import type {
     NotebookSQLV2RunResponseApi,
     NotebookSQLV2RunStatusResponseApi,
     NotebookSQLV2StateResponseApi,
+    NotebookWidgetGenerateRequestApi,
     NotebooksListParams,
     NotebooksSqlV2RunsPageRetrieveParams,
     NotebooksSqlV2RunsRetrieveParams,
@@ -1264,14 +1265,14 @@ export const notebooksWidgetGenerate = async (
     projectId: string,
     shortId: string,
     nodeId: string,
-    widgetGenerateRequestApi: WidgetGenerateRequestApi,
+    notebookWidgetGenerateRequestApi: NotebookWidgetGenerateRequestApi,
     options?: RequestInit
 ): Promise<WidgetStatusApi> => {
     return apiMutator<WidgetStatusApi>(getNotebooksWidgetGenerateUrl(projectId, shortId, nodeId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(widgetGenerateRequestApi),
+        body: JSON.stringify(notebookWidgetGenerateRequestApi),
     })
 }
 

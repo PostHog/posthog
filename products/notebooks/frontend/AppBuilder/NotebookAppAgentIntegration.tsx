@@ -29,7 +29,7 @@ export function NotebookAppAgentIntegration({ shortId }: { shortId: string }): n
             type: 'instructions',
             key: 'notebook-app-builder',
             label: 'App builder',
-            value: 'For requests to build or edit an app from this notebook, read the building-notebook-apps skill. Use notebooks-get for source cells and variables and notebooks-app-get for layouts and revision. Carry the request through to a saved app with notebooks-app-update. If attached editor state reports unsaved changes, ask the user to save those before editing that resource. Do not publish unless asked. App tool completions refresh the open builder.',
+            value: 'For requests to build or edit an analytical app or React canvas, read the building-notebook-apps skill. Use this notebook for analysis and variables. Build a single canvas output with explicit canvas_exports for a new React app. For a targeted change, keep the current layout, unrelated cells, controls, and exports. When canvas_widget_node_id is set, use notebooks-widget-status on that cell, then notebooks-widget-generate with generation_operation="improve" and its expected_current_version_id. Regenerate from scratch only when the user asks to start over. Use notebooks-get and notebooks-app-get before saving with notebooks-app-update. If attached editor state reports unsaved changes, ask the user to save those before editing that resource. Publish only when asked.',
             dismissGroup,
         },
         {
@@ -125,7 +125,13 @@ export function NotebookAppAgentIntegration({ shortId }: { shortId: string }): n
     return null
 }
 
-export function NotebookAppEditorAgentContext({ shortId }: { shortId: string }): null {
+export function NotebookAppEditorAgentContext({
+    shortId,
+    canvasNodeId,
+}: {
+    shortId: string
+    canvasNodeId?: string | null
+}): null {
     useComposerOverride(APP_COMPOSER)
     const { dirty, savedNotebookLoading, selectedBlockId, activeTabId } = useValues(notebookAppLogic({ shortId }))
     useAttachedContext([
@@ -137,6 +143,7 @@ export function NotebookAppEditorAgentContext({ shortId }: { shortId: string }):
                 app_saving: savedNotebookLoading,
                 selected_block_id: selectedBlockId,
                 active_tab_id: activeTabId,
+                canvas_widget_node_id: canvasNodeId,
             }),
             hidden: true,
             dismissGroup: `notebook-app:${shortId}`,

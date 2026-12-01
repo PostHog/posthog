@@ -6,6 +6,8 @@ import {
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 import { getInlineText } from 'lib/components/MarkdownNotebook/utils'
 import { uuid } from 'lib/utils/dom'
+import { collectNotebookFrameNodes, type NotebookFrameNodeSummary } from 'scenes/notebooks/Nodes/notebookNodeContent'
+import { buildMarkdownNotebookContent } from 'scenes/notebooks/Notebook/markdownNotebookV2'
 
 import type { NotebookAppBlockApi, NotebookAppLayoutApi } from '../generated/api.schemas'
 
@@ -60,6 +62,23 @@ export function appSourceCells(markdown: string): NotebookBlockNode[] {
 
 export function emptyAppLayout(): NotebookAppLayoutApi {
     return { title: '', description: '', full_width: false, tabs: [{ id: 'overview', title: 'Overview' }], blocks: [] }
+}
+
+export function canvasExportSources(markdown: string, cells = appSourceCells(markdown)): NotebookFrameNodeSummary[] {
+    const nativeSql = new Set(
+        cells
+            .filter(
+                (cell) =>
+                    cell.type === 'component' &&
+                    cell.tagName === 'SQLV2' &&
+                    !cell.props.connectionId &&
+                    !cell.props.sendRawQuery
+            )
+            .map((cell) => cell.id)
+    )
+    return collectNotebookFrameNodes(buildMarkdownNotebookContent(markdown)).filter(({ nodeId }) =>
+        nativeSql.has(nodeId)
+    )
 }
 
 export function isEmptyAppLayout(layout: NotebookAppLayoutApi): boolean {

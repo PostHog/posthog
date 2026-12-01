@@ -350,6 +350,7 @@ export interface ReusableWidgetReviewRequestApi {
  * * `claude-sonnet-4-6` - claude-sonnet-4-6
  * * `claude-sonnet-5` - claude-sonnet-5
  * * `claude-opus-5` - claude-opus-5
+ * * `claude-opus-5-5` - claude-opus-5-5
  */
 export type WidgetGenerateRequestModelEnumApi =
     (typeof WidgetGenerateRequestModelEnumApi)[keyof typeof WidgetGenerateRequestModelEnumApi]
@@ -359,6 +360,7 @@ export const WidgetGenerateRequestModelEnumApi = {
     ClaudeSonnet46: 'claude-sonnet-4-6',
     ClaudeSonnet5: 'claude-sonnet-5',
     ClaudeOpus5: 'claude-opus-5',
+    ClaudeOpus55: 'claude-opus-5-5',
 } as const
 
 /**
@@ -387,7 +389,8 @@ export interface WidgetGenerateRequestApi {
      * * `claude-haiku-4-5` - claude-haiku-4-5
      * * `claude-sonnet-4-6` - claude-sonnet-4-6
      * * `claude-sonnet-5` - claude-sonnet-5
-     * * `claude-opus-5` - claude-opus-5 */
+     * * `claude-opus-5` - claude-opus-5
+     * * `claude-opus-5-5` - claude-opus-5-5 */
     model?: WidgetGenerateRequestModelEnumApi
     /** Whether to generate from scratch or improve the current source.
      *
@@ -702,6 +705,18 @@ export interface NotebookVariableApi {
     value?: unknown
 }
 
+/**
+ * * `canvas` - Canvas
+ * * `grid` - Grid
+ */
+export type NotebookAppPresentationEnumApi =
+    (typeof NotebookAppPresentationEnumApi)[keyof typeof NotebookAppPresentationEnumApi]
+
+export const NotebookAppPresentationEnumApi = {
+    Canvas: 'canvas',
+    Grid: 'grid',
+} as const
+
 export interface NotebookAppTabApi {
     /**
      * Stable tab identifier.
@@ -729,6 +744,19 @@ export const NotebookAppBlockKindEnumApi = {
     Input: 'input',
     Divider: 'divider',
 } as const
+
+export interface NotebookCanvasExportApi {
+    /**
+     * Dataframe slot read by the React canvas.
+     * @maxLength 128
+     */
+    slot: string
+    /**
+     * Stable ID of the notebook SQL cell supplying this slot.
+     * @maxLength 160
+     */
+    source_node_id: string
+}
 
 /**
  * * `auto` - Automatic
@@ -828,6 +856,8 @@ export interface NotebookAppBlockApi {
      * @maxLength 160
      */
     node_id?: string
+    /** Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data. */
+    canvas_exports?: NotebookCanvasExportApi[]
     /**
      * Markdown for a text component.
      * @maxLength 20000
@@ -889,6 +919,11 @@ export interface NotebookAppBlockApi {
 }
 
 export interface NotebookAppLayoutApi {
+    /** A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.
+     *
+     * * `canvas` - Canvas
+     * * `grid` - Grid */
+    presentation?: NotebookAppPresentationEnumApi
     /**
      * App title, falling back to the notebook title.
      * @maxLength 256
@@ -1835,6 +1870,38 @@ export interface ReusableWidgetForkRequestApi {
      * @nullable
      */
     version_id?: string | null
+}
+
+export interface NotebookWidgetGenerateRequestApi {
+    /**
+     * Instructions for the generated widget. Initial and improvement instructions accept up to 20,000 characters; regeneration accepts complete instructions up to 50,000 characters.
+     * @maxLength 50000
+     */
+    prompt: string
+    /** Idempotency key for this generation job. */
+    generation_id: string
+    /** AI model used to generate the widget.
+     *
+     * * `claude-haiku-4-5` - claude-haiku-4-5
+     * * `claude-sonnet-4-6` - claude-sonnet-4-6
+     * * `claude-sonnet-5` - claude-sonnet-5
+     * * `claude-opus-5` - claude-opus-5
+     * * `claude-opus-5-5` - claude-opus-5-5 */
+    model?: WidgetGenerateRequestModelEnumApi
+    /** Whether to generate from scratch or improve the current source.
+     *
+     * * `initial` - initial
+     * * `regenerate` - regenerate
+     * * `improve` - improve */
+    generation_operation?: GenerationOperationEnumApi
+    /** Current widget version the improvement is based on. Required for improve operations. */
+    expected_current_version_id?: string
+    /**
+     * Exact source dataframe names to inspect for this generation. Use [] for a canvas without data. Omit to use completed notebook dataframes.
+     * @maxItems 32
+     * @items.maxLength 128
+     */
+    dataframes?: string[]
 }
 
 export interface WidgetPinRequestApi {

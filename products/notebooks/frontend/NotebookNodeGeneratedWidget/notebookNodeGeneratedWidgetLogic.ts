@@ -276,7 +276,7 @@ type notebookNodeGeneratedWidgetSettingsLogicType = MakeLogicType<
     notebookNodeGeneratedWidgetSettingsLogicMeta
 >
 
-function errorMessage(error: unknown): string {
+export function widgetRequestErrorMessage(error: unknown): string {
     if (error instanceof ApiError) {
         const response = error.data as Record<string, unknown> | undefined
         if (typeof response?.detail === 'string') {
@@ -403,7 +403,7 @@ export function getWidgetWorkingStatus({
         return {
             detail: 'Waiting for generation capacity. You can leave this page and come back later.',
             isOverEstimate: false,
-            label: hasVersions ? 'Queued to regenerate widget…' : 'Queued to generate widget…',
+            label: hasVersions ? 'Widget update queued…' : 'Queued to generate widget…',
             timing: 'Timing starts when generation begins.',
         }
     }
@@ -424,12 +424,17 @@ export function getWidgetWorkingStatus({
         }
     }
     const modelInfo = WIDGET_MODEL_INFO[model]
+    const detail = `${modelInfo.name} is writing the widget source. You can leave this page and come back later.`
+    const label = hasVersions ? 'Updating widget…' : 'Generating widget…'
+    if (!modelInfo.estimatedSeconds) {
+        return { detail, label, isOverEstimate: false, timing: '' }
+    }
     const secondsFromEstimate = elapsedSeconds - modelInfo.estimatedSeconds
     const isOverEstimate = secondsFromEstimate > 0
     return {
-        detail: `${modelInfo.name} is writing the widget source. You can leave this page and come back later.`,
+        detail,
         isOverEstimate,
-        label: hasVersions ? 'Regenerating widget…' : 'Generating widget…',
+        label,
         timing: isOverEstimate
             ? `Typical: ${modelInfo.estimateLabel} · ${formatWidgetElapsed(secondsFromEstimate)} longer than usual. Generation is still in progress.`
             : `Typical: ${modelInfo.estimateLabel} · Estimated remaining: ${formatWidgetElapsed(
@@ -981,7 +986,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     }
                     lemonToast.success(versionId ? 'Widget version pinned' : 'Widget now follows the latest version')
                 } catch (error) {
-                    actions.pinFailed(errorMessage(error))
+                    actions.pinFailed(widgetRequestErrorMessage(error))
                 } finally {
                     actions.pinFinished()
                 }
@@ -1111,7 +1116,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                         actions.loadVersions(true)
                         lemonToast.success('Reusable widget forked for this notebook')
                     } catch (error) {
-                        actions.forkFailed(errorMessage(error))
+                        actions.forkFailed(widgetRequestErrorMessage(error))
                     } finally {
                         actions.forkFinished()
                     }
@@ -1170,7 +1175,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                         )
                     } catch (error) {
                         if (!isAbortError(error)) {
-                            actions.publishFailed(errorMessage(error))
+                            actions.publishFailed(widgetRequestErrorMessage(error))
                         }
                     } finally {
                         actions.publishFinished()
@@ -1216,7 +1221,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                             }
                             return
                         }
-                        const message = errorMessage(error)
+                        const message = widgetRequestErrorMessage(error)
                         posthog.captureException(error instanceof Error ? error : new Error(message), {
                             action: 'cancel notebook widget generation',
                         })
@@ -1317,7 +1322,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                             actions.statusReceived(recoveredStatus)
                             return
                         }
-                        const message = errorMessage(error)
+                        const message = widgetRequestErrorMessage(error)
                         posthog.captureException(error instanceof Error ? error : new Error(message), {
                             action: 'generate notebook widget',
                         })
@@ -1373,7 +1378,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                         }
                     } catch (error) {
                         if (requestId === cache.sourceRequestId) {
-                            actions.sourceFailed(errorMessage(error))
+                            actions.sourceFailed(widgetRequestErrorMessage(error))
                         }
                     }
                 },
@@ -1427,7 +1432,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     } catch (error) {
                         actions.dataRefreshFinished()
                         if (isCurrentStatusRequest(requestId)) {
-                            actions.statusFailed(errorMessage(error))
+                            actions.statusFailed(widgetRequestErrorMessage(error))
                         }
                     } finally {
                         cache.refreshDataRequestInFlight = false
@@ -1485,7 +1490,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                         }
                     } catch (error) {
                         if (!isAbortError(error) && isCurrentStatusRequest(requestId)) {
-                            actions.statusFailed(errorMessage(error))
+                            actions.statusFailed(widgetRequestErrorMessage(error))
                         }
                     } finally {
                         if (isCurrentStatusRequest(requestId)) {
@@ -1522,7 +1527,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                         )
                         actions.versionsReceived(page.results, page.count, page.next_offset, reset)
                     } catch (error) {
-                        actions.versionsFailed(errorMessage(error))
+                        actions.versionsFailed(widgetRequestErrorMessage(error))
                     } finally {
                         cache.versionsRequestInFlight = false
                         if (cache.versionsResetPending) {
@@ -1591,7 +1596,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     } catch (error) {
                         cache.widgetDataRefreshRequested = false
                         actions.dataRefreshFinished()
-                        const message = errorMessage(error)
+                        const message = widgetRequestErrorMessage(error)
                         actions.setRuntimeError(message)
                         // The runtimeError banner only renders in the expanded preview, so a toast keeps
                         // the failure visible when the widget is collapsed or still behind the trust gate.
@@ -1646,7 +1651,7 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                             actions.statusReceived(recoveredStatus)
                             actions.loadVersions(true)
                         }
-                        actions.restoreFailed(errorMessage(error))
+                        actions.restoreFailed(widgetRequestErrorMessage(error))
                     }
                 },
                 selectVersion: () => {

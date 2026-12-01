@@ -12952,7 +12952,7 @@
         "feature_flag": "metrics-dashboard-import"
     },
     "notebooks-app-get": {
-        "description": "Read a notebook's app draft, published layout, and app_revision. Use notebooks-get to discover source cells, their stable component IDs, variables, dependencies, and results. An app arranges live notebook cells, text, variable inputs, and dividers into tabs and a 12-column layout. Before building or changing an app, read the building-notebook-apps skill. Save with notebooks-app-update using the returned revision.",
+        "description": "Read a notebook's app draft, published layout, and app_revision. Use notebooks-get to discover source cells, their stable component IDs, variables, dependencies, and results. An app arranges live notebook cells, text, variable inputs, and dividers into tabs and a 12-column layout. Before building or changing an app, read the building-notebook-apps skill. For a notebook-backed React canvas, inspect the output cell's canvas_exports. Save with notebooks-app-update using the returned revision.",
         "category": "Notebooks",
         "feature": "notebooks",
         "summary": "Get notebook app",
@@ -12968,7 +12968,7 @@
         "feature_flag": "notebook-app-builder"
     },
     "notebooks-app-update": {
-        "description": "Create or update an app by replacing its complete app_draft layout. Read notebooks-app-get first and pass its app_revision; a stale revision returns 409, so re-read and reconcile rather than overwrite. Preserve existing tabs and blocks when making targeted edits. Cell blocks reference stable component node IDs returned by notebooks-get or notebooks-add-cell. Input blocks reference existing notebook variable names; use notebooks-set-variables to create or change those first. Never invent source IDs. To publish when the user asks, send the complete layout as app_published; null unpublishes it. Publishing pins the saved layout, notebook sources, and input defaults. Omitted app fields stay unchanged. This tool does not edit notebook content or run cells. It works with collaborative notebooks.",
+        "description": "Create or update an app by replacing its complete app_draft layout. Read notebooks-app-get first and pass its app_revision; a stale revision returns 409, so re-read and reconcile rather than overwrite. Preserve existing tabs and blocks when making targeted edits. Start a blank canvas draft with presentation: \"canvas\", one tab and no blocks. Use presentation: \"grid\" for a grid of notebook cells. For a React canvas, put canvas_exports on its single Widget output block. Each entry binds a logical slot to a native SQL source_node_id. An empty array allows no data. The same tab can contain variable input blocks. Cell blocks reference stable component node IDs returned by notebooks-get or notebooks-add-cell. Input blocks reference existing notebook variable names; use notebooks-set-variables to create or change those first. Never invent source IDs. To publish when the user asks, send the complete layout as app_published; null unpublishes it. Publishing pins the saved layout, notebook sources, and input defaults. Omitted app fields stay unchanged. This tool does not edit notebook content or run cells. It works with collaborative notebooks.",
         "category": "Notebooks",
         "feature": "notebooks",
         "summary": "Update notebook app",

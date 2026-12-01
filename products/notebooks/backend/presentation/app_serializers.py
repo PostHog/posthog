@@ -109,6 +109,13 @@ class NotebookAppSelectionSerializer(serializers.Serializer):
         return attrs
 
 
+class NotebookCanvasExportSerializer(serializers.Serializer):
+    slot = serializers.CharField(max_length=128, help_text="Dataframe slot read by the React canvas.")
+    source_node_id = serializers.CharField(
+        max_length=160, help_text="Stable ID of the notebook SQL cell supplying this slot."
+    )
+
+
 class NotebookAppBlockSerializer(serializers.Serializer):
     id = serializers.CharField(max_length=80, help_text="Stable component identifier within the app.")
     kind = serializers.ChoiceField(choices=NotebookAppBlockKind.choices, help_text="Type of app component.")
@@ -119,6 +126,12 @@ class NotebookAppBlockSerializer(serializers.Serializer):
         min_value=120, max_value=1600, required=False, help_text="Card height in pixels. Omit for automatic height."
     )
     node_id = serializers.CharField(max_length=160, allow_blank=True, default="", help_text="Source notebook cell ID.")
+    canvas_exports: serializers.ListSerializer[dict[str, Any]] = serializers.ListSerializer(
+        child=NotebookCanvasExportSerializer(),
+        required=False,
+        max_length=32,
+        help_text="Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+    )
     text = serializers.CharField(
         max_length=20000, allow_blank=True, default="", help_text="Markdown for a text component."
     )
@@ -185,7 +198,17 @@ class NotebookAppTabSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=80, help_text="Tab label.")
 
 
+class NotebookAppPresentation(models.TextChoices):
+    CANVAS = "canvas", "Canvas"
+    GRID = "grid", "Grid"
+
+
 class NotebookAppLayoutSerializer(serializers.Serializer):
+    presentation = serializers.ChoiceField(
+        choices=NotebookAppPresentation.choices,
+        required=False,
+        help_text="A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.",
+    )
     title = serializers.CharField(
         max_length=256, allow_blank=True, default="", help_text="App title, falling back to the notebook title."
     )
@@ -218,6 +241,27 @@ class NotebookAppLayoutSerializer(serializers.Serializer):
                     raise serializers.ValidationError("A result selection must set an input included in the app.")
                 if selection["tab_id"] and selection["tab_id"] not in tab_ids:
                     raise serializers.ValidationError("Choose an existing tab for the result selection.")
+        canvases = [block for block in attrs["blocks"] if "canvas_exports" in block]
+        if attrs.get("presentation") == "grid" and canvases:
+            raise serializers.ValidationError("Switch the draft to canvas to use a full-page widget.")
+        if attrs.get("presentation") == "canvas" and not canvases:
+            if len(tab_ids) != 1 or any(block["kind"] != "input" for block in attrs["blocks"]):
+                raise serializers.ValidationError("Choose a widget for the canvas or use a grid for notebook cells.")
+        if canvases:
+            root = canvases[0]
+            if (
+                len(canvases) != 1
+                or len(tab_ids) != 1
+                or root["kind"] != "cell"
+                or root["display"] != "output"
+                or any(block is not root and block["kind"] != "input" for block in attrs["blocks"])
+            ):
+                raise serializers.ValidationError(
+                    "A canvas app contains one output cell and optional inputs on a single tab."
+                )
+            slots = [item["slot"] for item in root["canvas_exports"]]
+            if len(set(slots)) != len(slots):
+                raise serializers.ValidationError("Each canvas slot must have exactly one source.")
         return attrs
 
 

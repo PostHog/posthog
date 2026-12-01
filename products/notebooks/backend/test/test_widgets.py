@@ -14,7 +14,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import httpx
-from anthropic import APIStatusError
+from anthropic import APIStatusError, omit
 from parameterized import parameterized
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -50,7 +50,6 @@ from products.notebooks.backend.presentation.widget_throttles import WidgetFrame
 from products.notebooks.backend.tasks.widget_snapshots import cleanup_widget_snapshots
 from products.notebooks.backend.widget_generation import (
     WIDGET_MODEL_MAX_TOKENS,
-    WIDGET_MODEL_TEMPERATURE,
     WIDGET_MODEL_TIMEOUT_SECONDS,
     WIDGET_MODEL_TOTAL_BUDGET_SECONDS,
     WIDGET_SECURITY_REVIEW_MAX_TOKENS,
@@ -211,8 +210,8 @@ class TestWidgetGeneration(SimpleTestCase):
         first_request = client.messages.create.call_args_list[0].kwargs
         assert first_request["model"] == DEFAULT_WIDGET_MODEL
         assert first_request["max_tokens"] == WIDGET_MODEL_MAX_TOKENS[DEFAULT_WIDGET_MODEL]
-        assert first_request["temperature"] == WIDGET_MODEL_TEMPERATURE[DEFAULT_WIDGET_MODEL]
-        assert first_request["thinking"] == {"type": "disabled"}
+        assert first_request["temperature"] is omit
+        assert first_request["thinking"] is omit
         assert first_request["output_config"] == WIDGET_SOURCE_OUTPUT_CONFIG
         assert first_request["metadata"] == {"user_id": "team-42"}
         assert first_request["stream"] is True
@@ -408,11 +407,11 @@ class TestWidgetGeneration(SimpleTestCase):
         assert "public_df" in request["messages"][0]["content"]
         stream.close.assert_called_once()
 
-    def test_generate_request_defaults_to_sonnet_5(self) -> None:
+    def test_generate_request_defaults_to_opus_5_5(self) -> None:
         serializer = WidgetGenerateRequestSerializer(data={"prompt": "Render a globe", "generation_id": str(uuid4())})
 
         assert serializer.is_valid(), serializer.errors
-        assert serializer.validated_data["model"] == "claude-sonnet-5"
+        assert serializer.validated_data["model"] == "claude-opus-5-5"
 
     def test_generate_request_rejects_an_unlisted_model(self) -> None:
         serializer = WidgetGenerateRequestSerializer(
@@ -1004,7 +1003,7 @@ class TestWidgetData(APIBaseTest):
             f'<Widget nodeId="{self.NODE_ID}" />'
         )
         self.notebook.save(update_fields=["variables", "content"])
-        layout = {
+        layout: dict[str, Any] = {
             "tabs": [{"id": "main", "title": "Main"}],
             "blocks": [
                 {"id": "filter", "tab_id": "main", "kind": "input", "variable": "region"},
@@ -1032,6 +1031,17 @@ class TestWidgetData(APIBaseTest):
                 "run_id": str(run.id),
             }
         ]
+        canvas = layout["blocks"][-1]
+        for exports, expected in [
+            ([], []),
+            ([{"slot": self.INPUT_NAME, "source_node_id": "hidden"}], []),
+            ([{"slot": "another_slot", "source_node_id": "points"}], []),
+            ([{"slot": self.INPUT_NAME, "source_node_id": "points"}], [plan]),
+        ]:
+            canvas_layout = {**layout, "blocks": [*layout["blocks"][:-1], {**canvas, "canvas_exports": exports}]}
+            response = self.client.post(url, {**payload, "layout": canvas_layout}, format="json")
+            assert response.status_code == 200
+            assert response.json() == expected
         layout["blocks"].pop()
         assert self.client.post(url, payload, format="json").json() == []
         self.notebook.refresh_from_db()
@@ -1501,8 +1511,10 @@ class TestWidgetData(APIBaseTest):
             version_id=version.canvas_source_version_id,
         )
 
-    @parameterized.expand([("all_ready", False), ("unrun_sibling", True)])
-    def test_generate_endpoint_infers_available_dataframes(self, _name: str, unrun_sibling: bool) -> None:
+    @parameterized.expand([("all_ready", False, False), ("unrun_sibling", True, False), ("empty_export", False, True)])
+    def test_generate_endpoint_infers_available_dataframes(
+        self, _name: str, unrun_sibling: bool, no_data: bool
+    ) -> None:
         latest = self._run()
         if unrun_sibling:
             self.notebook.content = markdown_content(
@@ -1534,13 +1546,17 @@ class TestWidgetData(APIBaseTest):
         ) as generate:
             response = self.client.post(
                 url,
-                data={"prompt": "Render a globe", "generation_id": str(uuid4())},
+                data={
+                    "prompt": "Render a globe",
+                    "generation_id": str(uuid4()),
+                    **({"dataframes": []} if no_data else {}),
+                },
                 format="json",
             )
 
         assert response.status_code == 202
         inputs = generate.call_args.kwargs["inspection"].resolved_inputs
-        assert [(item.name, item.run) for item in inputs] == [(self.INPUT_NAME, latest)]
+        assert [(item.name, item.run) for item in inputs] == ([] if no_data else [(self.INPUT_NAME, latest)])
         assert generate.call_args.kwargs["operation"] == "regenerate"
 
     @parameterized.expand(

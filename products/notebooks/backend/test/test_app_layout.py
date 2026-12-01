@@ -109,6 +109,18 @@ def test_app_selection_compiles_conditions_and_resolves_targets(
         assert layout.validated_data["blocks"][1]["selection"]["condition_bytecode"][0] == "_H"
 
 
+def test_canvas_can_be_started_without_a_widget_but_requires_one_to_publish() -> None:
+    data = {"presentation": "canvas", "tabs": LAYOUT["tabs"], "blocks": []}
+    draft = NotebookAppLayoutSerializer(data=data)
+    assert draft.is_valid(), draft.errors
+    assert draft.validated_data["presentation"] == "canvas"
+    assert review_sources(Notebook(), "", [], canvas=True).problems == [
+        "Choose a widget for the canvas before publishing."
+    ]
+    assert not NotebookAppLayoutSerializer(data={**LAYOUT, "presentation": "canvas"}).is_valid()
+    assert NotebookAppLayoutSerializer(data={**LAYOUT, "presentation": "grid"}).is_valid()
+
+
 def test_option_column_preserves_sql_identifier_whitespace() -> None:
     block = NotebookAppBlockSerializer(
         data={

@@ -135,7 +135,7 @@ describe('NotebookNodeGeneratedWidget', () => {
         )
 
         expect(screen.getByText('Widget')).toBeTruthy()
-        await waitFor(() => expect(screen.getAllByText('Regenerating widget…')).toHaveLength(1))
+        await waitFor(() => expect(screen.getAllByText('Updating widget…')).toHaveLength(1))
     })
 
     it('keeps a markdown widget identity when its instructions are edited', async () => {
@@ -213,7 +213,7 @@ describe('NotebookNodeGeneratedWidget', () => {
             </BindLogic>
         )
 
-        expect(await screen.findByText('Regenerating widget…')).toBeTruthy()
+        expect(await screen.findByText('Updating widget…')).toBeTruthy()
     })
 
     it('does not offer initial generation in the settings panel while status is still loading', async () => {

@@ -1,24 +1,33 @@
-import type { WidgetFrameApi } from '../generated/api.schemas'
-import type { WidgetFrameSession } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
+import type { NotebookAppBlockApi, WidgetFrameApi } from '../generated/api.schemas'
+import type { NotebookCanvasSession, WidgetFrameSession } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
 import type { ViewerOutput } from './notebookAppViewerLogic'
 
 export function viewerWidgetSession(
     outputs: Record<string, ViewerOutput>,
     widgetId: string,
-    versionId: string | null
+    versionId: string | null,
+    canvasExports?: NotebookAppBlockApi['canvas_exports'],
+    controls?: Omit<NotebookCanvasSession, 'frames'>
 ): WidgetFrameSession {
     const frames = viewerWidgetFrames(outputs, widgetId, versionId)
+    const revisions = Object.fromEntries(
+        Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
+            name,
+            JSON.stringify([sourceNodeId, runId, output.generation]),
+        ])
+    )
     return {
-        revision: JSON.stringify(
-            Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
-                name,
-                sourceNodeId,
-                runId,
-                output.generation,
-            ])
-        ),
+        revision: JSON.stringify(revisions),
+        canvas: canvasExports && controls ? { ...controls, frames: revisions, exports: canvasExports } : undefined,
         read: async (slot, offset, limit, load) => {
             const viewer = frames.get(slot)
+            if (
+                canvasExports &&
+                (!viewer ||
+                    !canvasExports.some((entry) => entry.slot === slot && entry.source_node_id === viewer.sourceNodeId))
+            ) {
+                throw new Error('This dataframe is unavailable for this canvas release.')
+            }
             if (!viewer) {
                 return await load(offset, limit)
             }

@@ -12,12 +12,12 @@ import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { notebookNodeStalenessLogic } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
 import { NotebookRunAllButton } from 'scenes/notebooks/Notebook/NotebookRunAllButton'
 import { notebookRunLogic } from 'scenes/notebooks/Notebook/notebookRunLogic'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { aiShellLogic } from '~/layout/ai/aiShellLogic'
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
 
+import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
 import { hiddenChoiceSources } from './notebookAppChoices'
 import { NotebookAppChoiceSource } from './NotebookAppChoiceSource'
@@ -28,6 +28,8 @@ import { NotebookAppPalette } from './NotebookAppPalette'
 import { NotebookAppPublicationChecks } from './NotebookAppPublicationChecks'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { NotebookAppTemplateModal } from './NotebookAppTemplateModal'
+import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
+import { NotebookCanvasSettings } from './NotebookCanvasSettings'
 import PublishedNotebookApp from './PublishedNotebookApp'
 
 function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { visible: boolean }): JSX.Element | null {
@@ -40,8 +42,8 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     const { staleNodeIds } = useValues(notebookNodeStalenessLogic({ shortId }))
     const { isRunning, progressLabel } = useValues(notebookRunLogic({ shortId }))
     const { isPhaiSandboxFlagOn } = useValues(aiShellLogic)
+    const { currentTeamId } = useValues(teamLogic)
     const { setPhaiViewMode } = useActions(aiShellLogic)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
     const { notebookLoading, localContent } = useValues(notebookLogic({ shortId }))
     const sourceSavingReason =
         notebookLoading || localContent !== null ? 'Wait for the notebook to finish saving.' : undefined
@@ -96,8 +98,13 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
             checkRelease(layout)
         }
     }, [checkRelease, preview, isRunning, sourceSavingReason, layout, savedNotebook?.version])
-    const editing = !preview && canEditNotebook && !isTemplate
+    const editable = canEditNotebook && !isTemplate
+    const editing = !preview && editable
     const emptyApp = isEmptyAppLayout(layout)
+    const canvas = layout.blocks.find((block) => block.canvas_exports !== undefined)
+    const canvasPresentation = !!canvas || layout.presentation === 'canvas'
+    const emptyCanvas = canvasPresentation && !canvas
+    const showViewer = !emptyCanvas && (preview || !!canvas)
     const selectedTab = layout.tabs.some((tab) => tab.id === activeTabId) ? activeTabId : (layout.tabs[0]?.id ?? '')
     if (!savedNotebook && savedNotebookLoading) {
         return (
@@ -113,9 +120,34 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
             </LemonBanner>
         )
     }
+    const prompt = editable && (
+        <NotebookCanvasPrompt
+            key={JSON.stringify([shortId, canvas?.node_id, savedNotebook.app_revision, savedNotebook.version])}
+            hasLayout={!emptyApp}
+            improveWidget={
+                canvas && currentTeamId
+                    ? (prompt, generationId) =>
+                          improveNotebookCanvas(
+                              currentTeamId,
+                              shortId,
+                              canvas,
+                              markdownEditorValue,
+                              prompt,
+                              generationId
+                          )
+                    : undefined
+            }
+            agentDisabledReason={!isPhaiSandboxFlagOn ? 'Notebook edits require access to PostHog AI 2.0.' : undefined}
+            openAgent={() => setPhaiViewMode('new')}
+            disabledReason={
+                sourceSavingReason ||
+                (dirty || savedNotebookLoading ? 'Save the draft before sending a request.' : undefined)
+            }
+        />
+    )
     return (
         <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
-            <NotebookAppEditorAgentContext shortId={shortId} />
+            <NotebookAppEditorAgentContext shortId={shortId} canvasNodeId={canvas?.node_id} />
             {editing && templateModalOpen && (
                 <NotebookAppTemplateModal
                     shortId={shortId}
@@ -136,27 +168,8 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    {canEditNotebook && !isTemplate && (
+                    {editable && (
                         <>
-                            <LemonButton
-                                type="secondary"
-                                size="small"
-                                disabledReason={
-                                    (!isPhaiSandboxFlagOn
-                                        ? 'App building requires access to PostHog AI 2.0.'
-                                        : undefined) ||
-                                    sourceSavingReason ||
-                                    (savedNotebookLoading ? 'Wait for the app to finish saving.' : undefined) ||
-                                    (dirty ? 'Save your draft before asking AI to edit it.' : undefined)
-                                }
-                                onClick={() => {
-                                    setPhaiViewMode('new')
-                                    openSidePanel(SidePanelTab.Max)
-                                }}
-                                data-attr="notebook-app-ask-ai"
-                            >
-                                Ask AI
-                            </LemonButton>
                             <LemonButton
                                 type="secondary"
                                 size="small"
@@ -207,6 +220,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                         items={[
                             { label: 'Open notebook', to: urls.notebook(shortId) },
                             editing &&
+                                !canvasPresentation &&
                                 !emptyApp && {
                                     label: 'Add from template…',
                                     'data-attr': 'notebook-app-add-from-template',
@@ -227,7 +241,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                         'App link'
                                     ),
                             },
-                            ...(canEditNotebook && !isTemplate
+                            ...(editable
                                 ? [
                                       {
                                           label: 'Edit history',
@@ -275,6 +289,30 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     {error}
                 </LemonBanner>
             )}
+            {emptyCanvas && (
+                <main aria-label="App canvas preview" className="NotebookAppBuilder__canvas-start">
+                    <div className="w-full max-w-160">
+                        <h2>{layout.title || savedNotebook.title || 'New app'}</h2>
+                        {prompt}
+                        {editing && (
+                            <LemonButton onClick={() => changeLayout({ ...layout, presentation: 'grid' })}>
+                                Build a grid of notebook cells
+                            </LemonButton>
+                        )}
+                    </div>
+                </main>
+            )}
+            {!emptyCanvas && prompt}
+            {editing && (
+                <NotebookCanvasSettings
+                    layout={layout}
+                    markdown={markdownEditorValue}
+                    cells={cells}
+                    variables={variables}
+                    onChange={changeLayout}
+                    onSource={openSource}
+                />
+            )}
             {preview && <NotebookAppPublicationChecks shortId={shortId} sourceSavingReason={sourceSavingReason} />}
             {isRunning && (
                 <LemonBanner type="info" className="mb-4">
@@ -299,7 +337,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     AI updated this app. Your local changes have been kept.
                 </LemonBanner>
             )}
-            {preview && (
+            {showViewer && (
                 <PublishedNotebookApp
                     key={JSON.stringify([notebook?.version ?? savedNotebook.version, layout])}
                     shortId={shortId}
@@ -315,7 +353,11 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     }}
                 />
             )}
-            <DraftWorkspace visible={!preview} disabled={savedNotebookLoading} className="border-0 p-0 m-0 min-w-0">
+            <DraftWorkspace
+                visible={!showViewer && !emptyCanvas}
+                disabled={savedNotebookLoading}
+                className="border-0 p-0 m-0 min-w-0"
+            >
                 <div className={editing ? 'NotebookAppBuilder__workspace' : ''}>
                     {editing && (
                         <NotebookAppPalette
@@ -386,7 +428,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                             variables={variables}
                             editing={editing}
                             selectedId={selectedBlockId}
-                            canInteract={canEditNotebook && !isTemplate}
+                            canInteract={editable}
                             onSelect={selectBlock}
                             onResize={updateBlock}
                             onMove={moveBlock}

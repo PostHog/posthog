@@ -536,10 +536,17 @@ def _validate_generation_retry(
     model: str,
     operation: str,
     expected_current_version_id: UUID | None,
+    requested_frames: list[str] | None,
 ) -> None:
     if job.team_id != notebook.team_id or job.instance.notebook_id != notebook.id or job.instance.node_id != node_id:
         raise WidgetConflictError("This generation identifier belongs to another widget.", "generation_id_conflict")
     expected_operation = operation
+    if requested_frames is not None and set(requested_frames) != {
+        item.get("sourceName") or item["slot"] for item in job.input_contract
+    }:
+        raise WidgetConflictError(
+            "This generation identifier was already used with different dataframes.", "generation_id_conflict"
+        )
     if job.base_version_id is None:
         expected_operation = GeneratedWidgetVersion.Operation.INITIAL
     elif operation == GeneratedWidgetVersion.Operation.INITIAL:
@@ -661,6 +668,7 @@ def start_widget_generation(
     allow_reusable: bool = False,
     origin: str = "server",
     input_contract_override: list[dict[str, object]] | None = None,
+    requested_frames: list[str] | None = None,
 ) -> WidgetStatus:
     assert_widget_node_exists(notebook, node_id)
     normalized_prompt = normalize_widget_prompt(prompt, operation)
@@ -679,6 +687,7 @@ def start_widget_generation(
             model=model,
             operation=operation,
             expected_current_version_id=expected_current_version_id,
+            requested_frames=requested_frames,
         )
         _dispatch_widget_generation(existing_job.id, existing_job.team_id)
         return get_widget_status(notebook=notebook, node_id=node_id)
@@ -701,6 +710,7 @@ def start_widget_generation(
                 model=model,
                 operation=operation,
                 expected_current_version_id=expected_current_version_id,
+                requested_frames=requested_frames,
             )
             return get_widget_status(notebook=notebook, node_id=node_id)
         _fail_stale_generation_jobs(notebook.team_id)

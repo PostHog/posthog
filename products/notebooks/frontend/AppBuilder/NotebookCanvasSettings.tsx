@@ -1,0 +1,212 @@
+import { useMemo } from 'react'
+
+import { LemonButton, LemonCheckbox, LemonDialog, LemonSelect } from '@posthog/lemon-ui'
+
+import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
+import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
+
+import type { NotebookAppLayoutApi } from '../generated/api.schemas'
+import { appCellTitle, canvasExportSources, newAppBlock } from './notebookAppLayout'
+
+export function NotebookCanvasSettings({
+    layout,
+    cells,
+    markdown,
+    variables,
+    onChange,
+    onSource,
+}: {
+    layout: NotebookAppLayoutApi
+    cells: NotebookBlockNode[]
+    markdown: string
+    variables: NotebookVariable[]
+    onChange: (layout: NotebookAppLayoutApi) => void
+    onSource: (id: string) => void
+}): JSX.Element | null {
+    const root = layout.blocks.find((block) => block.canvas_exports !== undefined)
+    const hasCanvas = !!root
+    const sources = useMemo(() => (hasCanvas ? canvasExportSources(markdown, cells) : []), [cells, markdown, hasCanvas])
+    const widgets = cells.filter((cell) => cell.type === 'component' && cell.tagName === 'Widget')
+    if (!widgets.length && !root) {
+        return null
+    }
+    const tab = layout.tabs[0]
+    const inputs = layout.blocks.filter((block) => block.kind === 'input')
+    const exports = root?.canvas_exports ?? []
+    function chooseCanvas(nodeId: string): void {
+        if (nodeId === root?.node_id) {
+            return
+        }
+        const apply = (): void =>
+            onChange({
+                ...layout,
+                presentation: 'canvas',
+                full_width: true,
+                tabs: [tab],
+                blocks: [
+                    ...inputs.map((block) => ({ ...block, tab_id: tab.id })),
+                    newAppBlock('cell', tab.id, { node_id: nodeId, display: 'output', canvas_exports: [] }),
+                ],
+            })
+        if (layout.blocks.some((block) => block.kind !== 'input') || layout.tabs.length > 1) {
+            LemonDialog.open({
+                title: 'Use this widget as the app?',
+                description:
+                    'This widget will fill the draft app. Your input controls stay in place. Choose which query results the new widget can read.',
+                primaryButton: { children: 'Use this widget', onClick: apply },
+                secondaryButton: { children: 'Cancel' },
+            })
+        } else {
+            apply()
+        }
+    }
+    return (
+        <details className="border rounded p-3 mb-4">
+            <summary className="cursor-pointer font-semibold">
+                {root ? 'Canvas data and widget' : 'Use an existing notebook widget'}
+            </summary>
+            <div className="flex items-center gap-2 flex-wrap mt-3">
+                <strong>Widget shown as the app</strong>
+                <LemonSelect
+                    size="small"
+                    aria-label="Widget shown as the app"
+                    placeholder="Choose a notebook widget"
+                    value={root?.node_id || undefined}
+                    options={widgets.map((cell) => ({ value: cell.id, label: appCellTitle(cell) }))}
+                    onChange={(id) => id && chooseCanvas(id)}
+                />
+                {root && (
+                    <LemonButton size="small" onClick={() => onSource(root.node_id!)}>
+                        Open widget in notebook
+                    </LemonButton>
+                )}
+                {root && (
+                    <LemonButton
+                        size="small"
+                        onClick={() =>
+                            LemonDialog.open({
+                                title: 'Switch to a grid of cards?',
+                                description:
+                                    'This removes the full-screen widget from the draft layout. Your notebook widget and input controls are kept. Add notebook cells as cards to build the grid.',
+                                primaryButton: {
+                                    children: 'Switch to grid',
+                                    onClick: () => onChange({ ...layout, presentation: 'grid', blocks: inputs }),
+                                },
+                                secondaryButton: { children: 'Cancel' },
+                            })
+                        }
+                    >
+                        Switch to grid of cards
+                    </LemonButton>
+                )}
+            </div>
+            {root && (
+                <div className="flex flex-wrap gap-8 mt-4">
+                    <fieldset className="border-0 p-0 m-0">
+                        <legend className="font-semibold mb-1">Exported dataframes</legend>
+                        <p className="text-secondary text-xs">
+                            Each selected SQL result shares all of its output columns.
+                        </p>
+                        {sources.map((source) => {
+                            const bound = exports.filter((entry) => entry.source_node_id === source.nodeId)
+                            return (
+                                <LemonCheckbox
+                                    key={source.nodeId}
+                                    label={
+                                        <span title={source.columns.map(([name]) => name).join(', ')}>
+                                            {bound.length ? bound.map(({ slot }) => slot).join(', ') : source.name}
+                                        </span>
+                                    }
+                                    checked={bound.length > 0}
+                                    onChange={(checked) =>
+                                        onChange({
+                                            ...layout,
+                                            blocks: layout.blocks.map((block) =>
+                                                block !== root
+                                                    ? block
+                                                    : {
+                                                          ...root,
+                                                          canvas_exports: checked
+                                                              ? [
+                                                                    ...exports,
+                                                                    {
+                                                                        slot: source.name,
+                                                                        source_node_id: source.nodeId,
+                                                                    },
+                                                                ]
+                                                              : exports.filter(
+                                                                    (entry) => entry.source_node_id !== source.nodeId
+                                                                ),
+                                                      }
+                                            ),
+                                        })
+                                    }
+                                />
+                            )
+                        })}
+                        {exports
+                            .filter((entry) => !sources.some(({ nodeId }) => nodeId === entry.source_node_id))
+                            .map((missing) => (
+                                <LemonCheckbox
+                                    key={missing.slot}
+                                    checked
+                                    label={`${missing.slot} (source unavailable)`}
+                                    onChange={() =>
+                                        onChange({
+                                            ...layout,
+                                            blocks: layout.blocks.map((block) =>
+                                                block === root
+                                                    ? {
+                                                          ...root,
+                                                          canvas_exports: exports.filter((entry) => entry !== missing),
+                                                      }
+                                                    : block
+                                            ),
+                                        })
+                                    }
+                                />
+                            ))}
+                        {!exports.length && <span className="text-xs text-secondary">No data exported</span>}
+                    </fieldset>
+                    <fieldset className="border-0 p-0 m-0">
+                        <legend className="font-semibold mb-1">Viewer controls</legend>
+                        {variables.length === 0 && (
+                            <span className="text-xs text-secondary">Add variables in the notebook.</span>
+                        )}
+                        {variables.map((variable) => (
+                            <LemonCheckbox
+                                key={variable.name}
+                                label={variable.name}
+                                checked={inputs.some(
+                                    (input) =>
+                                        input.variable === variable.name || input.table_columns?.includes(variable.name)
+                                )}
+                                disabledReason={
+                                    inputs.some((input) => input.table_columns?.includes(variable.name))
+                                        ? 'Part of a table input'
+                                        : undefined
+                                }
+                                onChange={(checked) =>
+                                    onChange({
+                                        ...layout,
+                                        blocks: checked
+                                            ? [
+                                                  ...layout.blocks,
+                                                  newAppBlock('input', tab.id, {
+                                                      variable: variable.name,
+                                                      title: variable.name,
+                                                  }),
+                                              ]
+                                            : layout.blocks.filter(
+                                                  (block) => block.kind !== 'input' || block.variable !== variable.name
+                                              ),
+                                    })
+                                }
+                            />
+                        ))}
+                    </fieldset>
+                </div>
+            )}
+        </details>
+    )
+}

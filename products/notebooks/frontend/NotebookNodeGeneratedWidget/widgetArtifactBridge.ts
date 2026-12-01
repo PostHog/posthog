@@ -1,7 +1,13 @@
+import { coerceNotebookVariableValue, type NotebookVariableValue } from 'scenes/notebooks/Notebook/notebookVariables'
+
 import type { WidgetFrameApi } from 'products/notebooks/frontend/generated/api.schemas'
+
+import { acceptsNotebookInputValue, allowedByInput } from '../notebookInputValue'
+import type { NotebookCanvasSession } from './widgetFrameSession'
 
 const CANVAS_CHANNEL = 'posthog-canvas'
 export const NOTEBOOK_FRAME_KEY_PREFIX = '__posthog_notebook_frame__:'
+const CANVAS_INPUT_KEY_PREFIX = '__posthog_notebook_input__:'
 const MAX_CONCURRENT_REQUESTS = 8
 const MAX_TOTAL_REQUESTS = 200
 const MAX_TOTAL_MESSAGES = MAX_TOTAL_REQUESTS + 16
@@ -47,11 +53,49 @@ export async function readWidgetFrame(
 export type WidgetHostCallbacks = {
     onDataRequest: (method: string, payload: unknown, signal: AbortSignal) => Promise<unknown> | unknown
     live?: boolean
+    onCanvasCommand?: (payload: unknown) => { value: NotebookVariableValue } | void
     onFrameWatch?: (name: string) => void
     onConfirmInput?: (key: string, value: unknown, signal: AbortSignal) => Promise<void>
     onSetInput?: (key: string, value: unknown, signal: AbortSignal) => void | Promise<void>
     onError?: (message?: string) => void
     onRendered?: () => void
+}
+
+export function updateCanvasSession(
+    session: NotebookCanvasSession,
+    payload: unknown
+): { value: NotebookVariableValue } | void {
+    if (
+        !payload ||
+        typeof payload !== 'object' ||
+        !('key' in payload) ||
+        typeof payload.key !== 'string' ||
+        !('value' in payload)
+    ) {
+        throw new Error('Invalid canvas input')
+    }
+    if (payload.key === '__posthog_notebook_refresh__:apply' && payload.value === true) {
+        session.apply()
+        return
+    }
+    if (payload.key === '__posthog_notebook_refresh__:auto' && typeof payload.value === 'boolean') {
+        session.setAuto(payload.value)
+        return
+    }
+    if (!payload.key.startsWith(CANVAS_INPUT_KEY_PREFIX)) {
+        throw new Error('Invalid canvas input')
+    }
+    const name = payload.key.slice(CANVAS_INPUT_KEY_PREFIX.length)
+    const input = session.inputs.find((item) => item.name === name)
+    if (!input) {
+        throw new Error('This input is unavailable for this canvas')
+    }
+    const value = payload.value
+    if (!acceptsNotebookInputValue(input.type, value) || !allowedByInput({ ...input, input_kind: input.kind }, value)) {
+        throw new Error('The value is invalid for this canvas input')
+    }
+    session.changeInput(input.name, value)
+    return { value: coerceNotebookVariableValue(input.type, value) }
 }
 
 export type WidgetHostMessageRouter = {
@@ -106,7 +150,7 @@ export function createWidgetHostMessageRouter(
         if (disposed) {
             return
         }
-        const live = callbacks().live === true
+        const { live, onSetInput, onCanvasCommand } = callbacks()
         if (live) {
             const now = performance.now()
             if (now - messageWindowStart >= 1_000) {
@@ -143,7 +187,10 @@ export function createWidgetHostMessageRouter(
             callbacks().onRendered?.()
             return
         }
-        if (message.type === 'data-request' && !(live && message.method === 'stateSet' && callbacks().onSetInput)) {
+        if (
+            message.type === 'data-request' &&
+            !(live && message.method === 'stateSet' && (onSetInput || onCanvasCommand))
+        ) {
             totalRequests += 1
             if (totalRequests > MAX_TOTAL_REQUESTS && !live) {
                 exhaust()
@@ -158,7 +205,7 @@ export function createWidgetHostMessageRouter(
         ) {
             return
         }
-        if (message.method !== 'stateGet' && !(message.method === 'stateSet' && callbacks().onSetInput)) {
+        if (message.method !== 'stateGet' && !(message.method === 'stateSet' && (onSetInput || onCanvasCommand))) {
             post({
                 channel: CANVAS_CHANNEL,
                 type: 'data-response',
@@ -201,12 +248,11 @@ export function createWidgetHostMessageRouter(
         })
         activeCancellations.add(cancelRequest)
         let timeoutId: ReturnType<typeof setTimeout> | undefined
-        const inputPrefix = '__posthog_notebook_input__:'
-        const name = requestKey.slice(inputPrefix.length)
+        const name = requestKey.slice(CANVAS_INPUT_KEY_PREFIX.length)
         const value = (message.payload as { value?: unknown }).value
         try {
-            if (message.method === 'stateSet') {
-                if (!requestKey.startsWith(inputPrefix)) {
+            if (message.method === 'stateSet' && !onCanvasCommand) {
+                if (!requestKey.startsWith(CANVAS_INPUT_KEY_PREFIX)) {
                     throw new Error('This notebook input is unavailable.')
                 }
                 const confirm = callbacks().onConfirmInput
@@ -219,7 +265,14 @@ export function createWidgetHostMessageRouter(
             }
             const request = Promise.resolve().then(async () => {
                 if (message.method === 'stateSet') {
-                    const set = callbacks().onSetInput
+                    const current = callbacks()
+                    if (onCanvasCommand) {
+                        if (!current.onCanvasCommand) {
+                            throw new Error('This canvas input is unavailable.')
+                        }
+                        return current.onCanvasCommand(message.payload) ?? null
+                    }
+                    const set = current.onSetInput
                     if (!set) {
                         throw new Error('This notebook input is unavailable.')
                     }

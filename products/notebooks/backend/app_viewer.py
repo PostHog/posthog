@@ -64,7 +64,9 @@ def _plan_layout_queries(
         for block in release.layout["blocks"]
         if block["kind"] == "cell" and block.get("display") != "source"
     }
-    slots = widget_source_slots(team_id, notebook_id, release.markdown, visible)
+    canvas = next((block for block in release.layout["blocks"] if "canvas_exports" in block), None)
+    exports = {item["slot"]: item["source_node_id"] for item in canvas["canvas_exports"]} if canvas else None
+    slots = widget_source_slots(team_id, notebook_id, release.markdown, visible, canvas_exports=exports)
     approved = approved_widget_sources(team_id, notebook_id, release.markdown, slots)
     return resolve_viewer_queries(release, inputs, approved)
 

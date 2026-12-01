@@ -150,6 +150,13 @@ function ExpandedWidget({
     }
     const { open: openDashboardModal } = useActions(notebookWidgetDashboardLogic(dashboardProps))
     const frameSession = useContext(WidgetFrameSessionContext)(attributes.nodeId, selectedVersionId)
+    const previousVersion = useRef(selectedVersionId)
+    useEffect(() => {
+        if (previousVersion.current && selectedVersionId && previousVersion.current !== selectedVersionId) {
+            frameSession.refreshVersionBindings?.()
+        }
+        previousVersion.current = selectedVersionId
+    }, [selectedVersionId, frameSession.refreshVersionBindings])
     const previousFrameRevision = useRef(frameSession.revision)
     useEffect(() => {
         if (previousFrameRevision.current !== frameSession.revision) {
@@ -234,19 +241,21 @@ function ExpandedWidget({
     }
 
     const initialPrompt = prompt.trim()
-    const inputNames = controlProps.inputs?.map(({ name }) => name).sort() ?? []
-    const inputScope = inputNames.length
-        ? JSON.stringify([
-              currentTeamId,
-              notebookShortId,
-              attributes.nodeId,
-              inputNames,
-              [...activeFrameNames].sort().map((name) => {
-                  const binding = status?.input_bindings[name]
-                  return [name, binding?.source ?? name, binding?.hog ?? '']
-              }),
-          ])
-        : undefined
+    const inputNames = (frameSession.canvas?.inputs ?? controlProps.inputs)?.map(({ name }) => name).sort() ?? []
+    const inputScope =
+        inputNames.length || frameSession.canvas
+            ? JSON.stringify([
+                  currentTeamId,
+                  notebookShortId,
+                  attributes.nodeId,
+                  inputNames,
+                  [...activeFrameNames].sort().map((name) => {
+                      const binding = status?.input_bindings[name]
+                      return [name, binding?.source ?? name, binding?.hog ?? '']
+                  }),
+                  ...(frameSession.canvas ? ['viewer', frameSession.canvas.exports] : []),
+              ])
+            : undefined
     const widgetTrust = getNotebookWidgetTrust({
         trustByUser,
         sessionBuildHashes,
@@ -264,6 +273,7 @@ function ExpandedWidget({
             securityReview={selectedSecurityReview}
             variant={variant}
             inputNames={inputNames}
+            viewerLocal={!!frameSession.canvas}
             onRun={() => {
                 if (selectedBuildHash) {
                     trustBuild(user?.id ?? null, selectedBuildHash, inputScope)
@@ -369,7 +379,12 @@ function ExpandedWidget({
                             </div>
                         ) : null}
                         <NotebookWidgetInputFrame
-                            key={`${selectedVersionId}-${selectedBuildHash}-${inputScope ?? ''}-${frameRevision}-${frameSession.revision}`}
+                            key={
+                                frameSession.canvas
+                                    ? `${selectedVersionId}-${selectedBuildHash}-${inputScope ?? ''}`
+                                    : `${selectedVersionId}-${selectedBuildHash}-${inputScope ?? ''}-${frameRevision}-${frameSession.revision}`
+                            }
+                            canvas={frameSession.canvas}
                             artifactUrl={selectedArtifactUrl}
                             title="Widget"
                             allowedFrames={activeFrameNames}

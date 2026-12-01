@@ -19,7 +19,7 @@ import posthog from 'posthog-js'
 
 import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 
-import { ApiConfig } from 'lib/api'
+import { ApiConfig, ApiError } from 'lib/api'
 import { serializeNode } from 'lib/components/MarkdownNotebook/markdown'
 import type { JSONContent } from 'lib/components/RichContentEditor/types'
 import { uuid } from 'lib/utils/dom'
@@ -317,6 +317,25 @@ export type notebookAppLogicType = MakeLogicType<
     notebookAppLogicMeta
 >
 
+export async function getOrCreateAppDraft(project: string, shortId: string, canCreate: boolean): Promise<NotebookApi> {
+    let result = await notebooksRetrieve(project, shortId)
+    if (!result.app_draft && !result.app_published && canCreate) {
+        try {
+            result = await notebooksPartialUpdate(project, shortId, {
+                app_revision: result.app_revision ?? 0,
+                app_draft: { ...emptyAppLayout(), presentation: 'canvas', full_width: true },
+            })
+            posthog.capture('notebook app draft created', { presentation: 'canvas' })
+        } catch (error) {
+            if (!(error instanceof ApiError && error.status === 409)) {
+                throw error
+            }
+            result = await notebooksRetrieve(project, shortId)
+        }
+    }
+    return result
+}
+
 export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebookAppLogicType>([
     props({} as NotebookAppLogicProps),
     key(({ shortId }) => shortId),
@@ -377,7 +396,11 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             {
                 loadApp: async () => {
                     const layoutBeforeLoad = values.layout
-                    const result = await notebooksRetrieve(String(ApiConfig.getCurrentTeamId()), props.shortId)
+                    const result = await getOrCreateAppDraft(
+                        String(ApiConfig.getCurrentTeamId()),
+                        props.shortId,
+                        values.canEditNotebook && !values.isTemplate
+                    )
                     if (values.layout !== layoutBeforeLoad) {
                         throw new Error('The app changed while loading. Save your changes or reload the saved draft.')
                     }
@@ -470,12 +493,12 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
                 }),
                 loadAppSuccess: (_, { savedNotebook }) => ({
                     past: [],
-                    current: savedNotebook.app_draft ?? emptyAppLayout(),
+                    current: savedNotebook.app_draft ?? savedNotebook.app_published ?? emptyAppLayout(),
                     future: [],
                 }),
                 saveAppSuccess: (state, { savedNotebook }) => ({
                     ...state,
-                    current: savedNotebook.app_draft ?? emptyAppLayout(),
+                    current: savedNotebook.app_draft ?? savedNotebook.app_published ?? emptyAppLayout(),
                 }),
                 undo: (state) =>
                     state.past.length
@@ -500,7 +523,8 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             'overview',
             {
                 selectTab: (_, { id }) => id,
-                loadAppSuccess: (_, { savedNotebook }) => savedNotebook.app_draft?.tabs[0]?.id ?? 'overview',
+                loadAppSuccess: (_, { savedNotebook }) =>
+                    (savedNotebook.app_draft ?? savedNotebook.app_published)?.tabs[0]?.id ?? 'overview',
             },
         ],
         preview: [
@@ -541,7 +565,8 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
         dirty: [
             (s) => [s.layout, s.savedNotebook],
             (layout: NotebookAppLayoutApi, savedNotebook: NotebookApi | null): boolean =>
-                JSON.stringify(layout) !== JSON.stringify(savedNotebook?.app_draft ?? emptyAppLayout()),
+                JSON.stringify(layout) !==
+                JSON.stringify(savedNotebook?.app_draft ?? savedNotebook?.app_published ?? emptyAppLayout()),
         ],
         activeTab: [
             (s) => [s.layout, s.activeTabId],

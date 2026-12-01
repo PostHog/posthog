@@ -66,11 +66,13 @@ export function PublishedNotebookAppControls({
     release,
     cells,
     activeTab,
+    mode,
 }: {
     viewer: ViewerProps
     release: NotebookAppReleaseApi
     cells: NotebookBlockNode[]
     activeTab: string
+    mode?: 'navigation' | 'refresh'
 }): JSX.Element {
     const { shortId } = viewer
     const { layout } = release
@@ -88,49 +90,54 @@ export function PublishedNotebookAppControls({
     )
 
     return (
-        <div className="flex flex-wrap items-center gap-3 mb-4">
-            {viewer.draft ? (
-                <span className="text-secondary">Preview filters apply only to this session.</span>
-            ) : (
-                <>
-                    <span className="text-secondary">
-                        {release.published_at
-                            ? 'Published ' + new Date(release.published_at).toLocaleString()
-                            : 'Published app'}
-                    </span>
-                    <LemonButton size="small" to={urls.notebook(shortId)}>
-                        Open notebook
-                    </LemonButton>
-                    {canEditNotebook && !isTemplate && (
-                        <LemonButton size="small" to={urls.notebook(shortId) + '?view=builder'}>
-                            App builder
+        <div className={mode ? 'flex flex-wrap items-center gap-3' : 'flex flex-wrap items-center gap-3 mb-4'}>
+            {mode !== 'refresh' &&
+                (viewer.draft ? (
+                    <span className="text-secondary">Preview filters apply only to this session.</span>
+                ) : (
+                    <>
+                        <span className="text-secondary">
+                            {release.published_at
+                                ? 'Published ' + new Date(release.published_at).toLocaleString()
+                                : 'Published app'}
+                        </span>
+                        <LemonButton size="small" to={urls.notebook(shortId)}>
+                            Open notebook
                         </LemonButton>
-                    )}
-                    <LemonButton
-                        size="small"
-                        disabledReason={dirty ? 'Apply your filters before copying this view.' : undefined}
-                        onClick={async () => {
-                            if (await copyToClipboard(urls.absolute(viewPath()), 'view link')) {
-                                posthog.capture('notebook app view link copied', {
-                                    short_id: shortId,
-                                    revision: release.revision,
-                                })
-                            }
-                        }}
-                    >
-                        Copy view link
-                    </LemonButton>
-                    <SavedViewsButton viewer={viewer} viewPath={viewPath} dirty={dirty} />
-                </>
+                        {canEditNotebook && !isTemplate && (
+                            <LemonButton size="small" to={urls.notebook(shortId) + '?view=builder'}>
+                                App builder
+                            </LemonButton>
+                        )}
+                        <LemonButton
+                            size="small"
+                            disabledReason={dirty ? 'Apply your filters before copying this view.' : undefined}
+                            onClick={async () => {
+                                if (await copyToClipboard(urls.absolute(viewPath()), 'view link')) {
+                                    posthog.capture('notebook app view link copied', {
+                                        short_id: shortId,
+                                        revision: release.revision,
+                                    })
+                                }
+                            }}
+                        >
+                            Copy view link
+                        </LemonButton>
+                        <SavedViewsButton viewer={viewer} viewPath={viewPath} dirty={dirty} />
+                    </>
+                ))}
+            {mode !== 'refresh' && (
+                <ResultTimestamp updatedAt={results?.updatedAt} publishedAsOf={release.results_as_of} />
             )}
-            <ResultTimestamp updatedAt={results?.updatedAt} publishedAsOf={release.results_as_of} />
-            {variables.length > 0 && <LemonCheckbox label="Auto-update results" checked={auto} onChange={setAuto} />}
-            {(hasRefreshableOutput || variables.length > 0) && (
+            {mode !== 'navigation' && variables.length > 0 && (
+                <LemonCheckbox label="Auto-update results" checked={auto} onChange={setAuto} />
+            )}
+            {mode !== 'navigation' && (hasRefreshableOutput || variables.length > 0) && (
                 <LemonButton type="secondary" size="small" loading={busy} onClick={() => refresh(!dirty)}>
                     {dirty ? 'Apply filters' : 'Refresh results'}
                 </LemonButton>
             )}
-            {dirty && <span role="status">Filters pending</span>}
+            {!mode && dirty && <span role="status">Filters pending</span>}
         </div>
     )
 }

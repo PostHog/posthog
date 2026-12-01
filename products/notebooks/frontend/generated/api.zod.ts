@@ -32,7 +32,7 @@ export const ReusableWidgetsDiscardVersionBody = /* @__PURE__ */ zod.object({
 
 export const reusableWidgetsGenerateBodyPromptMax = 50000
 
-export const reusableWidgetsGenerateBodyModelDefault = `claude-sonnet-5`
+export const reusableWidgetsGenerateBodyModelDefault = `claude-opus-5-5`
 export const reusableWidgetsGenerateBodyGenerationOperationDefault = `regenerate`
 
 export const ReusableWidgetsGenerateBody = /* @__PURE__ */ zod.object({
@@ -44,13 +44,13 @@ export const ReusableWidgetsGenerateBody = /* @__PURE__ */ zod.object({
         ),
     generation_id: zod.uuid().describe('Idempotency key for this generation job.'),
     model: zod
-        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5'])
+        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5', 'claude-opus-5-5'])
         .describe(
-            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5'
+            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         )
         .default(reusableWidgetsGenerateBodyModelDefault)
         .describe(
-            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5'
+            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         ),
     generation_operation: zod
         .enum(['initial', 'regenerate', 'improve'])
@@ -111,6 +111,10 @@ export const notebooksCreateBodyAppDraftOneBlocksItemHeightMax = 1600
 
 export const notebooksCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
+
+export const notebooksCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksCreateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksCreateBodyAppDraftOneBlocksItemTextMax = 20000
@@ -175,6 +179,10 @@ export const notebooksCreateBodyAppPublishedOneBlocksItemHeightMax = 1600
 
 export const notebooksCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksCreateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksCreateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -265,6 +273,13 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksCreateBodyAppDraftOneTitleMax)
@@ -334,6 +349,25 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksCreateBodyAppDraftOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(notebooksCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax)
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksCreateBodyAppDraftOneBlocksItemTextMax)
@@ -438,6 +472,13 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksCreateBodyAppPublishedOneTitleMax)
@@ -507,6 +548,25 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(notebooksCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax)
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksCreateBodyAppPublishedOneBlocksItemTextMax)
@@ -657,6 +717,10 @@ export const notebooksUpdateBodyAppDraftOneBlocksItemHeightMax = 1600
 export const notebooksUpdateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksUpdateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
+export const notebooksUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksUpdateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksUpdateBodyAppDraftOneBlocksItemTextMax = 20000
 
@@ -720,6 +784,10 @@ export const notebooksUpdateBodyAppPublishedOneBlocksItemHeightMax = 1600
 
 export const notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksUpdateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksUpdateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -810,6 +878,13 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksUpdateBodyAppDraftOneTitleMax)
@@ -879,6 +954,25 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksUpdateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksUpdateBodyAppDraftOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(notebooksUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax)
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksUpdateBodyAppDraftOneBlocksItemTextMax)
@@ -983,6 +1077,13 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksUpdateBodyAppPublishedOneTitleMax)
@@ -1052,6 +1153,25 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksUpdateBodyAppPublishedOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(notebooksUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax)
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksUpdateBodyAppPublishedOneBlocksItemTextMax)
@@ -1202,6 +1322,10 @@ export const notebooksPartialUpdateBodyAppDraftOneBlocksItemHeightMax = 1600
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemTextMax = 20000
 
@@ -1265,6 +1389,10 @@ export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemHeightMax = 1600
 
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksPartialUpdateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -1355,6 +1483,13 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksPartialUpdateBodyAppDraftOneTitleMax)
@@ -1424,6 +1559,27 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksPartialUpdateBodyAppDraftOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppDraftOneBlocksItemTextMax)
@@ -1534,6 +1690,13 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksPartialUpdateBodyAppPublishedOneTitleMax)
@@ -1603,6 +1766,27 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksPartialUpdateBodyAppPublishedOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksPartialUpdateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppPublishedOneBlocksItemTextMax)
@@ -1799,6 +1983,10 @@ export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemHeightMax = 1600
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdDefault = ``
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdMax = 160
 
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextDefault = ``
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextMax = 20000
 
@@ -1862,6 +2050,13 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
     ),
     node_id: zod.string().max(notebooksAppDraftComputeCreateBodyNodeIdMax),
     layout: zod.object({
+        presentation: zod
+            .enum(['canvas', 'grid'])
+            .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+            .optional()
+            .describe(
+                'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+            ),
         title: zod
             .string()
             .max(notebooksAppDraftComputeCreateBodyLayoutTitleMax)
@@ -1931,6 +2126,25 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdMax)
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemNodeIdDefault)
                         .describe('Source notebook cell ID.'),
+                    canvas_exports: zod
+                        .array(
+                            zod.object({
+                                slot: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemCanvasExportsItemSlotMax)
+                                    .describe('Dataframe slot read by the React canvas.'),
+                                source_node_id: zod
+                                    .string()
+                                    .max(
+                                        notebooksAppDraftComputeCreateBodyLayoutBlocksItemCanvasExportsItemSourceNodeIdMax
+                                    )
+                                    .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                            })
+                        )
+                        .optional()
+                        .describe(
+                            'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                        ),
                     text: zod
                         .string()
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemTextMax)
@@ -2062,6 +2276,10 @@ export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemHeightMax = 1600
 export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdDefault = ``
 export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdMax = 160
 
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTextDefault = ``
 export const notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTextMax = 20000
 
@@ -2124,6 +2342,13 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
             .describe("One notebook-level variable. Shared by the notebook's own `variables` field and a run body.")
     ),
     layout: zod.object({
+        presentation: zod
+            .enum(['canvas', 'grid'])
+            .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+            .optional()
+            .describe(
+                'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+            ),
         title: zod
             .string()
             .max(notebooksAppDraftQueriesCreateBodyLayoutTitleMax)
@@ -2193,6 +2418,25 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
                         .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdMax)
                         .default(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemNodeIdDefault)
                         .describe('Source notebook cell ID.'),
+                    canvas_exports: zod
+                        .array(
+                            zod.object({
+                                slot: zod
+                                    .string()
+                                    .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemCanvasExportsItemSlotMax)
+                                    .describe('Dataframe slot read by the React canvas.'),
+                                source_node_id: zod
+                                    .string()
+                                    .max(
+                                        notebooksAppDraftQueriesCreateBodyLayoutBlocksItemCanvasExportsItemSourceNodeIdMax
+                                    )
+                                    .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                            })
+                        )
+                        .optional()
+                        .describe(
+                            'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                        ),
                     text: zod
                         .string()
                         .max(notebooksAppDraftQueriesCreateBodyLayoutBlocksItemTextMax)
@@ -2320,6 +2564,10 @@ export const notebooksAppPreviewCreateBodyBlocksItemHeightMax = 1600
 export const notebooksAppPreviewCreateBodyBlocksItemNodeIdDefault = ``
 export const notebooksAppPreviewCreateBodyBlocksItemNodeIdMax = 160
 
+export const notebooksAppPreviewCreateBodyBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksAppPreviewCreateBodyBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksAppPreviewCreateBodyBlocksItemTextDefault = ``
 export const notebooksAppPreviewCreateBodyBlocksItemTextMax = 20000
 
@@ -2359,6 +2607,13 @@ export const notebooksAppPreviewCreateBodyBlocksItemStepMin = 0.000001
 export const notebooksAppPreviewCreateBodyBlocksItemDisplayDefault = `output`
 
 export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
+    presentation: zod
+        .enum(['canvas', 'grid'])
+        .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+        .optional()
+        .describe(
+            'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+        ),
     title: zod
         .string()
         .max(notebooksAppPreviewCreateBodyTitleMax)
@@ -2420,6 +2675,23 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                     .max(notebooksAppPreviewCreateBodyBlocksItemNodeIdMax)
                     .default(notebooksAppPreviewCreateBodyBlocksItemNodeIdDefault)
                     .describe('Source notebook cell ID.'),
+                canvas_exports: zod
+                    .array(
+                        zod.object({
+                            slot: zod
+                                .string()
+                                .max(notebooksAppPreviewCreateBodyBlocksItemCanvasExportsItemSlotMax)
+                                .describe('Dataframe slot read by the React canvas.'),
+                            source_node_id: zod
+                                .string()
+                                .max(notebooksAppPreviewCreateBodyBlocksItemCanvasExportsItemSourceNodeIdMax)
+                                .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                    ),
                 text: zod
                     .string()
                     .max(notebooksAppPreviewCreateBodyBlocksItemTextMax)
@@ -2745,6 +3017,10 @@ export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemHeightMax = 16
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
+export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTextMax = 20000
 
@@ -2808,6 +3084,10 @@ export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemHeightMax 
 
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -2898,6 +3178,13 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelExecuteCreateBodyAppDraftOneTitleMax)
@@ -2967,6 +3254,27 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemTextMax)
@@ -3089,6 +3397,13 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelExecuteCreateBodyAppPublishedOneTitleMax)
@@ -3158,6 +3473,27 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppPublishedOneBlocksItemTextMax)
@@ -3352,6 +3688,10 @@ export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemHeightMax = 16
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
+export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTextMax = 20000
 
@@ -3415,6 +3755,10 @@ export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemHeightMax 
 
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -3505,6 +3849,13 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelRestartCreateBodyAppDraftOneTitleMax)
@@ -3574,6 +3925,27 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelRestartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelRestartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppDraftOneBlocksItemTextMax)
@@ -3696,6 +4068,13 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelRestartCreateBodyAppPublishedOneTitleMax)
@@ -3765,6 +4144,27 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppPublishedOneBlocksItemTextMax)
@@ -3931,6 +4331,10 @@ export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemHeightMax = 1600
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
+export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemTextMax = 20000
 
@@ -3994,6 +4398,10 @@ export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemHeightMax = 
 
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -4084,6 +4492,13 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelStartCreateBodyAppDraftOneTitleMax)
@@ -4153,6 +4568,27 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStartCreateBodyAppDraftOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStartCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppDraftOneBlocksItemTextMax)
@@ -4273,6 +4709,13 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelStartCreateBodyAppPublishedOneTitleMax)
@@ -4342,6 +4785,27 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStartCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppPublishedOneBlocksItemTextMax)
@@ -4506,6 +4970,10 @@ export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemHeightMax = 1600
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdMax = 160
 
+export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
+
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemTextDefault = ``
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemTextMax = 20000
 
@@ -4569,6 +5037,10 @@ export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemHeightMax = 1
 
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdDefault = ``
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdMax = 160
+
+export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax = 128
+
+export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax = 160
 
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTextDefault = ``
 export const notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTextMax = 20000
@@ -4659,6 +5131,13 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelStopCreateBodyAppDraftOneTitleMax)
@@ -4728,6 +5207,27 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStopCreateBodyAppDraftOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStopCreateBodyAppDraftOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStopCreateBodyAppDraftOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppDraftOneBlocksItemTextMax)
@@ -4846,6 +5346,13 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                presentation: zod
+                    .enum(['canvas', 'grid'])
+                    .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
+                    .optional()
+                    .describe(
+                        'A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n\* `canvas` - Canvas\n\* `grid` - Grid'
+                    ),
                 title: zod
                     .string()
                     .max(notebooksKernelStopCreateBodyAppPublishedOneTitleMax)
@@ -4915,6 +5422,27 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdMax)
                                 .default(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemNodeIdDefault)
                                 .describe('Source notebook cell ID.'),
+                            canvas_exports: zod
+                                .array(
+                                    zod.object({
+                                        slot: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStopCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSlotMax
+                                            )
+                                            .describe('Dataframe slot read by the React canvas.'),
+                                        source_node_id: zod
+                                            .string()
+                                            .max(
+                                                notebooksKernelStopCreateBodyAppPublishedOneBlocksItemCanvasExportsItemSourceNodeIdMax
+                                            )
+                                            .describe('Stable ID of the notebook SQL cell supplying this slot.'),
+                                    })
+                                )
+                                .optional()
+                                .describe(
+                                    'Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.'
+                                ),
                             text: zod
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppPublishedOneBlocksItemTextMax)
@@ -5275,8 +5803,11 @@ export const NotebooksWidgetForkBody = /* @__PURE__ */ zod.object({
  */
 export const notebooksWidgetGenerateBodyPromptMax = 50000
 
-export const notebooksWidgetGenerateBodyModelDefault = `claude-sonnet-5`
+export const notebooksWidgetGenerateBodyModelDefault = `claude-opus-5-5`
 export const notebooksWidgetGenerateBodyGenerationOperationDefault = `regenerate`
+export const notebooksWidgetGenerateBodyDataframesItemMax = 128
+
+export const notebooksWidgetGenerateBodyDataframesMax = 32
 
 export const NotebooksWidgetGenerateBody = /* @__PURE__ */ zod.object({
     prompt: zod
@@ -5287,13 +5818,13 @@ export const NotebooksWidgetGenerateBody = /* @__PURE__ */ zod.object({
         ),
     generation_id: zod.uuid().describe('Idempotency key for this generation job.'),
     model: zod
-        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5'])
+        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5', 'claude-opus-5-5'])
         .describe(
-            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5'
+            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         )
         .default(notebooksWidgetGenerateBodyModelDefault)
         .describe(
-            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5'
+            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         ),
     generation_operation: zod
         .enum(['initial', 'regenerate', 'improve'])
@@ -5306,6 +5837,13 @@ export const NotebooksWidgetGenerateBody = /* @__PURE__ */ zod.object({
         .uuid()
         .optional()
         .describe('Current widget version the improvement is based on. Required for improve operations.'),
+    dataframes: zod
+        .array(zod.string().max(notebooksWidgetGenerateBodyDataframesItemMax))
+        .max(notebooksWidgetGenerateBodyDataframesMax)
+        .optional()
+        .describe(
+            'Exact source dataframe names to inspect for this generation. Use [] for a canvas without data. Omit to use completed notebook dataframes.'
+        ),
 })
 
 /**

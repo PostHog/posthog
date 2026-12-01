@@ -9,6 +9,26 @@
                             "description": "Ordered components, arranged in rows within each tab.",
                             "items": {
                                 "properties": {
+                                    "canvas_exports": {
+                                        "description": "Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+                                        "items": {
+                                            "properties": {
+                                                "slot": {
+                                                    "description": "Dataframe slot read by the React canvas.",
+                                                    "maxLength": 128,
+                                                    "type": "string"
+                                                },
+                                                "source_node_id": {
+                                                    "description": "Stable ID of the notebook SQL cell supplying this slot.",
+                                                    "maxLength": 160,
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": ["slot", "source_node_id"],
+                                            "type": "object"
+                                        },
+                                        "type": "array"
+                                    },
                                     "display": {
                                         "default": "output",
                                         "description": "Whether to display cell source, output, or both.\n\n* `output` - Output\n* `source` - Source\n* `both` - Source and output",
@@ -176,6 +196,11 @@
                             "default": false,
                             "description": "Use all available width instead of a centered page.",
                             "type": "boolean"
+                        },
+                        "presentation": {
+                            "description": "A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n* `canvas` - Canvas\n* `grid` - Grid",
+                            "enum": ["canvas", "grid"],
+                            "type": "string"
                         },
                         "tabs": {
                             "description": "Ordered app tabs.",
@@ -221,6 +246,26 @@
                             "description": "Ordered components, arranged in rows within each tab.",
                             "items": {
                                 "properties": {
+                                    "canvas_exports": {
+                                        "description": "Make this Widget cell the app canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+                                        "items": {
+                                            "properties": {
+                                                "slot": {
+                                                    "description": "Dataframe slot read by the React canvas.",
+                                                    "maxLength": 128,
+                                                    "type": "string"
+                                                },
+                                                "source_node_id": {
+                                                    "description": "Stable ID of the notebook SQL cell supplying this slot.",
+                                                    "maxLength": 160,
+                                                    "type": "string"
+                                                }
+                                            },
+                                            "required": ["slot", "source_node_id"],
+                                            "type": "object"
+                                        },
+                                        "type": "array"
+                                    },
                                     "display": {
                                         "default": "output",
                                         "description": "Whether to display cell source, output, or both.\n\n* `output` - Output\n* `source` - Source\n* `both` - Source and output",
@@ -388,6 +433,11 @@
                             "default": false,
                             "description": "Use all available width instead of a centered page.",
                             "type": "boolean"
+                        },
+                        "presentation": {
+                            "description": "A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.\n\n* `canvas` - Canvas\n* `grid` - Grid",
+                            "enum": ["canvas", "grid"],
+                            "type": "string"
                         },
                         "tabs": {
                             "description": "Ordered app tabs.",

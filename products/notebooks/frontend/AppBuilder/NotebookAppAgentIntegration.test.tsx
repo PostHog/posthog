@@ -1,8 +1,9 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
-import api from 'lib/api'
+import api, { ApiError } from 'lib/api'
+import * as aiPrompt from 'lib/utils/openAiPrompt'
 import { notebookTestTemplate } from 'scenes/notebooks/Notebook/__mocks__/notebook-template-for-snapshot'
 import { buildMarkdownNotebookContent } from 'scenes/notebooks/Notebook/markdownNotebookV2'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
@@ -14,9 +15,12 @@ import { initKeaTests } from '~/test/init'
 import { foregroundStreamLogic, toolStreamEventsLogic } from 'products/posthog_ai/frontend/api/logics'
 import type { ToolStreamEvent } from 'products/posthog_ai/frontend/api/types'
 
+import * as widgetApi from '../generated/api'
+import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppAgentIntegration } from './NotebookAppAgentIntegration'
 import { emptyAppLayout } from './notebookAppLayout'
-import { notebookAppLogic } from './notebookAppLogic'
+import { getOrCreateAppDraft, notebookAppLogic } from './notebookAppLogic'
+import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
 
 const shortId = 'app-test'
 
@@ -53,6 +57,114 @@ describe('app builder AI updates', () => {
         logic.unmount()
         jest.restoreAllMocks()
     })
+
+    it('opens the winning draft if an agent creates it while the builder is opening', async () => {
+        await waitFor(() => expect(logic.values.layout.title).toBe('Original app'))
+        const existing = logic.values.savedNotebook!
+        const empty = { ...existing, app_draft: null, app_published: null, app_revision: 0 }
+        const read = jest.spyOn(widgetApi, 'notebooksRetrieve')
+        const save = jest.spyOn(widgetApi, 'notebooksPartialUpdate')
+        try {
+            read.mockResolvedValueOnce(empty).mockResolvedValueOnce(existing)
+            save.mockRejectedValueOnce(new ApiError('App revision changed', 409))
+            await expect(getOrCreateAppDraft('1', shortId, true)).resolves.toEqual(existing)
+            expect(save).toHaveBeenCalledTimes(1)
+            expect(save).toHaveBeenCalledWith('1', shortId, {
+                app_revision: 0,
+                app_draft: { ...emptyAppLayout(), presentation: 'canvas', full_width: true },
+            })
+            read.mockResolvedValueOnce(empty)
+            await expect(getOrCreateAppDraft('1', shortId, false)).resolves.toEqual(empty)
+            expect(save).toHaveBeenCalledTimes(1)
+        } finally {
+            read.mockRestore()
+            save.mockRestore()
+        }
+    })
+
+    it('sends the requested edit with Opus 5.5 and retains it until AI opens', async () => {
+        const messages: { prompt: string; model?: string }[] = []
+        jest.spyOn(aiPrompt, 'openAiPrompt')
+            .mockResolvedValueOnce(false)
+            .mockImplementation(async (prompt, options) => {
+                if (options?.target === 'sidepanel') {
+                    messages.push({ prompt, model: options.model })
+                }
+                return true
+            })
+        render(<NotebookCanvasPrompt hasLayout openAgent={jest.fn()} />)
+        const field = screen.getByRole<HTMLTextAreaElement>('textbox')
+        fireEvent.change(field, { target: { value: 'Compare signups by channel' } })
+        const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send to AI' })
+        fireEvent.click(send)
+        await waitFor(() => expect(send.disabled).toBe(false))
+        expect(field.value).toBe('Compare signups by channel')
+        fireEvent.click(send)
+        await waitFor(() => expect(field.value).toBe(''))
+        expect(messages).toEqual([
+            {
+                prompt: 'Compare signups by channel',
+                model: 'claude-opus-5-5',
+            },
+        ])
+    })
+
+    it.each([{ exports: [] }, { exports: [{ slot: 'visits', source_node_id: 'summary' }] }])(
+        'bases a design edit on the current version and limits its dataframe schemas to the selected exports: %j',
+        async ({ exports }) => {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/notebooks/app-test/widgets/view/status': () => [
+                        200,
+                        { current_version_id: 'original-version', active_job: null },
+                    ],
+                },
+            })
+            const generate = jest.spyOn(widgetApi, 'notebooksWidgetGenerate').mockRejectedValue(new Error('Retry edit'))
+            const openAgent = jest.fn()
+            const markdown =
+                '<SQLV2 nodeId="summary" returnVariable="visits" />\n\n<SQLV2 nodeId="private" returnVariable="details" />'
+            render(
+                <NotebookCanvasPrompt
+                    hasLayout
+                    openAgent={openAgent}
+                    improveWidget={(prompt, id) =>
+                        improveNotebookCanvas(
+                            1,
+                            shortId,
+                            { id: 'app', tab_id: 'main', kind: 'cell', node_id: 'view', canvas_exports: exports },
+                            markdown,
+                            prompt,
+                            id
+                        )
+                    }
+                />
+            )
+            const field = screen.getByRole<HTMLTextAreaElement>('textbox')
+            fireEvent.change(field, { target: { value: 'Change the heading' } })
+            const submit = screen.getByText('Improve widget')
+            fireEvent.click(submit)
+            await screen.findByText('Retry edit')
+            expect(field.value).toBe('Change the heading')
+            fireEvent.click(submit)
+            await waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
+            expect(generate.mock.calls[0]).toEqual([
+                '1',
+                shortId,
+                'view',
+                {
+                    prompt: 'Change the heading',
+                    generation_operation: 'improve',
+                    expected_current_version_id: 'original-version',
+                    model: 'claude-opus-5-5',
+                    dataframes: exports.map((item) => item.slot),
+                    generation_id: expect.any(String),
+                },
+            ])
+            expect(generate.mock.calls[1]).toEqual(generate.mock.calls[0])
+            expect(openAgent).not.toHaveBeenCalled()
+        }
+    )
 
     it.each(['notebook', 'source', 'app', 'another-notebook'])(
         'keeps unsaved edits when canceling navigation to %s',

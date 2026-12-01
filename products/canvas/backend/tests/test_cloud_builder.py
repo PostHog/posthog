@@ -177,13 +177,59 @@ class TestCanvasCloudBuilder(SimpleTestCase):
     def test_notebook_runtime_hides_state_and_enforces_allowed_frame_names(self) -> None:
         result = run_cloud_builder(self._notebook_project("void ph.readFrame", ["public_df"]))
         runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            """
+            if ("state" in ph) throw new Error("state remained public");
+            require("node:assert/strict").throws(() => ph.readFrame("private_df"));
+            ph.readFrame("public_" + "df");
+            process.exit(0);
+        """,
+        )
+
+    def test_notebook_inputs_reflect_rapid_edits_before_the_host_replies(self) -> None:
+        result = run_cloud_builder(self._notebook_project("void ph.watchInput"))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            """
+            const assert = require("node:assert/strict");
+            const seen = [];
+            const channel = "posthog-canvas";
+            const initialized = new Promise((resolve) => ph.watchInput("weeks", value => {
+                if (value !== undefined) { seen.push(value); resolve(); }
+            }));
+            host.on("message", message => {
+                if (message.method !== "stateSet") return;
+                const value = message.payload.value;
+                host.postMessage({channel, type:"data-response", id:message.id,
+                    ok: value <= 6, result: {value}, error: "Out of range"});
+            });
+            host.postMessage({channel, type:"notebook-update", frames:[],
+                inputs:[{name:"weeks", type:"number", label:"Weeks", value:2}]});
+            (async () => {
+                await initialized;
+                const beforeInput = timerId;
+                const forward = ph.setInput("weeks", 3);
+                assert.equal(timerId, beforeInput, "An input change must wait for the user to confirm");
+                const back = ph.setInput("weeks", 2);
+                assert.deepEqual(seen, [2,3,2]);
+                await Promise.all([forward, back]);
+                await assert.rejects(ph.setInput("weeks", 7), /Out of range/);
+                assert.deepEqual(seen, [2,3,2,7,2]);
+                process.exit(0);
+            })().catch(error => { console.error(error); process.exit(1); });
+        """,
+        )
+
+    def _check_notebook_runtime(self, runtime: str, checks: str) -> None:
         harness = "\n".join(
             [
                 "const listeners = {};",
                 "const timers = new Map();",
                 "let timerId = 0;",
                 "globalThis.window = globalThis;",
-                "globalThis.parent = { postMessage: () => {} };",
+                "globalThis.parent = { postMessage: (_data, _target, ports) => { globalThis.host = ports[0]; } };",
                 'globalThis.document = { readyState: "complete", documentElement: { classList: { toggle: () => {} }, style: {} }, body: {}, head: { appendChild: () => {} }, addEventListener: () => {}, createElement: () => ({}) };',
                 'globalThis.location = { hash: "" };',
                 "globalThis.MutationObserver = class { observe() {} };",
@@ -191,17 +237,11 @@ class TestCanvasCloudBuilder(SimpleTestCase):
                 "globalThis.Event = class { preventDefault() {} };",
                 "globalThis.MessageEvent = class { constructor(_type, init) { Object.assign(this, init); } };",
                 "globalThis.addEventListener = (type, fn) => { (listeners[type] ||= []).push(fn); };",
-                "globalThis.dispatchEvent = (event) => { for (const fn of listeners.message) fn(event); };",
+                "globalThis.dispatchEvent = (event) => { for (const fn of listeners.message ?? []) fn(event); };",
                 "globalThis.setTimeout = (fn) => { timers.set(++timerId, fn); return timerId; };",
                 "globalThis.clearTimeout = (id) => { timers.delete(id); };",
                 runtime,
-                'if ("state" in ph) { console.error("state remained public"); process.exit(1); }',
-                'try { ph.readFrame("private_df"); console.error("private frame was allowed"); process.exit(1); } catch {}',
-                'try { ph.readFrame("public_" + "df"); } catch { console.error("allowed frame was blocked"); process.exit(1); }',
-                "const beforeInput = timerId;",
-                'ph.setInput("weeks", 2);',
-                'if (timerId !== beforeInput) { throw new Error("Shared input started a timer while awaiting the editor"); }',
-                "process.exit(0);",
+                checks,
             ]
         )
 

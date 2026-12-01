@@ -19,6 +19,12 @@ from pydantic.dataclasses import dataclass
 
 
 @dataclass(frozen=True, kw_only=True)
+class AppCanvasExport:
+    slot: str
+    source_node_id: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class AppBlockSource:
     id: str
     kind: str
@@ -28,6 +34,7 @@ class AppBlockSource:
     display: str = ""
     input_kind: str = ""
     table_columns: list[str] = field(default_factory=list)
+    canvas_exports: list[AppCanvasExport] | None = None
     option_column: str = ""
     end_variable: str = ""
 

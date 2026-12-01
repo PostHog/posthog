@@ -24,7 +24,7 @@ from products.notebooks.backend.sql_v2_variables import (
     python_variable_bindings,
     substitute_duckdb_variables,
 )
-from products.notebooks.backend.util import _parse_markdown_component_props, iter_markdown_blocks
+from products.notebooks.backend.util import MarkdownBlock, _parse_markdown_component_props, iter_markdown_blocks
 
 
 def releases_for(notebook: Notebook) -> QuerySet[NotebookAppRelease]:
@@ -68,7 +68,12 @@ def record_release(team_id: int, notebook_id: UUID, *, restore_previous: bool = 
     if restore:
         results_as_of = restore.results_as_of
     else:
-        review = review_sources(notebook, markdown, [AppBlockSource(**block) for block in layout["blocks"]])
+        review = review_sources(
+            notebook,
+            markdown,
+            [AppBlockSource(**block) for block in layout["blocks"]],
+            canvas=layout.get("presentation") == "canvas",
+        )
         if review.problems:
             raise ValidationError({"app_published": review.problems})
         results_as_of = review.results_as_of
@@ -87,12 +92,47 @@ def record_release(team_id: int, notebook_id: UUID, *, restore_previous: bool = 
     releases.exclude(pk__in=releases.values("pk")[:2]).delete()
 
 
-def review_release(team_id: int, notebook_id: UUID, blocks: list[AppBlockSource]) -> AppReleaseReview:
+def review_release(
+    team_id: int, notebook_id: UUID, blocks: list[AppBlockSource], *, canvas: bool = False
+) -> AppReleaseReview:
     notebook = Notebook.objects.get(team_id=team_id, pk=notebook_id)
-    return review_sources(notebook, get_markdown_notebook_markdown(notebook.content) or "", blocks)
+    return review_sources(notebook, get_markdown_notebook_markdown(notebook.content) or "", blocks, canvas=canvas)
 
 
-def review_sources(notebook: Notebook, markdown: str, blocks: list[AppBlockSource]) -> AppReleaseReview:
+def _widget_dependencies_for_review(
+    notebook: Notebook, markdown: str, blocks: list[AppBlockSource], sources: dict[str, MarkdownBlock]
+) -> tuple[list[AppBlockSource], list[str]]:
+    displayed = {block.node_id for block in blocks if block.kind == "cell" and block.display != "source"}
+    canvas = next((block for block in blocks if block.canvas_exports is not None), None)
+    problems: list[str] = []
+    exports = {item.slot: item.source_node_id for item in canvas.canvas_exports or []} if canvas else None
+    if canvas and (canvas.node_id not in sources or sources[canvas.node_id].tag_name != "Widget"):
+        problems.append("Choose a generated React widget as the app canvas.")
+    if not any(node_id in sources and sources[node_id].tag_name == "Widget" for node_id in displayed):
+        return [], problems
+    widget_sources = widget_source_slots(
+        notebook.team_id, notebook.id, markdown, displayed, native_only=canvas is not None, canvas_exports=exports
+    )
+    if canvas:
+        from products.notebooks.backend.widgets import get_widget_status
+
+        if (
+            canvas.node_id in sources
+            and sources[canvas.node_id].tag_name == "Widget"
+            and get_widget_status(notebook=notebook, node_id=canvas.node_id).lifecycle_status != "ready"
+        ):
+            problems.append("Finish generating the canvas before publishing.")
+        resolved = {slot.slot for slots in widget_sources.values() for slot in slots}
+        for missing in sorted((exports or {}).keys() - resolved):
+            problems.append(f'Connect canvas slot "{missing}" to its native SQL source.')
+    return [
+        AppBlockSource(id=node_id, node_id=node_id, kind="cell") for node_id in widget_sources.keys() - displayed
+    ], problems
+
+
+def review_sources(
+    notebook: Notebook, markdown: str, blocks: list[AppBlockSource], *, canvas: bool = False
+) -> AppReleaseReview:
     from products.notebooks.backend.facade.contracts import AppCellDependencies
 
     sources = {
@@ -101,16 +141,10 @@ def review_sources(notebook: Notebook, markdown: str, blocks: list[AppBlockSourc
             markdown, max_prose_blocks=MAX_ADDRESSABLE_PROSE_BLOCKS, group_anchored_prose=True
         )
     }
-    displayed = {block.node_id for block in blocks if block.kind == "cell" and block.display != "source"}
-    if any(node_id in sources and sources[node_id].tag_name == "Widget" for node_id in displayed):
-        widget_sources = widget_source_slots(notebook.team_id, notebook.id, markdown, displayed, native_only=False)
-        blocks = [
-            *blocks,
-            *(
-                AppBlockSource(id=node_id, node_id=node_id, kind="cell")
-                for node_id in widget_sources.keys() - displayed
-            ),
-        ]
+    dependencies, problems = _widget_dependencies_for_review(notebook, markdown, blocks, sources)
+    if canvas and not any(block.canvas_exports is not None for block in blocks):
+        problems.append("Choose a widget for the canvas before publishing.")
+    blocks = [*blocks, *dependencies]
     variables = {variable["name"]: variable for variable in notebook.variables or []}
     result_ids = {
         block.node_id
@@ -119,7 +153,6 @@ def review_sources(notebook: Notebook, markdown: str, blocks: list[AppBlockSourc
     }
     states = release_cell_states(notebook, result_ids)
     unsupported = unsupported_viewer_cells(states)
-    problems: list[str] = []
     completed: list[datetime] = []
     for block in blocks:
         name = block.title or block.id
