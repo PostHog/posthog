@@ -19,7 +19,7 @@ from asgiref.sync import async_to_sync
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.dataclasses import frozen
 
-from products.signals.backend.github_recovery import GITHUB_RECOVERY_WINDOW
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.models import SignalReport, SignalScoutRun, SignalSpend
 from products.signals.backend.pricing import cost_to_spend
 from products.signals.backend.spend_billing import (
@@ -485,7 +485,7 @@ def finish_report_spend(*, team_id: int, report_id: str, signal_id: str) -> None
 
 
 def close_expired_recovery_spend() -> None:
-    expired_before = timezone.now() - GITHUB_RECOVERY_WINDOW
+    expired_before = timezone.now() - SIGNAL_BACKLOG_WINDOW
     open_owner = SignalSpend.objects.unscoped().filter(
         team_id=OuterRef("team_id"),
         signal_id=OuterRef("triggering_signal_id"),

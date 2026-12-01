@@ -42,7 +42,7 @@ from products.ml_inference.backend.facade.contracts import DecisionResult, NoulA
 from products.signals.backend.emission.pipeline import check_actionability
 from products.signals.backend.emission.registry import SignalEmitterOutput
 from products.signals.backend.facade.api import emit_signal
-from products.signals.backend.github_recovery import GITHUB_RECOVERY_WINDOW
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.llm_spend import generate_with_spend
 from products.signals.backend.models import SignalReport, SignalReportTask, SignalScoutRun, SignalSpend
 from products.signals.backend.pricing import cost_to_spend
@@ -804,7 +804,7 @@ class TestSignalSpend(BaseTest):
     def test_suspended_research_that_never_resumes_is_closed_without_billing(self) -> None:
         expired, recent = str(uuid4()), str(uuid4())
         for driver, blocked_for in [
-            (expired, GITHUB_RECOVERY_WINDOW + timedelta(hours=1)),
+            (expired, SIGNAL_BACKLOG_WINDOW + timedelta(hours=1)),
             (recent, timedelta(hours=1)),
         ]:
             report = SignalReport.objects.create(
