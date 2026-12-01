@@ -6,7 +6,8 @@ from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.exceptions import Conflict
 
-from products.notebooks.backend.app_releases import read_release
+from products.notebooks.backend.app_release_results import app_result_node_ids
+from products.notebooks.backend.app_releases import read_release, unsupported_viewer_cells
 from products.notebooks.backend.app_widget_sources import (
     ApprovedWidgetSource,
     approved_widget_sources,
@@ -97,26 +98,15 @@ def resolve_viewer_queries(
     overrides.is_valid(raise_exception=True)
     by_name = {var["name"]: var for var in overrides.validated_data}
     variables = build_notebook_variables([by_name.get(var["name"], var) for var in release.variables])
-    displayed = {
-        block["node_id"]
-        for block in release.layout["blocks"]
-        if block["kind"] == "cell" and block.get("display") != "source"
-    }
+    displayed = app_result_node_ids(release.layout)
     cells = extract_cells(build_markdown_notebook_content(release.markdown))
     build_dependency_edges(cells)
     by_id = {cell.node_id: cell for cell in cells}
-    unsupported = [cell for cell in cells if cell.cell_type != "sql" or cell.connection_id or cell.send_raw_query]
-    excluded = {cell.node_id for cell in unsupported}
-    while unsupported:
-        for dependent in unsupported.pop().dependents:
-            if dependent not in excluded:
-                excluded.add(dependent)
-                unsupported.append(by_id[dependent])
     owners = get_dataframe_owners(cells)
     approved = widget_sources or {}
     visible = displayed.copy()
     displayed.update(approved)
-    displayed = (displayed & by_id.keys()) - excluded
+    displayed = (displayed & by_id.keys()) - unsupported_viewer_cells(by_id)
     required = set(displayed)
     pending = list(displayed)
     while pending:
