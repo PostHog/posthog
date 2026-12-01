@@ -76,25 +76,6 @@ class CatalogDescriptionHintSerializer(serializers.Serializer):
             "files, fixtures or seed data."
         ),
     )
-    code_path = serializers.CharField(
-        max_length=512,
-        help_text="The repository-relative path of the file that states the fact, such as app/models/order.py.",
-    )
-    code_line = serializers.IntegerField(
-        min_value=1,
-        max_value=2_147_483_647,
-        required=False,
-        allow_null=True,
-        default=None,
-        help_text="The line in that file where the fact starts.",
-    )
-    commit_sha = serializers.RegexField(
-        r"^[0-9a-f]{7,40}$",
-        required=False,
-        allow_blank=True,
-        default="",
-        help_text="The commit that the agent read, as a lowercase hex SHA of 7 to 40 characters.",
-    )
 
 
 class CatalogHintsRequestSerializer(serializers.Serializer):

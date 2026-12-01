@@ -23,9 +23,6 @@ class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     table_name = models.CharField(max_length=400)
     column_name = models.CharField(max_length=400, blank=True, default="")
     description = models.TextField()
-    code_path = models.CharField(max_length=512)
-    code_line = models.PositiveIntegerField(null=True, blank=True)
-    commit_sha = models.CharField(max_length=40, blank=True, default="")
 
     __repr__ = sane_repr("source_id", "table_name", "column_name")
 

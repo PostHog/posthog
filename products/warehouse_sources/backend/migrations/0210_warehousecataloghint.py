@@ -35,9 +35,6 @@ class Migration(migrations.Migration):
                     models.CharField(blank=True, default="", max_length=400),
                 ),
                 ("description", models.TextField()),
-                ("code_path", models.CharField(max_length=512)),
-                ("code_line", models.PositiveIntegerField(blank=True, null=True)),
-                ("commit_sha", models.CharField(blank=True, default="", max_length=40)),
                 (
                     "created_by",
                     models.ForeignKey(
