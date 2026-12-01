@@ -3,7 +3,13 @@ from dataclasses import replace
 from datetime import timedelta
 from uuid import UUID
 
-from posthog.test.base import APIBaseTest, NonAtomicAPIBaseTest
+from posthog.test.base import (
+    APIBaseTest,
+    ClickhouseTestMixin,
+    NonAtomicAPIBaseTest,
+    _create_event,
+    flush_persons_and_events,
+)
 from unittest.mock import patch
 
 from parameterized import parameterized
@@ -75,6 +81,19 @@ INCREMENTAL_DAY_PAYLOAD = replace(
     incremental_key="day",
     unique_key=("day",),
 )
+EVENT_ROWS = "SELECT uuid, timestamp, event FROM events"
+EVENT_ROW_COLUMNS = {
+    "uuid": {"hogql": "UUIDDatabaseField", "clickhouse": "UUID"},
+    "timestamp": {"hogql": "DateTimeDatabaseField", "clickhouse": "DateTime64(6, 'UTC')"},
+    "event": {"hogql": "StringDatabaseField", "clickhouse": "String"},
+}
+EVENT_ROW_PAYLOAD = replace(
+    MATERIALIZE_PAYLOAD,
+    refresh_mode=WarehouseSuggestionRefreshMode.INCREMENTAL,
+    incremental_key="timestamp",
+    unique_key=("uuid",),
+)
+ROW_BUDGET = "products.data_modeling.backend.logic.unique_key_budget.MAX_ROW_LEVEL_INCREMENTAL_ROWS"
 UNMATERIALIZE_PAYLOAD = UnmaterializePayload(
     subject_name="orders",
     refresh_seconds_per_month=3600,
@@ -959,3 +978,42 @@ class TestAcceptOutsideATransaction(NonAtomicAPIBaseTest):
             WarehouseSuggestionStatus.PROPOSED,
             NodeType.VIEW,
         )
+
+
+class TestAcceptRowLevelIncremental(ClickhouseTestMixin, APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(patch(FLAG, return_value=True))
+        self.enterContext(patch.object(DataWarehouseSavedQuery, "schedule_materialization"))
+        self.view = create_view_in_dag(self.team, self.user)
+        DataWarehouseSavedQuery.objects.filter(id=self.view.id).update(
+            query={"kind": "HogQLQuery", "query": EVENT_ROWS}, columns=EVENT_ROW_COLUMNS
+        )
+        for _ in range(2):
+            _create_event(team=self.team, event="$pageview", distinct_id="d1")
+        flush_persons_and_events()
+
+    @parameterized.expand(
+        [
+            ("still_under_the_row_budget", 2, status.HTTP_200_OK, True),
+            ("grew_past_the_row_budget", 1, status.HTTP_409_CONFLICT, False),
+        ]
+    )
+    def test_accepting_a_row_level_proposal_counts_the_rows_again(
+        self, _name: str, row_budget: int, expected_status: int, materialized_incrementally: bool
+    ) -> None:
+        draft = make_draft(fingerprint="materialize:orders", subject_id=self.view.id)
+        suggestion = ingest_surfaced(
+            self.team.id, replace(draft, kind=WarehouseSuggestionKind.MATERIALIZE, payload=EVENT_ROW_PAYLOAD)
+        )
+
+        with patch(ROW_BUDGET, row_budget):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/warehouse_suggestions/{suggestion.id}/accept/", {}
+            )
+
+        self.view.refresh_from_db()
+        assert (response.status_code, self.view.incremental_config is not None) == (
+            expected_status,
+            materialized_incrementally,
+        ), response.json()

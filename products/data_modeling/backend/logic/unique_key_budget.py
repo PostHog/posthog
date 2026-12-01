@@ -11,18 +11,23 @@ from posthog.models.team import Team
 from products.data_modeling.backend.logic.incremental_filter import parse_model_query
 
 MAX_ROW_LEVEL_INCREMENTAL_ROWS = 40_000_000
+FAIL_ON_OVERFLOW = "throw"
 ROW_COUNT_QUERY_NAME = "data_modeling_row_level_incremental_row_count"
 
 
-def row_count_fits_the_unique_key_budget(team_id: int, query: str, *, max_seconds: int) -> bool:
+def row_count_fits_the_unique_key_budget(team_id: int, query: str, *, max_seconds: int, workload: Workload) -> bool:
     """False when the query returns more rows than one incremental run can check, or the count does not finish."""
     tag_queries(product=Product.DATA_MODELING, team_id=team_id, name=ROW_COUNT_QUERY_NAME)
     try:
         response = execute_hogql_query(
             query=_bounded_row_count(query),
             team=Team.objects.get(id=team_id),
-            workload=Workload.OFFLINE,
-            settings=HogQLGlobalSettings(max_execution_time=max_seconds),
+            workload=workload,
+            settings=HogQLGlobalSettings(
+                max_execution_time=max_seconds,
+                timeout_overflow_mode=FAIL_ON_OVERFLOW,
+                read_overflow_mode=FAIL_ON_OVERFLOW,
+            ),
             bypass_warehouse_access_control=True,
         )
     except ClickHouseQueryTimeOut:

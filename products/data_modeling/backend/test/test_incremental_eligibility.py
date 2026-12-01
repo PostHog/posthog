@@ -549,6 +549,12 @@ class TestProposeIncrementalConfig(SimpleTestCase):
                 None,
             ),
             (
+                "plain_projection_of_renamed_event_columns",
+                "SELECT e.uuid, e.timestamp FROM events AS e (original_uuid, uuid)",
+                EVENT_ROW_TYPES,
+                None,
+            ),
+            (
                 "plain_event_projection_filtered_on_joined_person_properties",
                 "SELECT uuid, timestamp FROM events WHERE person.properties.plan = 'paid'",
                 EVENT_ROW_TYPES,

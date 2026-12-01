@@ -5,6 +5,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.models.activity_logging.activity_log import Trigger
 
@@ -27,6 +28,8 @@ from products.data_modeling.backend.facade.api import (
     get_saved_query_sql,
     get_saved_query_summary,
     propose_incremental_config,
+    repeated_keys_are_event_duplicates,
+    row_count_fits_the_unique_key_budget,
     saved_query_definitions,
     saved_query_still_materializes,
 )
@@ -329,6 +332,9 @@ def _unmaterialize_blocker(team_id: int, definition: SavedQueryDefinition) -> st
 VIEW_CHANGED_SINCE_SUGGESTED = (
     "This view changed after the suggestion was made, so it can no longer refresh incrementally on the suggested keys."
 )
+TOO_MANY_ROWS_FOR_INCREMENTAL = (
+    "This view now returns too many rows to refresh incrementally. Accept the suggestion with a full refresh instead."
+)
 OPTION_NOT_APPLICABLE = "This option does not apply to a {kind} suggestion."
 KEYS_NEED_INCREMENTAL = (
     "incremental_key, unique_key and lookback_seconds only apply to an incremental refresh. "
@@ -360,12 +366,8 @@ class MaterializeAcceptor(Acceptor):
         options = request.options
         interval = timedelta(seconds=options.refresh_interval_seconds or payload.refresh_interval_seconds)
         incremental_config = _incremental_config(payload, options)
-        if (
-            incremental_config is not None
-            and not _chose_keys(options)
-            and not _still_proposed(suggestion, incremental_config, request.user)
-        ):
-            raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
+        if incremental_config is not None and not _chose_keys(options):
+            _check_the_suggested_keys(suggestion, incremental_config, request.user)
         try:
             enable_saved_query_materialization(
                 suggestion.team_id,
@@ -415,9 +417,22 @@ def _incremental_refusal(error: IncrementalConfigRefusedError, options: AcceptOp
     return AcceptOptionRefusedError(refused_key, str(error))
 
 
-def _still_proposed(suggestion: WarehouseSuggestion, config: IncrementalConfig, user: "User") -> bool:
+def _check_the_suggested_keys(suggestion: WarehouseSuggestion, config: IncrementalConfig, user: "User") -> None:
+    sql = get_saved_query_sql(suggestion.team_id, suggestion.subject_id) or ""
+    if not _still_proposed(suggestion, sql, config, user):
+        raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
+    if repeated_keys_are_event_duplicates(sql, config.unique_key) and not row_count_fits_the_unique_key_budget(
+        suggestion.team_id,
+        sql,
+        max_seconds=RULES.materialize.incremental_row_count_seconds,
+        workload=Workload.ONLINE,
+    ):
+        raise SuggestionOutdatedError(TOO_MANY_ROWS_FOR_INCREMENTAL)
+
+
+def _still_proposed(suggestion: WarehouseSuggestion, sql: str, config: IncrementalConfig, user: "User") -> bool:
     proposed = propose_incremental_config(
-        get_saved_query_sql(suggestion.team_id, suggestion.subject_id) or "",
+        sql,
         get_saved_query_columns(suggestion.team_id, suggestion.subject_id),
         database=definition_database(suggestion.team_id, user=user),
     )

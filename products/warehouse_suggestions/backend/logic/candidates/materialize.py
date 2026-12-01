@@ -9,6 +9,7 @@ from django.core.cache import cache
 
 from posthog.hogql.database.database import Database
 
+from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
@@ -174,7 +175,10 @@ class _IncrementalProposer:
             return False
         self._row_counts_left -= 1
         fits = row_count_fits_the_unique_key_budget(
-            self._team_id, saved_query.hogql, max_seconds=self._rules.incremental_row_count_seconds
+            self._team_id,
+            saved_query.hogql,
+            max_seconds=self._rules.incremental_row_count_seconds,
+            workload=Workload.OFFLINE,
         )
         remember_for = timedelta(days=self._rules.incremental_row_count_remember_days)
         cache.set(key, fits, timeout=int(remember_for.total_seconds()))
