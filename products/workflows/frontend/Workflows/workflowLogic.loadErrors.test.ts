@@ -179,7 +179,7 @@ describe('workflowLogic load errors', () => {
         )
     })
 
-    it('keeps a step loading while its template is on the way after another step template arrived', async () => {
+    it('keeps a step loading while its template is on the way, and checks a step whose template arrived', async () => {
         let answerSlackDm: () => void = () => {}
         const slackDmAnswered = new Promise<void>((resolve) => (answerSlackDm = resolve))
         useMocks({
@@ -196,6 +196,7 @@ describe('workflowLogic load errors', () => {
                 '/api/projects/:team_id/hog_function_templates/template-native-push/': {
                     id: 'template-native-push',
                     name: 'Push notification',
+                    inputs_schema: [{ key: 'title', type: 'string', label: 'Title', required: true }],
                 },
                 '/api/projects/:team_id/hog_function_templates/template-posthog-slack-dm-team-member/': async () => {
                     await slackDmAnswered
@@ -224,6 +225,7 @@ describe('workflowLogic load errors', () => {
         await waitFor(() => expect(templateIds(logic)).toEqual(['template-native-push', 'template-slack']))
 
         expect(logic.values.actionValidationErrorsById.first?.errors?._template_id).toBeUndefined()
+        expect(logic.values.actionValidationErrorsById.second?.errors).toHaveProperty('title')
         answerSlackDm()
         await waitFor(() =>
             expect(templateIds(logic)).toEqual([

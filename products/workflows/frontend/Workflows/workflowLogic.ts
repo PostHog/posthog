@@ -4747,8 +4747,14 @@ export const workflowLogic = kea<workflowLogicType>([
                             }
                         }
 
-                        if ((isFunctionAction(action) || isTriggerFunction(action)) && !hogFunctionTemplatesLoading) {
-                            const template = hogFunctionTemplatesById[action.config.template_id]
+                        const template =
+                            isFunctionAction(action) || isTriggerFunction(action)
+                                ? hogFunctionTemplatesById[action.config.template_id]
+                                : undefined
+                        if (
+                            (isFunctionAction(action) || isTriggerFunction(action)) &&
+                            (template || !hogFunctionTemplatesLoading)
+                        ) {
                             if (!template) {
                                 result.valid = false
                                 result.errors = {

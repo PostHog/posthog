@@ -235,7 +235,7 @@ export function HogFlowFunctionConfiguration({
         // undefined and the defaults would otherwise never be applied.
     }, [templateId, !!template])
 
-    if (hogFunctionTemplatesLoading) {
+    if (!template && hogFunctionTemplatesLoading) {
         return (
             <div className="flex justify-center items-center">
                 <Spinner />
