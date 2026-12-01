@@ -1320,10 +1320,11 @@ class QueryBatch:
         if resolved.date_to_inclusive:
             date_to += timedelta(microseconds=1)
         # Planned without a range, so the key is the same whatever range a panel shows, and still carries the
-        # timezone, modifiers, variables and this user's access restrictions.
+        # property filters, timezone, modifiers, variables and this user's access restrictions.
+        range_free = {key: value for key, value in query.query["filters"].items() if key != "dateRange"}
         planned = plan_query_dict(
             team,
-            {**query.query, "filters": {}},
+            {**query.query, "filters": range_free},
             dashboard_filters_json=None,
             variables_override_json=query.variables,
             limit_context=_limit_context(query.query),

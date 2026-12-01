@@ -1472,6 +1472,41 @@ class TestQueryBatchBucketedRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
         self.assertIn("first column", unqualified["result"]["provenance"]["reason"])
 
 
+class TestQueryBatchBucketedFilteredRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self._enable_flag()
+
+    def test_a_filtered_bucketed_panel_never_reads_the_unfiltered_panels_buckets(self) -> None:
+        for hours_ago in range(2, 70, 3):
+            _create_event(
+                team=self.team,
+                event="$pageview",
+                distinct_id="d1",
+                timestamp=now() - dt.timedelta(hours=hours_ago),
+                properties={"$browser": "Chrome" if hours_ago % 2 else "Firefox"},
+            )
+        flush_persons_and_events()
+        sql = "select toStartOfHour(timestamp) as t, count() as c from events where {filters} group by t order by t limit 1000"
+        chrome = [{"key": "$browser", "type": "event", "operator": "exact", "value": ["Chrome"]}]
+
+        def panel(ref: str, bucketed: bool, properties: list | None = None) -> dict:
+            target = {"refId": ref, "language": "hogql", "query": sql, "bucketed": bucketed}
+            return {
+                "target": target,
+                "time": {"from": "now-3d", "to": "now"},
+                **({"properties": properties} if properties else {}),
+            }
+
+        (unfiltered,) = self._lines([panel("bucketed", True)])
+        (filtered,) = self._lines([panel("bucketed", True, chrome)])
+        (whole,) = self._lines([panel("whole", False, chrome)])
+
+        self.assertGreater(len(unfiltered["result"]["result"]["results"]), len(whole["result"]["result"]["results"]))
+        self.assertEqual(filtered["result"]["result"]["results"], whole["result"]["result"]["results"])
+        self.assertEqual(filtered["result"]["provenance"]["bucketed"]["stored"], 0)
+
+
 class TestResolveQuery(SimpleTestCase):
     @parameterized.expand(
         [
