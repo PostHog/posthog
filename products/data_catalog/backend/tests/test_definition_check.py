@@ -12,7 +12,13 @@ from parameterized import parameterized
 from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.errors import QueryError, ResolutionError, TransientQueryError
+from posthog.hogql.errors import (
+    ImpossibleASTError,
+    QueryError,
+    ResolutionError,
+    ServerConfigurationQueryError,
+    TransientQueryError,
+)
 
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.workload import Workload
@@ -34,6 +40,8 @@ class TestCheckOutcome(SimpleTestCase):
             ("unknown_table_in_hogql", QueryError("Unknown table `invented_signups`."), CheckOutcome.FAILED),
             ("internal_resolver_error", ResolutionError("Unable to resolve field"), CheckOutcome.FAILED),
             ("transient_hogql_error", TransientQueryError("Try again."), CheckOutcome.INCONCLUSIVE),
+            ("server_configuration", ServerConfigurationQueryError("Invented setting."), CheckOutcome.INCONCLUSIVE),
+            ("compiler_fault", ImpossibleASTError("Invented AST."), CheckOutcome.INCONCLUSIVE),
             (
                 "type_mismatch_in_clickhouse",
                 wrap_clickhouse_query_error(ServerException("DB::Exception: invented", code=53)),
@@ -91,6 +99,10 @@ class TestCheckDefinitions(BaseTest):
                     # A masked secret is a string literal, so the definition still resolves and runs.
                     "masked_secret": "SELECT count() FROM events WHERE properties.api_key = '__masked_secret_1__' "
                     "LIMIT 500",
+                    # A decision call would send rows to a model, so the check does not run it.
+                    "decision_call": "SELECT jev(event, 'Is this a purchase?') AS purchase FROM events",
+                    # WITH TIES returns every row tied at the limit, so the check drops it.
+                    "ties": "SELECT event FROM events ORDER BY event LIMIT 5 WITH TIES",
                 },
                 heartbeat=lambda: heartbeats.append(None),
             )
@@ -99,8 +111,13 @@ class TestCheckDefinitions(BaseTest):
             "missing_table": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
             "missing_column": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
             "masked_secret": DefinitionCheck(outcome=CheckOutcome.PASSED),
+            "decision_call": DefinitionCheck(outcome=CheckOutcome.PASSED),
+            "ties": DefinitionCheck(outcome=CheckOutcome.PASSED),
         }
-        [sent] = runs
+        [sent] = [run for run in runs if "__masked_secret_1__" in run["query"].to_hogql()]
+        [ties] = [run for run in runs if "ORDER BY" in run["query"].to_hogql()]
+        assert (ties["query"].limit.value, ties["query"].limit_with_ties) == (5, None)
+        assert [run for run in runs if "jev(" in run["query"].to_hogql()] == []
         assert "__masked_secret_1__" in sent["query"].to_hogql()
         assert (sent["query"].limit.value, sent["workload"], sent["team"]) == (10, Workload.OFFLINE, self.team)
         # The check runs with the time limit of a person's metric run, not a shorter one of its own.
@@ -108,4 +125,4 @@ class TestCheckDefinitions(BaseTest):
             HogQLGlobalSettings().max_execution_time,
             "throw",
         )
-        assert len(heartbeats) == 4
+        assert len(heartbeats) == 6
