@@ -240,6 +240,19 @@ class HighlightDetection:
 class SeasonalAction:
     kind: SeasonalActionKind
     prompt: str | None = None
+    path: str | None = None
+    button_text: str | None = None
+    url: str | None = None
+
+
+@dataclass(frozen=True)
+class SeasonalChoice:
+    key: str
+    title: str
+    detail: str
+    path: str
+    button_text: str
+    done: bool
 
 
 @dataclass(frozen=True)
@@ -250,6 +263,8 @@ class SeasonalChecklistItem:
     icon: SeasonalItemIcon | None
     action: SeasonalAction
     done: bool | None
+    choices: list[SeasonalChoice] = field(default_factory=list)
+    choices_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -266,3 +281,12 @@ class SeasonalChecklist:
     snow: bool
     lights: bool
     items: list[SeasonalChecklistItem]
+    completed_keys: list[str] = field(default_factory=list)
+    dismissed: bool = False
+
+
+@dataclass(frozen=True)
+class SeasonalProgress:
+    campaign: str
+    completed_keys: list[str]
+    dismissed: bool

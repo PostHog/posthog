@@ -13,10 +13,13 @@ from posthog.integrations import rollout
 from posthog.integrations.rollout import (
     ALL_KINDS,
     DUAL_WRITE_FLAG,
+    RolloutUnavailable,
     TeamGone,
     dual_write_enabled,
     dual_write_kinds,
     dual_write_kinds_for_teams,
+    dual_write_kinds_or_unknown_for_teams,
+    fresh_dual_write_enabled,
     require_team_kinds,
     reset_caches,
 )
@@ -174,6 +177,45 @@ class TestDualWriteRollout(BaseTest):
         assert dual_write_kinds(self.team.id) == frozenset({"slack"})
         assert evaluate.call_count == 2
         assert _flag_errors() == errors_before + 1
+
+    @parameterized.expand(
+        [
+            ("raised_exception", RuntimeError("flag service down")),
+            ("no_result_for_active_flag", None),
+        ]
+    )
+    def test_checked_forms_tell_a_failed_evaluation_from_off(self, _name: str, failure: Exception | None) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        results = {str(self.team.uuid): failure, str(other_team.uuid): _flag_result({"kinds": ["slack"]})}
+
+        def evaluate(_flag: str, distinct_id: str, **_kwargs: Any) -> FeatureFlagResult | None:
+            result = results[distinct_id]
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        self._flag(side_effect=evaluate, definitions=[{"key": DUAL_WRITE_FLAG, "active": True}])
+
+        with self.assertRaises(RolloutUnavailable) as raised:
+            fresh_dual_write_enabled(self.team.id, "slack")
+        assert raised.exception.team_id == self.team.id
+        assert dual_write_kinds_or_unknown_for_teams([self.team.id, other_team.id, MISSING_TEAM_ID]) == {
+            self.team.id: None,
+            other_team.id: frozenset({"slack"}),
+            MISSING_TEAM_ID: frozenset(),
+        }
+        assert fresh_dual_write_enabled(other_team.id, "slack") is True
+        assert fresh_dual_write_enabled(MISSING_TEAM_ID, "slack") is False
+
+    def test_fresh_check_reads_past_the_cache(self) -> None:
+        evaluate = self._flag(_flag_result({"kinds": ["slack"]}))
+        assert dual_write_enabled(self.team.id, "slack") is True
+
+        evaluate.return_value = _flag_result(enabled=False)
+
+        assert dual_write_enabled(self.team.id, "slack") is True
+        assert fresh_dual_write_enabled(self.team.id, "slack") is False
+        assert evaluate.call_count == 2
 
     def test_cache_expires_after_ttl(self) -> None:
         clock = _FakeClock()

@@ -44,6 +44,21 @@ from posthog.taxonomy.definition_listing import (
     definition_read_db_alias,
 )
 from posthog.taxonomy.definition_search import search_plan
+from posthog.taxonomy.query_usage import (
+    INCLUDE_PARAMETER,
+    MAX_DEFINITIONS_FOR_USAGE_ORDERING,
+    QUERY_USAGE_CONTEXT_KEY,
+    DefinitionInclude,
+    QueryUsage,
+    QueryUsageFieldMixin,
+    QueryUsageOrdering,
+    QueryUsageUnavailable,
+    UsedDefinition,
+    fetch_query_usage_totals,
+    plan_usage_page,
+    query_usage_by_definition_id,
+    requested_includes,
+)
 from posthog.taxonomy.taxonomy import (
     CORE_FILTER_DEFINITIONS_BY_GROUP,
     PROPERTY_NAME_ALIASES,
@@ -52,7 +67,7 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
-from products.event_definitions.backend.facade.api import lock_definition_for_delete
+from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
 from products.event_definitions.backend.models import EventProperty, PropertyDefinition, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
@@ -338,6 +353,17 @@ class PropertyDefinitionQuerySerializer(serializers.Serializer):
         default=None,
     )
 
+    ordering = serializers.ChoiceField(
+        choices=QueryUsageOrdering.choices,
+        required=False,
+        help_text=(
+            "Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and "
+            "`query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. "
+            f"Refused with a 400 when more than {MAX_DEFINITIONS_FOR_USAGE_ORDERING:,} properties have queries. "
+            "Omit for the default order."
+        ),
+    )
+
     def validate_event_names(self, value: str) -> list[str]:
         return parse_json_encoded_list(value)
 
@@ -598,13 +624,12 @@ class QueryContext:
             },
         )
 
-    def as_sql(self, order_by_verified: bool) -> str:
-        verified_ordering = f"{_METADATA_TABLE}.verified DESC NULLS LAST," if order_by_verified else ""
-        length_ordering = (
-            f"length({self.property_definition_table}.name) ASC," if self.order_by_search_relevance else ""
-        )
-        query = f"""
-            SELECT {self.property_definition_fields}, {self.event_property_field} AS is_seen_on_filtered_events
+    def _select_rows_sql(self) -> str:
+        return f"SELECT {self.property_definition_fields}, {self.event_property_field} AS is_seen_on_filtered_events"
+
+    def _from_filtered_sql(self) -> str:
+        """The FROM and WHERE clauses that every list statement shares, so all of them see the same rows."""
+        return f"""
             FROM {self.table}
             {self._join_on_event_property()}
             WHERE coalesce({self.property_definition_table}.project_id, {self.property_definition_table}.team_id) = %(project_id)s
@@ -613,25 +638,57 @@ class QueryContext:
               {self.excluded_properties_filter}
              {self.name_filter} {self.numerical_filter} {self.search_query} {self.event_property_filter} {self.is_feature_flag_filter}
              {self.event_name_filter}
+            """
+
+    def as_sql(self, order_by_verified: bool) -> str:
+        verified_ordering = f"{_METADATA_TABLE}.verified DESC NULLS LAST," if order_by_verified else ""
+        length_ordering = (
+            f"length({self.property_definition_table}.name) ASC," if self.order_by_search_relevance else ""
+        )
+        return f"""
+            {self._select_rows_sql()}
+            {self._from_filtered_sql()}
             ORDER BY is_seen_on_filtered_events DESC, {length_ordering} {verified_ordering} {self.property_definition_table}.name ASC
             LIMIT %(limit)s OFFSET %(offset)s
             """
 
-        return query
-
-    def as_count_sql(self):
-        query = f"""
+    def as_count_sql(self) -> str:
+        return f"""
             SELECT count(*) as full_count
-            FROM {self.table}
-            {self._join_on_event_property()}
-            WHERE coalesce({self.property_definition_table}.project_id, {self.property_definition_table}.team_id) = %(project_id)s
-              AND type = %(type)s
-              AND coalesce(group_type_index, -1) = %(group_type_index)s
-             {self.excluded_properties_filter} {self.name_filter} {self.numerical_filter} {self.search_query} {self.event_property_filter} {self.is_feature_flag_filter}
-             {self.event_name_filter}
+            {self._from_filtered_sql()}
             """
 
-        return query
+    def with_query_usage(self, used_names: list[str]) -> Self:
+        return dataclasses.replace(self, params={**self.params, "query_usage_names": used_names})
+
+    def as_used_rows_sql(self) -> str:
+        """The id and name of each matching definition that has queries, for the sort in Python."""
+        return f"""
+            SELECT {self.property_definition_table}.id, {self.property_definition_table}.name
+            {self._from_filtered_sql()}
+              AND {self.property_definition_table}.name = ANY(%(query_usage_names)s)
+            """
+
+    def as_unused_page_sql(self) -> str:
+        # NOT EXISTS over unnest() runs as a hash anti-join. `NOT (name = ANY(...))` compares every row against the
+        # whole array, which is much slower on large projects.
+        return f"""
+            {self._select_rows_sql()}
+            {self._from_filtered_sql()}
+              AND NOT EXISTS (
+                SELECT 1 FROM unnest(%(query_usage_names)s::text[]) AS used_property(name)
+                WHERE used_property.name = {self.property_definition_table}.name
+              )
+            ORDER BY {self.property_definition_table}.name ASC, {self.property_definition_table}.id ASC
+            LIMIT %(query_usage_limit)s OFFSET %(query_usage_offset)s
+            """
+
+    def as_rows_by_id_sql(self) -> str:
+        return f"""
+            {self._select_rows_sql()}
+            {self._from_filtered_sql()}
+              AND {self.property_definition_table}.id = ANY(%(query_usage_ids)s::uuid[])
+            """
 
     def _join_on_event_property(self):
         return (
@@ -691,7 +748,7 @@ ALWAYS_EXCLUDED_EVENT_PROPERTIES = set(
 
 
 class PropertyDefinitionSerializer(
-    PropertyDefinitionTypeSerializerMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
+    PropertyDefinitionTypeSerializerMixin, QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
 ):
     warehouse_origin = serializers.JSONField(
         read_only=True,
@@ -714,6 +771,7 @@ class PropertyDefinitionSerializer(
             "warehouse_origin",
             "type",
             "group_type_index",
+            "query_usage",
         )
 
     def validate(self, data):
@@ -908,8 +966,118 @@ class PropertyDefinitionViewSet(
             self.paginator.set_count(full_count)
             span.set_attribute("full_count", full_count)
 
+            # A detail request reaches this queryset too, and it has no page to sort.
+            ordering = query.validated_data.get("ordering") if self.action == "list" else None
+            span.set_attribute("ordering", ordering or "")
+            if ordering:
+                return self._usage_ordered_page(
+                    queryset,
+                    query_context,
+                    ordering=QueryUsageOrdering(ordering),
+                    usage_instance_id_prefix=property_usage_instance_id(
+                        prop_type, "", query.validated_data.get("group_type_index")
+                    ),
+                    full_count=full_count,
+                    offset=offset or 0,
+                    limit=limit if limit is not None else full_count,
+                )
+
             # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through query_context.params)
             return queryset.raw(query_context.as_sql(order_by_verified), params=query_context.params)
+
+    def _usage_ordered_page(
+        self,
+        queryset: Union[QuerySet[PropertyDefinition], Manager[PropertyDefinition]],
+        query_context: QueryContext,
+        *,
+        ordering: QueryUsageOrdering,
+        usage_instance_id_prefix: str,
+        full_count: int,
+        offset: int,
+        limit: int,
+    ) -> list[PropertyDefinition]:
+        """One page of the list sorted by query usage. Every statement applies the same filters as the count."""
+        totals = fetch_query_usage_totals(self.team, PROPERTY_USAGE_APP_SOURCE, usage_instance_id_prefix)
+        if totals is None:
+            raise QueryUsageUnavailable()
+        usage_by_name = {
+            instance_id.removeprefix(usage_instance_id_prefix): total for instance_id, total in totals.items()
+        }
+        query_context = query_context.with_query_usage(list(usage_by_name))
+
+        used: list[UsedDefinition] = []
+        if usage_by_name:
+            with connections[read_db_alias()].cursor() as cursor:
+                cursor.execute(query_context.as_used_rows_sql(), query_context.params)
+                used = [
+                    UsedDefinition(id=uuid.UUID(str(row_id)), name=name, count=usage_by_name[name])
+                    for row_id, name in cursor.fetchall()
+                ]
+        plan = plan_usage_page(ordering, used, full_count, offset, limit)
+
+        used_rows: list[PropertyDefinition] = []
+        if plan.used:
+            # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through query_context.params)
+            fetched = queryset.raw(
+                query_context.as_rows_by_id_sql(),
+                params={**query_context.params, "query_usage_ids": [str(row.id) for row in plan.used]},
+            )
+            by_id = {definition.id: definition for definition in fetched}
+            used_rows = [by_id[row.id] for row in plan.used if row.id in by_id]
+
+        unused_rows: list[PropertyDefinition] = []
+        if plan.unused_limit:
+            # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through query_context.params)
+            unused_rows = list(
+                queryset.raw(
+                    query_context.as_unused_page_sql(),
+                    params={
+                        **query_context.params,
+                        "query_usage_limit": plan.unused_limit,
+                        "query_usage_offset": plan.unused_offset,
+                    },
+                )
+            )
+        return unused_rows + used_rows if plan.unused_first else used_rows + unused_rows
+
+    def filter_queryset(self, queryset: Any) -> Any:
+        if isinstance(queryset, list):
+            # A page sorted by query usage. Its statements already applied the filters and the paging.
+            return queryset
+        return super().filter_queryset(queryset)
+
+    def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
+        serializer = super().get_serializer(*args, **kwargs)
+        if args and self._wants_query_usage():
+            definitions = list(args[0]) if kwargs.get("many") else [args[0]]
+            serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id(
+                definitions, with_previous=self.action == "retrieve"
+            )
+        return serializer
+
+    def _wants_query_usage(self) -> bool:
+        if self.action not in ("list", "retrieve"):
+            return False
+        if self.action == "list" and self.request.query_params.get("ordering") in QueryUsageOrdering.values:
+            return True
+        return DefinitionInclude.QUERY_USAGE in requested_includes(self.request)
+
+    def _query_usage_by_id(
+        self, definitions: list[PropertyDefinition], *, with_previous: bool
+    ) -> dict[str, QueryUsage]:
+        instance_ids: dict[str, str] = {}
+        for definition in definitions:
+            is_group = definition.type == PropertyDefinition.Type.GROUP
+            if is_group and definition.group_type_index is None:
+                continue
+            instance_ids[str(definition.id)] = property_usage_instance_id(
+                PropertyDefinition.Type(definition.type).label,
+                definition.name,
+                definition.group_type_index if is_group else None,
+            )
+        return query_usage_by_definition_id(
+            self.team, PROPERTY_USAGE_APP_SOURCE, instance_ids, with_previous=with_previous
+        )
 
     def get_serializer_class(self) -> type[serializers.ModelSerializer]:
         serializer_class: type[serializers.ModelSerializer] = self.serializer_class
@@ -935,7 +1103,7 @@ class PropertyDefinitionViewSet(
         user = self.request.user if self.request.user.is_authenticated else None
         return get_restricted_property_names(team_id=self.team_id, user=user, property_type=pd_type)
 
-    def safely_get_object(self, queryset):
+    def safely_get_object(self, queryset: QuerySet) -> PropertyDefinition:
         id = self.kwargs["id"]
         # A non-UUID lookup (e.g. the literal "undefined" from a link built without a saved
         # definition id) would raise a ValueError deep in the ORM and surface as a 500. Return a
@@ -949,31 +1117,18 @@ class PropertyDefinitionViewSet(
             id=id,
             effective_project_id=self.project_id,
         )
-        if EE_AVAILABLE:
-            from ee.models.property_definition import EnterprisePropertyDefinition
+        if not EE_AVAILABLE or self.action == "destroy":
+            return non_enterprise_property
 
-            enterprise_property = (
-                EnterprisePropertyDefinition.objects.alias(effective_project_id=effective_project_id_expr())
-                .filter(id=id, effective_project_id=self.project_id)
-                .first()
-            )
-            if enterprise_property:
-                return enterprise_property
-            if self.action == "destroy":
-                # The delete cascades to an ee row anyway. Creating one first only adds a save and a
-                # metadata copy, which race the deletes of concurrent requests.
-                return non_enterprise_property
-            # Lazy-create enterprise row if it doesn't exist
-            new_enterprise_property = EnterprisePropertyDefinition(
-                propertydefinition_ptr_id=non_enterprise_property.id, description=""
-            )
-            new_enterprise_property.__dict__.update(non_enterprise_property.__dict__)
-            new_enterprise_property.save()
-            return new_enterprise_property
-        return non_enterprise_property
+        from ee.models.property_definition import EnterprisePropertyDefinition
 
-    @extend_schema(parameters=[PropertyDefinitionQuerySerializer])
-    def list(self, request, *args, **kwargs):
+        metadata = get_definition_metadata("property", [non_enterprise_property.id]).get(
+            str(non_enterprise_property.id)
+        )
+        return EnterprisePropertyDefinition.from_metadata(non_enterprise_property, metadata)
+
+    @extend_schema(parameters=[PropertyDefinitionQuerySerializer, INCLUDE_PARAMETER])
+    def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         event_type = request.query_params.get("type", "event")
 
         # `event_type` is raw query input, so clamp it to the known set rather than letting a
@@ -1023,6 +1178,10 @@ class PropertyDefinitionViewSet(
             response.data["count"] = db_count + len(matching_virtual_props)
 
         return response
+
+    @extend_schema(parameters=[INCLUDE_PARAMETER])
+    def retrieve(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        return super().retrieve(request, *args, **kwargs)
 
     def _filter_virtual_property(
         self,

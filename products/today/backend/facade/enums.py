@@ -56,6 +56,18 @@ class PulseSlotStatus(LabeledStrEnum):
 
 class SeasonalActionKind(LabeledStrEnum):
     ASK_AI = "ask_ai", "Do it with PostHog AI"
+    OPEN_PAGE = "open_page", "Open a page in PostHog"
+    OPEN_URL = "open_url", "Open a PostHog guide in a new tab"
+
+
+class SeasonalItemRule(LabeledStrEnum):
+    ALWAYS = "always", "Everyone"
+    ERROR_ALERTS = "error_alerts", "Uses error tracking; done when new issues alert"
+    METRIC_ALERT = "metric_alert", "Has a key trends insight; done when one of them has an alert"
+    SCOUT = "scout", "Can set up the Inbox with AI on; done when the Inbox is watching"
+    ROLLING_OUT_FLAGS = "rolling_out_flags", "Created a flag that is only partly rolled out; the person ticks it"
+    RUNNING_EXPERIMENTS = "running_experiments", "Has a running experiment of their own"
+    CHAT_CONNECTOR = "chat_connector", "Everyone; done when the Claude app is connected"
 
 
 class SeasonalItemIcon(LabeledStrEnum):

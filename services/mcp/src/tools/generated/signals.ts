@@ -2007,7 +2007,10 @@ const ScoutConfigRetrieveSchema = () => {
     return SignalsScoutConfigRetrieveParams.omit({ project_id: true })
 }
 
-const scoutConfigRetrieve = (): ToolBase<ReturnType<typeof ScoutConfigRetrieveSchema>, Schemas.SignalScoutConfig> => ({
+const scoutConfigRetrieve = (): ToolBase<
+    ReturnType<typeof ScoutConfigRetrieveSchema>,
+    WithPostHogUrl<Schemas.SignalScoutConfig>
+> => ({
     name: 'scout-config-retrieve',
     schema: ScoutConfigRetrieveSchema(),
     handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutConfigRetrieveSchema>>) => {
@@ -2016,7 +2019,7 @@ const scoutConfigRetrieve = (): ToolBase<ReturnType<typeof ScoutConfigRetrieveSc
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
         })
-        return result
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -2133,7 +2136,7 @@ const scoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -3895,7 +3898,7 @@ const signalsScoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 

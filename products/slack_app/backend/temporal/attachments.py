@@ -47,6 +47,7 @@ _ALLOWED_SLACK_FILE_HOST_SUFFIXES = ("slack.com", "slack-edge.com", "slack-files
 SLACK_FILE_READ_SCOPE = "files:read"
 _HTML_MIME_TYPES = frozenset({"application/xhtml+xml", "text/html"})
 _HTML_EXTENSIONS = frozenset({".htm", ".html", ".xhtml"})
+_AUDIO_EXTENSIONS = frozenset({".m4a", ".mp3", ".ogg", ".opus", ".wav", ".webm"})
 
 _SLOW_BATCH_SKIP_MESSAGE = (
     "Some Slack attachment(s) were skipped because they took too long to fetch. "
@@ -96,6 +97,7 @@ class PreparedSlackAttachments:
     artifacts: list[dict[str, Any]]
     skipped_messages: list[str]
     requested_count: int
+    missing_file_read_scope: bool = False
 
     @property
     def has_files(self) -> bool:
@@ -325,6 +327,7 @@ def merge_prepared_attachments(*parts: PreparedSlackAttachments) -> PreparedSlac
         artifacts=[artifact for part in parts for artifact in part.artifacts],
         skipped_messages=[message for part in parts for message in part.skipped_messages],
         requested_count=sum(part.requested_count for part in parts),
+        missing_file_read_scope=any(part.missing_file_read_scope for part in parts),
     )
 
 
@@ -360,6 +363,7 @@ def _prepare_files(
                 "then post the files again."
             ],
             requested_count=requested_count,
+            missing_file_read_scope=True,
         )
 
     artifacts: list[dict[str, Any]] = []
@@ -436,6 +440,11 @@ def _prepare_files(
     )
 
 
+def _is_audio_artifact(artifact: dict[str, Any]) -> bool:
+    extension = os.path.splitext(str(artifact.get("name") or "").lower())[1]
+    return extension in _AUDIO_EXTENSIONS or str(artifact.get("content_type") or "").startswith("audio/")
+
+
 def build_slack_attachment_prompt_text(
     message: str | None,
     *,
@@ -449,6 +458,16 @@ def build_slack_attachment_prompt_text(
     if uploaded_artifacts:
         names = ", ".join(str(artifact.get("name") or "attachment") for artifact in uploaded_artifacts)
         pieces.append(f"Slack attachment(s) available to the agent as task files: {names}.")
+
+    # Name the skill here because an agent does not always match an audio file to the skill description,
+    # and only the skill tells the agent that the sandbox has a local transcriber. The hint leaves out the
+    # file names: the uploader picks them, so a name inside this instruction could add text the agent obeys.
+    if any(_is_audio_artifact(artifact) for artifact in uploaded_artifacts):
+        pieces.append(
+            "One or more Slack attachments are audio. To hear them, use the `transcribing-slack-audio` skill. "
+            "Load it with `learn posthog:transcribing-slack-audio` when `learn` is available, "
+            "or read it from your installed PostHog skills."
+        )
 
     if skipped_messages:
         skipped = "\n".join(f"- {msg}" for msg in skipped_messages)
