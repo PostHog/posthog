@@ -7,8 +7,10 @@ import type { TaskRunStatus } from 'products/posthog_ai/frontend/types/taskTypes
 import type {
     InboxSummaryApi,
     PaginatedSignalReportListListApiPersonalRankingStatus,
+    SourceFilterPreviewResponseApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
+import type { SourceFilterPreviewRequestError } from './components/config/SourceFilterPreviewPanel'
 import type { ReportTaskPurpose } from './components/detail/artefactTypes'
 import type { ReportDiscussionIntent } from './inboxTaskKickoffLogic'
 import {
@@ -44,6 +46,8 @@ export const INBOX_EVENTS = {
     VALUE_SUMMARY_VIEWED: 'Inbox value summary viewed',
     VALUE_SUMMARY_DISMISSED: 'Inbox value summary dismissed',
     PANEL_LOAD_TIMED_OUT: 'Inbox panel load timed out',
+    // Sent by the cloud inbox only, because the desktop inbox does not retry a failed list load.
+    REPORT_LIST_RETRY_RECOVERED: 'Inbox report list retry recovered',
     WRITE_TIMED_OUT: 'Inbox write timed out',
     QUERY_CHANGED: 'Inbox query changed',
     REPORTS_IMPRESSED: 'Inbox reports impressed',
@@ -53,6 +57,7 @@ export const INBOX_EVENTS = {
     // Sent by the cloud inbox only, because the desktop inbox does not track visible time.
     REPORT_READ: 'Inbox report read',
     REPORT_ACTION: 'Inbox report action',
+    REPORT_LINK_STRIP_CLICKED: 'Inbox report link strip clicked',
     SELECTION_MODE_ENTERED: 'Inbox selection mode entered',
     REPORT_ACTION_COMPLETED: 'Inbox report action completed',
     // Cloud-only for now.
@@ -80,8 +85,12 @@ export const INBOX_EVENTS = {
     SOURCE_FILTERS_CHANGED: 'Signal source filters changed',
     SOURCE_FILTER_EDITOR_OPENED: 'Signal source filter editor opened',
     SOURCE_FILTER_EXPRESSION_CHANGED: 'Signal source filter expression changed',
+    SOURCE_FILTER_PREVIEW_SHOWN: 'Signal source filter preview shown',
     SOURCE_ALERT_SCOPE_CHANGED: 'Signal source alert scope changed',
     SOURCE_ALERT_PATTERNS_CHANGED: 'Signal source alert patterns changed',
+    // The server captures `inbox_slack_channel_scout_created` when the create succeeds.
+    SLACK_CHANNEL_SCOUT_FORM_OPENED: 'Slack channel scout form opened',
+    SLACK_CHANNEL_SCOUT_CREATE_FAILED: 'Slack channel scout create failed',
     // Scout-troop management. Names and property shapes match the desktop app one-for-one so both
     // clients union in one project; desktop sends no `inbox_client`, so its rows read as null.
     SCOUT_FLEET_VIEWED: 'Scout fleet viewed',
@@ -106,6 +115,10 @@ export const INBOX_EVENTS = {
     RUN_OPENED: 'Inbox run opened',
     RUN_SUMMARY_VIEWED: 'Inbox run summary viewed',
     ONBOARDING_DECIDED: 'Inbox onboarding decided',
+    // Cloud-only: the desktop app has no Monitoring tab.
+    MONITORING_ROW_EXPANDED: 'Inbox monitoring row expanded',
+    MONITORING_SCOPE_CHANGED: 'Inbox monitoring scope changed',
+    MONITORING_ACTION: 'Inbox monitoring action',
 } as const
 
 type InboxEvent = (typeof INBOX_EVENTS)[keyof typeof INBOX_EVENTS]
@@ -260,7 +273,15 @@ export type InboxReportActionOutcome = 'success' | 'failure' | 'blocked' | 'limi
  * `config` is the Settings tab; the value predates the rename and stays so the panel breakdown
  * reads continuously. The onboarding panel can appear alongside the report list.
  */
-export type InboxPanelName = 'runs' | 'config' | 'sources' | 'scratchpad' | 'findings' | 'triage' | 'onboarding'
+export type InboxPanelName =
+    | 'runs'
+    | 'config'
+    | 'sources'
+    | 'scratchpad'
+    | 'findings'
+    | 'triage'
+    | 'onboarding'
+    | 'monitoring'
 
 /** A panel read that carries its own timeout, named so each one's stall rate reads separately. */
 export type InboxPanelLoad = 'scout_notes' | 'scout_memory' | 'report_notes'
@@ -284,6 +305,9 @@ export type InboxQueryChange =
 
 /** Surface a scout-management event fired from. Matches the desktop values. */
 export type ScoutSurface = 'fleet_list' | 'scout_detail' | 'empty_state' | 'replay_vision_scanner' | 'report_detail'
+
+/** Which control a scout delete came from, where one surface offers more than one. */
+export type ScoutDeleteEntryPoint = 'header' | 'settings'
 
 /**
  * Scout-management actions. The first block matches desktop's enum; the trailing block is
@@ -319,6 +343,7 @@ export type ScoutActionType =
     | 'filter_owner'
     | 'search_scouts'
     | 'expand_run_group'
+    | 'load_older'
     | 'sort_roster'
     | 'choose_create_path'
     | 'switch_create_path'
@@ -327,11 +352,16 @@ export type ScoutActionType =
     | 'click_ask_ai_starter'
     | 'ask_ai'
     | 'save_note_from_ai'
+    | 'stop_run'
 
 /** What a scout chat CTA was asking for. Matches the desktop values. */
 export type ScoutChatType = 'author_scout' | 'fleet_overview' | 'recent_signals'
 
-function captureInboxEvent(event: InboxEvent, properties: Record<string, unknown>, options?: CaptureOptions): void {
+export function captureInboxEvent(
+    event: InboxEvent,
+    properties: Record<string, unknown>,
+    options?: CaptureOptions
+): void {
     posthog.capture(event, { inbox_client: INBOX_CLIENT, ...properties }, options)
 }
 
@@ -392,7 +422,7 @@ interface BaseReportProperties {
  * own data. User-authored notes (a dismissal reason note, feedback note) are a different case: they
  * are the actionable signal we want, so the relevant capture calls attach them explicitly.
  */
-function baseReportProperties(report: SignalReport): BaseReportProperties {
+export function baseReportProperties(report: SignalReport): BaseReportProperties {
     return {
         report_id: report.id,
         report_age_hours: reportAgeHours(report),
@@ -539,6 +569,10 @@ export function captureInboxReportsImpressed(params: {
     rankerId: string | null
     /** Whether the Recommended list showed score pills. */
     rankingPill: boolean
+    /** Whether the cards showed link strips. Each impression then carries its strip kind. */
+    linkStrips?: boolean
+    /** How many other reports each card stands for after plan layers collapse, parallel to `reports`. */
+    collapsedCounts?: number[]
 }): void {
     const rankingSort = params.sortField.startsWith('ranking_')
     const personalSort = params.rankerId === 'personal'
@@ -573,6 +607,12 @@ export function captureInboxReportsImpressed(params: {
                 ? { personal_tier: report.personal_tier ?? null, personal_reason_shown: !!report.personal_reason }
                 : {}),
             ...rankingPillProperties(report, params.rankingPill),
+            ...(params.linkStrips
+                ? {
+                      link_strip_kind: report.link_summary?.kind ?? null,
+                      collapsed_report_count: params.collapsedCounts?.[index] ?? 0,
+                  }
+                : {}),
         })),
     })
 }
@@ -759,11 +799,24 @@ export function captureInboxReportDecisionChanged(params: {
     })
 }
 
+/** A deep-link or a step from the report page has no list row, so it carries no ranking. */
+export interface TodayReportRanking {
+    rankerId: string | null
+    personalTier: string | null
+    personalReasonShown: boolean
+}
+
+export const NO_TODAY_REPORT_RANKING: TodayReportRanking = {
+    rankerId: null,
+    personalTier: null,
+    personalReasonShown: false,
+}
+
 /**
  * What the Today home knows about a report it shows. A briefing item carries less than the Inbox's
  * `SignalReport`, so the fields it cannot fill stay null on the event.
  */
-export interface TodayReportSnapshot {
+export interface TodayReportSnapshot extends TodayReportRanking {
     reportId: string
     priority: string | null
     hasPr: boolean
@@ -785,6 +838,9 @@ function todayReportProperties(report: TodayReportSnapshot): Record<string, unkn
         has_pr: report.hasPr,
         signal_count: report.signalCount,
         source_products: report.sourceProducts,
+        ranker_id: report.rankerId,
+        personal_tier: report.personalTier,
+        personal_reason_shown: report.personalReasonShown,
     }
 }
 
@@ -904,7 +960,8 @@ export function captureInboxReportSourceSuggestionClicked(params: { report: Sign
 export type InboxReportTagSurface = 'card' | 'detail'
 
 /**
- * A tag chip was clicked, which adds that tag to the Tags filter or removes it. The resulting query
+ * A tag chip was clicked. On a card it adds that tag to the Tags filter or removes it, and on the
+ * report detail it sets the filter to that tag alone and opens the Reports list. The resulting query
  * also fires `Inbox query changed`; this event says the chip, not the menu, was the way in.
  */
 export function captureInboxReportTagClicked(params: {
@@ -1003,6 +1060,20 @@ export function captureSignalSourceToggleFailed(params: {
     })
 }
 
+/** An automatic retry loaded the report list. Without this event, a recovered list looks like one that never failed. */
+export function captureInboxReportListRetryRecovered(params: {
+    sectionKey: InboxReportSectionKey
+    retryCount: number
+    error: unknown
+}): void {
+    captureInboxEvent(INBOX_EVENTS.REPORT_LIST_RETRY_RECOVERED, {
+        section_key: params.sectionKey,
+        retry_count: params.retryCount,
+        error_type: params.error instanceof Error ? params.error.name : null,
+        status: (params.error as { status?: number } | null)?.status ?? null,
+    })
+}
+
 /** The source list failed to load, which blocks every switch that reads it. */
 export function captureSignalSourceConfigsLoadFailed(errorMessage: string): void {
     captureInboxEvent(INBOX_EVENTS.SOURCE_CONFIGS_LOAD_FAILED, { error_message: errorMessage })
@@ -1058,6 +1129,20 @@ export function captureSignalSourceSteeringChanged(params: {
     })
 }
 
+export function captureSlackChannelScoutFormOpened(params: { channelCount: number; sourceCount: number }): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_CHANNEL_SCOUT_FORM_OPENED, {
+        channel_count: params.channelCount,
+        source_count: params.sourceCount,
+    })
+}
+
+export function captureSlackChannelScoutCreateFailed(params: { channelCount: number; status: number | null }): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_CHANNEL_SCOUT_CREATE_FAILED, {
+        channel_count: params.channelCount,
+        status: params.status,
+    })
+}
+
 export function captureSignalSourceFiltersChanged(params: {
     sourceProduct: string
     sourceType: string
@@ -1105,6 +1190,33 @@ export function captureSignalSourceFilterExpressionChanged(params: {
         action: params.action,
         expression_length: params.expressionLength,
         success: params.success,
+    })
+}
+
+/**
+ * Once per preview result or failed request the filter editor shows, with a null result for a failed request.
+ * Property names are pinned. It sends no expression or record, because both hold the customer's own data.
+ */
+export function captureSignalSourceFilterPreviewShown(params: {
+    sourceProduct: string
+    sourceType: string
+    result: SourceFilterPreviewResponseApi | null
+    requestError: SourceFilterPreviewRequestError | null
+}): void {
+    const { result } = params
+    captureInboxEvent(INBOX_EVENTS.SOURCE_FILTER_PREVIEW_SHOWN, {
+        source_product: params.sourceProduct,
+        source_type: params.sourceType,
+        status: result?.status ?? null,
+        request_error: params.requestError,
+        ...(result?.status === 'ok'
+            ? {
+                  total_count: result.total_count,
+                  passing_count: result.passing_count,
+                  excluded_count: result.excluded_count,
+                  malformed_count: result.malformed_count,
+              }
+            : {}),
     })
 }
 

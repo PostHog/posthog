@@ -1,5 +1,6 @@
 ---
 name: signals-scout-insight-alerts
+disable-model-invocation: true
 scout-display-name: Insight alerts
 description: >
   Signals scout over the project's configured insight alerts. Reads each alert's recent firing
@@ -12,6 +13,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: insight_alerts
 ---

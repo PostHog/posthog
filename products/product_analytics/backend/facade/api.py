@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Prefetch, Q, QuerySet
+
+from pydantic import JsonValue
 
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
@@ -203,6 +205,20 @@ def with_last_viewed_at(insights: QuerySet) -> QuerySet:
     return logic.with_last_viewed_at(insights)
 
 
+def insight_serializer_alerts_prefetch(*, insight_path: str) -> Prefetch:
+    """The alerts prefetch that `InsightSerializer` reads, for a queryset that reaches insights through
+    `insight_path`, such as `insight` for dashboard tiles.
+
+    The serializer reads each insight's alerts from `_prefetched_alerts`. Without this prefetch it
+    serializes `alerts: []`, so a caller that serializes insights it did not load through the insight
+    view needs it.
+    """
+    # The alerts facade imports this module, so a module-level import would be circular.
+    from products.alerts.backend.facade.api import insight_alerts_prefetch  # noqa: PLC0415
+
+    return insight_alerts_prefetch(to_attr="_prefetched_alerts", insight_path=insight_path)
+
+
 def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
     """The insights this viewer looked at most recently, newest first, deleted ones left out.
 
@@ -329,6 +345,11 @@ def insight_ids_modified_since(*, team_ids: Collection[int], since: datetime) ->
     return logic.insight_ids_modified_since(team_ids=team_ids, since=since)
 
 
+def insight_ids_by_short_ids(*, team_id: int, short_ids: Collection[str]) -> set[int]:
+    """Ids of the live insights of this team with these short ids, in one query. Unknown short ids are left out."""
+    return logic.insight_ids_by_short_ids(team_id=team_id, short_ids=short_ids)
+
+
 def insight_ids_named_like(*, team_id: int, search: str) -> set[int]:
     """Live insights of this team whose name contains ``search``, ignoring case, in one query.
 
@@ -401,6 +422,30 @@ def get_or_create_saved_insight(
         query=query,
         revive_deleted=revive_deleted,
         saved=saved,
+    )
+
+
+def create_sample_insight(*, team_id: int, name: str, description: str, query: dict[str, Any]) -> int:
+    """Create an insight that PostHog generates for a dashboard, with no author, and return its id."""
+    return logic.create_sample_insight(team_id=team_id, name=name, description=description, query=query)
+
+
+def create_saved_insight(
+    *, team_id: int, user_id: int, name: str, description: str, query: dict[str, JsonValue]
+) -> int:
+    """Create a saved insight with a new short id, authored by this user, and return its id."""
+    return logic.create_saved_insight(team_id=team_id, user_id=user_id, name=name, description=description, query=query)
+
+
+def update_insight_description_and_query(
+    *, team_id: int, insight_id: int, description: str, query: dict[str, Any]
+) -> None:
+    """Replace the description and query of a live insight as the system, with no access check.
+
+    Does nothing when the team has no live insight with this id.
+    """
+    logic.update_insight_description_and_query(
+        team_id=team_id, insight_id=insight_id, description=description, query=query
     )
 
 

@@ -281,6 +281,17 @@ class MovedAlertSettings:
     fields: Mapping[str, Any]
     threshold: dict[str, Any] | None
     schedule_start_time: str | None
+    created_by_id: int | None = None
+    threshold_name: str | None = None
+
+
+@frozen
+class NewAlertThreshold:
+    """The threshold an insight API create asked for, before it is known whether the platform takes the alert."""
+
+    configuration: dict[str, Any]
+    name: str
+    created_by_id: int | None
 
 
 class PlatformCannotOwn(ValueError):

@@ -101,6 +101,14 @@ class TestSteam:
                 "player_achievements",
                 [_ok({"games": [PORTAL]}), ScriptedResponse(status=403, body=b"<html>Forbidden</html>")],
             ),
+            (
+                "player_stats",
+                [_ok({"games": [PORTAL]}), ScriptedResponse(status=403, body=b"<html>Forbidden</html>")],
+            ),
+            (
+                "game_schema",
+                [_ok({"games": [PORTAL]}), ScriptedResponse(status=403, body=b"<html>Forbidden</html>")],
+            ),
         ]
     )
     def test_a_rejected_key_fails_the_sync_without_the_key_in_the_error(
@@ -120,29 +128,56 @@ class TestSteam:
         assert isinstance(result.raised, RequestsConnectionError)
         assert "secret-key" not in str(result.raised)
 
-    def test_achievements_are_read_for_played_games_with_stats(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "player_achievements",
+                {
+                    "success": True,
+                    "achievements": [
+                        {"apiname": "ACH_WAKE_UP", "achieved": 1, "unlocktime": 1791288000, "name": "Wake up call"},
+                        {"apiname": "ACH_LASER", "achieved": 0, "unlocktime": 0, "name": "You monster"},
+                    ],
+                },
+                ("api_name", "achieved", "unlocked_at"),
+                [
+                    ("ACH_WAKE_UP", True, datetime(2026, 10, 6, 12, 0, tzinfo=UTC)),
+                    ("ACH_LASER", False, None),
+                ],
+            ),
+            (
+                "player_stats",
+                {
+                    "steamID": ADA,
+                    "gameName": "Portal 2",
+                    "stats": [{"name": "portals_placed", "value": 1200}, {"name": "distance_km", "value": 4.5}],
+                    "achievements": [{"name": "ACH_WAKE_UP", "achieved": 1}],
+                },
+                ("stat_name", "value"),
+                [("portals_placed", 1200.0), ("distance_km", 4.5)],
+            ),
+        ]
+    )
+    def test_player_tables_are_read_for_played_games_with_stats(
+        self, endpoint: str, playerstats: dict[str, Any], columns: tuple[str, ...], expected: list[tuple[Any, ...]]
+    ) -> None:
         games = [
             PORTAL,
             {"appid": 400, "playtime_forever": 0, "has_community_visible_stats": True},
             {"appid": 10, "playtime_forever": 900},
         ]
-        achievements = [
-            {"apiname": "ACH_WAKE_UP", "achieved": 1, "unlocktime": 1791288000, "name": "Wake up call"},
-            {"apiname": "ACH_LASER", "achieved": 0, "unlocktime": 0, "name": "You monster"},
-        ]
 
         def script(request: RecordedRequest) -> ScriptedResponse:
             if request.path == OWNED_GAMES_PATH:
                 return _ok({"games": games})
-            return ScriptedResponse(json={"playerstats": {"success": True, "achievements": achievements}})
+            return ScriptedResponse(json={"playerstats": playerstats})
 
-        result = _driver().run("player_achievements", script)
+        result = _driver().run(endpoint, script)
 
         assert result.params("appid")[1:] == ["620"]
-        assert [(row["app_id"], row["api_name"], row["achieved"], row["unlocked_at"]) for row in result.rows] == [
-            (620, "ACH_WAKE_UP", True, datetime(2026, 10, 6, 12, 0, tzinfo=UTC)),
-            (620, "ACH_LASER", False, None),
-        ]
+        assert all(row["player_key"] == player_key(TEAM_ID, ADA) and row["app_id"] == 620 for row in result.rows)
+        assert [tuple(row[column] for column in columns) for row in result.rows] == expected
+        assert all(type(row.get("value", 0.0)) is float for row in result.rows)
 
     @parameterized.expand(
         [
@@ -164,6 +199,16 @@ class TestSteam:
                 ),
                 2,
             ),
+            (
+                "player_stats",
+                "appid",
+                "400",
+                ScriptedResponse(
+                    status=400, json={"playerstats": {"error": "Requested app has no stats", "success": False}}
+                ),
+                2,
+            ),
+            ("game_schema", "appid", "400", ScriptedResponse(status=400, body=b"<html>Bad Request</html>"), 1),
             ("friends", "steamid", GRACE, ScriptedResponse(status=401, body=b"<html>Unauthorized</html>"), 1),
             ("current_players", "appid", "400", ScriptedResponse(status=404, json={"response": {"result": 42}}), 1),
             ("global_achievement_percentages", "gameid", "400", ScriptedResponse(status=403, json={}), 1),
@@ -177,6 +222,8 @@ class TestSteam:
             "player_achievements": {
                 "playerstats": {"success": True, "achievements": [{"apiname": "A", "achieved": 1}]}
             },
+            "player_stats": {"playerstats": {"stats": [{"name": "kills", "value": 3}]}},
+            "game_schema": {"game": {"availableGameStats": {"stats": [{"name": "kills", "defaultvalue": 0}]}}},
             "friends": {"friendslist": {"friends": [{"steamid": GRACE, "relationship": "friend", "friend_since": 0}]}},
             "current_players": {"response": {"player_count": 5, "result": 1}},
             "global_achievement_percentages": {
@@ -243,6 +290,62 @@ class TestSteam:
         assert [request.param(param) for request in app_requests] == expected_ids
         assert all(request.param("key") is None for request in app_requests)
         assert result.rows[0] == first_row
+
+    def test_game_schema_holds_the_stats_and_achievements_of_each_owned_game_with_stats(self) -> None:
+        schema = {
+            "game": {
+                "gameName": "Portal 2",
+                "gameVersion": "12",
+                "availableGameStats": {
+                    "stats": [{"name": "portals_placed", "defaultvalue": 0, "displayName": "Portals placed"}],
+                    "achievements": [
+                        {
+                            "name": "ACH_LASER",
+                            "defaultvalue": 0,
+                            "displayName": "You monster",
+                            "hidden": 1,
+                            "description": "Redirect a laser.",
+                            "icon": "https://cdn.example.com/laser.jpg",
+                            "icongray": "https://cdn.example.com/laser_gray.jpg",
+                        }
+                    ],
+                },
+            }
+        }
+
+        def script(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == OWNED_GAMES_PATH:
+                return _ok({"games": [PORTAL, {"appid": 10, "playtime_forever": 900}]})
+            return ScriptedResponse(json=schema)
+
+        result = _driver(steam_ids=f"{GRACE},{ADA}").run("game_schema", script)
+
+        schema_requests = [request for request in result.requests if request.path != OWNED_GAMES_PATH]
+        assert [(request.param("appid"), request.param("key")) for request in schema_requests] == [("620", "key")]
+        assert result.rows == [
+            {
+                "app_id": 620,
+                "type": "stat",
+                "api_name": "portals_placed",
+                "display_name": "Portals placed",
+                "description": None,
+                "default_value": 0.0,
+                "hidden": None,
+                "icon_url": None,
+                "icon_gray_url": None,
+            },
+            {
+                "app_id": 620,
+                "type": "achievement",
+                "api_name": "ACH_LASER",
+                "display_name": "You monster",
+                "description": "Redirect a laser.",
+                "default_value": None,
+                "hidden": True,
+                "icon_url": "https://cdn.example.com/laser.jpg",
+                "icon_gray_url": "https://cdn.example.com/laser_gray.jpg",
+            },
+        ]
 
     @parameterized.expand(
         [
