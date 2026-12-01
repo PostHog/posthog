@@ -261,6 +261,13 @@ class TestReconcile(BaseTest):
         )
         rollout_patch.start()
         self.addCleanup(rollout_patch.stop)
+        # The mirror task checks the flag again before it sends an upsert.
+        task_flag_patch = patch(
+            "posthog.integrations.mirror.tasks.dual_write_enabled",
+            side_effect=lambda team_id, kind: bool(self.enrolled.get(team_id, frozenset()) & {kind, ALL_KINDS}),
+        )
+        task_flag_patch.start()
+        self.addCleanup(task_flag_patch.stop)
         self.candidates: list[int] = []
 
     def _row(self, team: Team | None = None, **fields: Any) -> Integration:
