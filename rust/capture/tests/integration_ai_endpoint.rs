@@ -199,9 +199,9 @@ fn setup_ai_test_router_with_caps(ai_max_event_bytes: AiEventSizeCaps) -> Router
         None,             // ai_byte_rate_limiter
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
-        None,
-        false, // ai_gateway_signing_secret
-        None,  // ingestion_warning_emitter
+        None,             // ai_gateway_signing_secret
+        false,            // capture_v1_gateway_provenance_in_options
+        None,             // ingestion_warning_emitter
     )
 }
 
@@ -1329,9 +1329,9 @@ fn setup_ai_test_router_with_capturing_sink() -> (Router, CapturingSink) {
         None,             // ai_byte_rate_limiter
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
-        None,
-        false, // ai_gateway_signing_secret
-        None,  // ingestion_warning_emitter
+        None,             // ai_gateway_signing_secret
+        false,            // capture_v1_gateway_provenance_in_options
+        None,             // ingestion_warning_emitter
     );
 
     (router, sink_clone)
@@ -1998,9 +1998,9 @@ fn setup_ai_test_router_with_token_dropper(token_dropper: TokenDropper) -> (Rout
         None,             // ai_byte_rate_limiter
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
-        None,
-        false, // ai_gateway_signing_secret
-        None,  // ingestion_warning_emitter
+        None,             // ai_gateway_signing_secret
+        false,            // capture_v1_gateway_provenance_in_options
+        None,             // ingestion_warning_emitter
     );
 
     (router, sink_clone)
@@ -2062,10 +2062,10 @@ fn setup_ai_test_router_with_byte_limiter() -> (Router, CapturingSink) {
         None,             // overflow_limiter
         None,             // ai_events_overflow_limiter
         Some(byte_limiter),
-        None, // replay_overflow_limiter
-        8,    // capture_v1_scatter_gather_min_batch
-        None,
-        false, // ai_gateway_signing_secret
+        None,  // replay_overflow_limiter
+        8,     // capture_v1_scatter_gather_min_batch
+        None,  // ai_gateway_signing_secret
+        false, // capture_v1_gateway_provenance_in_options
         None,  // ingestion_warning_emitter
     );
 
@@ -2326,9 +2326,9 @@ fn setup_ai_test_router_with_llm_quota_limited(token: &str) -> (Router, Capturin
         None,             // ai_byte_rate_limiter
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
-        None,
-        false, // ai_gateway_signing_secret
-        None,  // ingestion_warning_emitter
+        None,             // ai_gateway_signing_secret
+        false,            // capture_v1_gateway_provenance_in_options
+        None,             // ingestion_warning_emitter
     );
 
     (router, sink_clone)
@@ -2471,11 +2471,11 @@ fn setup_ai_test_router_with_overflow_limiter(
         50 * 1024 * 1024, // capture_v1_max_decompressed_body_bytes
         None,             // overflow_limiter
         Some(ai_events_overflow_limiter),
-        None, // ai_byte_rate_limiter
-        None, // replay_overflow_limiter
-        8,    // capture_v1_scatter_gather_min_batch
-        None,
-        false, // ai_gateway_signing_secret
+        None,  // ai_byte_rate_limiter
+        None,  // replay_overflow_limiter
+        8,     // capture_v1_scatter_gather_min_batch
+        None,  // ai_gateway_signing_secret
+        false, // capture_v1_gateway_provenance_in_options
         None,  // ingestion_warning_emitter
     );
 
