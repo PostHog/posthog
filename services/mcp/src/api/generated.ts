@@ -126435,6 +126435,16 @@ export namespace Schemas {
          * @nullable
          */
       updated_at: string | null;
+      /**
+         * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+         * @nullable
+         */
+      approved_at: string | null;
+      /**
+         * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+         * @nullable
+         */
+      approved_by_name: string | null;
     }
 
     export interface SlackAppChannelSettingsList {

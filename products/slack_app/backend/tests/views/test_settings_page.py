@@ -386,6 +386,10 @@ class TestSlackAppSettings(APIBaseTest):
             default_repository="other/secret",
             updated_by=other_editor,
         )
+        approver = User.objects.create(email="approver@other.example.com", first_name="Robin")
+        SlackChannel.objects.create(
+            slack_workspace_id=SLACK_TEAM_ID, slack_channel_id="C111", approved_at=timezone.now(), approved_by=approver
+        )
 
         response = self.client.put(
             self._url("channels/C111/"),
@@ -399,10 +403,18 @@ class TestSlackAppSettings(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["updated_by_name"] == "Jamie"
+        assert response.json()["approved_by_name"] == "Robin"
         channels = self.client.get(self._url("channels/")).json()["channels"]
         assert [
-            (c["default_repository"], c["default_integration_id"], c["untagged_question_mode"]) for c in channels
-        ] == [("example/web-app", self.integration.id, "auto")]
+            (
+                c["default_repository"],
+                c["default_integration_id"],
+                c["untagged_question_mode"],
+                c["approved_by_name"],
+                c["approved_at"] is not None,
+            )
+            for c in channels
+        ] == [("example/web-app", self.integration.id, "auto", "Robin", True)]
         assert SlackChannelSettings.objects.get(organization=other_organization).default_repository == "other/secret"
 
         cleared = self.client.put(
