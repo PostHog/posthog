@@ -44,7 +44,7 @@ class SteamSource(SimpleSource[SteamSourceConfig]):
             label="Steam",
             releaseStatus=ReleaseStatus.GA,
             caption=(
-                "Sync the games, playtime, achievements and friends of a list of Steam players.\n\n"
+                "Sync the games, playtime, stats, achievements and friends of a list of Steam players.\n\n"
                 "Create a key on the [Steam Web API key page](https://steamcommunity.com/dev/apikey). "
                 "Each player's profile and game details must be public, or Steam returns no games for them. "
                 "The `friends` table needs a public friend list.\n\n"
