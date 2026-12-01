@@ -1003,6 +1003,7 @@ class TestFeatureRequestsAPI(APIBaseTest):
             ("archive", status.HTTP_403_FORBIDDEN),
             ("remove_evidence", status.HTTP_403_FORBIDDEN),
             ("product_area_update", status.HTTP_403_FORBIDDEN),
+            ("product_area_create", status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_scout_token_can_only_add_to_feature_requests(self, action: str, expected_status: int) -> None:
@@ -1025,6 +1026,8 @@ class TestFeatureRequestsAPI(APIBaseTest):
             return
         if action == "product_area_update":
             response = self.client.patch(f"{self.product_areas_url}{self.area_one.id}/", {"name": "Renamed"})
+        elif action == "product_area_create":
+            response = self.client.post(self.product_areas_url, {"name": "Injected"})
         else:
             response = self.client.post(
                 f"{self.requests_url}{created['id']}/{action}/",

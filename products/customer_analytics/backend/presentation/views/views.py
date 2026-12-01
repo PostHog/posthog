@@ -442,7 +442,7 @@ class FeatureRequestProductAreaViewSet(
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        refuse_scout_feature_request_write(request, self.action)
+        refuse_scout_feature_request_write(request, None)
 
     def _require_manager(self) -> None:
         if not self.user_access_control.check_access_level_for_resource("customer_analytics", "manager"):
