@@ -624,7 +624,7 @@ def _eligible_sharers(installations: Iterable[MCPServerInstallation], team_id: i
 def _member_unmounted_reason(
     installation: MCPServerInstallation,
     user_id: int | None,
-    eligible_sharer_ids: set[int],
+    eligible_owner_ids: set[int],
     revoked_gateway_server_ids: set[uuid.UUID],
     allowed_gateway_server_ids: set[str] | None,
     allowed_installation_ids: set[str] | None,
@@ -642,7 +642,7 @@ def _member_unmounted_reason(
         health_failure = "server_disabled"
     elif gateway_server_id is not None and gateway_server_id in revoked_gateway_server_ids:
         health_failure = "revoked"
-    elif installation.scope == "shared" and installation.user_id not in eligible_sharer_ids:
+    elif installation.user_id not in eligible_owner_ids:
         health_failure = "owner_left"
     elif installation.user_id != user_id and is_posthog_installation(installation):
         health_failure = "owner_only"
@@ -787,12 +787,13 @@ def resolve_installations_for_sandbox(
                 if allowed_gateway_server_ids is not None
                 else None
             )
-            eligible_sharer_ids = _eligible_sharers(candidates, team_id)
+            # Personal rows count too: a task run can still act as a member who lost access.
+            eligible_owner_ids = eligible_credential_owners({candidate.user_id for candidate in candidates}, team_id)
             for candidate in candidates:
                 reason = _member_unmounted_reason(
                     candidate,
                     user_id,
-                    eligible_sharer_ids,
+                    eligible_owner_ids,
                     revoked_gateway_server_ids,
                     allowed_servers,
                     allowed_installations,

@@ -520,6 +520,18 @@ class TestGetInstallationsForSandbox(BaseTest):
             UnmountedInstallation(id=str(left_out.id), name="Linear", scope="shared", reason=expected_reason),
         )
 
+    def test_member_run_skips_personal_connections_of_a_user_who_lost_access(self) -> None:
+        personal = self._create_installation(sensitive_configuration={"api_key": "tok"})
+        self.user.is_active = False
+        self.user.save()
+
+        resolution = resolve_installations_for_sandbox(self.team.id, user_id=self.user.id, include_personal=True)
+
+        assert resolution.mounted == ()
+        assert resolution.unmounted == (
+            UnmountedInstallation(id=str(personal.id), name="Server", scope="personal", reason="owner_left"),
+        )
+
     def test_shared_visible_to_any_team_member(self) -> None:
         other_user = User.objects.create_and_join(self.organization, "other@posthog.com", "password")
         self._create_installation(scope="shared", user=other_user, display_name="Other's Shared")
