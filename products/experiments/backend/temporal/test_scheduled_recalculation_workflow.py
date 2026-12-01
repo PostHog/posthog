@@ -10,6 +10,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.utils import timezone
 
+import temporalio.workflow
 from asgiref.sync import async_to_sync
 from temporalio import activity
 from temporalio.client import WorkflowFailureError, WorkflowHistory
@@ -48,6 +49,8 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 WORKFLOW_MODULE = "products.experiments.backend.temporal.scheduled_recalculation_workflow"
 
+real_patched = temporalio.workflow.patched
+
 
 def _candidates(*experiment_ids: int) -> list[ScheduledRecalculationCandidate]:
     return [
@@ -65,15 +68,15 @@ def _started(experiment_id: int) -> ScheduledRecalculationStartResult:
     )
 
 
-async def _run(discover, exposures, start, hour: int = 2, wait=_no_wait, replay_legacy=False) -> dict:
+async def _run(discover, exposures, start, hour: int = 2, wait=_no_wait, replay_legacy=False, replay=False) -> dict:
     @activity.defn(name="discover_scheduled_recalculation_candidates")
     async def discover_activity() -> ScheduledRecalculationDiscovery:
         return ScheduledRecalculationDiscovery(hour=hour, candidates=discover(hour))
 
-    return await _execute(discover_activity, exposures, start, wait, replay_legacy=replay_legacy)
+    return await _execute(discover_activity, exposures, start, wait, replay_legacy=replay_legacy, replay=replay)
 
 
-async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_legacy=False) -> dict:
+async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_legacy=False, replay=False) -> dict:
     @activity.defn(name="check_experiment_exposures")
     async def exposures_activity(experiment_id: int, hour: int) -> bool:
         return exposures(experiment_id)
@@ -101,7 +104,9 @@ async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_le
             # as a history from before that patch has no marker.
             with patch(
                 f"{WORKFLOW_MODULE}.temporalio.workflow.patched",
-                side_effect=lambda patch_id: not replay_legacy and patch_id != ROUTE_TO_WORKER_QUEUE_PATCH,
+                side_effect=lambda patch_id: (
+                    not replay_legacy and patch_id != ROUTE_TO_WORKER_QUEUE_PATCH and real_patched(patch_id)
+                ),
             ):
                 handle = await env.client.start_workflow(
                     ScheduledExperimentRecalculationWorkflow.run,
@@ -113,6 +118,9 @@ async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_le
                 history = await handle.fetch_history()
     if replay_legacy:
         assert not any(event.HasField("marker_recorded_event_attributes") for event in history.events)
+    if replay or replay_legacy:
+        # The worker deploy meets histories with only the wait marker or no marker, so both must replay
+        # under the real patched() with the routing patch present.
         await Replayer(
             workflows=[ScheduledExperimentRecalculationWorkflow], workflow_runner=UnsandboxedWorkflowRunner()
         ).replay_workflow(history)
@@ -136,7 +144,9 @@ async def test_every_candidate_starts(replay_legacy):
             experiment_id=experiment_id, started=True, recalculation_id=str(uuid.uuid4())
         )
 
-    result = await _run(lambda hour: _candidates(1, 2, 3), lambda eid: True, start, replay_legacy=replay_legacy)
+    result = await _run(
+        lambda hour: _candidates(1, 2, 3), lambda eid: True, start, replay_legacy=replay_legacy, replay=True
+    )
     assert result["candidates"] == 3
     assert result["started"] == 3
     assert result["skipped"] == 0
@@ -322,25 +332,28 @@ async def test_worker_queue_runs_every_candidate_within_its_slots():
     ran: list[int] = []
     running = 0
     peak = 0
-    now = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
+    slots_full = asyncio.Event()
 
     async def run(experiment_id: int) -> ScheduledRecalculationStartResult:
-        nonlocal running, peak, now
+        nonlocal running, peak
         running += 1
         peak = max(peak, running)
-        # Each run outlasts the start window, which the path before the worker queue would defer.
-        now += RUN_START_WINDOW
-        await asyncio.sleep(0.05)
+        if running == 3:
+            slots_full.set()
+        # Hold every run until the worker's slots are full, so the peak shows the cap, not timing.
+        await asyncio.wait_for(slots_full.wait(), timeout=10)
         running -= 1
         ran.append(experiment_id)
         return _started(experiment_id)
 
-    with patch(f"{WORKFLOW_MODULE}.temporalio.workflow.now", lambda: now):
-        result, _ = await _run_on_worker_queue(_candidates(*range(1, 13)), lambda eid: True, run, slots=3)
+    result, history = await _run_on_worker_queue(_candidates(*range(1, 13)), lambda eid: True, run, slots=3)
 
     assert sorted(ran) == list(range(1, 13))
     assert peak == 3
     assert result == {"hour": 2, "candidates": 12, "started": 12, "skipped": 0, "deferred": 0}
+    markers = [event for event in history.events if event.HasField("marker_recorded_event_attributes")]
+    assert len(markers) == 1
+    assert ROUTE_TO_WORKER_QUEUE_PATCH.encode() in markers[0].SerializeToString()
 
 
 @pytest.mark.asyncio

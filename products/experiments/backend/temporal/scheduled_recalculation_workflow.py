@@ -41,9 +41,10 @@ ROUTE_TO_WORKER_QUEUE_PATCH = "scheduled-recalc-route-to-worker-queue-2026-12"
 
 MAX_CONCURRENT_EXPOSURE_CHECKS = 10
 EXPOSURE_CHECK_TIMEOUT = timedelta(minutes=10)
-# The activity holds its slot until the run closes. A run counts as active for up to one hour, and
-# the extra time covers the start and the wait budget.
-RUN_ACTIVITY_TIMEOUT = timedelta(minutes=90)
+# The activity holds its slot until the run closes. A PENDING row counts as active for up to one hour
+# from its creation, and an IN_PROGRESS row for up to one hour from its start, so a run can hold the
+# slot for about two hours. The extra time covers the start and the last poll.
+RUN_ACTIVITY_TIMEOUT = timedelta(hours=2, minutes=30)
 RUN_ACTIVITY_HEARTBEAT_TIMEOUT = timedelta(minutes=2)
 RUN_ACTIVITY_MAX_ATTEMPTS = 2
 # Each candidate draws its retry delay from this range, so that the retries after one outage do not
@@ -117,8 +118,10 @@ class ScheduledExperimentRecalculationWorkflow(PostHogWorkflow):
             *[_process(candidate.experiment_id) for candidate in candidates], return_exceptions=True
         )
         started = sum(1 for outcome in outcomes if outcome is True)
+        failed = sum(1 for outcome in outcomes if isinstance(outcome, BaseException))
         temporalio.workflow.logger.info(
-            f"scheduled recalculation hour {hour}: {started} of {len(candidates)} started on the worker queue"
+            f"scheduled recalculation hour {hour}: {started} of {len(candidates)} started on the worker queue, "
+            f"{failed} failed"
         )
         return {
             "hour": hour,
