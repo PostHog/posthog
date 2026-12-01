@@ -2007,6 +2007,13 @@ export interface MarketingAnalyticsCampaignFieldPreferencesApi {
     [key: string]: CampaignFieldPreferenceApi
 }
 
+export interface RecommendationThresholdDefaultsApi {
+    /** Conversions a campaign needs when recommendation_min_campaign_conversions is null. */
+    min_campaign_conversions: number
+    /** Clicks a search term or ad group needs when recommendation_min_clicks is null. */
+    min_clicks: number
+}
+
 export interface TeamMarketingAnalyticsConfigApi {
     /** Column mapping per external data source, keyed by source id. Tells marketing analytics which column holds campaign, source, cost, clicks and impressions for that source. */
     sources_map?: MarketingAnalyticsSourceMappingApi
@@ -2034,6 +2041,22 @@ export interface TeamMarketingAnalyticsConfigApi {
     custom_source_mappings?: MarketingAnalyticsCustomSourceMappingsApi
     /** Which field to match campaigns on per integration type, campaign_name or campaign_id. Manual mappings in campaign_name_mappings still take precedence. */
     campaign_field_preferences?: MarketingAnalyticsCampaignFieldPreferencesApi
+    /**
+     * Conversions a campaign needs in the selected dates before Google Ads recommendations judge its cost per conversion. Null uses the default in recommendation_threshold_defaults.
+     * @minimum 1
+     * @maximum 10000
+     * @nullable
+     */
+    recommendation_min_campaign_conversions?: number | null
+    /**
+     * Clicks a search term or ad group needs in the selected dates before Google Ads recommendations judge how it performs. Null uses the default in recommendation_threshold_defaults.
+     * @minimum 1
+     * @maximum 100000
+     * @nullable
+     */
+    recommendation_min_clicks?: number | null
+    /** The data floors recommendations use when the two recommendation_min_* settings are null. */
+    readonly recommendation_threshold_defaults: RecommendationThresholdDefaultsApi
 }
 
 /**

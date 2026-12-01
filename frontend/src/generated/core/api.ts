@@ -1013,7 +1013,7 @@ export const getOrganizationsProjectsCreateUrl = (organizationId: string) => {
  */
 export const organizationsProjectsCreate = async (
     organizationId: string,
-    projectCreateRequestApi?: ProjectCreateRequestApi,
+    projectCreateRequestApi?: NonReadonly<ProjectCreateRequestApi>,
     options?: RequestInit
 ): Promise<ProjectBackwardCompatApi> => {
     return apiMutator<ProjectBackwardCompatApi>(getOrganizationsProjectsCreateUrl(organizationId), {
