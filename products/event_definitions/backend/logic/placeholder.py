@@ -1,24 +1,17 @@
-"""Cross-product write helpers for event definitions."""
+"""Placeholder event definitions, created before ingestion sees the events."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
-
-from django.apps import apps
 
 from posthog.models import Team
 from posthog.settings import EE_AVAILABLE
 
+from products.event_definitions.backend.facade.contracts import (
+    DefinitionMetadata,
+    DefinitionMetadataChange,
+    PlaceholderEventDefinition,
+)
+from products.event_definitions.backend.logic.definition_metadata import update_definition_metadata
 from products.event_definitions.backend.models import EventDefinition, effective_project_id_expr
-
-if TYPE_CHECKING:
-    from ee.models.event_definition import EnterpriseEventDefinition
-
-
-@dataclass(frozen=True)
-class PlaceholderEventDefinition:
-    name: str
-    description: str | None = None
 
 
 def create_placeholder_event_definitions(*, team_id: int, definitions: Sequence[PlaceholderEventDefinition]) -> None:
@@ -48,24 +41,15 @@ def create_placeholder_event_definitions(*, team_id: int, definitions: Sequence[
     if not EE_AVAILABLE:
         return
 
-    enterprise_model = cast(type["EnterpriseEventDefinition"], apps.get_model("ee", "EnterpriseEventDefinition"))
-    enterprise_events_by_id = enterprise_model.objects.filter(
-        pk__in=[event_definition.pk for event_definition in event_definitions_by_name.values()]
-    ).in_bulk()
+    descriptions = {
+        str(event_definitions_by_name[definition.name].pk): definition.description
+        for definition in definitions
+        if definition.description
+    }
 
-    for definition in definitions:
-        event_definition = event_definitions_by_name[definition.name]
-        enterprise_event = enterprise_events_by_id.get(event_definition.pk)
-        if enterprise_event:
-            if definition.description and not enterprise_event.description:
-                enterprise_event.description = definition.description
-                enterprise_event.save(update_fields=["description", "updated_at"])
-            continue
+    def change(metadata: DefinitionMetadata) -> DefinitionMetadataChange | None:
+        if metadata.description:
+            return None
+        return DefinitionMetadataChange(metadata={"description": descriptions[str(metadata.definition_id)]})
 
-        enterprise_event = enterprise_model(
-            eventdefinition_ptr_id=event_definition.id,
-            description=definition.description or "",
-        )
-        enterprise_event.__dict__.update(event_definition.__dict__)
-        enterprise_event.description = definition.description or ""
-        enterprise_event.save()
+    update_definition_metadata("event", list(descriptions), change, updated_by_id=None)

@@ -9,7 +9,6 @@ from ._deprecated_prompts import Prompt, PromptSequence, UserPromptState
 from .activity_logging.activity_log import ActivityLog
 from .activity_logging.notification_viewed import NotificationViewed
 from .async_deletion import AsyncDeletion, DeletionType
-from .async_migration import AsyncMigration, AsyncMigrationError, MigrationStatus
 from .workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from .column_configuration import ColumnConfiguration
 from .comment import Comment, CommentSlackThread
@@ -44,7 +43,9 @@ from .materialized_column_slots import MaterializedColumnSlot, MaterializedColum
 from .messaging import MessagingRecord
 from .object_media_preview import ObjectMediaPreview
 from .organization import Organization, OrganizationMembership
+from .organization_entitlement_applied_state import OrganizationEntitlementAppliedState
 from .organization_domain import OrganizationDomain
+from .organization_external_project_link import OrganizationExternalProjectLink
 from .organization_ip_restrictions import OrganizationIPRestrictions  # noqa: F401
 from .organization_notification_lock import OrganizationMemberNotificationLock
 from .organization_integration import OrganizationIntegration
@@ -92,10 +93,9 @@ from .oauth import (
 from .oauth_provisioning_review import CIMDProvisioningReview
 
 __all__ = [
+    "OrganizationEntitlementAppliedState",
     "ActivityLog",
     "AsyncDeletion",
-    "AsyncMigration",
-    "AsyncMigrationError",
     "WorkloadTrustPolicy",
     "WorkloadTrustPolicyRequest",
     "CIMDProvisioningReview",
@@ -126,11 +126,11 @@ __all__ = [
     "MaterializedColumnSlot",
     "MaterializedColumnSlotState",
     "MessagingRecord",
-    "MigrationStatus",
     "NotificationViewed",
     "ObjectMediaPreview",
     "Organization",
     "OrganizationDomain",
+    "OrganizationExternalProjectLink",
     "OrganizationEventsRetentionConfig",
     "OrganizationMemberNotificationLock",
     "OrganizationIntegration",

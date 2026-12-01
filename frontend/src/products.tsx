@@ -78,6 +78,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-management/actions/new': ['NewAction', 'actionNew'],
     '/data-management/actions/:id': ['Action', 'action'],
     '/data-management/actions/new/': ['NewAction', 'actionNew'],
+    '/agent-transcript': ['AgentTranscript', 'agentTranscript'],
     '/ai-observability/dashboard': ['AIObservability', 'aiObservabilityDashboard'],
     '/ai-observability/self-driving': ['AIObservability', 'aiObservabilitySelfDriving'],
     '/ai-observability/generations': ['AIObservability', 'aiObservabilityGenerations'],
@@ -95,8 +96,6 @@ export const productRoutes: Record<string, [string, string]> = {
     '/ai-observability/clusters/:runId': ['AIObservabilityClusters', 'aiObservabilityClusters'],
     [AI_OBSERVABILITY_CLUSTER_URL_PATTERN]: ['AIObservabilityCluster', 'aiObservabilityCluster'],
     '/ai-evals/evaluations/offline/datasets/:id': ['AIObservabilityDataset', 'aiObservabilityDataset'],
-    '/ai-evals/taggers': ['AIObservabilityTags', 'aiObservabilityTags'],
-    '/ai-evals/taggers/:id': ['AIObservabilityTag', 'aiObservabilityTag'],
     '/ai-evals/evaluations': ['AIObservabilityEvaluations', 'aiObservabilityEvaluations'],
     '/ai-evals/evaluations/offline/experiments': [
         'AIObservabilityOfflineExperiments',
@@ -170,12 +169,24 @@ export const productRoutes: Record<string, [string, string]> = {
     '/customer_analytics/configuration': ['CustomerAnalyticsConfiguration', 'customerAnalyticsConfiguration'],
     '/data-management/warehouse-properties': ['WarehouseProperties', 'warehouseProperties'],
     '/data-management/warehouse-properties/:tab': ['WarehouseProperties', 'warehouseProperties'],
+    '/dashboard-v2': ['DashboardV2', 'dashboardV2'],
+    '/dashboard-v2/:uid': ['DashboardV2', 'dashboardV2'],
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
     '/data-catalog/metrics/:name': ['DataCatalogMetric', 'dataCatalogMetric'],
     '/data-catalog/new-metric': ['DataCatalogNewMetric', 'dataCatalogNewMetric'],
     '/models': ['Models', 'models'],
     '/models/:id': ['NodeDetail', 'nodeDetail'],
     '/models/:id/:tab': ['NodeDetail', 'nodeDetail'],
+    '/warehouse': ['Warehouse', 'warehouse'],
+    '/warehouse/overview': ['WarehouseOverview', 'warehouseOverview'],
+    '/warehouse/usage': ['WarehouseUsage', 'warehouseUsage'],
+    '/warehouse/queries': ['WarehouseQueries', 'warehouseQueries'],
+    '/warehouse/storage': ['WarehouseStorage', 'warehouseStorage'],
+    '/warehouse/posthog-data': ['WarehousePostHogData', 'warehousePostHogData'],
+    '/warehouse/source-data': ['WarehouseSourceData', 'warehouseSourceData'],
+    '/warehouse/access': ['WarehouseAccess', 'warehouseAccess'],
+    '/warehouse/connect': ['WarehouseConnect', 'warehouseConnect'],
+    '/warehouse/settings': ['WarehouseSettings', 'warehouseSettings'],
     '/data-ops': ['DataOps', 'dataOps'],
     '/data-management/sources': ['Sources', 'sources'],
     '/data-management/sources/:sourceId/schemas/:schemaId': ['DataWarehouseSourceSchema', 'dataWarehouseSourceSchema'],
@@ -283,6 +294,8 @@ export const productRoutes: Record<string, [string, string]> = {
     '/mcp-analytics/activity': ['MCPAnalytics', 'mcpAnalyticsActivity'],
     '/mcp-analytics/dashboard': ['MCPAnalytics', 'mcpAnalyticsDashboard'],
     '/mcp-analytics/sessions': ['MCPAnalytics', 'mcpAnalyticsSessions'],
+    '/mcp-analytics/users': ['MCPAnalytics', 'mcpAnalyticsUsers'],
+    '/mcp-analytics/users/:distinctId': ['MCPAnalyticsUser', 'mcpAnalyticsUser'],
     '/mcp-analytics/tool-quality': ['MCPAnalytics', 'mcpAnalyticsToolQuality'],
     '/mcp-analytics/tool-quality/:toolName': ['MCPAnalyticsToolDetail', 'mcpAnalyticsTool'],
     '/mcp-analytics/intent-clustering': ['MCPAnalytics', 'mcpAnalyticsIntentClustering'],
@@ -381,6 +394,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/etl': ['PipelineOverview', 'pipelineOverview'],
     '/web/ai-visibility': ['WebAnalytics', 'webAnalyticsContentAutopilot'],
     '/web/ai-visibility/prompts/:promptId': ['WebAnalytics', 'webAnalyticsContentAutopilotPrompt'],
+    '/web/ai-visibility/brands/:brandId': ['WebAnalytics', 'webAnalyticsContentAutopilotBrand'],
     '/heatmaps': ['Heatmaps', 'heatmaps'],
     '/heatmaps/new': ['HeatmapNew', 'heatmapNew'],
     '/heatmaps/recording': ['HeatmapRecording', 'heatmapRecording'],
@@ -452,10 +466,18 @@ export const productRedirects: Record<
         combineUrl(urls.aiObservabilityDataset(params.id), searchParams, hashParams).url,
     '/ai-evals/evaluations/offline': (_params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityOfflineEvaluations(), searchParams, hashParams).url,
+    '/ai-evals/taggers': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/ai-evals/taggers/:id': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
     '/ai-evals/tags': (_params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTags(), searchParams, hashParams).url,
-    '/ai-evals/tags/:id': (params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTag(params.id), searchParams, hashParams).url,
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/ai-evals/tags/:id': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/llm-analytics/tags': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
+    '/llm-analytics/tags/:id': (_params, searchParams, hashParams) =>
+        combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
     '/prompt-management': (_params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityPrompts(), searchParams, hashParams).url,
     '/llm-analytics': (_params, searchParams, hashParams) =>
@@ -510,10 +532,6 @@ export const productRedirects: Record<
         combineUrl(urls.aiObservabilityDatasets(), { ...searchParams, tab: 'datasets' }, hashParams).url,
     '/llm-analytics/datasets/:id': (params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityDataset(params.id), searchParams, hashParams).url,
-    '/llm-analytics/tags': (_params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTags(), searchParams, hashParams).url,
-    '/llm-analytics/tags/:id': (params, searchParams, hashParams) =>
-        combineUrl(urls.aiObservabilityTag(params.id), searchParams, hashParams).url,
     '/llm-analytics/evaluations': (_params, searchParams, hashParams) =>
         combineUrl(urls.aiObservabilityEvaluations(), searchParams, hashParams).url,
     '/llm-analytics/evaluations/offline': (_params, searchParams, hashParams) =>
@@ -643,6 +661,17 @@ export const productRedirects: Record<
     '/web/content-autopilot/prompts/:promptId': ({ promptId }, searchParams) =>
         combineUrl(urls.webAnalyticsContentAutopilotPrompt(promptId ?? ''), searchParams).url,
     '/web/bots': () => urls.webAnalyticsContentAutopilot(),
+    '/messaging': () => urls.workflows(),
+    '/messaging/:tab': ({ tab }) => {
+        if (tab === 'broadcasts') {
+            return urls.broadcasts()
+        }
+        if (tab === 'library' || tab === 'channels' || tab === 'opt-outs') {
+            return urls.workflows(tab)
+        }
+        return urls.workflows()
+    },
+    '/messaging/broadcasts/:id': ({ id }) => urls.broadcast(id ?? ''),
 }
 
 /** This const is auto-generated, as is the whole file */
@@ -657,6 +686,11 @@ export const productConfiguration: Record<string, any> = {
     },
     Action: { name: 'Action', projectBased: true, activityScope: 'Action', iconType: 'action' },
     NewAction: { name: 'New Action', projectBased: true, activityScope: 'Action', iconType: 'action' },
+    AgentTranscript: {
+        name: 'Share your agent transcript',
+        organizationBased: true,
+        description: 'Upload the transcript of the conversation where an AI agent set up PostHog.',
+    },
     AIObservability: {
         projectBased: true,
         name: 'AI observability',
@@ -733,22 +767,6 @@ export const productConfiguration: Record<string, any> = {
         activityScope: 'AIObservability',
         layout: 'app-container',
         iconType: 'llm_evaluations',
-    },
-    AIObservabilityTags: {
-        projectBased: true,
-        name: 'Taggers',
-        description: 'Add custom tags to your AI generations automatically.',
-        activityScope: 'AIObservability',
-        layout: 'app-container',
-        iconType: 'llm_tags',
-        docsHref: 'https://posthog.com/docs/ai-evals/taggers',
-    },
-    AIObservabilityTag: {
-        projectBased: true,
-        name: 'Tagger',
-        activityScope: 'AIObservability',
-        layout: 'app-container',
-        iconType: 'llm_tags',
     },
     AIObservabilityPrompts: {
         projectBased: true,
@@ -929,6 +947,7 @@ export const productConfiguration: Record<string, any> = {
         description: 'Add properties to your people and groups from a data warehouse table.',
         iconType: 'data_warehouse',
     },
+    DashboardV2: { name: 'Dashboard v2', projectBased: true },
     DataCatalog: {
         projectBased: true,
         name: 'Data catalog',
@@ -982,6 +1001,66 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'data_warehouse',
     },
     WarehouseDestinationConnect: { projectBased: true, name: 'Connect warehouse destination' },
+    Warehouse: {
+        name: 'Warehouse',
+        projectBased: true,
+        description: 'Query your PostHog and source data with SQL in PostHog or from your own tools.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseOverview: {
+        name: 'Overview',
+        projectBased: true,
+        description: 'See your warehouse spend, usage and pipeline health at a glance.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseUsage: {
+        name: 'Usage',
+        projectBased: true,
+        description: "See what your organization's warehouse uses.",
+        iconType: 'data_warehouse',
+    },
+    WarehouseQueries: {
+        name: 'Queries',
+        projectBased: true,
+        description: "Review the queries that run on your organization's warehouse.",
+        iconType: 'data_warehouse',
+    },
+    WarehouseStorage: {
+        name: 'Storage',
+        projectBased: true,
+        description: "See how much data your organization's warehouse stores.",
+        iconType: 'data_warehouse',
+    },
+    WarehousePostHogData: {
+        name: 'PostHog data',
+        projectBased: true,
+        description: 'Check that your events and persons are landing in your warehouse.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseSourceData: {
+        name: 'Source data',
+        projectBased: true,
+        description: 'Check that the tables your sources sync are landing in your warehouse.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseAccess: {
+        name: 'Access',
+        projectBased: true,
+        description: 'See the login that connects tools to your warehouse and reset its password.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseConnect: {
+        name: 'Connect',
+        projectBased: true,
+        description: 'Connect the Trino CLI, Python, dbt, Metabase or Hex to your warehouse.',
+        iconType: 'data_warehouse',
+    },
+    WarehouseSettings: {
+        name: 'Settings',
+        projectBased: true,
+        description: "Set up, check and remove your organization's warehouse.",
+        iconType: 'data_warehouse',
+    },
     EarlyAccessFeatures: {
         name: 'Early access features',
         projectBased: true,
@@ -1067,6 +1146,7 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'experiment',
         docsHref: 'https://posthog.com/docs/experiments',
     },
+    ExperimentsSharedMetric: { projectBased: true, name: '', activityScope: ActivityScope.EXPERIMENT },
     ExperimentsStaffTools: { instanceLevel: true, name: 'Experiments staff tools' },
     FeatureFlagTemplates: { projectBased: true, name: 'Feature flag templates' },
     FeatureFlagsStaffTools: { instanceLevel: true, name: 'Flags staff tools' },
@@ -1152,6 +1232,7 @@ export const productConfiguration: Record<string, any> = {
         layout: 'app-container',
         iconType: 'mcp_analytics',
     },
+    MCPAnalyticsUser: { projectBased: true, name: 'MCP user', layout: 'app-container', iconType: 'mcp_analytics' },
     McpGateway: {
         projectBased: true,
         name: 'MCP servers',
@@ -1431,6 +1512,7 @@ export const productUrls = {
     },
     action: (id: string | number): string => `/data-management/actions/${id}`,
     actions: (): string => '/data-management/actions',
+    agentTranscript: (): string => '/agent-transcript',
     aiObservabilityDashboard: (): string => '/ai-observability/dashboard',
     aiObservabilitySelfDriving: (): string => '/ai-observability/self-driving',
     aiObservabilityGenerations: (): string => '/ai-observability/generations',
@@ -1479,9 +1561,12 @@ export const productUrls = {
             timestamp?: string
         }
     ): string => {
+        const segment = id.replace(/[^A-Za-z0-9\-_~.@()!'|:]/gu, (character) =>
+            character === ' ' ? '%20' : encodeURIComponent(encodeURIComponent(character))
+        )
         const queryParams = new URLSearchParams(params)
         const stringifiedParams = queryParams.toString()
-        return `/ai-observability/sessions/${id}${stringifiedParams ? `?${stringifiedParams}` : ''}`
+        return `/ai-observability/sessions/${segment}${stringifiedParams ? `?${stringifiedParams}` : ''}`
     },
     aiObservabilityPlayground: (): string => '/ai-observability/playground',
     aiObservabilityDatasets: (): string => '/ai-evals/evaluations/offline/experiments?tab=datasets',
@@ -1491,8 +1576,6 @@ export const productUrls = {
             item?: string
         }
     ): string => combineUrl(`/ai-evals/evaluations/offline/datasets/${id}`, params).url,
-    aiObservabilityTags: (): string => '/ai-evals/taggers',
-    aiObservabilityTag: (id: string): string => `/ai-evals/taggers/${id}`,
     aiObservabilityEvaluations: (): string => '/ai-evals/evaluations',
     aiObservabilityScorers: (): string => '/ai-evals/evaluations/scorers',
     aiObservabilityScorer: (
@@ -1634,12 +1717,23 @@ export const productUrls = {
     dashboardSubscription: (id: string | number, subscriptionId: string): string =>
         `/dashboard/${id}/subscriptions/${subscriptionId}`,
     sharedDashboard: (shareToken: string): string => `/shared_dashboard/${shareToken}`,
+    dashboardV2: (uid?: string): string => (uid ? `/dashboard-v2/${encodeURIComponent(uid)}` : '/dashboard-v2'),
     dataCatalog: (tab?: string): string => `/data-catalog${tab ? `?tab=${tab}` : ''}`,
     dataCatalogNewMetric: (): string => '/data-catalog/new-metric',
     dataCatalogMetric: (name: string, tab?: 'definition' | 'data-quality' | 'lineage' | 'usage'): string =>
         `/data-catalog/metrics/${name}${tab && tab !== 'definition' ? `?tab=${tab}` : ''}`,
     models: (tab?: ModelsSceneTab): string => (tab && tab !== 'overview' ? `/models?tab=${tab}` : '/models'),
     nodeDetail: (id: string, tab?: NodeDetailSceneTab): string => `/models/${id}${tab ? `/${tab}` : ''}`,
+    warehouse: (): string => '/warehouse',
+    warehouseOverview: (): string => '/warehouse/overview',
+    warehouseUsage: (): string => '/warehouse/usage',
+    warehouseQueries: (): string => '/warehouse/queries',
+    warehouseStorage: (): string => '/warehouse/storage',
+    warehousePostHogData: (): string => '/warehouse/posthog-data',
+    warehouseSourceData: (): string => '/warehouse/source-data',
+    warehouseAccess: (): string => '/warehouse/access',
+    warehouseConnect: (): string => '/warehouse/connect',
+    warehouseSettings: (): string => '/warehouse/settings',
     dataOps: (tab?: string): string => {
         const params = new URLSearchParams()
         if (tab) {
@@ -1905,6 +1999,8 @@ export const productUrls = {
     mcpAnalyticsActivity: (): string => '/mcp-analytics/activity',
     mcpAnalyticsDashboard: (): string => '/mcp-analytics/dashboard',
     mcpAnalyticsSessions: (): string => '/mcp-analytics/sessions',
+    mcpAnalyticsUsers: (): string => '/mcp-analytics/users',
+    mcpAnalyticsUser: (distinctId: string): string => `/mcp-analytics/users/${encodeURIComponent(distinctId)}`,
     mcpAnalyticsToolQuality: (): string => '/mcp-analytics/tool-quality',
     mcpAnalyticsTool: (toolName: string): string => `/mcp-analytics/tool-quality/${encodeURIComponent(toolName)}`,
     mcpAnalyticsIntentClustering: (): string => '/mcp-analytics/intent-clustering',
@@ -2001,8 +2097,6 @@ export const productUrls = {
     insightAlert: (insightShortId: InsightShortId, alertId: AlertType['id']): string =>
         `/insights/${insightShortId}/alerts?alert_id=${alertId}`,
     insightQuickStart: (): string => '/insights/quick-start',
-    productTours: (): string => '/product_tours',
-    productTour: (id: string): string => `/product_tours/${id}`,
     pulse: (): string => '/pulse',
     releases: (): string => '/releases',
     releaseCalendar: (): string => '/releases/calendar',
@@ -2140,6 +2234,7 @@ export const productUrls = {
     webAnalyticsLive: (): string => `/web/live`,
     webAnalyticsContentAutopilot: (): string => `/web/ai-visibility`,
     webAnalyticsContentAutopilotPrompt: (id: string): string => `/web/ai-visibility/prompts/${id}`,
+    webAnalyticsContentAutopilotBrand: (id: string): string => `/web/ai-visibility/brands/${id}`,
     heatmaps: (params?: string): string =>
         `/heatmaps${params ? `?${params.startsWith('?') ? params.slice(1) : params}` : ''}`,
     heatmapNew: (params?: string): string =>
@@ -2261,15 +2356,6 @@ export const fileSystemTypes = {
         iconType: 'notebook',
         href: (ref: string) => urls.notebook(ref),
         filterKey: 'notebook',
-    },
-    product_tour: {
-        name: 'Product tour',
-        iconType: 'product_tour',
-        href: (ref: string) => urls.productTour(ref),
-        listHref: () => urls.productTours(),
-        iconColor: ['var(--color-product-product-tours-light)', 'var(--color-product-product-tours-dark)'],
-        filterKey: 'product_tour',
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
     },
     session_recording_playlist: {
         name: 'Replay playlist',
@@ -2488,17 +2574,6 @@ export const getTreeItemsNew = (): FileSystemImport[] => [
     },
     { path: `Notebook`, type: 'notebook', href: urls.notebook('new'), iconType: 'notebook' },
     {
-        path: `Product tour`,
-        type: 'product_tour',
-        href: urls.productTour('new'),
-        iconType: 'product_tour',
-        iconColor: [
-            'var(--color-product-product-tours-light)',
-            'var(--color-product-product-tours-dark)',
-        ] as FileSystemIconColor,
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
-    },
-    {
         path: `Survey`,
         type: 'survey',
         href: urls.surveyWizard('new'),
@@ -2549,7 +2624,6 @@ export type ProductTreePath =
     | 'Platform alerts'
     | 'Playground'
     | 'Product analytics'
-    | 'Product tours'
     | 'Prompts'
     | 'Pulse'
     | 'Replay vision'
@@ -2558,7 +2632,6 @@ export type ProductTreePath =
     | 'SQL editor'
     | 'Support'
     | 'Surveys'
-    | 'Taggers'
     | 'Tasks'
     | 'Toolbar'
     | 'Tracing'
@@ -2694,8 +2767,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -2843,6 +2914,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         searchTabs: [{ name: 'Monitoring', href: urls.dataOps('monitoring') }],
         flag: FEATURE_FLAGS.DATA_WAREHOUSE_SCENE,
         alternativeFlags: [FEATURE_FLAGS.MANAGED_TRINO_QUERY],
+        hiddenWhenFlags: [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE, FEATURE_FLAGS.DATA_AREA],
         iconType: 'data_warehouse',
         iconColor: ['var(--color-product-data-warehouse-light)', 'var(--color-product-data-warehouse-dark)'],
         sceneKey: 'DataOps',
@@ -2964,11 +3036,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         href: urls.aiObservabilityEvaluations(),
         searchKeywords: ['evals', 'llm judge', 'llm as a judge', 'grading', 'datasets', 'test sets', 'golden set'],
         searchTabs: [
-            {
-                name: 'Offline evals',
-                href: urls.aiObservabilityOfflineEvaluations(),
-                flag: FEATURE_FLAGS.AI_OBSERVABILITY_OFFLINE_EVALUATIONS,
-            },
+            { name: 'Offline evals', href: urls.aiObservabilityOfflineEvaluations() },
             { name: 'Datasets', href: urls.aiObservabilityDatasets(), flag: FEATURE_FLAGS.LLM_ANALYTICS_DATASETS },
             { name: 'Scorers', href: urls.aiObservabilityScorers() },
         ],
@@ -2989,8 +3057,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -3124,8 +3190,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -3170,6 +3234,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         searchTabs: [
             { name: 'Activity', href: urls.mcpAnalyticsActivity() },
             { name: 'Sessions', href: urls.mcpAnalyticsSessions() },
+            { name: 'Users', href: urls.mcpAnalyticsUsers() },
             { name: 'Tool quality', href: urls.mcpAnalyticsToolQuality() },
             { name: 'Missing capabilities', href: urls.mcpAnalyticsMissingCapabilities() },
             { name: 'Notifications', href: urls.mcpAnalyticsNotifications() },
@@ -3179,9 +3244,8 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                 flag: FEATURE_FLAGS.MCP_ANALYTICS_INTENT_ROUTING,
             },
         ],
-        tags: ['beta'],
         sceneKey: 'MCPAnalytics',
-        sceneKeys: ['MCPAnalytics', 'MCPAnalyticsToolDetail'],
+        sceneKeys: ['MCPAnalytics', 'MCPAnalyticsToolDetail', 'MCPAnalyticsUser'],
     },
     {
         path: 'MCP servers',
@@ -3221,10 +3285,7 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconColor: ['var(--color-product-metrics-light)', 'var(--color-product-metrics-dark)'] as FileSystemIconColor,
         href: urls.metrics(),
         searchKeywords: ['time series', 'counters', 'gauges'],
-        searchTabs: [
-            { name: 'Viewer', href: urls.metrics('viewer') },
-            { name: 'SQL', href: urls.metrics('sql') },
-        ],
+        searchTabs: [{ name: 'Viewer', href: urls.metrics('viewer') }],
         tags: ['alpha'],
         sceneKey: 'Metrics',
         sceneKeys: ['Metrics', 'MetricsDashboardReview'],
@@ -3278,8 +3339,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -3315,22 +3374,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKeys: ['SavedInsights', 'Insight'],
     },
     {
-        path: 'Product tours',
-        intents: [ProductKey.PRODUCT_TOURS],
-        category: ProductItemCategory.PRODUCT_ENGINEERING,
-        type: 'product_tour',
-        href: urls.productTours(),
-        searchKeywords: ['walkthrough', 'onboarding flows', 'tooltips'],
-        iconType: 'product_tour',
-        iconColor: [
-            'var(--color-product-product-tours-light)',
-            'var(--color-product-product-tours-dark)',
-        ] as FileSystemIconColor,
-        sceneKey: 'ProductTours',
-        sceneKeys: ['ProductTour', 'ProductTours'],
-        flag: FEATURE_FLAGS.PRODUCT_TOURS,
-    },
-    {
         path: 'Prompts',
         intents: [ProductKey.LLM_PROMPTS],
         category: ProductItemCategory.AI_ENGINEERING,
@@ -3356,8 +3399,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             'AIObservabilityOfflineScorerHistory',
             'AIObservabilityEvaluation',
             'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
             'AIObservabilityPrompts',
             'AIObservabilityPrompt',
             'AIObservabilityClusters',
@@ -3464,42 +3505,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconColor: ['var(--color-product-surveys-light)', 'var(--color-product-surveys-dark)'] as FileSystemIconColor,
         sceneKey: 'Surveys',
         sceneKeys: ['Survey', 'Surveys'],
-    },
-    {
-        path: 'Taggers',
-        intents: [ProductKey.AI_OBSERVABILITY],
-        category: ProductItemCategory.AI_ENGINEERING,
-        type: 'llm_tags',
-        iconType: 'llm_tags' as FileSystemIconType,
-        iconColor: ['var(--color-product-llm-tags-light)', 'var(--color-product-llm-tags-dark)'],
-        href: urls.aiObservabilityTags(),
-        searchKeywords: ['llm tags', 'auto-tagging'],
-        flag: FEATURE_FLAGS.LLM_ANALYTICS_TAGS,
-        tags: ['alpha'],
-        sceneKey: 'AIObservabilityTags',
-        sceneKeys: [
-            'AIObservability',
-            'AIObservabilityTrace',
-            'AIObservabilitySession',
-            'AIObservabilityUsers',
-            'AIObservabilityPlayground',
-            'AIObservabilityDatasets',
-            'AIObservabilityDataset',
-            'AIObservabilityEvaluations',
-            'AIObservabilityScorers',
-            'AIObservabilityScorer',
-            'AIObservabilityOfflineExperiments',
-            'AIObservabilityOfflineExperiment',
-            'AIObservabilityOfflineScorerHistory',
-            'AIObservabilityEvaluation',
-            'AIObservabilityEvaluationTemplates',
-            'AIObservabilityTags',
-            'AIObservabilityTag',
-            'AIObservabilityPrompts',
-            'AIObservabilityPrompt',
-            'AIObservabilityClusters',
-            'AIObservabilityCluster',
-        ],
     },
     {
         path: 'Tasks',
@@ -3888,6 +3893,16 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         ],
         sceneKey: 'Sources',
         sceneKeys: ['Sources'],
+    },
+    {
+        path: 'Tags',
+        category: 'Schema',
+        iconType: 'tag',
+        href: urls.tagDefinitions(),
+        flag: FEATURE_FLAGS.TAG_MANAGEMENT,
+        requiresOrganizationAdmin: true,
+        searchKeywords: ['labels', 'merge', 'rename'],
+        sceneKeys: [],
     },
     {
         path: `Transformations`,

@@ -1,1 +1,1 @@
-0259_reviewer_implementation_authorization
+0267_signalscoutconfig_max_messages_per_day

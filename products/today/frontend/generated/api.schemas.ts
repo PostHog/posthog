@@ -715,6 +715,233 @@ export interface ReportPageApi {
     last_seen: string | null
 }
 
+/**
+ * * `beret` - Beret
+ * * `cap` - Cap
+ * * `chef` - Chef hat
+ * * `cowboy` - Cowboy hat
+ * * `eyepatch` - Eyepatch
+ * * `flag` - Flag
+ * * `glasses` - Glasses
+ * * `graduation` - Graduation cap
+ * * `parrot` - Parrot
+ * * `party` - Party hat
+ * * `pineapple` - Pineapple
+ * * `sunglasses` - Sunglasses
+ * * `tophat` - Top hat
+ * * `xmas-antlers` - Christmas antlers
+ * * `xmas-hat` - Christmas hat
+ * * `xmas-scarf` - Christmas scarf
+ */
+export type HogAccessoryEnumApi = (typeof HogAccessoryEnumApi)[keyof typeof HogAccessoryEnumApi]
+
+export const HogAccessoryEnumApi = {
+    Beret: 'beret',
+    Cap: 'cap',
+    Chef: 'chef',
+    Cowboy: 'cowboy',
+    Eyepatch: 'eyepatch',
+    Flag: 'flag',
+    Glasses: 'glasses',
+    Graduation: 'graduation',
+    Parrot: 'parrot',
+    Party: 'party',
+    Pineapple: 'pineapple',
+    Sunglasses: 'sunglasses',
+    Tophat: 'tophat',
+    XmasAntlers: 'xmas-antlers',
+    XmasHat: 'xmas-hat',
+    XmasScarf: 'xmas-scarf',
+} as const
+
+/**
+ * * `bell` - Bell
+ * * `bug` - Bug
+ * * `check` - Check
+ * * `flag` - Flag
+ * * `graph` - Graph
+ * * `laptop` - Laptop
+ * * `message` - Message
+ * * `notification` - Notification
+ * * `plug` - Plug
+ * * `pulse` - Pulse
+ * * `rocket` - Rocket
+ * * `server` - Server
+ * * `sparkles` - Sparkles
+ * * `toggle` - Toggle
+ * * `warning` - Warning
+ */
+export type SeasonalItemIconEnumApi = (typeof SeasonalItemIconEnumApi)[keyof typeof SeasonalItemIconEnumApi]
+
+export const SeasonalItemIconEnumApi = {
+    Bell: 'bell',
+    Bug: 'bug',
+    Check: 'check',
+    Flag: 'flag',
+    Graph: 'graph',
+    Laptop: 'laptop',
+    Message: 'message',
+    Notification: 'notification',
+    Plug: 'plug',
+    Pulse: 'pulse',
+    Rocket: 'rocket',
+    Server: 'server',
+    Sparkles: 'sparkles',
+    Toggle: 'toggle',
+    Warning: 'warning',
+} as const
+
+/**
+ * * `ask_ai` - Do it with PostHog AI
+ * * `open_page` - Open a page in PostHog
+ * * `open_url` - Open a PostHog guide in a new tab
+ */
+export type SeasonalActionKindEnumApi = (typeof SeasonalActionKindEnumApi)[keyof typeof SeasonalActionKindEnumApi]
+
+export const SeasonalActionKindEnumApi = {
+    AskAi: 'ask_ai',
+    OpenPage: 'open_page',
+    OpenUrl: 'open_url',
+} as const
+
+export interface SeasonalActionApi {
+    /** What the item's button does. ask_ai starts PostHog AI with the prompt. open_page opens a page in PostHog. open_url opens a PostHog guide in a new tab.
+     *
+     * * `ask_ai` - Do it with PostHog AI
+     * * `open_page` - Open a page in PostHog
+     * * `open_url` - Open a PostHog guide in a new tab */
+    kind: SeasonalActionKindEnumApi
+    /**
+     * For ask_ai, the prompt PostHog AI starts with. Null for other actions.
+     * @nullable
+     */
+    prompt?: string | null
+    /**
+     * For open_page, the path inside the project to open, such as /error_tracking. Null for other actions.
+     * @nullable
+     */
+    path?: string | null
+    /**
+     * For open_page and open_url, the button text. Null for other actions.
+     * @nullable
+     */
+    button_text?: string | null
+    /**
+     * For open_url, the posthog.com page to open in a new tab. Null for other actions.
+     * @nullable
+     */
+    url?: string | null
+}
+
+export interface SeasonalChoiceApi {
+    /** Stable key of the choice within its item, such as insight:abc123. */
+    key: string
+    /** Name of the thing to act on, such as an insight or a flag. */
+    title: string
+    /** Short note on why it is listed or its state, such as Pinned. */
+    detail: string
+    /** The path inside the project to open for this choice. */
+    path: string
+    /** The button text, or the state to show when the choice is done. */
+    button_text: string
+    /** Whether this choice is already done, such as an insight with an alert. */
+    done: boolean
+}
+
+export interface SeasonalChecklistItemApi {
+    /** Stable key of the item within its campaign. Progress is stored by this key. */
+    key: string
+    /** Short title of the item. */
+    title: string
+    /** One or two sentences on why the item matters. */
+    description: string
+    /** Icon to show next to the item, or null for none.
+     *
+     * * `bell` - Bell
+     * * `bug` - Bug
+     * * `check` - Check
+     * * `flag` - Flag
+     * * `graph` - Graph
+     * * `laptop` - Laptop
+     * * `message` - Message
+     * * `notification` - Notification
+     * * `plug` - Plug
+     * * `pulse` - Pulse
+     * * `rocket` - Rocket
+     * * `server` - Server
+     * * `sparkles` - Sparkles
+     * * `toggle` - Toggle
+     * * `warning` - Warning */
+    icon: SeasonalItemIconEnumApi | null
+    /** What the item's button does. */
+    action: SeasonalActionApi
+    /**
+     * Whether PostHog can see the item is already done for this person. Null when it cannot tell, so the person ticks it.
+     * @nullable
+     */
+    done: boolean | null
+    /** Up to three specific things the item applies to, such as the person's key insights, each with its own page. Empty when the item has one action. */
+    choices: SeasonalChoiceApi[]
+    /**
+     * Label for the collapsed list of choices, such as Your key insights. Null when the item has no choices.
+     * @nullable
+     */
+    choices_title: string | null
+}
+
+export interface SeasonalChecklistApi {
+    /** Key of the campaign. A new key starts everyone's progress again. */
+    campaign: string
+    /** Title of the checklist. */
+    title: string
+    /** Text under the title. */
+    description: string
+    /**
+     * Why the person sees these items, or null.
+     * @nullable
+     */
+    reason: string | null
+    /**
+     * Short badge next to the title, or null.
+     * @nullable
+     */
+    badge: string | null
+    /** Text in the speech bubble above the hedgehog. */
+    bubble: string
+    /** Title once every item is done. */
+    done_title: string
+    /** Text under the title once every item is done. */
+    done_description: string
+    /** Accessories the hedgehog wears, drawn in order. */
+    accessories: HogAccessoryEnumApi[]
+    /** Whether snow falls when the checklist opens and when it is finished. */
+    snow: boolean
+    /** Whether a string of lights runs along the top of the checklist. */
+    lights: boolean
+    /** Items in order. Items with a broken action are left out. */
+    items: SeasonalChecklistItemApi[]
+    /** Keys of the items the person ticked in this campaign, saved for them in this project. */
+    completed_keys: string[]
+    /** Whether the person chose not to see this checklist again. */
+    dismissed: boolean
+}
+
+export interface SeasonalProgressApi {
+    /**
+     * Key of the active campaign. A request for another campaign returns 404.
+     * @maxLength 100
+     */
+    campaign: string
+    /**
+     * Keys of every item the person ticked. Replaces the saved ticks; keys of items the campaign does not have are dropped. At most 20 keys.
+     * @maxItems 20
+     * @items.maxLength 100
+     */
+    completed_keys: string[]
+    /** Whether the person chose not to see the checklist again. */
+    dismissed: boolean
+}
+
 export type TodayHighlightsRetrieveParams = {
     /**
      * Retry failed sources. An active computation is reused.

@@ -47,6 +47,32 @@ Reverting the code that registers a schedule does not remove one already registe
 Verify the Postgres activity result and the delivery child's completion separately.
 Parent completion does not prove either succeeded. Schedule creation also does not prove worker availability.
 
+### Error tracking rollout
+
+Keep `platform-alerts-source-error-tracking` closed until the evaluation binding, ingestion change-log producers, and delivery behavior are ready.
+The same flag gates alert creation and change-log recording for user actions, automation, and ingestion lifecycle activities.
+The separate `error-tracking-issue-change-log` flag no longer controls recording.
+Target the alert flag by project group ID so local flag evaluation can enable recording.
+Disabling the flag stops new change-log writes; re-enabling it does not backfill changes from the disabled period.
+Ingestion-reopen notifications require the lifecycle workflow to record `previous_status`; manual reactivations do not depend on that producer.
+Source registration and configuration APIs alone do not evaluate alerts.
+An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
+
+Error tracking alerts do not send resolution notifications.
+Internal notification instances may reset silently so later changes can notify and resting instances can release their slots.
+The intended conversation lifetime is one thread per issue, per alert and destination, independent of those resets.
+Persistent threads across resets still require delivery support; per-issue grouping alone does not provide it.
+
+### Project-wide routing permissions
+
+Routing can redirect alerts from every source.
+Reading receivers and routes requires view access to every registered alert source; tokens also require each source's read scope.
+Changing routing additionally requires organization-admin access and each source's write scope on tokens.
+
+Registering error tracking adds `error_tracking:read` for routing reads and `error_tracking:write` for routing writes.
+Members also need error tracking access to read routing.
+These requirements apply to projects with routing enabled even when `platform-alerts-source-error-tracking` is off.
+
 ### Slack message formatting
 
 - Sources can register a Slack renderer with `register_source_slack_renderer` through the delivery facade.
@@ -214,6 +240,7 @@ Only nonempty groups are returned. Discovery does not reserve or claim IDs.
 Each source is bounded to its binding's `discovery_limit`, or to `DISCOVERY_LIMIT_PER_SOURCE` (1,000) without a binding, so the manifest stays near 55 KB per 1,000 keys, under the repository's 256 KB rule for Temporal payload fields.
 The insight binding allows up to 2,000 keys (`ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK`), about 110 KB.
 A source that admits fewer checks per tick sets a lower limit, because every key starts a workflow.
+The bound keeps never-checked configurations (no `next_check_at`) first, then the oldest due, so a key it leaves out grows more overdue and wins a later tick.
 `omitted_by_source` counts the due IDs left out. The tick adds that count to its `remaining` result, and the next tick discovers that work again.
 
 For now, `logic/demand.py` supplies deterministic synthetic configurations relative to that cutoff:
@@ -409,8 +436,11 @@ The legacy logs stack's `incident_edge` wraps the same rule.
 
 - The source decides the action under its own policy and puts it on `AlertDeliveryRequest.incident_actions`,
   keyed by grouping key, because the history row does not record the policy.
-- The source sets an action only when the alert has a destination subscribed to its incident events, so an
-  alert without a paging destination starts no extra delivery.
+- The source sets an action only when the alert can reach an incident manager: one of its own destinations
+  subscribes to its incident events, or any enabled team route reaches an enabled PagerDuty or incident.io receiver.
+  The route check is team-wide and ignores labels, because each group routes on labels the source does not know when it decides.
+  It fails open when the routing flag cannot be read, since a dropped resolve leaves an incident open.
+  An alert that can reach no incident manager starts no extra delivery.
 - A source sends a delivery whenever a check announces or moves a firing. A delivery that exists only for its
   incident actions has `sends_messages=False`, and none of its rows reach a message destination.
 - `announcement()` also returns the held CHECK row of a group in `incident_grouping_keys`.
@@ -421,6 +451,12 @@ The legacy logs stack's `incident_edge` wraps the same rule.
   `<configuration_id>:<grouping_key>:<episode_started_at>`, so a resolve closes the incident of its own
   firing episode. It names the platform in `source`, because a team on the pilot also gets the HogFunction
   path's incident.
+- The incident.io transport sends only incident actions, as `firing` and `resolved` events.
+  Its `deduplication_key` is the PagerDuty `dedup_key`, so a resolve closes the alert of its own firing episode.
+- A routed incident receiver hears every trigger and resolve of the groups its routes match, whatever event kinds
+  the route lists (`deliver_routes` in `delivery/routing.py`).
+  If the routing flag cannot be read while such a route exists, delivery raises and the activity retries.
+  A delivery without incident actions skips the routes instead.
 - An insight alert announces no resolve, but it still sends incident actions for an alert the platform owns.
   A PagerDuty destination on `$insight_alert_incident_opened` and `$insight_alert_incident_closed` opens and resolves its incident.
   One on `$insight_alert_firing` keeps its HogFunction, which only triggers.
@@ -553,11 +589,19 @@ Logs checks also wait for room in a fleet-wide pool of batches, `ALERTS_PLATFORM
 Every copy adds ClickHouse load beside production's, so roll it out in steps.
 A full logs backfill hit ClickHouse's per-user concurrent query limit and had to be removed.
 
+The stored series values shadow, behind the `alerts-series-values-precompute` flag, has a rollout condition of its own.
+Keep the flag at 0% until every evaluation worker runs the code that starts these comparisons, and turn it off before rolling that code back.
+A worker on older code records a check without starting its comparison, and a worker on newer code then fails to replay that workflow's history.
+A comparison runs after its check is recorded and the check's deliveries have started, in a workflow of its own on the evaluation queue, so a notification never waits for it.
+While it builds, it holds an evaluation worker's activity slot, for up to `SHADOW_BUILD_BUDGET_SECONDS` plus `SHADOW_READ_MAX_SECONDS`.
+It runs once, so a worker that shuts down loses only that comparison.
+Watch the evaluation workers' activity slots when the flag widens.
+
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
 3. Watch scheduler lag for `source=insight`, and the `capacity` skip reason on the platform's skipped-check counter. Capacity skips mean ClickHouse refused the query for load.
 4. Widen the sample only while both stay flat. Two pools bound the parallel run, whatever the sample size:
-   - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick.
+   - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS` caps the queries that run in ClickHouse at once. A check holds one of these slots only while its query runs. A check that gets no slot within 45 seconds records nothing and stays due for a later tick. A stored series values shadow comparison takes a slot of its own after the check is recorded, without waiting, and is skipped when none is free. Shadow comparisons hold at most a fifth of these slots, rounded down, so the rest stay free for checks. A cold build runs under its precomputation job ID. If the comparison's attempt times out, the in-flight INSERT can finish within the build deadline and its result can serve other checks.
    - `ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS` caps the checks admitted at once, and defaults to the query cap. An admitted check also locks itself, so a later run never starts the same check while it runs. An admitted check holds an evaluation worker slot until it ends, including while it waits for a query slot, so keep this cap inside the workers' activity slots.
 
    Each worker reads both caps from its own environment, so set them to the same values on every worker that runs insight checks, the AI detector worker included.
@@ -747,7 +791,7 @@ Two signals catch a missed check whatever held it back:
 
 The SLO, measured over 1 hour:
 
-- p90 completion lag is at most 60 seconds for logs, metrics, and traces, and at most 300 seconds for insight.
+- p90 completion lag is at most 60 seconds for logs, metrics, traces, and error tracking, and at most 300 seconds for insight.
 - `alerts_platform_configurations_overdue{owner="platform"} == 0`.
   Source-owned configurations are listed too, but their due times belong to the source's own stack.
 

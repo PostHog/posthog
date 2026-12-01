@@ -149,7 +149,7 @@ This keeps endpoint behavior declarative and easy to extend.
 
 ### Source behaviour goes in the source, never in the API layer
 
-The `warehouse_sources` presentation layer (`products/warehouse_sources/backend/presentation/views/external_data_source.py`, `external_data_schema.py`) must stay source-agnostic.
+The `warehouse_sources` presentation layer (`products/warehouse_sources/backend/presentation/views/external_data_source/`, `external_data_schema.py`) must stay source-agnostic.
 Do **not** add `if source_type == ExternalDataSourceType.X` / `source.is_direct_<engine>` branches there — a CI guard (`.github/scripts/check-dwh-source-agnostic.py`) blocks new ones.
 
 When a source needs behaviour the API must invoke, expose it on the source instead:
@@ -389,7 +389,7 @@ Guidelines:
 
 ### Connection fields vs sync settings
 
-Each top-level key in a source's `job_inputs` has one kind. The kind decides where the value is stored. `products/warehouse_sources/sources/common/job_input_classification.py` resolves it. `split_job_inputs` returns the five parts, and `merge_job_inputs` joins them again without loss.
+Each top-level key in a source's `job_inputs` has one kind. The kind decides where the value is stored. `products/warehouse_sources/backend/temporal/data_imports/sources/common/job_input_classification.py` resolves it. `split_job_inputs` returns the five parts, and `merge_job_inputs` joins them again without loss.
 
 - **Connection** (the default): a value needed to authenticate or reach the third party. Examples are API keys, tokens, passwords, credential IDs (`aws_access_key_id`, `key_id`), host, port, user, database name, account, tenant or project ids, region, base URLs, the SSH tunnel, TLS certificates and keys, auth-method selects and OAuth `*_integration_id` pointers. Connection values move to an `Integration` row for the source, so do not read them from the model field directly. Use `SourceInputsStore` (below).
 - **Reference**: a pointer to an existing `Integration` row, such as `bing_ads_integration_id`. Every `SourceFieldOauthConfig` field is a reference, so you set no flag. The value stays in `job_inputs`.
@@ -423,7 +423,7 @@ A subclass inherits the override of its parent, so a subclass of an overriding s
 
 The result is frozen in the generated file `facade/credential_kinds.py` (`CREDENTIAL_KINDS`), because a kind is stored data. Never change the kind of a released source. A test fails when the file is out of date, when a kind is longer than 32 characters, or when two source types share a kind.
 
-Each credential kind also has a default auth type: the `credential_auth_type` property on the source class. The default on `BaseSource` (`derive_credential_auth_type` in `products/warehouse_sources/sources/common/credential_auth_type.py`) reads the connection fields:
+Each credential kind also has a default auth type: the `credential_auth_type` property on the source class. The default on `BaseSource` (`derive_credential_auth_type` in `products/warehouse_sources/backend/temporal/data_imports/sources/common/credential_auth_type.py`) reads the connection fields:
 
 - `oauth`: the source has an OAuth field and no typed-in connection field.
 - `token`: the source has exactly one typed-in field, and it is a secret.
@@ -822,6 +822,7 @@ If undocumented, keep parsing/merge logic conservative and add a short code comm
 - **One layer owns the retries of a request.** `RESTClient` retries its own requests (5 attempts by default) and turns the adapter retries off for them. A bespoke call on a tracked session keeps the adapter retries (3 retries, `GET`/`HEAD`/`OPTIONS` only).
 - **Retry waits are bounded.** One request takes at most `DATA_WAREHOUSE_SOURCE_RETRY_BUDGET_SECONDS` (300 s), from the start of its first try, with all retries and waits. Each try gets only the time that is left, so a read timeout on a retry can be shorter than the one you set. A source that retries a request in its own loop must share one deadline across its tries. Use `retry_with_deadline(...)` from `common/http` in place of tenacity's `retry(...)`, on a function that sends one logical request. For a `Retrying(...)` object, add `| stop_at_request_deadline()` to its `stop` and call it inside `with request_deadline():`. A hand-written loop runs inside `with request_deadline():` and checks `request_deadline_allows_wait(seconds)` before each wait. `RESTClient` fails a request with a retryable error when the server asks for a wait above `DATA_WAREHOUSE_SOURCE_MAX_RETRY_AFTER_SECONDS` (300 s). For a vendor with a longer rate limit window, set `retry_after_max_seconds` and `retry_budget_seconds` in the client config.
 - **Do not call `time.sleep` for a backoff or a rate limit hold.** Call `interruptible_wait()` from `common/interruptible_wait.py`. It ends the wait when the worker starts to shut down and the run can resume. Pass `safe_point=` only from a position where the staged cursor covers no row that the source still holds.
+- **Poll an async report or export job with `poll_until_done()`** from `common/async_job.py` (re-exported by the SDK). Do not write your own sleep loop. The `check` callable makes one status request and returns a `JobStatus`: `done=True` with the `result` (for example the download URL), `failed=True`, or pending with the vendor status in `message`. The helper waits through `interruptible_wait`. Set the limit as `budget_seconds`, not as a count of attempts. Pass `failed_error=` and `timeout_error=` to keep the vendor's error type and copy, because the retryable and non-retryable error lists match on that copy. Pass `safe_point=` when the job id is saved or the source holds no rows at the poll. When the resume state does not keep the job, catch `WorkerShuttingDownError`, cancel or delete the job, and raise again, so the next worker does not find a second job in the vendor's queue. Send the cancel as one request with a short timeout and no retries, because the worker is shutting down. Set `wait_first=True` when the vendor rejects a status check right after the job starts. To read the downloaded file, use `iter_file_rows()` from `common/file_parsing.py`. The `singular`, `clari`, `marketo` and `sumo_logic` sources are examples.
 - **When a bespoke client must retry a request itself** (a `POST`, a status the adapter does not retry, or more tries than the adapter gives), use `vendor_retry()` from the SDK. Do not write a `<Vendor>RetryableError` class, a `429 or >= 500` check, a `Retry-After` parser or a `tenacity` decorator. In the decorated function, call `raise_for_retryable_status(response, vendor=...)`, then `raise_for_status_redacted(response, url=...)` when the URL carries a credential. `vendor_retry` turns the adapter retries off for its requests, waits as long as the server asks (`parse_retry_after`, the same parser as `RESTClient`), shares one deadline across its tries, and fails at once when the server asks for more than `DATA_WAREHOUSE_SOURCE_MAX_RETRY_AFTER_SECONDS`. Give `retry_on=` for a vendor condition, such as an unexpected body, and `safe_point=reach_safe_point` only when the caller holds no rows that its staged cursor covers.
 - Only write your own `tenacity` loop for a condition that `vendor_retry` cannot express. If you do, disable transport retries so they don't compound: `make_tracked_session(retry=Retry(total=0))`.
 - Keep timeout/retry settings near the top of the module for easy tuning.
@@ -913,7 +914,7 @@ If new:
      fail-closed message, so code and charts can ship before the secret values exist.
      This settings and `oauth_config_for_kind()` wiring is still required for the OAuth connect flow in the web app.
      Source code that runs during a sync must read PostHog-owned credentials (client ids, client secrets, developer tokens,
-     service-account keys) with `credentials_service.get_secret(s)` from `products/warehouse_sources/sources/common/credentials_service.py`, not `settings.X`.
+     service-account keys) with `credentials_service.get_secret(s)` from `products/warehouse_sources/backend/temporal/data_imports/sources/common/credentials_service.py`, not `settings.X`.
      Resolve them inside the function that needs them, never at import time.
    - If the provider's token response has **no account identifier** (e.g. Resend), decode the
      access-token JWT and set `id_path` / `name_path` from a claim (`sub`), mirroring the reddit/bing

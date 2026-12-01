@@ -1,5 +1,6 @@
 ---
 name: signals-scout-anomaly-detection
+disable-model-invocation: true
 scout-display-name: Anomaly detection
 description: >
   Signals scout that surfaces anomalies in the project's saved insights — bursts, drops,
@@ -16,6 +17,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: anomaly_detection
 scout-precheck-query: |

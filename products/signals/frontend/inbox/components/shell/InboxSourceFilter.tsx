@@ -84,7 +84,7 @@ export function InboxSourceFilter(): JSX.Element {
     const { setSourceFilter } = useActions(inboxFiltersLogic)
     const { sourceConfigs, sourceConfigsLoading } = useValues(signalSourcesLogic)
     const { loadSourceConfigs } = useActions(signalSourcesLogic)
-    const { scoutConfigs, scoutConfigsLoading } = useValues(scoutFleetLogic)
+    const { scoutConfigs, scoutConfigsLoading, scoutNamesBySkill } = useValues(scoutFleetLogic)
     const { loadScoutConfigs } = useActions(scoutFleetLogic)
     const [visible, setVisible] = useState(false)
     const [search, setSearch] = useState('')
@@ -101,7 +101,7 @@ export function InboxSourceFilter(): JSX.Element {
         ? [...sources, ...scouts].find((choice) => sameSelection(selection, choice))
         : undefined
     const label = !selectedChoice
-        ? inboxSourceFilterLabel(sourceProductFilter, scoutFilter)
+        ? inboxSourceFilterLabel(sourceProductFilter, scoutFilter, scoutNamesBySkill)
         : selectedChoice.kind === 'scout'
           ? `Scout · ${selectedChoice.label}`
           : selectedChoice.label
@@ -176,6 +176,8 @@ export function InboxSourceFilter(): JSX.Element {
                 size="small"
                 type="secondary"
                 aria-label={`Source: ${label}`}
+                tooltip={`Source: ${label}`}
+                truncate
                 sideAction={
                     hasSelection
                         ? {
@@ -189,7 +191,7 @@ export function InboxSourceFilter(): JSX.Element {
                 }
                 data-attr="inbox-filter-source"
             >
-                <span className="max-w-[200px] truncate">{label}</span>
+                <span className="block max-w-[200px] truncate">{label}</span>
             </LemonButton>
         </LemonDropdown>
     )

@@ -195,6 +195,36 @@ export const ReportsNarrow: Story = {
     },
 }
 
+const TAGGED_REPORT_TAGS = ['billing', 'silent-failure', 'payments', 'retry-logic', 'customer-impact']
+const taggedReports = allReports.map((report, index) =>
+    index === 0 ? { ...report, tags: TAGGED_REPORT_TAGS } : report
+)
+
+export const ReportsTagFilter: Story = {
+    parameters: {
+        featureFlags: { ...meta.parameters?.featureFlags, [FEATURE_FLAGS.INBOX_TAG_FILTER]: true },
+        testOptions: { snapshotBrowsers: [] },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:id/signals/reports/tag_options/': () => [
+                    200,
+                    { tags: [...TAGGED_REPORT_TAGS, 'docs-gap', 'onboarding'] },
+                ],
+                '/api/projects/:id/signals/reports': () => [
+                    200,
+                    { results: taggedReports, count: taggedReports.length, next: null, previous: null },
+                ],
+            },
+        }),
+    ],
+    play: async ({ canvas }) => {
+        await userEvent.click(await canvas.findByLabelText('Tags: any'))
+        await waitFor(() => expect(within(document.body).getByText('docs-gap')).toBeVisible())
+    },
+}
+
 export const WithValueSummary: Story = {
     parameters: {
         featureFlags: {
@@ -248,6 +278,7 @@ const findingsRuns = [
         skill_name: 'signals-scout-error-tracking',
         emitted_count: 2,
         emitted_finding_ids: ['checkout-500s', 'invite-null-email'],
+        sent_message_count: 0,
         emitted_report_ids: [],
         created_at: '2026-06-10T18:00:00Z',
     },
@@ -256,6 +287,7 @@ const findingsRuns = [
         skill_name: 'signals-scout-session-replay',
         emitted_count: 1,
         emitted_finding_ids: ['rage-clicks-billing'],
+        sent_message_count: 0,
         emitted_report_ids: [reportTabReports[0].id],
         created_at: '2026-06-10T12:00:00Z',
     },
@@ -364,7 +396,7 @@ export const SettingsWithSpendBilling: Story = {
                     period_billable_credits: 0,
                     quota_limited: true,
                 },
-                '/api/billing': () => [
+                '/api/organizations/:organization_id/billing/': () => [
                     200,
                     {
                         ...billingJson,

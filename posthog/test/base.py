@@ -30,6 +30,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
 
 import sqlparse
+from clickhouse_driver.errors import ServerException
 from clickhouse_pool import ChPool
 from clickhouse_pool.pool import TooManyConnections
 from rest_framework.test import (
@@ -46,6 +47,7 @@ from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.sources_cache import clear_sources_cache
 from posthog.hogql.printer import prepare_and_print_ast
+from posthog.hogql.team_first_prewhere import _events_last_year_cache, _recent_events_last_year
 from posthog.hogql.visitor import clone_expr
 
 from posthog import rate_limit, redis
@@ -82,8 +84,13 @@ from posthog.clickhouse.query_log_archive import (
     SHARDED_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
     WRITABLE_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
 )
+from posthog.clickhouse.replay_metadata_purge import (
+    DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+    REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+)
 from posthog.cloud_utils import TEST_clear_instance_license_cache
 from posthog.dataclasses import frozen
+from posthog.errors import CHQueryErrorUnknownTable
 from posthog.helpers.two_factor_session import code_based_verification_token_generator
 from posthog.hogql_queries.ai.ai_table_resolver import AI_EVENT_NAMES as _AI_EVENT_TYPES
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
@@ -97,16 +104,6 @@ from posthog.models.channel_type.sql import (
     DROP_CHANNEL_DEFINITION_DICTIONARY_SQL,
     DROP_CHANNEL_DEFINITION_TABLE_SQL,
 )
-from posthog.models.cohortmembership.sql import (
-    COHORT_MEMBERSHIP_MV_SQL,
-    COHORT_MEMBERSHIP_TABLE_SQL,
-    COHORT_MEMBERSHIP_WRITABLE_TABLE_SQL,
-    DROP_COHORT_MEMBERSHIP_KAFKA_TABLE_SQL,
-    DROP_COHORT_MEMBERSHIP_MV_SQL,
-    DROP_COHORT_MEMBERSHIP_TABLE_SQL,
-    DROP_COHORT_MEMBERSHIP_WRITABLE_TABLE_SQL,
-    KAFKA_COHORT_MEMBERSHIP_TABLE_SQL,
-)
 from posthog.models.event.sql import (
     DISTRIBUTED_EVENTS_JSON_TABLE,
     DISTRIBUTED_EVENTS_JSON_TABLE_SQL,
@@ -116,6 +113,7 @@ from posthog.models.event.sql import (
     EVENTS_JSON_DATA_TABLE,
     EVENTS_JSON_TABLE_SQL,
     EVENTS_TABLE_SQL,
+    TRUNCATE_EVENTS_JSON_RECENT_TABLE_SQL,
     TRUNCATE_EVENTS_RECENT_TABLE_SQL,
     WRITABLE_EVENTS_DATA_TABLE,
     WRITABLE_EVENTS_JSON_TABLE,
@@ -239,10 +237,7 @@ from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.sql import TRUNCATE_COHORTPEOPLE_TABLE_SQL
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
-from products.event_definitions.backend.models.property_definition import (
-    DROP_PROPERTY_DEFINITIONS_TABLE_SQL,
-    PROPERTY_DEFINITIONS_TABLE_SQL,
-)
+from products.event_definitions.backend.sql import DROP_PROPERTY_DEFINITIONS_TABLE_SQL, PROPERTY_DEFINITIONS_TABLE_SQL
 from products.product_analytics.backend.facade.models import Insight
 
 events_cache_tests: list[dict[str, Any]] = []
@@ -763,20 +758,25 @@ class PostHogTestCase(SimpleTestCase):
         # assertNumQueries blocks: production workers serve requests with this cache warm
         # (60s TTL), and counting the cold reads would make every exact-count test depend
         # on which events-schema mode CI is running. The deferred-revenue-views gate is read
-        # on the same database-build path, so it is warmed for the same reason.
+        # on the same database-build path, so it is warmed for the same reason, as is the
+        # persons-on-events mode.
         get_instance_setting("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA")
         get_instance_setting("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS")
         get_instance_setting("HOGQL_DEFERRED_REVENUE_VIEWS_ENABLED")
-
-        if get_instance_setting("PERSON_ON_EVENTS_ENABLED"):
-            from posthog.models.team import util
-
-            util.can_enable_actor_on_events = True
+        get_instance_setting("PERSON_ON_EVENTS_ENABLED")
 
         if self._shares_organization_and_user_across_tests():
             _setup_test_project_and_team(self)
         elif not self.CLASS_DATA_LEVEL_SETUP:
             _setup_test_data(self)
+
+        # The team event volume cache is keyed on team ids, which repeat across tests, so clear it.
+        # Then warm it for this test's team. The cold read compares `computed_at` with the wall clock,
+        # so inside an assertNumQueries or query snapshot block it would add a query whose text
+        # changes on every run. A test that writes a TeamEventVolume row clears the cache again.
+        _events_last_year_cache.clear()
+        if self.team is not None:
+            _recent_events_last_year(self.team.pk)
 
     def tearDown(self):
         from posthog.test.persons import has_unflushed_persons, reset_persons_state
@@ -2164,7 +2164,12 @@ def run_clickhouse_statement_in_parallel(statements: list[str]) -> None:
             try:
                 future.result()
             except Exception as exc:
-                if hasattr(exc, "code") and exc.code == 60 and "posthog_test" in str(exc):
+                driver_error = exc.__cause__ if isinstance(exc, CHQueryErrorUnknownTable) else exc
+                if (
+                    isinstance(driver_error, ServerException)
+                    and driver_error.code == 60
+                    and "posthog_test." in (driver_error.message or "")
+                ):
                     continue
                 exceptions.append(exc)
 
@@ -2249,7 +2254,6 @@ def _kafka_tables_for_tests() -> list[str]:
         return []
     return [
         KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL(),
-        KAFKA_COHORT_MEMBERSHIP_TABLE_SQL(),
         KAFKA_PRECALCULATED_EVENTS_TABLE_SQL(),
         KAFKA_PRECALCULATED_PERSON_PROPERTIES_TABLE_SQL(),
     ]
@@ -2280,6 +2284,7 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
         DROP_WEB_PRE_AGGREGATED_TEAM_SELECTION_DICTIONARY_SQL(),
         DROP_ADHOC_EVENTS_DELETION_TABLE_SQL(),
         *[drop_sql() for drop_sql in DROP_CLEANUP_SNAPSHOT_TABLE_SQL],
+        DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL(),
     ]
     drop_and_truncate_tables = [
         DROP_CHANNEL_DEFINITION_TABLE_SQL,
@@ -2300,10 +2305,6 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
         DROP_WEB_BOUNCES_SQL(),
         DROP_WEB_STATS_STAGING_SQL(),
         DROP_WEB_BOUNCES_STAGING_SQL(),
-        DROP_COHORT_MEMBERSHIP_TABLE_SQL(),
-        DROP_COHORT_MEMBERSHIP_WRITABLE_TABLE_SQL(),
-        DROP_COHORT_MEMBERSHIP_KAFKA_TABLE_SQL(),
-        DROP_COHORT_MEMBERSHIP_MV_SQL(),
         DROP_PRECALCULATED_EVENTS_SHARDED_TABLE_SQL(),
         DROP_PRECALCULATED_EVENTS_DISTRIBUTED_TABLE_SQL(),
         DROP_PRECALCULATED_EVENTS_WRITABLE_TABLE_SQL(),
@@ -2318,6 +2319,7 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
         DROP_SHARDED_PREAGGREGATION_RESULTS_TABLE_SQL(),
         TRUNCATE_COHORTPEOPLE_TABLE_SQL,
         TRUNCATE_EVENTS_RECENT_TABLE_SQL(),
+        TRUNCATE_EVENTS_JSON_RECENT_TABLE_SQL(),
         TRUNCATE_GROUPS_TABLE_SQL,
         TRUNCATE_PERSON_DISTINCT_ID2_TABLE_SQL,
         TRUNCATE_PERSON_DISTINCT_ID_OVERRIDES_TABLE_SQL(),
@@ -2352,7 +2354,6 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
         WEB_PRE_AGGREGATED_TEAM_SELECTION_TABLE_SQL(),
         SHARDED_QUERY_LOG_ARCHIVE_V3_TABLE_SQL(),
         QUERY_LOG_ARCHIVE_V3_BUFFER_TABLE_SQL(),
-        COHORT_MEMBERSHIP_TABLE_SQL(),
         PRECALCULATED_EVENTS_SHARDED_TABLE_SQL(),
         PRECALCULATED_PERSON_PROPERTIES_SHARDED_TABLE_SQL(),
         SHARDED_PREAGGREGATION_RESULTS_TABLE_SQL(),
@@ -2378,7 +2379,6 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
             DISTRIBUTED_QUERY_LOG_ARCHIVE_OPS_TABLE_SQL(),
             WRITABLE_QUERY_LOG_ARCHIVE_V3_TABLE_SQL(),
             *_kafka_tables_for_tests(),
-            COHORT_MEMBERSHIP_WRITABLE_TABLE_SQL(),
             PRECALCULATED_EVENTS_DISTRIBUTED_TABLE_SQL(),
             PRECALCULATED_EVENTS_WRITABLE_TABLE_SQL(),
             PRECALCULATED_PERSON_PROPERTIES_DISTRIBUTED_TABLE_SQL(),
@@ -2399,9 +2399,9 @@ def reset_clickhouse_database(materialized_event_properties: tuple[str, ...] = (
             SESSIONS_VIEW_SQL(),
             ADHOC_EVENTS_DELETION_TABLE_SQL(),
             *[table_sql() for table_sql in CLEANUP_SNAPSHOT_TABLE_SQL],
+            REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL(),
             CUSTOM_METRICS_VIEW(include_counters=True),
             WEB_PRE_AGGREGATED_TEAM_SELECTION_DATA_SQL(),
-            COHORT_MEMBERSHIP_MV_SQL(),
             PRECALCULATED_EVENTS_MV_SQL(),
             PRECALCULATED_PERSON_PROPERTIES_MV_SQL(),
             QUERY_LOG_ARCHIVE_V3_MV_SQL(),

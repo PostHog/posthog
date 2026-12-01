@@ -733,12 +733,199 @@ export interface ScannerSnapshotApi {
     variant_sampling_rates?: ScannerSnapshotApiVariantSamplingRates
 }
 
+export type ClassifierOutputApiScannerType =
+    (typeof ClassifierOutputApiScannerType)[keyof typeof ClassifierOutputApiScannerType]
+
+export const ClassifierOutputApiScannerType = {
+    Classifier: 'classifier',
+} as const
+
+export interface TextSegmentApi {
+    kind?: 'text'
+    value: string
+}
+
+export interface ChipSegmentApi {
+    kind?: 'chip'
+    /** @minimum 0 */
+    timestamp_ms: number
+}
+
+export interface ClassifierOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ClassifierOutputApiScannerType
+    /** Subset of the scanner's configured tag vocabulary. */
+    tags: string[]
+    /** Open-text tags emitted by the LLM when the scanner has `allow_freeform_tags=True`; lowercase, deduped. */
+    tags_freeform?: string[]
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the tag choice in concrete moments. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+}
+
+export type ExperimentOutputApiScannerType =
+    (typeof ExperimentOutputApiScannerType)[keyof typeof ExperimentOutputApiScannerType]
+
+export const ExperimentOutputApiScannerType = {
+    Experiment: 'experiment',
+} as const
+
+export type SummaryChapterKindEnumApi = (typeof SummaryChapterKindEnumApi)[keyof typeof SummaryChapterKindEnumApi]
+
+export const SummaryChapterKindEnumApi = {
+    Activity: 'activity',
+    Idle: 'idle',
+} as const
+
+/**
+ * One persisted chapter, on the session clock the player seeks to; chapters are in order and never overlap.
+ *
+ * Inactive time between chapters is a gap, listed in `SummarizerOutput.inactive_periods`. Chapters stored
+ * before that list existed can carry `kind: idle` entries, which readers skip.
+ */
+export interface SummaryChapterApi {
+    kind?: SummaryChapterKindEnumApi
+    /** @minimum 0 */
+    start_ms: number
+    /** @minimum 0 */
+    end_ms: number
+    title: string
+    thumbnail_ms?: number | null
+}
+
+/**
+ * A stretch the replay player marked inactive, which the analysis video cut out.
+ */
+export interface InactivePeriodApi {
+    /** @minimum 0 */
+    start_ms: number
+    /** @minimum 0 */
+    end_ms: number
+}
+
+/**
+ * Persisted output: the summarizer's shape under its own discriminator, so search and the
+ * summary readers work unchanged. The session's variant is not model output; the workflow
+ * stores it beside `model_output` in `scanner_result`.
+ */
+export interface ExperimentOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ExperimentOutputApiScannerType
+    title?: string
+    summary?: string
+    summary_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    chapters?: SummaryChapterApi[]
+    inactive_periods?: InactivePeriodApi[]
+}
+
+export type MonitorOutputApiScannerType = (typeof MonitorOutputApiScannerType)[keyof typeof MonitorOutputApiScannerType]
+
+export const MonitorOutputApiScannerType = {
+    Monitor: 'monitor',
+} as const
+
+export type MonitorOutputVerdictEnumApi = (typeof MonitorOutputVerdictEnumApi)[keyof typeof MonitorOutputVerdictEnumApi]
+
+export const MonitorOutputVerdictEnumApi = {
+    Yes: 'yes',
+    No: 'no',
+    Inconclusive: 'inconclusive',
+} as const
+
+/**
+ * Persisted output: `reasoning` is plain prose; `reasoning_segments` is the same prose pre-split into render-ready text + chip segments.
+ */
+export interface MonitorOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: MonitorOutputApiScannerType
+    /** Did the condition described in the scanner intent occur during the session? `yes` if it did, `no` if it didn't, `inconclusive` only when the session genuinely does not provide enough signal to decide. */
+    verdict: MonitorOutputVerdictEnumApi
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the verdict in concrete moments from the video and events. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+}
+
+export type ScorerOutputApiScannerType = (typeof ScorerOutputApiScannerType)[keyof typeof ScorerOutputApiScannerType]
+
+export const ScorerOutputApiScannerType = {
+    Scorer: 'scorer',
+} as const
+
+export interface ScorerOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: ScorerOutputApiScannerType
+    /** Numeric score on the configured scale. */
+    score: number
+    /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the score in concrete moments. */
+    reasoning: string
+    reasoning_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    /** Echoes `scanner_config.scale.label`; workflow-stamped, not model-generated. */
+    label?: string | null
+}
+
+export type SummarizerOutputApiScannerType =
+    (typeof SummarizerOutputApiScannerType)[keyof typeof SummarizerOutputApiScannerType]
+
+export const SummarizerOutputApiScannerType = {
+    Summarizer: 'summarizer',
+} as const
+
+/**
+ * Persisted output: the summary turn's fields.
+ */
+export interface SummarizerOutputApi {
+    /**
+     * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+     * @minimum 0
+     * @maximum 1
+     */
+    confidence: number
+    key_moment_ms?: number | null
+    scanner_type: SummarizerOutputApiScannerType
+    title?: string
+    summary?: string
+    summary_segments?: (TextSegmentApi | ChipSegmentApi)[]
+    chapters?: SummaryChapterApi[]
+    inactive_periods?: InactivePeriodApi[]
+}
+
+export type ScannerModelOutputApi =
+    | ClassifierOutputApi
+    | ExperimentOutputApi
+    | MonitorOutputApi
+    | ScorerOutputApi
+    | SummarizerOutputApi
+
 /**
  * Mirrors `temporal.types.ScannerResult` for OpenAPI generation.
  */
 export interface ScannerResultApi {
     /** Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`. */
-    model_output: unknown
+    model_output: ScannerModelOutputApi
     /**
      * Number of PostHog Signals emitted from this observation.
      * @minimum 0
@@ -1069,87 +1256,6 @@ export interface VisionSpendSeriesApi {
 }
 
 /**
- * * `summarize_recording` - Summarize recording
- */
-export type BuiltInScanKeyEnumApi = (typeof BuiltInScanKeyEnumApi)[keyof typeof BuiltInScanKeyEnumApi]
-
-export const BuiltInScanKeyEnumApi = {
-    SummarizeRecording: 'summarize_recording',
-} as const
-
-/**
- * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
- * * `gemini-3-flash-preview` - Gemini 3 Flash
- * * `gemini-3.8-flash` - Gemini 3.8 Flash
- */
-export type ScannerModelEnumApi = (typeof ScannerModelEnumApi)[keyof typeof ScannerModelEnumApi]
-
-export const ScannerModelEnumApi = {
-    Gemini35FlashLite: 'gemini-3.5-flash-lite',
-    Gemini3FlashPreview: 'gemini-3-flash-preview',
-    Gemini38Flash: 'gemini-3.8-flash',
-} as const
-
-/**
- * A question asked inline, without saving a scanner first.
- */
-export interface InlineScanConfigApi {
-    /** Run a scan PostHog defines instead of your own prompt. `summarize_recording` is the AI summary the Summarize button in the replay player runs, so its results are shared with that button. Leave out `prompt`, `scanner_type` and `scanner_config` when this is set.
-     *
-     * * `summarize_recording` - Summarize recording */
-    built_in?: BuiltInScanKeyEnumApi
-    /**
-     * What to look for in these sessions, in plain language. The same instruction a saved scanner carries. Required unless `built_in` is set.
-     * @maxLength 20000
-     */
-    prompt?: string
-    /** What the scan produces. Defaults to monitor, an open-ended observation against the prompt. Use `summarizer` for a summary in your own words; use `built_in: summarize_recording` for the Summarize button's summary. An inline scan is keyed by its whole config, so asking the same question again reuses its answers.
-     *
-     * * `monitor` - Monitor
-     * * `classifier` - Classifier
-     * * `scorer` - Scorer
-     * * `summarizer` - Summarizer
-     * * `experiment` - Experiment */
-    scanner_type?: ScannerTypeEnumApi
-    /** Type-specific configuration beyond the prompt: `tags` for a classifier, `scale` for a scorer, optional `length` for a summarizer. Omit it for a monitor. `prompt` belongs in the `prompt` field and is rejected here. */
-    scanner_config?: unknown
-    /** Model to scan with. Determines what each observation costs in credits.
-     *
-     * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
-     * * `gemini-3-flash-preview` - Gemini 3 Flash
-     * * `gemini-3.8-flash` - Gemini 3.8 Flash */
-    model?: ScannerModelEnumApi
-}
-
-/**
- * Body of POST /vision/requests/ - the sessions plus a saved scanner or an inline question.
- */
-export interface CreateObservationRequestApi {
-    /**
-     * Session recording IDs to scan, at most 200 per request. Scans start until the in-flight limit or monthly credit quota is reached; the rest are reported as skipped rather than failing the whole request. Duplicates are dropped.
-     * @maxItems 200
-     * @items.maxLength 128
-     */
-    session_ids: string[]
-    /** A saved scanner to apply to the sessions. Pass this or `inline`, not both. */
-    scanner_id?: string
-    /** A question to ask without saving a scanner first. Asking the same question again reuses the answers already given for the same sessions. Pass this or `scanner_id`, not both. */
-    inline?: InlineScanConfigApi
-    /**
-     * Any unique string per logical request, such as a UUID. Sending the same key again returns the first request instead of starting new scans, so a retry after a timeout never charges twice.
-     * @maxLength 200
-     */
-    idempotency_key?: string
-    /**
-     * Your own id for this request, such as a ticket or job id. Returned unchanged.
-     * @maxLength 200
-     */
-    reference?: string
-    /** Hold the scans until every session has been quiet for 35 minutes, so each one is scanned whole. Use it when the sessions may still be recording. A scan of a live session sees only part of it, and its observation can't be replaced later. Sessions still active after 6 hours are scanned as they are. */
-    wait_for_session_end?: boolean
-}
-
-/**
  * * `running` - Running
  * * `completed` - Completed
  */
@@ -1263,6 +1369,87 @@ export interface ObservationRequestApi {
 }
 
 /**
+ * * `summarize_recording` - Summarize recording
+ */
+export type BuiltInScanKeyEnumApi = (typeof BuiltInScanKeyEnumApi)[keyof typeof BuiltInScanKeyEnumApi]
+
+export const BuiltInScanKeyEnumApi = {
+    SummarizeRecording: 'summarize_recording',
+} as const
+
+/**
+ * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
+ * * `gemini-3-flash-preview` - Gemini 3 Flash
+ * * `gemini-3.8-flash` - Gemini 3.8 Flash
+ */
+export type ScannerModelEnumApi = (typeof ScannerModelEnumApi)[keyof typeof ScannerModelEnumApi]
+
+export const ScannerModelEnumApi = {
+    Gemini35FlashLite: 'gemini-3.5-flash-lite',
+    Gemini3FlashPreview: 'gemini-3-flash-preview',
+    Gemini38Flash: 'gemini-3.8-flash',
+} as const
+
+/**
+ * A question asked inline, without saving a scanner first.
+ */
+export interface InlineScanConfigApi {
+    /** Run a scan PostHog defines instead of your own prompt. `summarize_recording` is the AI summary the Summarize button in the replay player runs, so its results are shared with that button. Leave out `prompt`, `scanner_type` and `scanner_config` when this is set.
+     *
+     * * `summarize_recording` - Summarize recording */
+    built_in?: BuiltInScanKeyEnumApi
+    /**
+     * What to look for in these sessions, in plain language. The same instruction a saved scanner carries. Required unless `built_in` is set.
+     * @maxLength 20000
+     */
+    prompt?: string
+    /** What the scan produces. Defaults to monitor, an open-ended observation against the prompt. Use `summarizer` for a summary in your own words; use `built_in: summarize_recording` for the Summarize button's summary. An inline scan is keyed by its whole config, so asking the same question again reuses its answers.
+     *
+     * * `monitor` - Monitor
+     * * `classifier` - Classifier
+     * * `scorer` - Scorer
+     * * `summarizer` - Summarizer
+     * * `experiment` - Experiment */
+    scanner_type?: ScannerTypeEnumApi
+    /** Type-specific configuration beyond the prompt: `tags` for a classifier, `scale` for a scorer, optional `length` for a summarizer. Omit it for a monitor. `prompt` belongs in the `prompt` field and is rejected here. */
+    scanner_config?: unknown
+    /** Model to scan with. Determines what each observation costs in credits.
+     *
+     * * `gemini-3.5-flash-lite` - Gemini 3.5 Flash Lite
+     * * `gemini-3-flash-preview` - Gemini 3 Flash
+     * * `gemini-3.8-flash` - Gemini 3.8 Flash */
+    model?: ScannerModelEnumApi
+}
+
+/**
+ * Body of POST /vision/requests/ - the sessions plus a saved scanner or an inline question.
+ */
+export interface CreateObservationRequestApi {
+    /**
+     * Session recording IDs to scan, at most 200 per request. Scans start until the in-flight limit or monthly credit quota is reached; the rest are reported as skipped rather than failing the whole request. Duplicates are dropped.
+     * @maxItems 200
+     * @items.maxLength 128
+     */
+    session_ids: string[]
+    /** A saved scanner to apply to the sessions. Pass this or `inline`, not both. */
+    scanner_id?: string
+    /** A question to ask without saving a scanner first. Asking the same question again reuses the answers already given for the same sessions. Pass this or `scanner_id`, not both. */
+    inline?: InlineScanConfigApi
+    /**
+     * Any unique string per logical request, such as a UUID. Sending the same key again returns the first request instead of starting new scans, so a retry after a timeout never charges twice.
+     * @maxLength 200
+     */
+    idempotency_key?: string
+    /**
+     * Your own id for this request, such as a ticket or job id. Returned unchanged.
+     * @maxLength 200
+     */
+    reference?: string
+    /** Hold the scans until every session has been quiet for 35 minutes, so each one is scanned whole. Use it when the sessions may still be recording. A scan of a live session sees only part of it, and its observation can't be replaced later. Sessions still active after 6 hours are scanned as they are. */
+    wait_for_session_end?: boolean
+}
+
+/**
  * * `ai` - AI draft
  * * `template` - Template
  * * `scratch` - From scratch
@@ -1302,6 +1489,56 @@ export interface ScannerExperimentTargetingApi {
      * @nullable
      */
     variant?: string | null
+}
+
+/**
+ * * `experiment` - Experiment
+ */
+export type ScannerScopeKindEnumApi = (typeof ScannerScopeKindEnumApi)[keyof typeof ScannerScopeKindEnumApi]
+
+export const ScannerScopeKindEnumApi = {
+    Experiment: 'experiment',
+} as const
+
+/**
+ * * `all_at_creation` - Every variant the experiment had when the scanner was made
+ * * `user` - A subset someone picked
+ */
+export type VariantsSourceEnumApi = (typeof VariantsSourceEnumApi)[keyof typeof VariantsSourceEnumApi]
+
+export const VariantsSourceEnumApi = {
+    AllAtCreation: 'all_at_creation',
+    User: 'user',
+} as const
+
+/**
+ * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
+ */
+export interface ScannerExperimentScopeApi {
+    /** The kind of scope. Only `experiment` exists today.
+     *
+     * * `experiment` - Experiment */
+    kind: ScannerScopeKindEnumApi
+    /**
+     * The experiment whose exposed sessions the scanner watches.
+     * @minimum 1
+     */
+    experiment_id: number
+    /**
+     * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
+     * @maxItems 128
+     * @items.maxLength 400
+     */
+    variants?: string[]
+    /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
+     *
+     * * `all_at_creation` - Every variant the experiment had when the scanner was made
+     * * `user` - A subset someone picked */
+    variants_source?: VariantsSourceEnumApi
+    /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
+    balance?: boolean
+    /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
+    start_on_launch?: boolean
 }
 
 /**
@@ -1408,6 +1645,13 @@ export interface ReplayScannerApi {
     emits_signals?: boolean
     /** The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed. */
     experiment_targeting?: ScannerExperimentTargetingApi | null
+    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead. */
+    scope?: ScannerExperimentScopeApi | null
+    /**
+     * What this scanner's scope watches, for a reader that cannot see the experiment.
+     * @nullable
+     */
+    readonly scope_summary: string | null
     /** Increments on every config-changing save. Observations snapshot this value. */
     readonly scanner_version: number
     /**
@@ -1572,6 +1816,13 @@ export interface PatchedReplayScannerApi {
     emits_signals?: boolean
     /** The experiment this scanner's targeting watches, if any. Set null when the experiment targeting is removed. */
     experiment_targeting?: ScannerExperimentTargetingApi | null
+    /** Which sessions the scanner watches beyond its filters, and the label it gives each one. Null on a scanner that has no scope watches every session the filters match. A stored scope can be narrowed or widened but not removed, because its experiment is fixed after creation; make a new scanner to watch every session instead. */
+    scope?: ScannerExperimentScopeApi | null
+    /**
+     * What this scanner's scope watches, for a reader that cannot see the experiment.
+     * @nullable
+     */
+    readonly scope_summary?: string | null
     /** Increments on every config-changing save. Observations snapshot this value. */
     readonly scanner_version?: number
     /**
@@ -2254,13 +2505,13 @@ export interface SignalScoutConfigOptionsApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     write_scopes?: string[]
     /**
-     * Report actions this scout may start on inbox reports, from `make_it_green`. Empty by default, so every start is refused. A scout cannot send its own message with an action. Each action starts an agent run with the full access of the person the scout's runs act as, so only that person can add one. A project admin can remove one. A scoped API key needs `inbox:write` and `task:write`. A dry run never holds the grant. Applies from the scout's next run.
-     * @maxItems 1
+     * Report actions this scout may start on inbox reports, from `make_it_green` and `resolve_conflicts`. Empty by default. A scout cannot send its own message with an action. Each action starts an agent run with the full access of the person the scout's runs act as, so only that person can add one. A project admin can remove one. A scoped API key needs `inbox:write` and `task:write`. A dry run never holds the grant. Applies from the scout's next run.
+     * @maxItems 2
      */
     report_actions?: string[]
     /**
@@ -2269,6 +2520,13 @@ export interface SignalScoutConfigOptionsApi {
      * @maximum 20
      */
     max_report_actions_per_day?: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @minimum 0
+     * @maximum 32767
+     * @nullable
+     */
+    max_messages_per_day?: number | null
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     lifecycle_locked?: boolean
     /**
@@ -2474,6 +2732,69 @@ export const SignalScoutConfigManagedByEnumApi = {
     Background: 'background',
 } as const
 
+/**
+ * * `slack_dm` - Slack direct message
+ * * `slack_channel` - Slack channel
+ */
+export type SignalScoutMessageDeliveryTargetTypeEnumApi =
+    (typeof SignalScoutMessageDeliveryTargetTypeEnumApi)[keyof typeof SignalScoutMessageDeliveryTargetTypeEnumApi]
+
+export const SignalScoutMessageDeliveryTargetTypeEnumApi = {
+    SlackDm: 'slack_dm',
+    SlackChannel: 'slack_channel',
+} as const
+
+export interface SignalScoutMessageTargetApi {
+    type: SignalScoutMessageDeliveryTargetTypeEnumApi
+    /**
+     * Slack member ID, for `slack_dm`.
+     * @maxLength 255
+     */
+    user?: string
+    /**
+     * Slack channel ID, for `slack_channel`. Never a shared channel.
+     * @maxLength 255
+     */
+    channel?: string
+}
+
+export interface SignalScoutMessageRouteApi {
+    /**
+     * Slug the scout names to send on this route.
+     * @maxLength 64
+     * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+     */
+    key: string
+    /**
+     * When the scout should send, shown in its run prompt.
+     * @maxLength 300
+     */
+    when: string
+    /**
+     * @minItems 1
+     * @maxItems 5
+     */
+    to: SignalScoutMessageTargetApi[]
+}
+
+/**
+ * Output destinations plus message routes. Only the config create and update paths take routes, so the
+ * scout and source-product create tools keep their schemas small.
+ */
+export interface SignalScoutRoutedOutputDestinationsApi {
+    /** Slack destination for each emitted scout finding or report. Null or omitted disables Slack delivery. */
+    slack?: SignalScoutSlackDestinationApi | null
+    /** The CDP destination another product provisioned for this scout's reports. Null or omitted means no webhook. Unlike Slack, Signals does not deliver this itself: the reference lives here so the owning product can manage the destination's lifecycle. */
+    webhook?: SignalScoutWebhookDestinationApi | null
+    /** Whether this scout's reports appear in the shared inbox. Defaults to true. Set false to keep the reports this scout authors out of the inbox and its Slack notifications, for example for a digest scout read in Slack. Reports this scout only edits are not affected. An update that omits this key keeps the stored value. */
+    inbox?: boolean
+    /**
+     * Routes the scout may message on, through `slack.integration_id`. Omit to keep, `[]` to clear.
+     * @maxItems 10
+     */
+    messages?: SignalScoutMessageRouteApi[]
+}
+
 export type ScoutPrecheckQuerySourceEnumApi =
     (typeof ScoutPrecheckQuerySourceEnumApi)[keyof typeof ScoutPrecheckQuerySourceEnumApi]
 
@@ -2565,7 +2886,7 @@ export interface SignalScoutConfigApi {
      */
     readonly run_cron_schedule: string | null
     /** Destinations that receive each finding or report this scout emits. Empty when none is configured. */
-    readonly output_destinations: SignalScoutOutputDestinationsApi
+    readonly output_destinations: SignalScoutRoutedOutputDestinationsApi
     /**
      * Optional JSON Schema (draft 2020-12) describing ONE structured record this scout produces via `scout-record-output` — e.g. a per-report quality judgment (`{"type": "object", "properties": {"verdict": {"enum": ["good", "bad", "unsure"]}, "reason": {"type": "string"}}, "required": ["verdict", "reason"]}`). The root must be `"type": "object"`. Setting a schema turns the structured-output channel on: the run prompt renders the schema and every submitted record is validated against it and recorded in the project as a `$scout_structured_output` event, queryable like any event. The channel also requires emit — a dry-run scout has nowhere to record to. Cardinality is the scout's call (one record per run, one per judged entity, ...). Null = channel off. Setting a schema requires skill-authoring authorization (the `llm_skill:write` scope and skill editor access) since the scout reads it verbatim in its prompt; clearing it needs only the config write. Records validate against the schema in force when the run was dispatched.
      * @nullable
@@ -2598,13 +2919,13 @@ export interface SignalScoutConfigApi {
      */
     repositories?: string[]
     /**
-     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide and object-level, so a scout holding `dashboard:write` can update or delete any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
-     * @maxItems 16
+     * Write access granted to this one scout, as scope strings. The grantable set is `account_note:write`, `alert:write`, `annotation:write`, `canvas:write`, `customer_task:write`, `dashboard:write`, `event_definition:write`, `experiment:write`, `feature_request:write`, `hog_flow_proposal:write`, `insight:write`, `llm_skill:write`, `notebook:write`, `replay_scanner:write`, `ticket:write`, `warehouse_table:write`, `warehouse_view:write`. A new scout starts with `notebook:write` when this field is omitted. Empty means the scout reads the project and writes only its findings and its own memory. Each scope is project-wide, so a scout holding `dashboard:write` can change any dashboard in the project, not only ones it made. `ticket:write` lets the scout update tickets, manage saved views, and add private notes. Scouts cannot send public replies, compose emails, change existing notes, or change customer identity fields. Ticket changes can start workflows that message customers. `event_definition:write` lets the scout change the tags on event definitions and nothing else. `account_note:write` lets the scout write and retag notes on Customer analytics accounts. Its notes are always tagged `scout` and with its skill name, and the account notes API refuses its deletes. Account notes are also notebooks, so `notebook:write` can still edit or trash one. Grant only what this scout maintains. Only the person the scout's runs act as (whoever authored it) or a project admin can set it, and a scoped API key must itself carry each scope it grants. A dry run (`emit=false`) never holds the grant, and a run that acts as a project member other than the author holds only the default scopes. Applies from the scout's next run.
+     * @maxItems 17
      */
     readonly write_scopes: readonly string[]
     /**
-     * Report actions this scout may start on inbox reports, from `make_it_green`. Empty by default, so every start is refused. A scout cannot send its own message with an action. Each action starts an agent run with the full access of the person the scout's runs act as, so only that person can add one. A project admin can remove one. A scoped API key needs `inbox:write` and `task:write`. A dry run never holds the grant. Applies from the scout's next run.
-     * @maxItems 1
+     * Report actions this scout may start on inbox reports, from `make_it_green` and `resolve_conflicts`. Empty by default. A scout cannot send its own message with an action. Each action starts an agent run with the full access of the person the scout's runs act as, so only that person can add one. A project admin can remove one. A scoped API key needs `inbox:write` and `task:write`. A dry run never holds the grant. Applies from the scout's next run.
+     * @maxItems 2
      */
     readonly report_actions: readonly string[]
     /**
@@ -2613,6 +2934,17 @@ export interface SignalScoutConfigApi {
      * @maximum 20
      */
     readonly max_report_actions_per_day: number
+    /**
+     * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+     * @nullable
+     */
+    readonly max_messages_per_day: number | null
+    /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
+    readonly message_cap: number
+    /** The project default message limit, which applies while `max_messages_per_day` is null. */
+    readonly message_cap_default: number
+    /** The highest `max_messages_per_day` this project allows. */
+    readonly message_cap_ceiling: number
     /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
     readonly lifecycle_locked: boolean
     /**
@@ -2637,7 +2969,7 @@ export interface SignalScoutConfigApi {
      * @nullable
      */
     readonly effective_precheck_query: string | null
-    /** Where `effective_precheck_query` comes from: `config` (this scout's `precheck_query`), `skill_default` (the default its skill ships), or `off` (no pre-check runs). */
+    /** Where `effective_precheck_query` comes from: `config` (this scout's `precheck_query`), `skill_default` (the default its skill ships), or `off` (no pre-check runs). `skill_default` with a null `effective_precheck_query` means the scout runs a built-in check in code. */
     readonly precheck_query_source: ScoutPrecheckQuerySourceEnumApi
     /**
      * When a scheduled run last evaluated this scout's pre-check. A skipped run writes no run row, so this stays recent while `last_run_at` ages. Null if no pre-check has run.
@@ -3506,6 +3838,15 @@ export type VisionObservationsSearchSuggestionsRetrieveParams = {
     scanner_id?: string
 }
 
+export type VisionRequestsListParams = {
+    /**
+     * Only requests made with this `reference`. Returns the newest 20 of the last 30 days at most.
+     * @minLength 1
+     * @maxLength 200
+     */
+    reference: string
+}
+
 export type VisionScannersListParams = {
     /**
      * Filter to scanners created by the given user IDs (comma-separated).
@@ -3520,7 +3861,7 @@ export type VisionScannersListParams = {
      */
     enabled?: string
     /**
-     * Filter to scanners whose targeting watches the given experiment.
+     * Filter to scanners whose scope watches the given experiment.
      */
     experiment_id?: string
     /**
@@ -3540,6 +3881,12 @@ export type VisionScannersListParams = {
      */
     scanner_type?: string
     /**
+     * Filter to scanners whose scope is of this kind.
+     *
+     * * `experiment` - Experiment
+     */
+    scope_kind?: VisionScannersListScopeKind
+    /**
      * Case-insensitive substring match across name, description, and the prompt in scanner_config.
      */
     search?: string
@@ -3548,6 +3895,12 @@ export type VisionScannersListParams = {
      */
     tags?: string
 }
+
+export type VisionScannersListScopeKind = (typeof VisionScannersListScopeKind)[keyof typeof VisionScannersListScopeKind]
+
+export const VisionScannersListScopeKind = {
+    Experiment: 'experiment',
+} as const
 
 export type VisionScannersImpactRetrieveParams = {
     /**

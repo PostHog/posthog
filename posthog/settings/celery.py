@@ -28,10 +28,14 @@ CELERY_IMPORTS: list[str] = [
     "posthog.api.oauth.provisioning_review",
     "posthog.caching.warming",
     "posthog.email",
+    "posthog.integrations.mirror.purge",
+    "posthog.integrations.mirror.tasks",
+    "posthog.integrations.mirror.reconcile",
     "posthog.models.product_intent.product_intent",
     "posthog.models.scoping",
     "posthog.query_cache.tasks",
     "posthog.scoping_audit",
+    "posthog.tasks.quota_migration",
     # Not a `<app>/tasks.py`, so autodiscovery walks past it — the app package holds a `tasks/`
     # namespace package instead, and importing that doesn't reach the module inside.
     "products.tasks.backend.tasks.tasks",

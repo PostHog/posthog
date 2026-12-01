@@ -5,7 +5,11 @@ from structlog import get_logger
 
 from products.signals.backend.contracts import SCOPE_CONFIG_KEYS
 from products.signals.backend.emission.fetchers.data_warehouse import data_warehouse_record_fetcher
-from products.signals.backend.emission.registry import SignalEmitterOutput, SignalSourceTableConfig
+from products.signals.backend.emission.registry import (
+    PreviewRecordDisplay,
+    SignalEmitterOutput,
+    SignalSourceTableConfig,
+)
 from products.signals.backend.enums import SignalSourceProduct, SignalSourceType
 
 logger = get_logger(__name__)
@@ -141,6 +145,9 @@ LINEAR_ISSUES_CONFIG = SignalSourceTableConfig(
     partition_field_is_datetime_string=True,
     fields=REQUIRED_FIELDS + EXTRA_FIELDS,
     where_clause=f"JSONExtractString(state, 'type') NOT IN ({', '.join(repr(s) for s in LINEAR_IGNORED_STATE_TYPES)})",
+    # HogQL's `!=` is true for null, so the null check must stay explicit.
+    emittable_where="description IS NOT NULL AND description != ''",
+    preview_record=PreviewRecordDisplay(id="id", identifier="identifier", title="title", url="url"),
     # Every Linear issue belongs to exactly one team, so a team allowlist covers the whole workspace.
     scope_field="JSONExtractString(team, 'id')",
     scope_config_key=SCOPE_CONFIG_KEYS[(SignalSourceProduct.LINEAR, SignalSourceType.ISSUE)],

@@ -8,7 +8,7 @@ import { Button } from '@posthog/quill'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { NotFound } from 'lib/components/NotFound'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-import { SceneExport } from 'scenes/sceneTypes'
+import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -19,6 +19,9 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 import { EmailSuspensionBanner } from '../EmailSuspensionBanner'
 import { EngagementEventsBanner } from '../EngagementEventsBanner'
 import { MessagingTabActions } from '../MessagingTabActions'
+import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolButton'
+import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
+import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { TransactionalRoute, transactionalRouteFor } from './transactionalRoute'
 import { TransactionalTabs } from './TransactionalTabs'
 import { TransactionalEmailWizard } from './wizard/TransactionalEmailWizard'
@@ -37,6 +40,7 @@ export function TransactionalScene(): JSX.Element {
     const lastRoute = useRef<TransactionalRoute>(route ?? 'transactional')
     lastRoute.current = route ?? lastRoute.current
     const currentTab = lastRoute.current === 'webhooks' && !showWebhooks ? 'transactional' : lastRoute.current
+    useMessagingSurfaceArrival(Scene.Transactional, showTransactional ? currentTab : null)
 
     if (!showTransactional) {
         return <NotFound object="page" />
@@ -57,6 +61,7 @@ export function TransactionalScene(): JSX.Element {
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <TransactionalTabs currentTab={currentTab} showWebhooks={showWebhooks} />
+            <ProviderImportModal />
         </SceneContent>
     )
 }
@@ -70,28 +75,31 @@ function TransactionalSceneActions({ tab }: { tab: Exclude<TransactionalRoute, '
         return <MessagingTabActions tab={tab} channelsUrl={urls.transactional('channels')} />
     }
     return (
-        <AccessControlAction
-            resourceType={AccessControlResourceType.Workflow}
-            minAccessLevel={AccessControlLevel.Editor}
-        >
-            {todayRailNav ? (
-                <Button
-                    data-attr="new-transactional-email"
-                    onClick={() => router.actions.push(urls.transactionalNew())}
-                    variant="primary"
-                >
-                    New transactional email
-                </Button>
-            ) : (
-                <LemonButton
-                    data-attr="new-transactional-email"
-                    to={urls.transactionalNew()}
-                    type="primary"
-                    size="small"
-                >
-                    New transactional email
-                </LemonButton>
-            )}
-        </AccessControlAction>
+        <>
+            <ImportFromAnotherToolButton entryPoint="transactional" dataAttr="transactional-import-from-another-tool" />
+            <AccessControlAction
+                resourceType={AccessControlResourceType.Workflow}
+                minAccessLevel={AccessControlLevel.Editor}
+            >
+                {todayRailNav ? (
+                    <Button
+                        data-attr="new-transactional-email"
+                        onClick={() => router.actions.push(urls.transactionalNew())}
+                        variant="primary"
+                    >
+                        New transactional email
+                    </Button>
+                ) : (
+                    <LemonButton
+                        data-attr="new-transactional-email"
+                        to={urls.transactionalNew()}
+                        type="primary"
+                        size="small"
+                    >
+                        New transactional email
+                    </LemonButton>
+                )}
+            </AccessControlAction>
+        </>
     )
 }

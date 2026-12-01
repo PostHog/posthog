@@ -1,34 +1,30 @@
 """Contract types for today: what the product returns to its API, MCP tools and other products."""
 
-from collections.abc import Callable
 from dataclasses import field
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+from typing import Any
 
 from pydantic.dataclasses import dataclass
 
 from posthog.dataclasses import frozen
 
+from products.highlights.backend.facade.contracts import HighlightMetric
+from products.highlights.backend.facade.enums import HighlightInterval, HighlightLabel, HighlightMetricReason
+
 from .enums import (
     CitedSource,
     FigureSourceKind,
     FigureText,
-    HighlightInterval,
-    HighlightLabel,
-    HighlightMetricReason,
     HighlightPinStatus,
     HighlightPriority,
     HighlightsStatus,
-    HighlightUnit,
+    HogAccessory,
     ImpactNumberKey,
     KeyClauseRole,
     PulseSlotStatus,
+    SeasonalActionKind,
+    SeasonalItemIcon,
 )
-
-if TYPE_CHECKING:
-    from posthog.models import Team, User
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -160,54 +156,6 @@ class JevTimedOut(Exception):
 
 
 @dataclass(frozen=True)
-class HighlightValueFormat:
-    format: str | None
-    prefix: str | None
-    postfix: str | None
-    decimal_places: int | None
-
-
-@dataclass(frozen=True)
-class HighlightMover:
-    label: str
-    value: float
-    change_pct: float | None
-
-
-@dataclass(frozen=True)
-class HighlightExperimentResult:
-    metric_name: str
-    variant: str
-    control: str
-    variants: int
-    significant: bool
-    favorable: bool
-    exposures: int
-
-
-@dataclass(frozen=True)
-class HighlightMetric:
-    key: str
-    name: str
-    value: float
-    unit: HighlightUnit
-    change_pct: float | None
-    series: list[float]
-    interval: HighlightInterval = HighlightInterval.DAY
-    url: str | None = None
-    value_format: HighlightValueFormat | None = None
-    period_starts: list[date] = field(default_factory=list)
-    reason: HighlightMetricReason | None = None
-    dashboard_name: str | None = None
-    dashboard_id: int | None = None
-    opened_days: int | None = None
-    last_opened: date | None = None
-    movers: list[HighlightMover] = field(default_factory=list)
-    previous_value: float | None = None
-    experiment: HighlightExperimentResult | None = None
-
-
-@dataclass(frozen=True)
 class HighlightItem:
     key: str
     source: str
@@ -274,33 +222,9 @@ class Highlights:
     pulse_slots: list[PulseSlot] | None = None
 
 
-class DailyValueNotReady(Exception):
-    """A source raises this when a value it needs is still being computed. Today retries the source soon."""
-
-
-@frozen
-class HighlightCandidate:
-    """One fact a source offers to "For you today". Today ranks every candidate and shows the best few."""
-
-    key: str
-    label: HighlightLabel
-    # Today shows at most two items of one family, so a product cannot fill the list alone.
-    family: str
-    importance: float
-    relevance: float
-    title: str
-    detail: str
-    url: str | None = None
-    series: list[float] | None = None
-    # Items of different families that share a ref are about the same object, so Today shows one of them.
-    ref: str | None = None
-    # Today sets this to the name of the source that found the item.
-    source: str = ""
-
-
 @frozen
 class HighlightDetection:
-    """A notable move in a series, as `highlight_helpers.detect` reports it."""
+    """A notable move in a series, as `highlight_trends.detect` reports it."""
 
     kind: str
     strength: float
@@ -312,41 +236,57 @@ class HighlightDetection:
     same_weekday: bool = False
 
 
-@frozen
-class HighlightFindings:
-    items: tuple[HighlightCandidate, ...] = ()
-    pulse: tuple[HighlightMetric, ...] = ()
+@dataclass(frozen=True)
+class SeasonalAction:
+    kind: SeasonalActionKind
+    prompt: str | None = None
+    path: str | None = None
+    button_text: str | None = None
+    url: str | None = None
 
 
-class HighlightContext(Protocol):
-    """What Today gives a source's `find`: the viewer, their local day, and Today's cache and error guard."""
-
-    team: "Team"
-    user: "User"
-    today: date
-    hidden: frozenset[str]
-
-    def allows(self, *required: str) -> bool: ...
-
-    # Caches one value per team, property restrictions and day, so every viewer with the same
-    # restrictions shares it. Never compute a per-viewer value here. Prefix `name` with the source name.
-    def daily(self, name: str, compute: Callable[[], T]) -> T: ...
-
-    def guard(self, name: str, provider: Callable[[], T], default: T) -> T: ...
+@dataclass(frozen=True)
+class SeasonalChoice:
+    key: str
+    title: str
+    detail: str
+    path: str
+    button_text: str
+    done: bool
 
 
-@frozen
-class HighlightSource:
-    """A product's contribution to "For you today".
+@dataclass(frozen=True)
+class SeasonalChecklistItem:
+    key: str
+    title: str
+    description: str
+    icon: SeasonalItemIcon | None
+    action: SeasonalAction
+    done: bool | None
+    choices: list[SeasonalChoice] = field(default_factory=list)
+    choices_title: str | None = None
 
-    A product declares its sources in `HIGHLIGHT_SOURCES` in `backend/facade/today_highlights.py`.
-    Today finds that module by name, so a new source changes no file in Today.
-    """
 
-    # Unique across products and stable: Today keys stored results and analytics by it, so a rename breaks them.
-    name: str
-    find: Callable[[HighlightContext], HighlightFindings]
-    # Today skips the source when the viewer's API scopes or access controls do not cover these.
-    scopes: tuple[str, ...] = ()
-    pulse_order: int = 0
-    number_names: Callable[["Team", "User", list[str]], dict[str, str]] | None = None
+@dataclass(frozen=True)
+class SeasonalChecklist:
+    campaign: str
+    title: str
+    description: str
+    reason: str | None
+    badge: str | None
+    bubble: str
+    done_title: str
+    done_description: str
+    accessories: list[HogAccessory]
+    snow: bool
+    lights: bool
+    items: list[SeasonalChecklistItem]
+    completed_keys: list[str] = field(default_factory=list)
+    dismissed: bool = False
+
+
+@dataclass(frozen=True)
+class SeasonalProgress:
+    campaign: str
+    completed_keys: list[str]
+    dismissed: bool

@@ -22,6 +22,7 @@ import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
+import type { MockSignature } from '~/mocks/utils'
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
 import { dataVisualizationLogic } from '~/queries/nodes/DataVisualization/dataVisualizationLogic'
 import * as queryRunner from '~/queries/query'
@@ -39,6 +40,7 @@ import { ChartDisplayType, InsightShortId, InsightModel } from '~/types'
 
 import { BIEditorView, DEFAULT_BI_CONFIG, buildBIQuery } from 'products/business_intelligence/frontend/biEditorTypes'
 import { metricsLogic } from 'products/data_catalog/frontend/metricsLogic'
+import { connectionSelectorLogic } from 'products/data_warehouse/frontend/shared/logics/connectionSelectorLogic'
 import { CONNECTION_SAVE_AS_VIEW_REASON } from 'products/data_warehouse/frontend/shared/viewEngine'
 import { sqlEditorDraftStorage } from 'products/data_warehouse/frontend/sqlEditorDraftStorage'
 
@@ -1678,6 +1680,11 @@ describe('sqlEditorLogic', () => {
             })
             visualizationLogic.mount()
 
+            logic.actions.setSourceQuery({
+                ...MOCK_INSIGHT_QUERY,
+                source: { ...MOCK_INSIGHT_QUERY.source, variables: {} },
+            })
+            expect(logic.values.hasEditorChanges).toEqual(false)
             expect(editorRootLogic.values.updateInsightButtonEnabled).toEqual(false)
 
             logic.actions.setQueryInput('SELECT count() FROM events WHERE event = $pageview')
@@ -2113,6 +2120,49 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.metricPrefill).toBeNull()
         })
 
+        const updateOpenMetric = (): void => {
+            logic.actions.setEditingMetricName(PREFILL.name)
+            logic.actions.updateEditingMetric()
+        }
+
+        it.each([
+            ['saving a new metric', {}, (): void => logic.actions.saveAsMetricSubmit(PREFILL)],
+            [
+                'updating a metric on a direct connection',
+                { connectionId: 'connection-1', sendRawQuery: true },
+                updateOpenMetric,
+            ],
+            ['updating a metric on managed Trino', { executionTarget: 'managed_trino' as const }, updateOpenMetric],
+        ])('leaves editor state out of the definition when %s', async (_case, engineFields, save) => {
+            const definitions: Record<string, unknown>[] = []
+            const recordDefinition: MockSignature = async ({ request }) => {
+                definitions.push(((await request.json()) as Record<string, any>).definition)
+                return [200, { name: PREFILL.name }]
+            }
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/data_catalog/metrics/': recordDefinition,
+                    '/api/projects/:team_id/data_catalog/metrics/:name/approve/': () => [200, {}],
+                },
+                patch: { '/api/projects/:team_id/data_catalog/metrics/:name/': recordDefinition },
+            })
+            mountEditor()
+            router.actions.push(urls.sqlEditor())
+            await expectLogic(logic).toDispatchActions(['createTab'])
+            logic.actions.setQueryInput('SELECT count() FROM events')
+            logic.actions.setSourceQuery({
+                ...logic.values.sourceQuery,
+                source: { ...logic.values.sourceQuery.source, variables: {}, filters: {}, ...engineFields },
+            })
+
+            save()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(definitions).toEqual([
+                { kind: NodeKind.HogQLQuery, query: 'SELECT count() FROM events', ...engineFields },
+            ])
+        })
+
         it('asks before it overwrites a taken name, and lands the overwrite as proposed', async () => {
             const createBodies: Record<string, any>[] = []
             let approvals = 0
@@ -2399,6 +2449,7 @@ describe('sqlEditorLogic', () => {
                 source: { ...logic.values.sourceQuery.source, variables: {} },
             })
             expect(logic.values.isSourceQueryLastRun).toBe(true)
+            expect(logic.values.hasEditorChanges).toBe(false)
             logic.actions.setSourceQuery({
                 ...logic.values.sourceQuery,
                 source: {
@@ -2409,6 +2460,7 @@ describe('sqlEditorLogic', () => {
                 },
             })
             expect(logic.values.isSourceQueryLastRun).toBe(false)
+            expect(logic.values.hasEditorChanges).toBe(true)
         })
 
         it('treats changed filters as different from the latest run', async () => {
@@ -3501,7 +3553,7 @@ describe('sqlEditorLogic', () => {
             expect(logic.values.sendRawQueryEnabled).toEqual(false)
         })
 
-        it('forces raw SQL mode when the selected connection does not support HogQL', async () => {
+        it.each([true, false])('handles a raw-only connection with allowRawSql=%s', async (allowRawSql) => {
             useMocks({
                 get: {
                     '/api/projects/:team_id/external_data_sources/connections/': [
@@ -3522,6 +3574,7 @@ describe('sqlEditorLogic', () => {
             })
             logic = sqlEditorLogic({
                 tabId: TAB_ID,
+                allowRawSql,
                 monaco: createMockMonaco(),
                 editor: createMockEditor(),
             })
@@ -3532,12 +3585,53 @@ describe('sqlEditorLogic', () => {
             router.actions.push(urls.sqlEditor(), undefined, { q: 'SELECT 1', c: 'raw-conn-1' })
 
             await expectLogic(logic).toDispatchActions(['setSourceQuery', 'createTab', 'updateTab'])
-            await expectLogic(logic).toDispatchActions(['setSendRawQuery'])
+            await expectLogic(connectionSelectorLogic()).toFinishAllListeners()
+            await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.selectedConnectionSupportsHogQL).toEqual(false)
-            expect(logic.values.sourceQuery.source.sendRawQuery).toEqual(true)
-            expect(logic.values.sendRawQueryEnabled).toEqual(true)
-            expect(String(router.values.hashParams.raw)).toEqual('1')
+            expect(logic.values.sourceQuery.source.sendRawQuery).toEqual(allowRawSql ? true : undefined)
+            expect(logic.values.sendRawQueryEnabled).toEqual(allowRawSql)
+            expect(router.values.hashParams.raw).toEqual(allowRawSql ? 1 : undefined)
+        })
+
+        it('keeps raw SQL disabled across bindings and source changes for the same tab', async () => {
+            logic = sqlEditorLogic({
+                tabId: TAB_ID,
+                monaco: createMockMonaco(),
+                editor: createMockEditor(),
+            })
+            logic.mount()
+            router.actions.push(urls.sqlEditor(), undefined, { q: 'SELECT 1', c: 'conn-123', raw: '1' })
+            await expectLogic(logic).toDispatchActions(['setSourceQuery', 'createTab', 'updateTab'])
+
+            const restrictedBinding = sqlEditorLogic({ tabId: TAB_ID, allowRawSql: false })
+            const unmountRestrictedBinding = restrictedBinding.mount()
+            const binding = sqlEditorLogic({ tabId: TAB_ID, allowRawSql: undefined })
+            const unmountBinding = binding.mount()
+            try {
+                expect(binding.values.rawSqlAllowed).toBe(false)
+                binding.actions.setSendRawQuery(true)
+                binding.actions.setExecutionTarget('managed_trino')
+                expect(binding.values.sourceQuery.source.executionTarget).toBeUndefined()
+
+                binding.actions.setSourceQuery({
+                    ...binding.values.sourceQuery,
+                    source: {
+                        ...binding.values.sourceQuery.source,
+                        connectionId: 'conn-456',
+                        sendRawQuery: true,
+                    },
+                })
+                await expectLogic(binding).toFinishAllListeners()
+
+                expect(binding.values.sourceQuery.source.connectionId).toBe('conn-456')
+                expect(binding.values.sourceQuery.source.sendRawQuery).toBeUndefined()
+                expect(binding.values.activeTab?.sourceQuery?.source.sendRawQuery).toBeUndefined()
+                expect(binding.values.sendRawQueryEnabled).toBe(false)
+            } finally {
+                unmountBinding()
+                unmountRestrictedBinding()
+            }
         })
 
         it('strips legacy top-level connection ids when source query changes', async () => {

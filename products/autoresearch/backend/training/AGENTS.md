@@ -50,12 +50,21 @@ The other half is `../inference/`, which consumes what this package produces and
   A stopped run keeps its iterations and still counts against the daily training run limit.
 - `promotion.py`
   Champion selection. `complete_training_run()` is the single entry point, used both by the training-run `complete` API action and by `ingestion.py`.
-  A challenger must beat the incumbent by `CHAMPION_PROMOTION_MARGIN` (0.005 holdout AUC) to be promoted — near-ties keep the incumbent rather than churning the champion on noise.
+  A challenger must beat the bar by `CHAMPION_PROMOTION_MARGIN` (0.005 holdout AUC) to be promoted — near-ties keep the incumbent rather than churning the champion on noise.
+  A holdout score compares only inside one materialization, so the bar is the run's baseline when it has one: the kept, scored iteration whose `baseline_of_model` is the current champion. It refits the champion's recipe, unchanged, on the run's materialization. The brief asks for it as iteration 0 when `needs_baseline()` is true for the champion. Recording accepts `baseline_of_model` only for the current champion, and on one iteration per run.
+  With a baseline, `_select_best_iteration()` selects the best other iteration when it beats the baseline by the margin (`promotion_reason` `beat_champion`), else the baseline itself (`refreshed`: the same recipe, fitted on fresh data). Either way the selected iteration becomes the champion, so after a run with a baseline the champion was fitted in that run. The new model records the baseline's score as `baseline_holdout_auc` in its metrics.
+  A `refreshed` run summary records `champion_promoted: false` and `champion_refreshed: true`, so the research schedule ends explore as for a run that found no better model. The fit, the scorability check and the rollback apply to a refresh as to any promotion, and a rollback sets both flags to false.
+  A run with no baseline compares the best iteration with the champion's stored `holdout_score`, as before, and logs `autoresearch_promotion_no_baseline`. A champion that any candidate replaces (`_replacement_reason()`: cold start, stub, unscorable, part-day anchors) needs no baseline, and the run ignores one.
   `_detect_uploaded_bundle()` decides whether the new model gets an `artifact_prefix` (bundle path) or only a recorded recipe (legacy path).
   The bundle is written once per run, so a losing iteration can overwrite it: the uploaded `features.sql` must match the `feature_sql` recorded by the selected iteration, whitespace aside, or promotion raises rather than publishing a champion whose recipe and score describe other code.
   `complete_training_run()` reads the bundle and enters the run's `team_scope()` before it opens the transaction, because the `TaskRun` safety net calls it from a worker thread with no request scope, and object-storage calls must not run under the row lock.
   The agent's `report_notebook_short_id` goes into the run summary only if that notebook exists in the run's team. A bad id or a failed check stores an empty value and never fails completion.
   The run and each iteration carry an optional `headline` for the Agent research tab. The write serializers collapse its whitespace and cut it to `HEADLINE_MAX_LENGTH` (60) characters rather than reject it, so a long or missing headline never fails a run.
+  The run also stores the agent's optional verdict on what the pipeline's research should do next: `verdict` (`continue`, `refresh_only`, `wait_for_outcomes` or `needs_attention`), `verdict_reason` and `verdict_next_run_in_days`. The `complete` serializer drops an unknown verdict, cuts the reason to `VERDICT_REASON_MAX_LENGTH` (300) characters, drops an interval below 1 and cuts one above `VERDICT_NEXT_RUN_IN_DAYS_MAX` (365), so a bad verdict never fails a run. A reason or an interval without a valid verdict is not stored. The `TaskRun` safety net completes with no verdict.
+  The verdict is evidence, like an iteration's `status` and `agent_confidence`. Nothing schedules from it yet: the research schedule and the pipeline status do not read it.
+  Completion also stores the backend's own facts in the run summary under `research_evidence`, so a verdict can be checked against data the agent did not write (`evidence.py`).
+  The training-run read serializer returns it as `research_evidence`.
+  A failure to compute it logs `autoresearch_research_evidence_failed` and stores nothing. It runs under a savepoint, so it never fails completion.
   A promoted bundle-backed model is fitted. A bundle-backed challenger is fitted only when it enters the shadow set (see `shadow_set.py`). The fit runs after commit and never changes the completion result.
   A successful challenger fit sets `metrics.model_fitted`, and a failed one only logs. A challenger without `model_fitted` stays out of the shadow set.
   After a champion fit, `check_scorability()` runs the bundle's `features.sql` against today's inference anchors under `BATCH_QUERY`. A passing check records `scorability_elapsed_s` and `scorability_rows_read` in the model metrics and sets `model_fitted`.
@@ -64,6 +73,13 @@ The other half is `../inference/`, which consumes what this package produces and
   A recipe-only champion is not checked.
   A champion whose scheduled scoring runs failed with a repeatable `failure_kind` on the last two prediction dates, with no success after the first of them, is unscorable (`find_unscorable_champion()` in `../inference/failures.py`). Any candidate replaces it whatever the margin, with `promotion_reason` `replaced_unscorable` in the model metrics, and the fit and the scorability check still roll back a candidate that cannot score either. The brief tells the agent the failure kind and the onset date. A rescue run (see `../temporal/AGENTS.md`) also tells the agent to prefer a cheap model that scores over a higher holdout score.
   A champion whose metrics lack `anchor_alignment: "utc_day"` was trained on T0s at any second (see `../dataset/AGENTS.md`), so its holdout score is inflated and is no bar. Any candidate replaces it whatever the margin, with `promotion_reason` `replaced_anchor_change`. Every new model records `anchor_alignment`.
+- `evidence.py`
+  `compute_research_evidence()` runs at completion, after the run is saved as completed, and reads only rows the backend wrote. The only agent input it depends on is which iteration was kept and scored, through the promotion that selection decided. Nothing acts on the record yet.
+  - `research_runs_since_gain`: completed research runs since the last run whose model was promoted with `promotion_reason` `beat_champion`, this run included. A `refreshed` run is not a gain, and nor is a cold start or a replacement. A promotion that rolled back records `champion_promoted: false` on its run and is no gain either. Rescue runs do not count.
+  - `champion_validated_dates`: the prediction dates with a realized result for the champion after this run, read through `latest_validation_runs()` in `../evaluation/history.py` (at most `EVIDENCE_VALIDATION_GROUPS` dates).
+  - `first_outcome_due`: when the champion has no validated date, the date its earliest scored prediction date matures (`matures_at()` in `../evaluation/maturity.py`). A champion that has scored nothing yet scores from the completion date at the earliest.
+  - `consecutive_failed_runs`: the failed research runs in a row just before this run (`trailing_failed_research_runs()` in `schedule.py`). Rescue runs do not count, and a completed run of any kind ends the streak.
+    The record describes the state at completion. A later rollback of the run's champion does not recompute it.
 - `explanation.py`
   The `model_explanation` contract: `top_features` (at most `MAX_TOP_FEATURES`, each a `name`, a non-negative `importance` and a `direction` of `positive` or `negative`), plus an optional `method` and `note`. The `complete` serializer enforces it and sorts the features strongest first, and the brief states it.
   Champions written before the contract stored other shapes (`features` or `feature_importances` lists, a `feature` key, `auc_drop_when_shuffled` or `gain` for the importance, prose directions such as `higher -> less likely`). The rows are not backfilled. `normalize_model_explanation()` maps them on read in the facade and drops entries it cannot read, so the API always returns the typed shape.
@@ -95,9 +111,9 @@ The agent proposes, the backend disposes.
 2. The agent explores with HogQL, tries a feature set plus a model spec, evaluates on holdout, and records the result as an `AutoresearchIteration` with `status` `kept` or `discarded` and its own `agent_confidence`.
    Recording is live — rows appear during the run, not in a batch at the end.
 3. When it is satisfied it uploads the bundle and calls complete.
-4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin, and writes the `AutoresearchModel`.
+4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin against the run's baseline (or the champion's stored score when the run has none), and writes the `AutoresearchModel`.
 
-The agent's `status` on an iteration and its confidence are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses.
+The agent's `status` on an iteration, its confidence and its run `verdict` are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses, and the research schedule is derived from the run history, not from the verdict.
 
 Two things routinely surprise people:
 
