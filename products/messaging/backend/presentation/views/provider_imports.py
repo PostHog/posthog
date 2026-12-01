@@ -318,7 +318,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             report_user_action(
                 request.user,
                 "workflows import run",
-                {"source": data["provider"], "stage": "rejected", "dry_run": False},
+                {"source": data["provider"], "stage": "rejected", "reason": e.reason, "dry_run": False},
                 team=self.team,
                 request=request,
             )
