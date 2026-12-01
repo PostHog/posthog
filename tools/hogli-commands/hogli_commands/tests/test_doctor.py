@@ -54,6 +54,7 @@ from hogli_commands.doctor import (
     _run_ok,
     _sanitize_compose_name,
     _scan_port_holders,
+    _scan_posthog_processes,
     _scan_unheld_via_lsof,
     _select_flox_logs_to_remove,
     _sweepable_cargo_targets,
@@ -595,6 +596,66 @@ def test_cleanup_without_terminal_or_flags_names_the_flag(
 
     assert result.exit_code == 2, result.output
     assert expected_flag in result.output
+
+
+@pytest.mark.parametrize(
+    ("ps_rows", "cwds", "expected_orphans"),
+    [
+        pytest.param(
+            [
+                (900, 1, "{repo}/tools/phrocs/dist/phrocs --detach --config mprocs.yaml"),
+                (901, 900, "/bin/bash -c ./bin/start-frontend"),
+                (902, 901, "node frontend/node_modules/vite/bin/vite.js"),
+            ],
+            {901: "{repo}", 902: "{repo}"},
+            set(),
+            id="live-detached-phrocs-stack",
+        ),
+        pytest.param(
+            [
+                (910, 1, "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
+                (911, 910, "claude"),
+                (912, 911, "node /opt/npx/chrome-devtools-mcp"),
+            ],
+            {910: "/", 912: "{repo}"},
+            set(),
+            id="agent-mcp-under-unlisted-terminal",
+        ),
+        pytest.param(
+            [
+                (920, 1, "/bin/bash -c ./bin/start-backend"),
+                (921, 920, "python manage.py runserver"),
+            ],
+            {920: "{repo}", 921: "{repo}"},
+            {921},
+            id="dev-process-whose-manager-died",
+        ),
+    ],
+)
+def test_scan_marks_only_abandoned_dev_processes_as_orphans(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ps_rows: list[tuple[int, int, str]],
+    cwds: dict[int, str],
+    expected_orphans: set[int],
+) -> None:
+    repo = str(tmp_path)
+    ps_stdout = "\n".join(
+        f"{pid} {ppid} 0.0 1024 Tue Dec 1 09:00:00 2026 {args.format(repo=repo)}" for pid, ppid, args in ps_rows
+    )
+    monkeypatch.setattr("hogli_commands.doctor._get_own_process_tree", set)
+    monkeypatch.setattr(
+        "hogli_commands.doctor.subprocess.run", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=ps_stdout)
+    )
+    monkeypatch.setattr(
+        "hogli_commands.doctor.process_cwds",
+        lambda pids: {pid: cwds[pid].format(repo=repo) for pid in pids if pid in cwds},
+    )
+
+    processes = _scan_posthog_processes(tmp_path)
+
+    assert processes
+    assert {p.pid for p in processes if p.is_orphan} == expected_orphans
 
 
 def test_doctor_ports_silent_when_nothing_foreign(monkeypatch: pytest.MonkeyPatch) -> None:

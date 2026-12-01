@@ -1891,18 +1891,26 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
 
     cwd_by_pid = process_cwds(cwd_pids)
 
-    processes: list[DevProcess] = []
+    def in_repo(cwd: str | None) -> bool:
+        return cwd is not None and (cwd == repo_str or cwd.startswith(repo_prefix))
+
+    owned: list[tuple[_PsLine, str, int]] = []
     for entry, repo_match in candidates:
+        if repo_match or in_repo(cwd_by_pid.get(entry[0])):
+            owned.append((entry, *_find_owner(entry[0], all_procs)))
+
+    # launchd adopts both a dev process whose parent died and every GUI app and
+    # terminal. Only the dev process runs from the repo; apps run from /.
+    root_cwds = process_cwds(sorted({root for _, manager, root in owned if not manager}))
+
+    processes: list[DevProcess] = []
+    for entry, manager, root in owned:
         pid, ppid, cpu, rss, start_time, args = entry
-
-        if not repo_match:
-            cwd = cwd_by_pid.get(pid)
-            if cwd is None or not (cwd == repo_str or cwd.startswith(repo_prefix)):
-                continue
-
         name = _extract_process_name(args)
         category = _categorize_process(args)
-        is_orphan, manager = _resolve_orphan_status(pid, all_procs)
+        is_orphan = not manager and all_procs[root][0] <= 1 and in_repo(root_cwds.get(root))
+        if not manager and not is_orphan:
+            manager = f"{_extract_process_name(all_procs[root][1])} (PID {root})"
 
         processes.append(
             DevProcess(
@@ -1922,37 +1930,26 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
     return processes
 
 
-def _resolve_orphan_status(pid: int, all_procs: dict[int, tuple[int, str]]) -> tuple[bool, str]:
-    """Walk the ancestor chain to determine if a process is orphaned or managed.
+def _find_owner(pid: int, all_procs: dict[int, tuple[int, str]]) -> tuple[str, int]:
+    """Walk up from pid, the process itself included, to the nearest known process manager.
 
-    Returns (is_orphan, manager_description).
-    A process is orphaned if any ancestor has PPID=1 (reparented to launchd).
-    Otherwise, identifies the nearest recognizable manager.
+    Returns (manager_description, 0) when one is found. Otherwise returns ("", root),
+    where root is the topmost ancestor in the process table.
     """
 
     visited: set[int] = {pid}
     current = pid
 
-    while current in all_procs:
+    while True:
         ppid, args = all_procs[current]
-
-        if ppid <= 1:
-            # Reached launchd — this process (or ancestor) is orphaned
-            return True, ""
-
-        # Check if the parent is a known process manager
+        # Check the manager before the parent: a detached phrocs is itself adopted by launchd.
         manager_name = _identify_manager(args)
         if manager_name:
-            return False, f"{manager_name} (PID {current})"
-
-        if ppid in visited:
-            break
+            return f"{manager_name} (PID {current})", 0
+        if ppid <= 1 or ppid not in all_procs or ppid in visited:
+            return "", current
         visited.add(ppid)
         current = ppid
-
-    # Could not determine — treat as managed by unknown parent
-    ppid_of_pid = all_procs[pid][0] if pid in all_procs else 0
-    return False, f"PID {ppid_of_pid}"
 
 
 _KNOWN_MANAGERS = (
