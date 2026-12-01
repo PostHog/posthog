@@ -714,7 +714,7 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         if denied:
             raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
         # The result shows every property its submitter could see, so a reader can't have one hidden that they saw.
-        restricted = get_restricted_properties_with_group_type_index_for_team(user=user, team=self.team)
+        restricted = get_restricted_properties_with_group_type_index_for_team(user=user, team_id=self.team.pk)
         if restricted:
             if RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL not in labels:
                 raise PermissionDenied("This query result can't be read back. Run the query again.")
