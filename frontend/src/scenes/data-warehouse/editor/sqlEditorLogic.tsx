@@ -762,7 +762,7 @@ export interface sqlEditorLogicValues {
     sourceQuery: DataVisualizationNode
     splitQueryRanges: QueryRange[]
     suggestedQueryInput: string
-    suggestedSource: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | 'outdated_draft' | null
+    suggestedSource: 'hogql_fixer' | 'max_ai' | 'outdated_draft' | 'query_history' | 'unsaved_changes' | null
     suggestionPayload: SuggestionPayload | null
     upstream: {
         edges: DataModelingEdge[]
@@ -1299,7 +1299,7 @@ export interface sqlEditorLogicActions {
         suggestedQueryInput: string,
         source?: SuggestionPayload['source']
     ) => {
-        source: 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | 'outdated_draft' | undefined
+        source: 'hogql_fixer' | 'max_ai' | 'outdated_draft' | 'query_history' | 'unsaved_changes' | undefined
         suggestedQueryInput: string
     }
     setUpstreamViewMode: (mode: 'graph' | 'table') => {
@@ -1355,7 +1355,7 @@ export interface sqlEditorLogicMeta {
         placeholderValues: (placeholders: SQLEditorPlaceholder[]) => Record<string, string> | null
         suggestedSource: (
             suggestionPayload: SuggestionPayload | null
-        ) => 'hogql_fixer' | 'max_ai' | 'query_history' | 'unsaved_changes' | 'outdated_draft' | null
+        ) => 'hogql_fixer' | 'max_ai' | 'outdated_draft' | 'query_history' | 'unsaved_changes' | null
         diffShowRunButton: (suggestionPayload: SuggestionPayload | null) => boolean | undefined
         acceptText: (suggestionPayload: SuggestionPayload | null) => string
         rejectText: (suggestionPayload: SuggestionPayload | null) => string
