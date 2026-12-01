@@ -79,12 +79,16 @@ from products.signals.backend.temporal.backfill_error_tracking import (
 )
 from products.signals.backend.temporal.buffer import (
     BufferSignalsWorkflow,
-    check_signal_backlog_activity,
     check_signals_quota_limited_activity,
-    enabled_backlog_signals_activity,
     flush_signals_to_s3_activity,
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
+)
+from products.signals.backend.temporal.buffer_backlog import (
+    check_signal_backlog_activity,
+    delete_signal_backlog_activity,
+    enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
 )
 from products.signals.backend.temporal.custom_agent import CustomSignalAgentWorkflow, run_custom_signal_agent_activity
 from products.signals.backend.temporal.deletion import SignalReportDeletionWorkflow
@@ -248,6 +252,8 @@ ACTIVITIES: list[ActivityDefinition] = [
     flush_signals_to_s3_activity,
     check_signal_backlog_activity,
     enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
+    delete_signal_backlog_activity,
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
     fetch_signal_type_examples_activity,

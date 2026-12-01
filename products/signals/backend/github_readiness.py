@@ -122,6 +122,13 @@ def _suspend_research(team_id: int, report_id: str, reason: GitHubReadinessStatu
     return False
 
 
+def suspend_pending_disconnect(team_id: int, report_id: str, *, recovery: bool = False) -> bool:
+    if not pending_github_disconnect(team_id):
+        return False
+    _suspend_research(team_id, report_id, GitHubReadinessStatus.NOT_CONNECTED, recovery=recovery)
+    return True
+
+
 def check_report_github_readiness(
     team_id: int, report_id: str, reason: str | None = None, *, recovery: bool = False
 ) -> bool:
@@ -134,8 +141,8 @@ def check_report_github_readiness(
         return False
     if recovery and report.research_blocked_at and report.research_blocked_at <= timezone.now() - SIGNAL_BACKLOG_WINDOW:
         return False
-    if pending_github_disconnect(team_id):
-        return _suspend_research(team_id, report_id, GitHubReadinessStatus.NOT_CONNECTED, recovery=recovery)
+    if suspend_pending_disconnect(team_id, report_id, recovery=recovery):
+        return False
     if ResearchAccessPolicy.enabled(team_id):
         return True
     readiness = (

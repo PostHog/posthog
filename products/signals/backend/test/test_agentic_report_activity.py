@@ -47,6 +47,7 @@ from products.signals.backend.models import (
     SignalReportMonitoringAttempt,
     SignalScoutConfig,
     SignalScoutNote,
+    SignalTeamConfig,
 )
 from products.signals.backend.pull_requests import link_pull_request, reconcile_reports_for_pull_request
 from products.signals.backend.repo_corrections import SCOUT_REPOSITORY_REASON
@@ -3049,6 +3050,36 @@ def test_resolve_priority_response(response, previous, expected_explanation, exp
     result, is_new = _resolve_priority_response(response, previous)
     assert is_new is expected_is_new
     assert result.explanation == expected_explanation
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_data_only_research_waits_for_a_disconnect_that_happened_after_selection(ateam, monkeypatch):
+    report = await SignalReport.objects.acreate(team=ateam, status=SignalReport.Status.IN_PROGRESS)
+    await SignalTeamConfig.objects.aupdate_or_create(team=ateam, defaults={"github_disconnect_id": uuid4()})
+    module = "products.signals.backend.temporal.agentic.report"
+    monkeypatch.setattr(f"{module}.resolve_acting_user_id_for_team", lambda *args: 1)
+    research = AsyncMock()
+    monkeypatch.setattr(f"{module}.run_multi_turn_research", research)
+    with (
+        patch(f"{module}.Heartbeater"),
+        patch("products.signals.backend.github_readiness_tasks.resume_github_blocked_reports.delay"),
+    ):
+        with pytest.raises(ApplicationError) as error:
+            await run_agentic_report_activity(
+                RunAgenticReportInput(
+                    team_id=ateam.id,
+                    report_id=str(report.pk),
+                    signals=_build_signals(),
+                    repo_selection=RepoSelectionResult(repository=None, reason="Project data"),
+                    github_optional=True,
+                )
+            )
+    assert error.value.type == "ResearchSuspendedForGitHub"
+    await report.arefresh_from_db()
+    assert report.status == SignalReport.Status.CANDIDATE
+    assert report.research_blocked_reason == "not_connected"
+    research.assert_not_awaited()
 
 
 @pytest.mark.asyncio

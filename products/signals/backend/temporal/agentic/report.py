@@ -42,7 +42,7 @@ from products.signals.backend.auto_start import ReviewerContent
 from products.signals.backend.contracts import MonitoringUnresolvedSignalExtra
 from products.signals.backend.enums import ReportLinkKind, SignalSourceProduct, SignalSourceType, SuggestedSourceProduct
 from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable, ResearchAccessPolicy
-from products.signals.backend.github_readiness import check_report_github_readiness
+from products.signals.backend.github_readiness import check_report_github_readiness, suspend_pending_disconnect
 from products.signals.backend.implementation_authorization import ImplementationAuthorization
 from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalReportArtefact, SignalReportCheck
 from products.signals.backend.receivers import _is_safety_suppressed
@@ -1594,6 +1594,14 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                         type="MonitoringEvidenceUnsafe",
                         non_retryable=True,
                     )
+            if await database_sync_to_async(suspend_pending_disconnect, thread_sensitive=False)(
+                input.team_id, input.report_id
+            ):
+                raise ApplicationError(
+                    "GitHub was disconnected before research started",
+                    type="ResearchSuspendedForGitHub",
+                    non_retryable=True,
+                )
             result = await run_multi_turn_research(
                 research_signals,
                 context,

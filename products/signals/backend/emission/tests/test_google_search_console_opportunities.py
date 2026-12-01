@@ -1,4 +1,5 @@
 import dataclasses
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -192,6 +193,9 @@ class TestGoogleSearchConsoleFetcher(BaseTest):
             result = google_search_console_record_fetcher(self.team, GOOGLE_SEARCH_CONSOLE_CONFIG, self.context)
 
         assert len(result) == 2
+        assert result[0]["_signal_observed_at"] == datetime.fromisoformat(str(result[0]["date"])).replace(
+            tzinfo=UTC
+        ) + timedelta(days=3)
         assert (
             SignalEmissionRecord.objects.filter(
                 team=self.team, source_product="google_search_console", source_type="search_opportunity"
