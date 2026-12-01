@@ -2080,13 +2080,33 @@ class TestPrinter(BaseTest):
             ("toInt64OrZero(event)", "toIntOrZero(event)"),
             ("toInt64OrDefault(event, 3)", "toIntOrDefault(event, 3)"),
             ("toInt64OrDefault(event)", "toIntOrDefault(event)"),
+            ("parseDateTimeBestEffortOrNull(event)", "parseDateTimeBestEffort(event)"),
+            ("toDateTimeOrNull(event)", "toDateTime(event)"),
+            ("toDateOrNull(timestamp)", "toDate(timestamp)"),
+            ("toTimezone(timestamp, 'UTC')", "toTimeZone(timestamp, 'UTC')"),
+            ("toStartOfFiveMinute(timestamp)", "toStartOfFiveMinutes(timestamp)"),
+            ("trimBoth(event)", "trim(event)"),
+            ("leftUTF8(event, 2)", "left(event, 2)"),
+            ("rightUTF8(event, 2)", "right(event, 2)"),
         ]
     )
-    def test_numeric_conversion_aliases_print_as_hogql_names(self, alias_expr: str, hogql_expr: str) -> None:
+    def test_clickhouse_spelling_aliases_print_as_hogql_names(self, alias_expr: str, hogql_expr: str) -> None:
         alias_context = HogQLContext(team_id=self.team.pk)
         hogql_context = HogQLContext(team_id=self.team.pk)
         self.assertEqual(self._expr(alias_expr, alias_context), self._expr(hogql_expr, hogql_context))
         self.assertEqual(alias_context.values, hogql_context.values)
+
+    @parameterized.expand(
+        [
+            ("SHA256(event)", "lower(hex(SHA256(events.event)))"),
+            (
+                "toUnixTimestamp64Micro(timestamp)",
+                "toUnixTimestamp64Micro(toTimeZone(events.timestamp, %(hogql_val_0)s))",
+            ),
+        ]
+    )
+    def test_clickhouse_functions_print(self, expr: str, expected: str) -> None:
+        self.assertEqual(self._expr(expr), expected)
 
     def test_expr_parse_errors(self):
         self._assert_expr_error("", "Empty query")
@@ -5866,30 +5886,57 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
-            ("json_extract_nested", "JSONExtract(properties, 'content', 1, 'Array(Int64)')"),
-            ("json_extract_no_path", "JSONExtract('[1]', 'Array(Nullable(Int64))')"),
-            ("json_extract_keys_and_values", "JSONExtractKeysAndValues(properties, 'content', 'String')"),
+            ("json_extract_nested", "JSONExtract(properties, 'content', 1, 'Array(Int64)')", "JSONExtract"),
+            ("json_extract_no_path", "JSONExtract('[1]', 'Array(Nullable(Int64))')", "JSONExtract"),
+            (
+                "json_extract_keys_and_values",
+                "JSONExtractKeysAndValues(properties, 'content', 'String')",
+                "JSONExtractKeysAndValues",
+            ),
+            (
+                "json_extract_folded_constant",
+                "JSONExtract(properties, 'content', concat('Array(', 'String', ')'))",
+                "JSONExtract",
+            ),
+            (
+                "default_value_of_type_name",
+                "defaultValueOfTypeName('Array(Nullable(Int64))')",
+                "defaultValueOfTypeName",
+            ),
+            (
+                "default_value_of_type_name_folded_constant",
+                "defaultValueOfTypeName(concat('U', 'Int64'))",
+                "defaultValueOfTypeName",
+            ),
         ]
     )
-    def test_json_extract_type_names_print(self, _name, expr):
-        assert "JSONExtract" in self._expr(expr)
+    def test_type_name_functions_print(self, _name, expr, function_name):
+        assert function_name in self._expr(expr)
 
     @parameterized.expand(
         [
-            ("json_extract_words", "JSONExtract(properties.content, 1, 'content class years')", "JSONExtract"),
-            ("json_extract_empty", "JSONExtract('{}', 'a', '')", "JSONExtract"),
-            ("json_extract_unbalanced", "JSONExtract('{}', 'a', 'Array(Int64')", "JSONExtract"),
+            ("json_extract_words", "JSONExtract(properties.content, 1, 'content class years')", "JSONExtract", "last"),
+            ("json_extract_empty", "JSONExtract('{}', 'a', '')", "JSONExtract", "last"),
+            ("json_extract_unbalanced", "JSONExtract('{}', 'a', 'Array(Int64')", "JSONExtract", "last"),
             (
                 "json_extract_keys_and_values_words",
                 "JSONExtractKeysAndValues(properties, 'content', 'key value')",
                 "JSONExtractKeysAndValues",
+                "last",
+            ),
+            ("default_value_of_type_name_empty", "defaultValueOfTypeName('')", "defaultValueOfTypeName", "first"),
+            (
+                "default_value_of_type_name_words",
+                "defaultValueOfTypeName('content class years')",
+                "defaultValueOfTypeName",
+                "first",
             ),
         ]
     )
-    def test_json_extract_invalid_type_name_rejected(self, _name, expr, function_name):
+    def test_invalid_type_name_rejected(self, _name, expr, function_name, position):
         with self.assertRaises(QueryError) as ctx:
             self._expr(expr)
-        assert f"The last argument of {function_name} must be a ClickHouse data type" in str(ctx.exception)
+        assert f"The {position} argument of {function_name} must be a ClickHouse data type" in str(ctx.exception)
 
     def test_cte_materialization_hint_materialized(self):
         self.assertEqual(

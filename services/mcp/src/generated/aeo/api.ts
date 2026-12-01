@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 35 enabled ops
+ * PostHog API - MCP 40 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -601,7 +601,7 @@ export const AeoPromptsDestroyParams = () => zod.object({
 })
 
 /**
- * Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Set include_answer_text=false to leave the answers out and page through history with smaller responses.
+ * Lists every check of one prompt, newest first, one page at a time. Filter by engine, by prompt version, or with since to see only checks from a point in time on. Each check has the start of the engine's answer, the URLs it cited, the searches it ran and the prompt version it ran. Get one check to read its whole answer.
  * @summary List an AEO prompt's checks
  */
 export const AeoPromptsChecksParams = () => zod.object({
@@ -615,7 +615,6 @@ export const AeoPromptsChecksParams = () => zod.object({
 
 export const aeoPromptsChecksQueryEngineMax = 64
 
-export const aeoPromptsChecksQueryIncludeAnswerTextDefault = true
 export const aeoPromptsChecksQueryLimitMax = 100
 
 export const AeoPromptsChecksQueryParams = () => zod.object({
@@ -625,12 +624,6 @@ export const AeoPromptsChecksQueryParams = () => zod.object({
         .max(aeoPromptsChecksQueryEngineMax)
         .optional()
         .describe("Only list checks from this answer engine, for example 'claude-web-search'."),
-    include_answer_text: zod
-        .boolean()
-        .default(aeoPromptsChecksQueryIncludeAnswerTextDefault)
-        .describe(
-            "Set to false to return answer_text as null on every check. Use it to page through history without the engines' answers."
-        ),
     limit: zod.number().max(aeoPromptsChecksQueryLimitMax).optional().describe('Number of results to return per page.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
     since: zod.iso
@@ -638,6 +631,20 @@ export const AeoPromptsChecksQueryParams = () => zod.object({
         .optional()
         .describe('Only list checks that ran at or after this time, in ISO 8601 (for example 2026-10-01T00:00:00Z).'),
     version: zod.number().min(1).optional().describe('Only list checks that ran this version of the prompt.'),
+})
+
+/**
+ * Gets one check of a prompt with the engine's whole answer in answer_text, the URLs it cited and the searches it ran.
+ * @summary Get one check of an AEO prompt
+ */
+export const AeoPromptsCheckRetrieveParams = () => zod.object({
+    check_id: zod.string().describe('Check id.'),
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
 })
 
 /**
@@ -725,7 +732,37 @@ export const AeoPromptsBulkImportBody = () => zod.object({
 })
 
 /**
- * Lists the answered web-search checks across the whole prompt set that cited one URL, cited a page on one domain, or ran one web search, from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone, newest first, one page at a time. Pass exactly one of url, domain or search. Each row has the prompt as it ran, whether the answer cited or mentioned the project, the URLs it cited and the searches it ran. Use it to see which prompts and answers sit behind a domain, page or search from the overview or the rankings, with the same 'date_from', 'date_to' and 'branded' values.
+ * Sets one topic on the chosen prompts, or removes their topic. Their past checks keep the topic they ran with, as when one prompt's topic changes. Prompt versions don't change. Nothing is saved when a prompt is missing or archived.
+ * @summary Set the topic of several AEO prompts
+ */
+export const AeoPromptsBulkSetTopicParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const aeoPromptsBulkSetTopicBodyPromptIdsMax = 500
+
+export const aeoPromptsBulkSetTopicBodyTopicMax = 200
+
+export const AeoPromptsBulkSetTopicBody = () => zod.object({
+    prompt_ids: zod
+        .array(zod.string())
+        .min(1)
+        .max(aeoPromptsBulkSetTopicBodyPromptIdsMax)
+        .describe('Ids of the prompts to change, from GET aeo_prompts\/. At most 500. Archived prompts are refused.'),
+    topic: zod
+        .string()
+        .max(aeoPromptsBulkSetTopicBodyTopicMax)
+        .describe(
+            "The topic to set. A name that matches an existing topic in another letter case takes that topic's spelling. An empty string removes the topic."
+        ),
+})
+
+/**
+ * Lists the answered web-search checks across the whole prompt set that cited one URL, cited a page on one domain, or ran one web search, from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone, newest first, one page at a time. Pass exactly one of url, domain or search. Each row has the prompt as it ran, whether the answer cited or mentioned the project, the URLs it cited and the searches it ran. Use it to see which prompts and answers sit behind a domain, page or search from the overview or the rankings, with the same 'date_from', 'date_to', 'branded', 'engine' and 'topic' values.
  * @summary List the answers behind a cited page, site or search
  */
 export const AeoPromptsCitationsParams = () => zod.object({
@@ -745,14 +782,21 @@ export const aeoPromptsCitationsQueryDomainMax = 253
 
 export const aeoPromptsCitationsQueryEngineMax = 64
 
-export const aeoPromptsCitationsQueryIncludeAnswerTextDefault = false
 export const aeoPromptsCitationsQueryLimitMax = 100
 
 export const aeoPromptsCitationsQuerySearchMax = 1000
 
+export const aeoPromptsCitationsQueryTopicMax = 200
+
 export const aeoPromptsCitationsQueryUrlMax = 2048
 
 export const AeoPromptsCitationsQueryParams = () => zod.object({
+    brand: zod
+        .string()
+        .nullish()
+        .describe(
+            "A brand id from aeo_brands_list. Lists only the answers that name or cite that brand, so the list matches the counts of aeo_brands_detail. An own brand counts with every own brand. Returns 404 for a brand outside the project's catalog."
+        ),
     branded: zod
         .enum(['all', 'branded', 'non_branded'])
         .default(aeoPromptsCitationsQueryBrandedDefault)
@@ -783,15 +827,10 @@ export const AeoPromptsCitationsQueryParams = () => zod.object({
         ),
     engine: zod
         .string()
-        .min(1)
         .max(aeoPromptsCitationsQueryEngineMax)
-        .optional()
-        .describe("Only list answers from this answer engine, for example 'claude-web-search'."),
-    include_answer_text: zod
-        .boolean()
-        .default(aeoPromptsCitationsQueryIncludeAnswerTextDefault)
+        .nullish()
         .describe(
-            "Set to true to return each engine's answer in answer_text. Left out by default to keep pages small."
+            "Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine."
         ),
     limit: zod
         .number()
@@ -806,6 +845,13 @@ export const AeoPromptsCitationsQueryParams = () => zod.object({
         .optional()
         .describe(
             "List the answers whose engine ran this web search. Case and repeated spaces are ignored, as in the overview's top_searches."
+        ),
+    topic: zod
+        .string()
+        .max(aeoPromptsCitationsQueryTopicMax)
+        .nullish()
+        .describe(
+            'Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.'
         ),
     url: zod
         .string()
@@ -1037,7 +1083,7 @@ export const AeoPromptsSuggestionRetrieveParams = () => zod.object({
 })
 
 /**
- * Lists the topics in the project's AEO prompt set, with the number of prompts in each.
+ * Lists the topics in the project's AEO prompt set, with the number of prompts in each. Archived prompts are not counted, and a topic only archived prompts have is left out.
  * @summary List AEO prompt topics
  */
 export const AeoPromptsTopicsParams = () => zod.object({
@@ -1045,6 +1091,85 @@ export const AeoPromptsTopicsParams = () => zod.object({
         .string()
         .describe(
             "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Moves every prompt of one topic, archived prompts included, to another topic, along with the past checks that ran with it. The first topic is gone afterwards. Prompt versions don't change.
+ * @summary Merge two AEO prompt topics
+ */
+export const AeoPromptsTopicsMergeParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const aeoPromptsTopicsMergeBodyTopicMax = 200
+
+export const aeoPromptsTopicsMergeBodyIntoTopicMax = 200
+
+export const AeoPromptsTopicsMergeBody = () => zod.object({
+    topic: zod
+        .string()
+        .max(aeoPromptsTopicsMergeBodyTopicMax)
+        .describe("The topic to merge away. Its prompts move to 'into_topic'. Letter case is ignored."),
+    into_topic: zod
+        .string()
+        .max(aeoPromptsTopicsMergeBodyIntoTopicMax)
+        .describe(
+            'The topic to keep, as listed by GET aeo_prompts\/topics\/. It keeps its current spelling. Letter case is ignored.'
+        ),
+})
+
+/**
+ * Removes a topic from every prompt that has it, archived prompts included, and from the past checks that ran with it. The prompts are kept and have no topic afterwards. Prompt versions don't change.
+ * @summary Remove an AEO prompt topic
+ */
+export const AeoPromptsTopicsRemoveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const aeoPromptsTopicsRemoveBodyTopicMax = 200
+
+export const AeoPromptsTopicsRemoveBody = () => zod.object({
+    topic: zod
+        .string()
+        .max(aeoPromptsTopicsRemoveBodyTopicMax)
+        .describe('The topic to remove. Its prompts are kept and are left with no topic. Letter case is ignored.'),
+})
+
+/**
+ * Renames a topic on every prompt that has it, archived prompts included, and on the past checks that ran with it, so the reports show its history under the new name. Prompt versions don't change.
+ * @summary Rename an AEO prompt topic
+ */
+export const AeoPromptsTopicsRenameParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const aeoPromptsTopicsRenameBodyTopicMax = 200
+
+export const aeoPromptsTopicsRenameBodyNewTopicMax = 200
+
+export const AeoPromptsTopicsRenameBody = () => zod.object({
+    topic: zod
+        .string()
+        .max(aeoPromptsTopicsRenameBodyTopicMax)
+        .describe('The topic to rename, as listed by GET aeo_prompts\/topics\/. Letter case is ignored.'),
+    new_topic: zod
+        .string()
+        .max(aeoPromptsTopicsRenameBodyNewTopicMax)
+        .describe(
+            'The new name. It may differ from the old one only in letter case, to fix its spelling. Fails with 409 when another topic already has the name: merge the two instead.'
         ),
 })
 

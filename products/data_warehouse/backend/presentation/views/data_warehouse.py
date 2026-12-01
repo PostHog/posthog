@@ -1521,6 +1521,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     if resp.data.get("state") == "ready"
                     else None
                 )
+                trino_connection = (resp.data["trino"] or {}).get("connection")
+                # The shared hoglake catalog serves every project as team_<id>, whatever
+                # schema name onboarding recorded for it.
+                if trino_connection and trino_connection.get("catalog") == "hoglake" and resp.data.get("schema_name"):
+                    resp.data["schema_name"] = f"team_{self.team_id}"
             else:
                 resp.data["trino"] = None
         return resp

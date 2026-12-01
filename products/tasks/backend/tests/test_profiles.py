@@ -106,7 +106,18 @@ class TestTaskProfileRegistry(SimpleTestCase):
     def test_only_the_reviewed_profiles_finish_on_turn_close(self) -> None:
         finishing = {profile.key for profile in task_profiles() if profile.done_on_turn_close}
 
-        self.assertEqual(finishing, {"conversations.support_reply", "review_hog", "signals.scout_suggestions"})
+        self.assertEqual(
+            finishing,
+            {
+                "conversations.support_reply",
+                "review_hog",
+                "signals.first_report_scout",
+                "signals.first_report_scout_full_network",
+                "signals.scout",
+                "signals.scout_full_network",
+                "signals.scout_suggestions",
+            },
+        )
 
     @parameterized.expand(
         [

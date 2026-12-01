@@ -7,8 +7,9 @@ from datetime import date
 
 from posthog.models import Team, User
 
+from products.highlights.backend.facade.contracts import HighlightContext
+
 from ..logic.highlight_types import Context
-from .contracts import HighlightContext
 
 
 def highlight_context(
