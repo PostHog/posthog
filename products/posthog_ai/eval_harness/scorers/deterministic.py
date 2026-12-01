@@ -195,12 +195,24 @@ class RequiredToolCall(Scorer):
 
 
 # A table name inside a string literal is a catalog filter such as `WHERE table_name = '...'`, and one inside a
-# comment never runs, so neither is a read. One pass reads both, so a `--` inside a literal does not start a comment.
-_STRING_LITERAL_OR_COMMENT = re.compile(r"'(?:[^'\\]|\\.)*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
+# comment never runs, so neither is a read. One pass reads literals, quoted names and comments, so a `--` inside a
+# literal or a quoted name does not start a comment. A quoted name stays as it is, because it can name the table.
+_STRING_LITERAL_QUOTED_NAME_OR_COMMENT = re.compile(
+    r"'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\"(?:[^\"\\]|\\.)*\"|--[^\n]*|/\*.*?\*/", re.DOTALL
+)
+
+
+def _sql_code_piece(match: re.Match[str]) -> str:
+    text = match.group()
+    if text.startswith("'"):
+        return "''"
+    if text.startswith(("`", '"')):
+        return text
+    return " "
 
 
 def _sql_code(query: str) -> str:
-    return _STRING_LITERAL_OR_COMMENT.sub(lambda match: "''" if match.group().startswith("'") else " ", query.lower())
+    return _STRING_LITERAL_QUOTED_NAME_OR_COMMENT.sub(_sql_code_piece, query.lower())
 
 
 def reads_table(query: str, names: Iterable[str]) -> bool:
