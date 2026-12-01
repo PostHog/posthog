@@ -148,6 +148,7 @@ def _dashboard_insights(
         tiles=tuple(
             DashboardInsightTile(insight_short_id=short_ids[tile.pk], filters_overrides=tile.filters_overrides or None)
             for tile in tiles
+            if tile.pk in short_ids
         ),
     )
 
