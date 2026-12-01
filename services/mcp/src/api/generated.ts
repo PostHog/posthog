@@ -41720,7 +41720,7 @@ export namespace Schemas {
       before_first_approval_share: ScopeRepoFigure;
       /** Mean pushes after the first approval per merged PR, over PRs with an approval. */
       pushes_after_approval_per_merged_pr: ScopeRepoFigure;
-      /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe folds into its attempt. */
+      /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe counts as its own attempt. */
       merge_queue_attempts_per_merged_pr: ScopeRepoFigure;
       /** Share (0 to 1) of queue-landed merged PRs with at least one failed gate attempt. A failure caused by another PR ahead in the queue also counts, because the queue history is not in the warehouse. */
       failed_merge_queue_share: ScopeRepoFigure;
@@ -115497,7 +115497,7 @@ export namespace Schemas {
          */
       merge_queue_p99_first_gate_to_merge_seconds_prev: number | null;
       /**
-         * Mean distinct gate attempts (distinct gate branches, flake-bisection branches collapsed) per queue-landed merge. Null when no queue-landed merges.
+         * Mean gate attempts (distinct gate branches, each bisection probe included) per queue-landed merge. Null when no queue-landed merges.
          * @nullable
          */
       merge_queue_avg_attempts_per_merge: number | null;
