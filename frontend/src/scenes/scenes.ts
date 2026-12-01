@@ -58,7 +58,6 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         organizationBased: false,
         allowUnauthenticated: true,
     },
-    [Scene.AsyncMigrations]: { instanceLevel: true },
     [Scene.MaterializedColumns]: {
         projectBased: true,
         name: 'Materialized columns',
@@ -118,6 +117,7 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         projectBased: false,
         organizationBased: false,
         layout: 'plain',
+        allowUnauthenticated: true,
     },
     [Scene.CLILive]: {
         name: 'Authorize Live',
@@ -172,10 +172,10 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
     [Scene.Terminal]: { projectBased: true, name: 'Terminal', layout: 'app-full-scene-height' },
 
     [Scene.Error404]: { name: 'Not found', projectBased: true },
-    [Scene.ErrorAccessDenied]: { name: 'Access denied' },
+    [Scene.ErrorAccessDenied]: { name: 'Access denied', hideProjectNotice: true },
     [Scene.ErrorNetwork]: { name: 'Network error' },
-    [Scene.ErrorProjectAccessDenied]: { name: 'Project access denied' },
-    [Scene.ErrorProjectUnavailable]: { name: 'Project unavailable' },
+    [Scene.ErrorProjectAccessDenied]: { name: 'Project access denied', hideProjectNotice: true },
+    [Scene.ErrorProjectUnavailable]: { name: 'Project unavailable', hideProjectNotice: true },
     // Any scene can fail to mount, including a logged-out one (login, signup, invite, password reset),
     // so this generic error scene must render for both logged-out and logged-in visitors.
     [Scene.ErrorSceneLoad]: { name: 'Page could not load', allowUnauthenticated: true },
@@ -201,11 +201,6 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         name: 'Experiment',
         activityScope: ActivityScope.EXPERIMENT,
         iconType: 'experiment',
-    },
-    [Scene.ExperimentsSharedMetric]: {
-        projectBased: true,
-        name: '',
-        activityScope: ActivityScope.EXPERIMENT,
     },
     [Scene.ExperimentsSharedMetrics]: {
         projectBased: true,
@@ -237,6 +232,12 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         name: 'Explore sessions',
         description: 'A catalog of all user sessions with your app or website.',
         iconType: 'session_replay',
+    },
+    [Scene.ExploreFlagCalls]: {
+        projectBased: true,
+        name: 'Flag calls',
+        description: 'Feature flag calls from your app or website, across all flags.',
+        iconType: 'feature_flag',
     },
     [Scene.FeatureFlag]: {
         projectBased: true,
@@ -328,6 +329,12 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
     [Scene.TwoFactorReset]: { allowUnauthenticated: true, layout: 'plain' },
     [Scene.VercelConnect]: { allowUnauthenticated: true, layout: 'plain', name: 'Connect to Vercel' },
     [Scene.VercelLinkError]: { layout: 'plain', name: 'Vercel account mismatch' },
+    [Scene.ToolbarOAuthError]: {
+        name: 'Toolbar sign-in error',
+        layout: 'plain',
+        projectBased: false,
+        organizationBased: false,
+    },
     [Scene.AgenticAccountMismatch]: { layout: 'plain', name: 'Account mismatch', allowUnauthenticated: true },
     [Scene.AccountConnected]: {
         name: 'Account connected',
@@ -362,10 +369,6 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
     [Scene.AnalyticsSpaces]: {
         projectBased: true,
         name: 'Collections',
-    },
-    [Scene.AnalyticsProductHome]: {
-        projectBased: true,
-        name: 'Product analytics',
     },
     [Scene.Tools]: {
         projectBased: true,
@@ -505,6 +508,8 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
     [Scene.SessionProfile]: { projectBased: true, name: 'Session profile', iconType: 'session_profile' },
     [Scene.Settings]: { projectBased: true, name: 'Settings' },
     [Scene.IdentityProviderConfig]: { projectBased: true, name: 'Configure identity provider' },
+    [Scene.OAuthApplication]: { projectBased: true, name: 'OAuth application' },
+    [Scene.DataDeletionRequestNew]: { projectBased: true, name: 'New deletion request' },
     [Scene.Signup]: { onlyUnauthenticated: true, name: 'Sign up', layout: 'plain' },
     [Scene.Site]: { projectBased: true, hideProjectNotice: true, layout: 'app-raw' },
     [Scene.StartupProgram]: { name: 'PostHog for Startups', organizationBased: true, layout: 'plain' },
@@ -529,16 +534,6 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         description: 'Create surveys to collect feedback from your users',
         iconType: 'survey',
         docsHref: 'https://posthog.com/docs/surveys',
-    },
-    [Scene.ProductTours]: {
-        projectBased: true,
-        name: 'Product tours',
-        description: 'Guide users through your product with interactive tours',
-        iconType: 'product_tour',
-    },
-    [Scene.ProductTour]: {
-        projectBased: true,
-        name: 'Product tour',
     },
     [Scene.SystemStatus]: { instanceLevel: true, name: 'Instance panel' },
     [Scene.ToolbarLaunch]: { projectBased: true, name: 'Launch toolbar' },
@@ -651,6 +646,9 @@ export const redirects: Record<
     '/views/new': urls.analyticsList(),
     // Analytics opens on View all; the bare path stays as the pane's prefix.
     [urls.analytics()]: urls.analyticsList(),
+    // Collections were called spaces; this keeps old links working.
+    '/analytics/spaces': urls.analyticsSpaces(),
+    '/analytics/product-analytics': urls.insights(),
     '/action/:id': ({ id }) => urls.action(id),
     '/actions': urls.actions(),
     '/activity': urls.activity(),
@@ -674,6 +672,16 @@ export const redirects: Record<
     '/data-management/database': urls.sources(),
     '/data-management/data-warehouse': urls.sources(),
     '/data-pipelines': urls.sources(),
+    // No scene lives under /data-pipelines/*. These entries send guessed and bookmarked subpaths to the
+    // matching page, because the bare '/data-pipelines' entry above does not match a subpath.
+    '/data-pipelines/overview': urls.sources(),
+    '/data-pipelines/sources': urls.sources(),
+    '/data-pipelines/destinations': urls.destinations(),
+    '/data-pipelines/transformations': urls.transformations(),
+    '/data-pipelines/batch-exports': urls.destinations('batch'),
+    '/data-pipelines/new/source': urls.dataPipelinesNew('source'),
+    '/data-pipelines/new/destination': urls.dataPipelinesNew('destination'),
+    '/data-pipelines/new/transformation': urls.dataPipelinesNew('transformation'),
     // TODO: Temporary redirect because of moving marketing Analytics out of web analytics. I will remove this after a month.
     '/web/marketing': (_, searchParams) => {
         const params = new URLSearchParams(searchParams as Record<string, string>).toString()
@@ -803,7 +811,6 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.savedInsights()]: [Scene.SavedInsights, 'savedInsights'],
     [urls.webAnalytics()]: [Scene.WebAnalytics, 'webAnalytics'],
     [urls.webAnalyticsWebVitals()]: [Scene.WebAnalytics, 'webAnalyticsWebVitals'],
-    [urls.webAnalyticsBotAnalytics()]: [Scene.WebAnalytics, 'webAnalyticsBotAnalytics'],
     [urls.webAnalyticsPagePerformance()]: [Scene.WebAnalytics, 'webAnalyticsPagePerformance'],
     [urls.webAnalyticsAgents()]: [Scene.WebAnalytics, 'webAnalyticsAgents'],
     [urls.webAnalyticsHealth()]: [Scene.WebAnalyticsHealth, 'webAnalyticsHealth'],
@@ -815,6 +822,7 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.dataWarehouseManagedViewsets()]: [Scene.DataManagement, 'dataWarehouseManagedViewsets'],
     [urls.coreEvents()]: [Scene.DataManagement, 'coreEvents'],
     [urls.eventDefinitions()]: [Scene.DataManagement, 'eventDefinitions'],
+    [urls.tagDefinitions()]: [Scene.DataManagement, 'tagDefinitions'],
     [urls.eventDefinition(':id')]: [Scene.EventDefinition, 'eventDefinition'],
     [urls.eventDefinitionEdit(':id')]: [Scene.EventDefinitionEdit, 'eventDefinitionEdit'],
     [urls.propertyDefinitions()]: [Scene.DataManagement, 'propertyDefinitions'],
@@ -825,6 +833,7 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.database()]: [Scene.DataManagement, 'database'],
     [urls.activity(ActivityTab.ExploreEvents)]: [Scene.ExploreEvents, 'exploreEvents'],
     [urls.activity(ActivityTab.ExploreSessions)]: [Scene.ExploreSessions, 'exploreSessions'],
+    [urls.activity(ActivityTab.ExploreFlagCalls)]: [Scene.ExploreFlagCalls, 'exploreFlagCalls'],
     [urls.activity(ActivityTab.LiveEvents)]: [Scene.LiveEvents, 'liveEvents'],
     [urls.replay()]: [Scene.Replay, 'replay'],
     // One entry for every available tab
@@ -858,8 +867,6 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.surveyWizard(':id')]: [Scene.SurveyWizard, 'surveyWizard'],
     [urls.surveyFormBuilder(':id')]: [Scene.SurveyFormBuilder, 'surveyFormBuilder'],
     [urls.survey(':id')]: [Scene.Survey, 'survey'],
-    [urls.productTours()]: [Scene.ProductTours, 'productTours'],
-    [urls.productTour(':id')]: [Scene.ProductTour, 'productTour'],
     [urls.approval(':id')]: [Scene.Approval, 'approval'],
     // pinned: the backend builds this path into the approval link it returns, which people share
     [urls.workloadTrustPolicyRequest(':id')]: [Scene.WorkloadTrustPolicyRequest, 'workloadTrustPolicyRequest'],
@@ -878,7 +885,6 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.analyticsList()]: [Scene.AnalyticsList, 'analyticsList'],
     [urls.analyticsMine()]: [Scene.AnalyticsList, 'analyticsMine'],
     [urls.analyticsSpaces()]: [Scene.AnalyticsSpaces, 'analyticsSpaces'],
-    [urls.analyticsProductHome()]: [Scene.AnalyticsProductHome, 'analyticsProductHome'],
     [urls.tools()]: [Scene.Tools, 'tools'],
     [urls.aiHistory()]: [Scene.Max, 'maxHistory'],
     [urls.ai()]: [Scene.Max, 'max'],
@@ -897,11 +903,8 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.instanceStaffUsers()]: [Scene.SystemStatus, 'instanceStaffUsers'],
     [urls.instanceKafkaInspector()]: [Scene.SystemStatus, 'instanceKafkaInspector'],
     [urls.instanceMetrics()]: [Scene.SystemStatus, 'instanceMetrics'],
-    [urls.asyncMigrations()]: [Scene.AsyncMigrations, 'asyncMigrations'],
-    [urls.asyncMigrationsFuture()]: [Scene.AsyncMigrations, 'asyncMigrationsFuture'],
     [urls.webScripts()]: [Scene.WebScripts, 'webScripts'],
     [urls.webScriptsNew()]: [Scene.DataPipelinesNew, 'webScriptsNew'],
-    [urls.asyncMigrationsSettings()]: [Scene.AsyncMigrations, 'asyncMigrationsSettings'],
     [urls.deadLetterQueue()]: [Scene.DeadLetterQueue, 'deadLetterQueue'],
     [urls.destinations()]: [Scene.Destinations, 'destinations'],
     [urls.materializedColumns()]: [Scene.MaterializedColumns, 'materializedColumns'],
@@ -932,6 +935,8 @@ export const routes: Record<string, [Scene | string, string]> = {
     [`${urls.verifyEmail(':uuid')}/:token`]: [Scene.VerifyEmail, 'verifyEmailWithToken'],
     [urls.vercelConnect()]: [Scene.VercelConnect, 'vercelConnect'],
     [urls.vercelLinkError()]: [Scene.VercelLinkError, 'vercelLinkError'],
+    // pinned: the Django path in posthog/urls.py that every refused toolbar sign-in redirects to.
+    '/toolbar_oauth/error': [Scene.ToolbarOAuthError, 'toolbarOAuthError'],
     [urls.agenticAccountMismatch()]: [Scene.AgenticAccountMismatch, 'agenticAccountMismatch'],
     [urls.unsubscribe()]: [Scene.Unsubscribe, 'unsubscribe'],
     [urls.codeCanvasLink(':channelId', ':dashboardId')]: [Scene.CodeCanvasLink, 'codeCanvasLink'],
@@ -951,6 +956,8 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.notebooks()]: [Scene.Notebooks, 'notebooks'],
     [urls.canvas()]: [Scene.Canvas, 'canvas'],
     [urls.identityProviderConfig(':feature', ':configId')]: [Scene.IdentityProviderConfig, 'identityProviderConfig'],
+    [urls.oauthApplication(':id')]: [Scene.OAuthApplication, 'oauthApplication'],
+    [urls.dataDeletionRequestNew()]: [Scene.DataDeletionRequestNew, 'dataDeletionRequestNew'],
     [urls.settings(':section' as any)]: [Scene.Settings, 'settings'],
     [urls.moveToPostHogCloud()]: [Scene.MoveToPostHogCloud, 'moveToPostHogCloud'],
     [urls.advancedActivityLogs()]: [Scene.AdvancedActivityLogs, 'advancedActivityLogs'],
@@ -981,3 +988,21 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.projectPendingDeletion()]: [Scene.ProjectPendingDeletion, 'projectPendingDeletion'],
     ...productRoutes,
 }
+
+const redirectPaths = new Set(Object.keys(redirects))
+
+/**
+ * Route and redirect paths with no `:param`, `*`, query or hash, whose parent path is a redirect.
+ * A section root that only redirects to its default tab, such as /data-management, marks the static
+ * paths under it as tabs. A section root that is a real page, such as /tracing, can have detail pages
+ * under it that need a query string, so its children are not included.
+ */
+export const sectionTabPaths: ReadonlySet<string> = new Set(
+    [...Object.keys(routes), ...redirectPaths].filter((path) => {
+        if (/[:*?#]/.test(path)) {
+            return false
+        }
+        const withoutTrailingSlash = path.replace(/\/+$/, '')
+        return redirectPaths.has(withoutTrailingSlash.slice(0, withoutTrailingSlash.lastIndexOf('/')))
+    })
+)

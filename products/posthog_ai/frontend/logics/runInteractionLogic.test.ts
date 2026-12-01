@@ -52,11 +52,13 @@ jest.mock('./runStreamLogic', () => {
             markTurnComplete: (isReplay: boolean = false) => ({ isReplay }),
             markRunStarted: true,
             setCurrentMode: (mode: string) => ({ mode }),
+            setSessionConfig: (model: string | null, effort: string | null) => ({ model, effort }),
             handleTerminalStatus: (status: { status: string }) => status,
             setStubStatus: (status: string | null) => ({ status }),
             setStubThinking: (thinking: boolean) => ({ thinking }),
             setStubReady: (ready: boolean) => ({ ready }),
             setStubClearSupported: (supported: boolean) => ({ supported }),
+            setStubReplySuggestions: (replySuggestions: unknown) => ({ replySuggestions }),
             ingestPermissionRequest: (record: PermissionRequestRecord) => ({ record }),
             markPermissionRequestResolved: (requestId: string) => ({ requestId }),
             deliverPermission: (record: PermissionRequestRecord) => ({ record }),
@@ -133,6 +135,21 @@ jest.mock('./runStreamLogic', () => {
                 null,
                 {
                     setCurrentMode: (_: string | null, { mode }: { mode: string }) => mode,
+                },
+            ],
+            sessionModel: [
+                null,
+                { setSessionConfig: (state: string | null, { model }: { model: string | null }) => model ?? state },
+            ],
+            sessionEffort: [
+                null,
+                { setSessionConfig: (state: string | null, { effort }: { effort: string | null }) => effort ?? state },
+            ],
+            replySuggestions: [
+                null,
+                {
+                    setStubReplySuggestions: (_: unknown, { replySuggestions }: { replySuggestions: unknown }) =>
+                        replySuggestions,
                 },
             ],
         }),
@@ -237,6 +254,45 @@ describe('runInteractionLogic', () => {
         stream?.unmount()
         project?.unmount()
         toolEvents?.unmount()
+    })
+
+    describe('reply suggestions', () => {
+        const REPLY = 'Yes, write the snippet'
+        const offer = (turnIndex: number): void =>
+            (
+                stream.actions as unknown as { setStubReplySuggestions: (value: unknown) => void }
+            ).setStubReplySuggestions({ turnIndex, replies: [REPLY] })
+
+        it.each([
+            ['offers the first reply when the agent waits', () => {}, REPLY],
+            ['hides it while the agent is working', () => setThinking(true), null],
+            ['hides it for the turn the user dismissed', () => logic.actions.dismissReplySuggestion(2), null],
+            ['hides it once the user accepted it', () => logic.actions.acceptReplySuggestion(REPLY, 'Tab'), null],
+            ['hides it while a message is sending', () => logic.actions.setSending(true), null],
+        ])('%s', (_name, act, expected) => {
+            offer(2)
+            act()
+            expect(logic.values.replySuggestion).toBe(expected)
+        })
+
+        it('shows the next turn after a dismissed one', () => {
+            offer(2)
+            logic.actions.dismissReplySuggestion(2)
+            offer(3)
+            expect(logic.values.replySuggestion).toBe(REPLY)
+        })
+
+        it.each([
+            [REPLY, false],
+            [`${REPLY} in TypeScript`, true],
+        ])('reports whether the accepted reply was sent as %s', async (sent, edited) => {
+            const capture = jest.spyOn(posthog, 'capture')
+            offer(2)
+            logic.actions.acceptReplySuggestion(REPLY, 'Tab')
+            await expectLogic(logic, () => stream.actions.pushHumanMessage(sent)).toFinishAllListeners()
+            expect(capture).toHaveBeenCalledWith('posthog ai reply suggestion sent', { task_id: TASK_ID, edited })
+            expect(logic.values.acceptedReplySuggestion).toBeNull()
+        })
     })
 
     describe('file attachments', () => {
@@ -696,6 +752,46 @@ describe('runInteractionLogic', () => {
         expect(tasksRunsCommandCreate).not.toHaveBeenCalled()
         expect(logic.values.selectedModel).toBe('claude-opus-4-8')
         expect(logic.values.selectedEffort).toBe('low')
+    })
+
+    it('sends the picked effort when the model confirmation arrives before the effort command', async () => {
+        setThinking(false)
+        const agentEffort = logic.values.selectedEffort
+        const pickedEffort = agentEffort === 'low' ? 'medium' : 'low'
+        ;(tasksRunsCommandCreate as jest.Mock).mockImplementation(async (_project, _task, _run, body) => {
+            if (body.method === 'set_config_option' && body.params.configId === 'model') {
+                // The agent reports its whole config after the model change, with the effort it had before.
+                stream.actions.setSessionConfig(body.params.value, agentEffort)
+            }
+            return { jsonrpc: '2.0', result: { queued: true } }
+        })
+        logic.actions.setModel('claude-opus-4-8')
+        logic.actions.setEffort(pickedEffort)
+        logic.actions.setComposerFormValues({ draft: 'ship it' })
+
+        await expectLogic(logic, () => {
+            logic.actions.submitComposerForm()
+        }).toFinishAllListeners()
+
+        expect((tasksRunsCommandCreate as jest.Mock).mock.calls).toEqual([
+            setConfigCommand('model', 'claude-opus-4-8'),
+            setConfigCommand('effort', pickedEffort),
+            userMessageCommand('ship it'),
+        ])
+    })
+
+    it('follows a model the agent confirms, over a stale pick, and syncs nothing back', async () => {
+        setThinking(false)
+        logic.actions.setModel('claude-sonnet-4-6')
+        stream.actions.setSessionConfig('claude-opus-4-8', null)
+        expect(logic.values.selectedModel).toBe('claude-opus-4-8')
+        logic.actions.setComposerFormValues({ draft: 'ship it' })
+
+        await expectLogic(logic, () => {
+            logic.actions.submitComposerForm()
+        }).toFinishAllListeners()
+
+        expect((tasksRunsCommandCreate as jest.Mock).mock.calls).toEqual([userMessageCommand('ship it')])
     })
 
     it('syncs a changed model to the agent right before the message, and only when it changed', async () => {
@@ -1294,7 +1390,12 @@ describe('runInteractionLogic', () => {
             expect(tasksRunCreate).toHaveBeenCalledWith(
                 '997',
                 TASK_ID,
-                { resume_from_run_id: RUN_ID, pending_user_message: 'continue from here', ...selection },
+                {
+                    resume_from_run_id: RUN_ID,
+                    pending_user_message: 'continue from here',
+                    mode: 'interactive',
+                    ...selection,
+                },
                 expect.objectContaining({ signal: expect.any(AbortSignal) })
             )
         })
@@ -1330,6 +1431,7 @@ describe('runInteractionLogic', () => {
                 initial_permission_mode: 'auto',
                 resume_from_run_id: RUN_ID,
                 pending_user_message: 'continue from here',
+                mode: 'interactive',
             },
             expect.objectContaining({ signal: expect.any(AbortSignal) })
         )
@@ -1401,7 +1503,7 @@ describe('runInteractionLogic', () => {
         try {
             setStatus('cancelled')
             logic.actions.setComposerFormValues({ draft: 'continue from the checkpoint' })
-            await jest.advanceTimersByTimeAsync(300)
+            await jest.advanceTimersByTimeAsync(700)
             if (!warmPending) {
                 resolveWarm()
                 await jest.advanceTimersByTimeAsync(0)
@@ -1474,7 +1576,7 @@ describe('runInteractionLogic', () => {
         jest.useFakeTimers()
         setStatus('completed')
         logic.actions.setComposerFormValues({ draft: 'keep going' })
-        jest.advanceTimersByTime(300)
+        jest.advanceTimersByTime(700)
         jest.useRealTimers()
         await expectLogic(logic).toFinishAllListeners()
         expect(tasksWarmResumeCreate).toHaveBeenCalled()
@@ -1745,13 +1847,16 @@ describe('runInteractionLogic', () => {
         expect(send.params.content).not.toContain('- dashboard 7')
     })
 
-    it('prunes context whose rendered line the run log already carries, even with no sent-key bookkeeping', async () => {
+    it('prunes context whose rendered line the run log already carries, and does not report it as delivered', async () => {
         // The reload scenario: `sentContextKeysByTask` is empty (fresh session), but `runStreamLogic`
         // recorded the block lines it found replaying the resume-chain history — the same ref must not
         // be re-wrapped into the next send.
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
         const seenItem = { type: 'insight', key: 'sig', label: 'Signups', hidden: true }
+        const seenSkill = { type: 'skill', key: 'setting-up-data-catalog', label: 'Setting up data catalog skill' }
         attachedContextLogic().actions.registerContext('scene', [seenItem])
-        attachedContextLogic().actions.markContextLinesSeen(TASK_ID, [contextItemLine(seenItem)])
+        attachedContextLogic().actions.pickItem(seenSkill, TASK_ID)
+        attachedContextLogic().actions.markContextLinesSeen(TASK_ID, [seenItem, seenSkill].map(contextItemLine))
         setThinking(false)
 
         logic.actions.setComposerFormValues({ draft: 'follow up' })
@@ -1760,8 +1865,9 @@ describe('runInteractionLogic', () => {
         }).toFinishAllListeners()
 
         const send = (tasksRunsCommandCreate as jest.Mock).mock.calls[0][3] as { params: { content: string } }
-        // The only attached item is already in the chain history, so no context block is prepended.
+        // Every attached item is already in the chain history, so no context block is prepended.
         expect(send.params.content).toBe('follow up')
+        expect(capture).not.toHaveBeenCalledWith('posthog ai context skill delivered', expect.anything())
     })
 
     it('sends /clear unwrapped so the agent still sees the command at the front, and keeps the context pending', async () => {
@@ -2050,7 +2156,7 @@ describe('runInteractionLogic', () => {
             )
             jest.useFakeTimers()
             blockedLogic.actions.setComposerFormValues({ draft: 'ship it' })
-            jest.advanceTimersByTime(300)
+            jest.advanceTimersByTime(700)
             jest.useRealTimers()
             await expectLogic(blockedLogic, () => {
                 if (source === 'draft') {
@@ -2106,7 +2212,7 @@ describe('runInteractionLogic', () => {
         try {
             setStatus('completed')
             logic.actions.setComposerFormValues({ draft: 'continue from the checkpoint' })
-            await jest.advanceTimersByTimeAsync(300)
+            await jest.advanceTimersByTimeAsync(700)
             expect(tasksWarmResumeCreate).toHaveBeenCalledTimes(1)
             logic.actions.submitComposerForm()
             await jest.advanceTimersByTimeAsync(0)
@@ -2170,7 +2276,7 @@ describe('runInteractionLogic', () => {
             try {
                 setStatus('cancelled')
                 logic.actions.setComposerFormValues({ draft: 'first composer' })
-                await jest.advanceTimersByTimeAsync(300)
+                await jest.advanceTimersByTimeAsync(700)
                 expect(tasksWarmResumeCreate).toHaveBeenCalledTimes(1)
                 if (warmReady) {
                     finishWarm()

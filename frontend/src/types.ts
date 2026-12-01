@@ -40,13 +40,17 @@ import { SessionRecordingPlayerMode } from 'scenes/session-recordings/player/ses
 import { SurveyRatingScaleValue, WEB_SAFE_FONTS } from 'scenes/surveys/constants'
 
 import type {
+    ErrorTrackingAIFeatureEnumApi,
     FlagEvaluationsModeEnumApi,
     OrganizationMemberNoticeApi,
+    OrganizationExternalProjectLinkApi,
     OrganizationTeamBasicApi,
     OrganizationNotificationLockApi,
     ProjectApi,
     SharingConfigurationApi,
     TeamFeatureFlagPolicyConfigApi,
+    TeamRealtimeCohortsApi,
+    TeamWorkflowsConfigApi,
 } from '~/generated/core/api.schemas'
 import { RootAssistantMessage } from '~/queries/schema/schema-assistant-messages'
 import type {
@@ -92,19 +96,21 @@ import { QueryContext } from '~/queries/types'
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 import { AlertType } from 'products/alerts/frontend/types'
 import type { BatchExportApi } from 'products/batch_exports/frontend/generated/api.schemas'
-import type { CohortRealtimeReadinessApi } from 'products/cohorts/frontend/generated/api.schemas'
+import type { CohortApi, CohortRealtimeReadinessApi } from 'products/cohorts/frontend/generated/api.schemas'
 import type { DashboardTileGroupApi } from 'products/dashboards/frontend/generated/api.schemas'
 import {
     type LineageIssueApi,
     type NodeApiSuspended,
     type NodeEndpointApi,
     NodeTypeEnumApi,
+    type WarehouseColumnAnnotationDescriptionSourceEnumApi,
 } from 'products/data_modeling/frontend/generated/api.schemas'
 import type {
     DataWarehouseSavedQueryApi,
     DataWarehouseSavedQueryApiSuspended,
     SyncFrequencyBoundsApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
+import type { EndpointPlanClampApi } from 'products/endpoints/frontend/generated/api.schemas'
 import type { ExperimentFeatureFlagInputApi } from 'products/experiments/frontend/generated/api.schemas'
 import type { IntegrationConfigApi } from 'products/integrations/frontend/generated/api.schemas'
 import type { CommentSlackThreadRefApi } from 'products/platform_features/frontend/generated/api.schemas'
@@ -112,6 +118,9 @@ import type { InsightFilterOverrideContextApi } from 'products/product_analytics
 import type { AIPromptConfigApi, DeliveryConfigApi } from 'products/subscriptions/frontend/generated/api.schemas'
 import type { TaskRuntimeEnumApi } from 'products/tasks/frontend/generated/api.schemas'
 import type {
+    ExternalDataSchemaApi,
+    ExternalDataSchemaApiAvailableColumnsItem,
+    ExternalDataSchemaApiAvailableColumnsItemSensitivity,
     IncrementalSyncBlockedReasonEnumApi,
     RowFilterColumnApi,
 } from 'products/warehouse_sources/frontend/generated/api.schemas'
@@ -119,7 +128,6 @@ import { CyclotronInputType } from 'products/workflows/frontend/Workflows/hogflo
 import type { HogFlow } from 'products/workflows/frontend/Workflows/hogflows/types'
 
 import { PluginConfigSchema } from './legacy-plugin-scaffold'
-import { InferredSelector } from './toolbar/shared/product-tours/elementInference'
 
 export enum ConversionRateInputType {
     MANUAL = 'manual',
@@ -252,9 +260,12 @@ export enum AvailableFeature {
     DATA_COLOR_THEMES = 'data_color_themes',
     ORGANIZATION_INVITE_SETTINGS = 'organization_invite_settings',
     ORGANIZATION_SECURITY_SETTINGS = 'organization_security_settings',
+    IP_RESTRICTIONS = 'ip_restrictions',
     MEMBER_GOVERNANCE = 'member_governance',
     SSF = 'ssf',
     TOOLBAR_HEATMAPS = 'toolbar_heatmaps',
+    SELF_DRIVING_TRIAL_ALLOWANCE_MICROUSD = 'self_driving_trial_allowance_microusd',
+    SELF_DRIVING_TRIAL_REPORTS = 'self_driving_trial_reports',
 }
 
 type AvailableFeatureUnion = `${AvailableFeature}`
@@ -293,13 +304,14 @@ export enum Region {
     DEV = 'DEV',
 }
 
-export type SSOProvider = 'google-oauth2' | 'github' | 'gitlab' | 'saml' | 'oidc'
+export type SSOProvider = 'google-oauth2' | 'github' | 'gitlab' | 'chatgpt' | 'saml' | 'oidc'
 export type LoginMethod = SSOProvider | 'password' | 'passkey' | null
 
 export interface AuthBackends {
     'google-oauth2'?: boolean
     gitlab?: boolean
     github?: boolean
+    chatgpt?: boolean
     saml?: boolean
     oidc?: boolean
 }
@@ -318,6 +330,7 @@ export enum AccessControlResourceType {
     Project = 'project',
     Organization = 'organization',
     Action = 'action',
+    Canvas = 'canvas',
     CustomerAnalytics = 'customer_analytics',
     CustomerTask = 'customer_task',
     DataCatalog = 'data_catalog',
@@ -329,7 +342,6 @@ export enum AccessControlResourceType {
     DashboardTemplate = 'dashboard_template',
     LlmAnalytics = 'llm_analytics',
     Evaluation = 'evaluation',
-    Tagger = 'tagger',
     LlmSkill = 'llm_skill',
     LlmPlayground = 'llm_playground',
     AiObservabilityClusters = 'ai_observability_clusters',
@@ -337,7 +349,7 @@ export enum AccessControlResourceType {
     Ticket = 'ticket',
     SessionRecording = 'session_recording',
     SharingConfiguration = 'sharing_configuration',
-    Stamphog = 'stamphog',
+    CodeReviewApproval = 'code_review_approval',
     RevenueAnalytics = 'revenue_analytics',
     Survey = 'survey',
     Logs = 'logs',
@@ -366,6 +378,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
+    readonly type?: 'human' | 'service_account'
     uuid: string
     distinct_id: string
     first_name: string
@@ -395,7 +408,14 @@ export type UserShortcutPosition = 'above' | 'below' | 'hidden'
 // Mirrors posthog.models.user.OnboardingSkippedReason. Kept as a union here to avoid a
 // hard dependency on generated types; when adopting generated `UserApi`, switch to
 // `OnboardingSkippedReasonEnumApi` from `~/generated/core/api.schemas`.
-export type OnboardingSkippedReason = 'delegated' | 'later' | 'other' | 'provisioned' | 'connector' | null
+export type OnboardingSkippedReason =
+    | 'delegated'
+    | 'later'
+    | 'other'
+    | 'provisioned'
+    | 'connector'
+    | 'device_login'
+    | null
 
 /** Full User model. */
 export interface UserType extends UserBaseType {
@@ -598,6 +618,8 @@ export interface PersonalAPIKeyType {
     scopes: string[]
     scoped_organizations?: OrganizationType['id'][] | null
     scoped_teams?: TeamType['id'][] | null
+    /** Name of the partner application that created the key while provisioning a project. */
+    provisioned_by_name?: string | null
 }
 
 export interface ProjectSecretAPIKeyRequest {
@@ -635,6 +657,7 @@ export interface OrganizationType extends OrganizationBasicType {
     enforce_2fa: boolean | null
     enforce_verified_domains: boolean | null
     is_ai_data_processing_approved?: boolean
+    is_ai_data_processing_locked?: boolean
     is_ai_training_opted_in?: boolean
     is_ai_training_locked?: boolean
     is_ai_training_cta_shown?: boolean
@@ -646,11 +669,14 @@ export interface OrganizationType extends OrganizationBasicType {
     read_only_mcp_access?: boolean
     member_notice?: OrganizationMemberNoticeApi | null
     allow_publicly_shared_resources: boolean
+    ip_restrictions?: string[]
+    ip_restrictions_enabled?: boolean
+    ip_restrictions_warning?: string | null
     metadata?: OrganizationMetadata
     member_count: number
     default_anonymize_ips?: boolean
     default_role_id?: string | null
-    uses_most_specific_access_resolution?: boolean | null
+    external_project_links?: OrganizationExternalProjectLinkApi[]
 }
 
 export interface OrganizationDomainType {
@@ -738,7 +764,7 @@ export interface PropertyUsageType {
     volume: number
 }
 
-export interface ProjectBasicType {
+export interface ProjectBasicType extends Partial<Pick<ProjectApi, 'logo_media_id'>> {
     [key: string]: any
     id: number
     organization_id: string
@@ -751,8 +777,6 @@ export interface TeamBasicType extends WithAccessControl {
     organization: string // Organization ID
     project_id: number
     api_token: string
-    secret_api_token: string
-    secret_api_token_backup: string
     name: string
     completed_snippet_onboarding: boolean
     has_completed_onboarding_for?: Record<string, boolean>
@@ -761,7 +785,8 @@ export interface TeamBasicType extends WithAccessControl {
     timezone: string
 }
 
-export interface ProjectType extends ProjectBasicType, Pick<ProjectApi, 'logo_media_id'> {
+export interface ProjectType extends ProjectBasicType {
+    logo_media_id: ProjectApi['logo_media_id']
     created_at: string
     is_pending_deletion: boolean
     deletion_scheduled_at: string | null
@@ -780,6 +805,7 @@ export interface SessionRecordingMaskingConfig {
     maskAllInputs?: boolean
     maskTextSelector?: string
     blockSelector?: string
+    mobile?: { maskAllText?: boolean; maskAllImages?: boolean }
 }
 
 export enum ActivationTaskStatus {
@@ -835,6 +861,7 @@ export interface ConversationsSettings {
     ai_diagnostics_enabled?: boolean
     ai_resolution_channels?: string[] | null
     ai_reply_modes?: Record<string, Record<string, 'private_note' | 'bot_reply'>> | null
+    ai_rerun_mode?: 'first_message' | 'until_team_reply' | null
     ai_reply_custom_instructions?: string | null
     docs_source?: 'posthog' | null
     ai_context_account_property_ids?: string[] | null
@@ -929,32 +956,16 @@ export interface TeamType extends TeamBasicType {
     base_currency: CurrencyCode
     managed_viewsets: Record<DataWarehouseManagedViewsetKind, boolean>
     flag_evaluations_mode: FlagEvaluationsModeEnumApi
+    flag_calls_only_in_flag_evaluations: boolean
+    // Optional so cached team objects from before this field shipped still typecheck.
+    realtime_cohorts?: TeamRealtimeCohortsApi
+    available_error_tracking_ai_features?: readonly ErrorTrackingAIFeatureEnumApi[]
     receive_org_level_activity_logs: boolean | null
     customer_analytics_config: CustomerAnalyticsConfig
-    workflows_config: WorkflowsConfig
+    workflows_config: TeamWorkflowsConfigApi
     // Optional so cached team objects from before this field shipped still typecheck.
     feature_flag_policy_config?: TeamFeatureFlagPolicyConfigApi
     business_model?: 'b2b' | 'b2c' | 'other' | null
-}
-
-export interface WorkflowsConfig {
-    capture_workflows_engagement_events: boolean
-    // Optional so cached team objects from before this field shipped still typecheck.
-    email_tracking_consent_mode?: 'off' | 'opt_out' | 'opt_in'
-    // Null uses the product default.
-    workflow_task_rate_limit_per_day?: number | null
-    workflow_task_team_rate_limit_per_day?: number | null
-    // Optional so cached team objects from before these fields shipped still typecheck.
-    email_utm_tags_enabled?: boolean
-    email_utm_params?: Partial<Record<'utm_source' | 'utm_medium' | 'utm_campaign' | 'utm_content', string>>
-    replay_vision_scan_rate_limit_per_day?: number | null
-    replay_vision_scan_team_rate_limit_per_day?: number | null
-    default_email_integration_id?: number | null
-    // Null on either disables the marketing frequency cap.
-    marketing_frequency_cap_max_messages?: number | null
-    marketing_frequency_cap_window_days?: number | null
-    // Null skips a capped marketing message at once instead of holding it for a free slot.
-    marketing_frequency_cap_hold_hours?: number | null
 }
 
 export interface ProductIntentType {
@@ -1027,15 +1038,7 @@ export interface ElementType {
 
 // Keep the union literal so kea-typegen can inline its members; the runtime allowlist below
 // is asserted to satisfy the same members so TypeScript fails the build if either side drifts.
-export type ToolbarUserIntent =
-    | 'add-action'
-    | 'edit-action'
-    | 'heatmaps'
-    | 'add-experiment'
-    | 'edit-experiment'
-    | 'add-product-tour'
-    | 'edit-product-tour'
-    | 'preview-product-tour'
+export type ToolbarUserIntent = 'add-action' | 'edit-action' | 'heatmaps' | 'add-experiment' | 'edit-experiment'
 
 export const TOOLBAR_USER_INTENTS = [
     'add-action',
@@ -1043,9 +1046,6 @@ export const TOOLBAR_USER_INTENTS = [
     'heatmaps',
     'add-experiment',
     'edit-experiment',
-    'add-product-tour',
-    'edit-product-tour',
-    'preview-product-tour',
 ] as const satisfies readonly ToolbarUserIntent[]
 export type ToolbarSource = 'url' | 'localstorage' | 'extension'
 export type ToolbarVersion = 'toolbar'
@@ -1062,6 +1062,8 @@ export interface ToolbarParams {
     accessToken?: string /** OAuth access token (Bearer) */
     refreshToken?: string /** OAuth refresh token */
     clientId?: string /** OAuth client_id for token refresh */
+    teamId?: number /** Team the OAuth token is scoped to */
+    projectId?: number /** Project of that team */
     actionId?: number
     experimentId?: ExperimentIdType
     userIntent?: ToolbarUserIntent
@@ -1072,7 +1074,6 @@ export interface ToolbarParams {
     userEmail?: string
     dataAttributes?: string[]
     toolbarFlagsKey?: string
-    productTourId?: string
     uiHost?: string /** PostHog app URL, used for OAuth and UI links */
 }
 
@@ -1142,6 +1143,7 @@ export enum SavedInsightsTabs {
     Home = 'home',
     All = 'all',
     Yours = 'yours',
+    Anomalies = 'anomalies',
     History = 'history',
     Alerts = 'alerts',
     Notifications = 'notifications',
@@ -1174,6 +1176,7 @@ export enum ActivityTab {
     ExploreEvents = 'events',
     LiveEvents = 'live',
     ExploreSessions = 'sessions',
+    ExploreFlagCalls = 'flag-calls',
 }
 
 export enum ProgressStatus {
@@ -1661,7 +1664,6 @@ export interface RecordingUniversalFilters {
     order?: RecordingsQuery['order']
     order_direction?: RecordingsQuery['order_direction']
     limit?: RecordingsQuery['limit']
-    recommended_only?: boolean
     event_match_scope?: RecordingsQuery['event_match_scope']
     /**
      * Server-resolved population narrowing (sessions of persons exposed to the experiment).
@@ -1918,6 +1920,7 @@ export interface CohortType {
     /** How many of those IDs matched no person, and so were left out of the cohort. */
     last_import_unmatched_count?: number | null
     is_static?: boolean
+    cohort_type?: CohortApi['cohort_type']
     name?: string
     csv?: File
     groups: CohortGroupType[] // To be deprecated once `filter` takes over
@@ -1930,6 +1933,7 @@ export interface CohortType {
     /** Whether feature flags can target this cohort, and the progress of the history build that
      * gets it there. Null on projects the realtime pipeline does not cover. */
     realtime?: CohortRealtimeReadinessApi | null
+    realtime_enabled?: boolean
     _create_in_folder?: string | null
     _create_static_person_ids?: string[]
 }
@@ -1959,6 +1963,8 @@ export enum StepOrderValue {
 export enum PersonsTabType {
     PROFILE = 'profile',
     EVENTS = 'events',
+    // pinned: the value is the activeTab URL hash param. Renaming it breaks saved links.
+    FLAG_CALLS = 'flagCalls',
     EXCEPTIONS = 'exceptions',
     SURVEY_RESPONSES = 'surveyResponses',
     SESSION_RECORDINGS = 'sessionRecordings',
@@ -2500,19 +2506,6 @@ export interface BillingType {
     billing_managed_by_partner?: { partner_name: string } | null
 }
 
-export interface ClaimedCouponInfo {
-    code: string
-    campaign_name: string
-    campaign_slug: string | null
-    claimed_at: string
-    expires_at: string | null
-    status: 'claimed' | 'expired'
-}
-
-export interface CouponsOverview {
-    claimed_coupons: ClaimedCouponInfo[]
-}
-
 export interface BillingPeriod {
     start: Dayjs | null
     end: Dayjs | null
@@ -2721,6 +2714,8 @@ export interface EndpointType extends WithAccessControl {
     updated_at: string
     created_by: UserBasicType | null
     data_freshness_seconds: number
+    plan_refresh_floor_seconds: number | null
+    plan_clamp: EndpointPlanClampApi | null
     is_materialized: boolean
     current_version: number
     current_version_id: string
@@ -3541,6 +3536,10 @@ export interface TrendResult {
     /** Slope graph only: whether the last bucket is the current, still-accumulating period. Set by
      * SlopeGraphTrendsQueryRunner so the insight and MCP dash the provisional end identically. */
     incomplete_end?: boolean
+    /** Formula breakdowns only: the events all series counted for this value, which decide the shown rows. */
+    breakdown_event_count?: number
+    /** Formula breakdowns only, on the "Other" row: how many breakdown values it groups. */
+    breakdown_other_values_count?: number
 }
 
 interface Person {
@@ -3879,237 +3878,6 @@ export interface ConsolidatedSurveyResults {
  */
 export type SurveyResponseRow = Array<null | string | string[]>
 export type SurveyRawResults = SurveyResponseRow[]
-
-// Product Tours
-export type ProductTourSurveyQuestionType = 'open' | 'rating'
-
-export interface ProductTourSurveyQuestion {
-    type: ProductTourSurveyQuestionType
-    questionText: string
-    /** Rating display type - emoji or number */
-    display?: 'emoji' | 'number'
-    /** Rating scale - 3 or 5 for emoji, 5 or 10 for number */
-    scale?: 3 | 5 | 10
-    /** Label for low end of rating scale (e.g., "Not likely") */
-    lowerBoundLabel?: string
-    /** Label for high end of rating scale (e.g., "Very likely") */
-    upperBoundLabel?: string
-    submitButtonText?: string
-    backButtonText?: string
-}
-
-export type ProductTourProgressionTriggerType = 'button' | 'click'
-
-// 'element' is deprecated in favor of all 'modal' steps having the option
-// to be positioned near a given element.
-export type ProductTourStepType = 'element' | 'modal' | 'survey' | 'banner'
-
-export interface ProductTourBannerConfig {
-    /**
-     * sticky: injected at top of body, fixed pos, stays visible on scroll
-     * static: injected at top of body, fixed pos, scrolls away with page
-     * custom: injected into a container from user-supplied css selector
-     */
-    behavior: 'sticky' | 'static' | 'custom'
-    selector?: string
-    action?: {
-        type: 'none' | 'link' | 'trigger_tour'
-        link?: string
-        tourId?: string
-    }
-    animation?: {
-        duration: number
-    }
-}
-
-export type ProductTourButtonAction = 'dismiss' | 'link' | 'next_step' | 'previous_step' | 'trigger_tour'
-
-export interface ProductTourStepButton {
-    text: string
-    action: ProductTourButtonAction
-    /** URL to open when action is 'link' */
-    link?: string
-    /** Tour ID to trigger when action is 'trigger_tour' */
-    tourId?: string
-}
-
-export interface ProductTourStepButtons {
-    primary?: ProductTourStepButton
-    secondary?: ProductTourStepButton
-}
-
-/** Preset width options for product tour tooltips */
-export type ProductTourStepWidth = 'compact' | 'default' | 'wide' | 'extra-wide'
-
-/** Width values in pixels for each preset */
-export const PRODUCT_TOUR_STEP_WIDTHS: Record<ProductTourStepWidth, number> = {
-    compact: 280,
-    default: 360,
-    wide: 480,
-    'extra-wide': 700,
-}
-
-export type ProductTourStepTargeting = 'auto' | 'manual'
-
-export interface ProductTourStep {
-    id: string
-    type: ProductTourStepType
-    /** CSS selector for element steps, empty/undefined for modal/survey steps */
-    selector?: string
-    /** Rich text content in tiptap JSONContent format */
-    content: Record<string, any> | null
-    /** Pre-rendered HTML content for SDK consumption. Built from `content` on tour save. */
-    contentHtml?: string
-    /** Tooltip position relative to element - for element steps */
-    position?: 'top' | 'bottom' | 'left' | 'right'
-    /** Modal position on screen - for modal/survey steps */
-    modalPosition?: ScreenPosition
-    /** Inline survey question config - only for survey steps */
-    survey?: ProductTourSurveyQuestion
-    /** ID of the auto-created survey for this step (set by backend) */
-    linkedSurveyId?: string
-    /** how this step progresses, e.g. next button or click trigger */
-    progressionTrigger?: ProductTourProgressionTriggerType
-    /** Custom width for the tooltip - can be a preset name or pixel value */
-    maxWidth?: ProductTourStepWidth | number
-    /** Screenshot media ID from uploaded_media - for element steps */
-    screenshotMediaId?: string
-    /** enhanced element data for more reliable lookup at runtime */
-    inferenceData?: InferredSelector
-    /** SDK-only: derived from elementTargeting on save. Do not read directly in editor code. */
-    useManualSelector?: boolean
-    /** Editor-only: explicit targeting mode. Derived from legacy fields on load via normalizeStep(). */
-    elementTargeting?: ProductTourStepTargeting
-    /** Button configuration for tour steps (modals / announcements) */
-    buttons?: ProductTourStepButtons
-    /** Banner configuration (only for banner steps) */
-    bannerConfig?: ProductTourBannerConfig
-    /** translation data for this tour step, keyed on BCP 47 language code. */
-    translations?: Record<string, ProductTourStepTranslation>
-}
-
-/** all translatable content for a given tour step */
-export interface ProductTourStepTranslation {
-    content?: ProductTourStep['content']
-    contentHtml?: ProductTourStep['contentHtml']
-    buttons?: {
-        primary?: Pick<ProductTourStepButton, 'text'>
-        secondary?: Pick<ProductTourStepButton, 'text'>
-    }
-    survey?: Pick<
-        ProductTourSurveyQuestion,
-        'questionText' | 'lowerBoundLabel' | 'upperBoundLabel' | 'submitButtonText' | 'backButtonText'
-    >
-}
-
-/** Tracks a snapshot of steps at a point in time for funnel analysis */
-export interface StepOrderVersion {
-    id: string
-    /** Full snapshot of steps as they existed when this version was created */
-    steps: ProductTourStep[]
-    /** When this version became active */
-    created_at: string
-}
-
-export type EffectiveProductTourType = 'tour' | 'announcement' | 'banner'
-
-export interface ProductTourWaitPeriod {
-    days: number
-    types: EffectiveProductTourType[]
-}
-
-export interface ProductTourDisplayConditions {
-    url?: string
-    urlMatchType?: SurveyMatchType
-    selector?: string
-    autoShowDelaySeconds?: number
-    actions?: {
-        values: {
-            id: number
-            name: string
-        }[]
-    } | null
-    events?: {
-        values: SurveyEventsWithProperties[]
-    } | null
-    cancelEvents?: {
-        values: SurveyEventsWithProperties[]
-    } | null
-    linkedFlagVariant?: string
-    seenTourWaitPeriod?: ProductTourWaitPeriod
-    deviceTypes?: string[]
-}
-
-export interface ProductTourAppearance {
-    backgroundColor?: string
-    textColor?: string
-    buttonColor?: string
-    borderRadius?: number
-    buttonBorderRadius?: number
-    borderColor?: string
-    fontFamily?: string
-    boxShadow?: string
-    showOverlay?: boolean
-    whiteLabel?: boolean
-    /** defaults to true, auto-set to false for announcements/banners */
-    dismissOnClickOutside?: boolean
-    zIndex?: number
-}
-
-export type ProductTourType = 'tour' | 'announcement'
-
-export type ProductTourDisplayFrequency = 'show_once' | 'until_interacted' | 'always'
-
-export interface ProductTourGeneratedStepContent {
-    step_id: string
-    title: string
-    description: string
-}
-
-export interface ProductTourAIGenerationResponse {
-    steps: ProductTourGeneratedStepContent[]
-}
-
-export interface ProductTourContent {
-    type?: ProductTourType
-    steps: ProductTourStep[]
-    appearance?: ProductTourAppearance
-    conditions?: ProductTourDisplayConditions
-    /** History of step order changes for funnel analysis */
-    step_order_history?: StepOrderVersion[]
-    displayFrequency?: ProductTourDisplayFrequency
-    /**
-     * list of supported languages (BCP 47 syntax).
-     *
-     * only used for the builder UX.
-     * sdk reads ProductTourStep.translations[langCode]
-     * */
-    languages?: string[]
-}
-
-export type ProductTourDraftContent = Partial<
-    Pick<ProductTour, 'name' | 'description' | 'content' | 'auto_launch' | 'targeting_flag_filters' | 'linked_flag_id'>
->
-
-export interface ProductTour {
-    id: string
-    name: string
-    description: string
-    internal_targeting_flag: FeatureFlagBasicType | null
-    targeting_flag_filters: FeatureFlagFilters | null
-    linked_flag: FeatureFlagBasicType | null
-    linked_flag_id: number | null
-    content: ProductTourContent
-    auto_launch: boolean
-    start_date: string | null
-    end_date: string | null
-    created_at: string
-    created_by: UserBasicType | null
-    updated_at: string
-    archived: boolean
-    draft_content: ProductTourDraftContent | null
-    has_draft: boolean
-}
 
 export interface Survey extends WithAccessControl {
     /** UUID */
@@ -4555,7 +4323,9 @@ export interface FeatureFlagType extends Omit<FeatureFlagBasicType, 'id' | 'team
     version: number | null
     last_modified_by: UserBasicType | null
     experiment_set: number[] | null
-    experiment_set_metadata: { id: number; name: string; is_running: boolean }[] | null
+    experiment_set_metadata:
+        | { id: number; name: string; is_running: boolean; feature_flag_rule_id?: string | null }[]
+        | null
     features: MinimalEarlyAccessFeatureType[] | null
     surveys: Survey[] | null
     /** Archived flags are hidden from the flag list by default and must be disabled. */
@@ -4663,6 +4433,8 @@ export interface EarlyAccessFeatureType {
     stage: EarlyAccessFeatureStage
     /** Documentation URL. Can be empty. */
     documentation_url: string
+    /** Image URL, such as a screenshot of the feature. Can be empty. */
+    image_url?: string
     /** Custom JSON payload for the early access feature */
     payload?: Record<string, any>
     created_at: string
@@ -4767,6 +4539,7 @@ export interface PrevalidatedInvite {
     target_email: string
     first_name: string
     organization_name: string
+    radar_client_id?: string
 }
 
 interface InstancePreferencesInterface {
@@ -4792,6 +4565,8 @@ export interface PreflightStatus {
     can_create_org: boolean
     /** Whether this is PostHog Cloud. */
     cloud: boolean
+    /** False on an instance that runs no batch exports, where their API is absent. */
+    batch_exports_enabled?: boolean
     /** Whether this is a managed demo environment. */
     demo: boolean
     celery: boolean
@@ -4828,6 +4603,10 @@ export interface PreflightStatus {
     cohort_csv_upload_max_bytes?: number
     /** Whether the instance has an MCP server that the WebMCP proxy can reach. */
     webmcp_available?: boolean
+    /** Origin of the PostHog instance that issues CIMD verification tokens. Empty when this instance issues them. */
+    cimd_verification_token_issuer_url?: string
+    /** ISO time from which a new experiment counts `$experiment_exposure` (`EXPERIMENT_EXPOSURE_EVENT_CUTOFF`). Null when every experiment counts `$feature_flag_called`. */
+    experiment_exposure_event_cutoff?: string | null
     object_storage: boolean
     wizard_cloud_run_available: boolean
     public_egress_ip_addresses?: string[]
@@ -4936,6 +4715,8 @@ export interface EventDefinition {
     is_action?: boolean
     is_data_warehouse?: boolean
     hidden?: boolean
+    /** Set after ingestion of the event is stopped. The definition is deleted after this time. */
+    scheduled_deletion_at?: string | null
     default_columns?: string[]
     enforcement_mode?: SchemaEnforcementMode
     media_preview_urls?: string[]
@@ -5055,6 +4836,8 @@ export interface GroupType {
     name_plural?: string | null
     detail_dashboard?: number | null
     default_columns?: string[]
+    /** When ingestion auto-created this group type. Null for types created before this was recorded. */
+    created_at?: string | null
 }
 
 export type GroupTypeProperties = Record<number, Array<PersonProperty>>
@@ -5114,6 +4897,8 @@ export interface Experiment {
     description?: string
     feature_flag_key: string
     feature_flag?: FeatureFlagBasicType
+    /** The experiment rule this experiment runs on, when its flag has rules. Set on create only. */
+    feature_flag_rule_id?: string | null
     /**
      * Draft flag config for an unsaved experiment, in the flag's own input shape. Client-only:
      * `toExperimentWritePayload` extracts it into the `feature_flag` write field and strips it.
@@ -5134,6 +4919,7 @@ export interface Experiment {
     saved_metrics: any[]
     parameters: {
         custom_exposure_filter?: FilterType
+        minimum_detectable_effect?: number
         variant_screenshot_media_ids?: Record<string, string[]>
         variant_notes?: Record<string, string>
         /** Present when the experiment was created from an LLM prompt via /create_from_prompt/. */
@@ -5151,7 +4937,7 @@ export interface Experiment {
     status?: ExperimentStatus | null
     /** Server-computed: whether the experiment uses any legacy-engine metrics (ExperimentTrendsQuery/ExperimentFunnelsQuery). Present on every list and detail response; optional here because locally-constructed/new experiments don't set it (and are never legacy). */
     is_legacy?: boolean
-    /** Server-computed: the event exposures are counted on when no custom exposure event is configured — `$feature_flag_called`, or `$experiment_exposure` once the team is in the rollout and the experiment started at or after the cutoff. Resolve display and filters through `experimentLogic`'s `resolvedExposureEvent` rather than reading this directly, so locally-constructed experiments still get a value. */
+    /** Server-computed: the event exposures are counted on when no custom exposure event is configured: `$experiment_exposure` if the experiment started at or after the deployment's cutoff (`experiment_exposure_event_cutoff` in preflight), otherwise `$feature_flag_called`. Resolve display and filters through `experimentLogic`'s `resolvedExposureEvent` rather than reading this directly, so locally-constructed experiments still get a value. */
     resolved_exposure_event?: string
     archived?: boolean
     secondary_metrics: SecondaryExperimentMetric[]
@@ -5277,8 +5063,6 @@ export type EventOrPropType = EventDefinition & PropertyDefinition
 export interface AppContext {
     /** The page left out the user's data, and the app fetches it at boot. See lib/utils/deferredAppContext. */
     deferred?: boolean
-    /** The user's variant in the deferred app context experiment. Absent outside the experiment. */
-    deferred_app_context_variant?: string
     run_mode?: 'US' | 'EU' | 'DEV' | 'E2E' | 'LOCAL' | 'HOBBY'
     current_user: UserType | null
     current_project: ProjectType | null
@@ -5307,6 +5091,8 @@ export interface AppContext {
     /** The project the URL asked for, as an id or a token, when the server refused to switch to it. */
     project_access_denied?: string | null
     livestream_host?: string
+    /** Origin of `UPLOADED_MEDIA_PUBLIC_URL` when uploaded media is served from its own host. */
+    uploaded_media_origin?: string | null
     oauth_application?: OAuthApplicationPublicMetadata
     /** Server-resolved MCP scopes for OAuth consent when the client omits `scope`. */
     oauth_mcp_consent?: OAuthMcpConsentContext
@@ -5314,8 +5100,21 @@ export interface AppContext {
     oauth_consent_access_controls_apply?: boolean
     /** The scope set `/authorize` resolved for this request; the consent screen must render this, not the URL's `scope`. */
     oauth_scope_resolution?: OAuthScopeResolution
+    /** Set when the client requested `ema_issuer:manage`: the consent screen asks which organization will trust the client's issuer. */
+    oauth_ema_issuer_consent?: OAuthEmaIssuerConsent
+    /** Set when `/authorize` would issue a code without consent but the sign-in is too old: the page asks for a re-auth, then reloads. */
+    oauth_reauthentication_required?: boolean
+    /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
+    toolbar_oauth_error?: ToolbarOAuthErrorContext
     /** The user's configured homepage for the current team, bootstrapped so navigation can honor it on first paint. */
     homepage?: SceneTab | null
+}
+
+export interface ToolbarOAuthErrorContext {
+    title: string
+    message: string
+    detail: string | null
+    links_to_authorized_urls: boolean
 }
 
 export type StoredMetricMathOperations = 'max' | 'min' | 'sum'
@@ -5451,7 +5250,11 @@ export interface InstanceSetting {
     value_type: 'bool' | 'str' | 'int' | 'list[int]'
     description?: string
     editable: boolean
-    is_secret: boolean
+}
+
+export interface MovedInstanceSetting {
+    key: string
+    status: 'env_var_not_set' | 'env_var_differs'
 }
 
 export enum FunnelMathType {
@@ -5650,6 +5453,7 @@ export const INTEGRATION_KINDS = [
     'google-pubsub',
     'google-cloud-service-account',
     'google-cloud-storage',
+    'google-admob',
     'google-ads',
     'google-analytics',
     'google-calendar',
@@ -5660,6 +5464,7 @@ export const INTEGRATION_KINDS = [
     'stripe',
     'intercom',
     'email',
+    'email_sandbox',
     'twilio',
     'linear',
     'github',
@@ -5685,9 +5490,11 @@ export const INTEGRATION_KINDS = [
     'apple-ads',
     'postgresql',
     'aws-s3',
+    'aws-warehouse-sources',
     'aws-redshift',
     's3-compatible',
     'snowflake',
+    'motherduck',
     'youtube-analytics',
     'twitter-ads',
 ] as const
@@ -5707,8 +5514,10 @@ export type IntegrationKind = (typeof INTEGRATION_KINDS)[number]
 export enum SlackIntegrationScope {
     APP_MENTIONS_READ = 'app_mentions:read',
     ASSISTANT_WRITE = 'assistant:write',
+    CANVASES_READ = 'canvases:read',
     CANVASES_WRITE = 'canvases:write',
     CHANNELS_HISTORY = 'channels:history',
+    CHANNELS_JOIN = 'channels:join',
     CHANNELS_MANAGE = 'channels:manage',
     CHANNELS_READ = 'channels:read',
     CHAT_WRITE = 'chat:write',
@@ -5736,11 +5545,11 @@ export const SLACK_INTEGRATION_SCOPES = Object.values(SlackIntegrationScope)
 // US and EU apps reject them with `invalid_scope`. Move a scope to SlackIntegrationScope when Slack approves it.
 /** @schemaEnum */
 export enum SlackIntegrationScopeInReview {
-    CANVASES_READ = 'canvases:read',
-    CHANNELS_JOIN = 'channels:join',
+    USERGROUPS_READ = 'usergroups:read',
+    EMOJI_READ = 'emoji:read',
 }
 
-export const SLACK_INTEGRATION_SCOPES_IN_REVIEW = Object.values(SlackIntegrationScopeInReview)
+export const SLACK_INTEGRATION_SCOPES_IN_REVIEW: string[] = Object.values(SlackIntegrationScopeInReview)
 
 export function slackRequestedScopes(includeInReview: boolean): string[] {
     return includeInReview
@@ -5882,10 +5691,13 @@ export type ExportContext = (
     | QueryExportContext
     | ReplayExportContext
     | HeatmapExportContext
+    | { image_size: import('products/subscriptions/frontend/generated/api.schemas').ImageSizeApi }
 ) & {
+    image_size?: import('products/subscriptions/frontend/generated/api.schemas').ImageSizeApi
     row_limit?: number // Some exports have different row limits, e.g. logs
     columns?: string[]
     variables_override?: Record<string, any>
+    filters_override?: DashboardFilter
 }
 
 export interface ExportedAssetType {
@@ -5934,7 +5746,7 @@ export interface RoleMemberType {
     user_uuid: string
 }
 
-// Every grantable scope object. `hogli build:openapi` generates the enum from posthog/scopes.py,
+// Every grantable scope object. `hogli build:openapi` generates the enum from posthog/scopes/,
 // through the `resource` choice fields of the access control serializers.
 export type APIScopeObject = ScopeObjectEnumApi
 
@@ -6120,6 +5932,7 @@ export enum ActivityScope {
     ACTION = 'Action',
     ACCOUNT_VIEW = 'AccountView',
     ALERT_CONFIGURATION = 'AlertConfiguration',
+    SUBSCRIPTION = 'Subscription',
     ANNOTATION = 'Annotation',
     BATCH_EXPORT = 'BatchExport',
     BATCH_IMPORT = 'BatchImport',
@@ -6159,6 +5972,7 @@ export enum ActivityScope {
     ORGANIZATION_MEMBERSHIP = 'OrganizationMembership',
     ORGANIZATION_INVITE = 'OrganizationInvite',
     ORGANIZATION_DOMAIN = 'OrganizationDomain',
+    ORGANIZATION_IP_RESTRICTIONS = 'OrganizationIPRestrictions',
     OAUTH_APPLICATION = 'OAuthApplication',
     WORKLOAD_TRUST_POLICY = 'WorkloadTrustPolicy',
     WORKLOAD_TRUST_POLICY_REQUEST = 'WorkloadTrustPolicyRequest',
@@ -6184,6 +5998,8 @@ export enum ActivityScope {
     LLM_PROMPT_LABEL = 'LLMPromptLabel',
     LLM_SKILL = 'LLMSkill',
     LLM_TRACE = 'LLMTrace',
+    TRACE_REVIEW = 'TraceReview',
+    SCORE_DEFINITION = 'ScoreDefinition',
     LOG = 'Log',
     LOGS_ALERT_CONFIGURATION = 'LogsAlertConfiguration',
     PLATFORM_ALERT_CONFIGURATION = 'PlatformAlertConfiguration',
@@ -6194,11 +6010,16 @@ export enum ActivityScope {
     KNOWLEDGE_LIBRARY = 'KnowledgeLibrary',
     INSTANCE_SETTING = 'InstanceSetting',
     SIGNAL_SCOUT_CONFIG = 'SignalScoutConfig',
+    SIGNAL_SOURCE_CONFIG = 'SignalSourceConfig',
     SIGNAL_TEAM_CONFIG = 'SignalTeamConfig',
     STAMPHOG_REPO_CONFIG = 'StamphogRepoConfig',
+    STAMPHOG_PROJECT_SETTINGS = 'StamphogProjectSettings',
     REVIEW_REPOSITORY = 'ReviewRepository',
     REVIEW_PROJECT_SETTINGS = 'ReviewProjectSettings',
     REVIEW_INSTALLATION_CLAIM = 'ReviewInstallationClaim',
+    RECOMMENDATION_RESOLUTION = 'RecommendationResolution',
+    SANDBOX_ENVIRONMENT = 'SandboxEnvironment',
+    SANDBOX_CUSTOM_IMAGE = 'SandboxCustomImage',
 }
 
 export type CommentType = {
@@ -6271,6 +6092,7 @@ export interface DataModelingNode {
     name: string
     type: DataModelingNodeType
     description?: string
+    description_source?: WarehouseColumnAnnotationDescriptionSourceEnumApi | null
     saved_query_id?: string
     /** UUID of the data catalog metric a metric node stands for */
     metric_id?: string | null
@@ -6306,6 +6128,7 @@ export interface DataWarehouseSavedQuery {
     /** UUID */
     id: string
     name: string
+    description?: string | null
     /** Only included when fetching a single saved query, not in list responses */
     query?: HogQLQuery
     columns: DatabaseSchemaField[]
@@ -6313,6 +6136,8 @@ export interface DataWarehouseSavedQuery {
     sync_frequency?: string
     /** Which cadences this view's lineage allows, and what withholds the rest. Single fetches only */
     sync_frequency_bounds?: SyncFrequencyBoundsApi
+    /** Set while a plan floor rewrite of the cadence stands. Single fetches only */
+    plan_clamp?: DataWarehouseSavedQueryApi['plan_clamp']
     status?: string
     managed_viewset_kind: DataWarehouseManagedViewsetKind | null
     folder_id?: string | null
@@ -6323,8 +6148,8 @@ export interface DataWarehouseSavedQuery {
     /** Whether the view is set up to update incrementally. A run can still rebuild the whole table,
      * for example on its first run or after the query changes. */
     is_incremental?: boolean
-    /** The view stores raw Trino SQL. Only hosted Trino can run it, and HogQL cannot reference it. */
-    is_raw_managed_trino?: boolean
+    /** The engine that runs this view, and what the product can do with it */
+    engine?: DataWarehouseSavedQueryApi['engine']
     /** Engine → suspension details */
     suspended?: DataWarehouseSavedQueryApiSuspended
     created_by?: UserBasicType | null
@@ -6491,6 +6316,12 @@ export interface ExternalDataSource {
     /** Whether a table of this source uses webhook sync, but the source has no enabled webhook. */
     webhook_not_registered?: boolean
     supports_column_selection?: boolean
+    /** Whether tables can be added by path, which object storage sources support. */
+    supports_adding_tables?: boolean
+    /** False when the source reads a whole bucket, so there is nothing to discover. */
+    supports_table_discovery?: boolean
+    /** Where relative paths for a new table start, such as `my-bucket/exports/`. Null for other sources. */
+    table_root?: string | null
     api_version?: string | null
     api_version_deprecation?: ExternalDataSourceApiVersionDeprecation | null
     connection_warning?: string | null
@@ -6567,11 +6398,18 @@ export interface SimpleExternalDataSourceSchema {
     sync_type?: 'full_refresh' | 'incremental' | 'append' | 'webhook' | 'cdc' | 'xmin' | null
 }
 
+/** The kind of personal or secret data a column's name and type suggest. */
+export type ColumnSensitivity = NonNullable<ExternalDataSchemaApiAvailableColumnsItemSensitivity>
+
+/** A column offered by the column picker. */
+export type SchemaAvailableColumn = ExternalDataSchemaApiAvailableColumnsItem
+
 export interface AvailableColumn {
     label: string
     field: string
     type: string
     nullable: boolean
+    sensitivity?: ColumnSensitivity | null
 }
 
 /** The comparison operators a row filter may use. Mirrors the backend allowlist. */
@@ -6593,8 +6431,11 @@ export type SchemaIncrementalFieldsResponse = {
     available_columns: AvailableColumn[]
     detected_primary_keys: string[] | null
     primary_key_detection_supported?: boolean
-    cdc_available?: boolean
+    /** `null` when CDC is off for the source, `false` when this table has no primary key for CDC. */
+    cdc_available?: boolean | null
     xmin_available?: boolean
+    /** Whether the organization can keep a history table for an incremental table. */
+    incremental_history_available?: boolean
 }
 
 // numeric is snowflake specific and objectid is mongodb specific
@@ -6607,6 +6448,9 @@ export interface IncrementalField {
     field_type: IncrementalFieldType // the actual database field type
     nullable?: boolean // whether the field allows null values
     is_indexed?: boolean // leading column of an index/clustering/sort/partition key on the source
+    recommended?: boolean // the backend's pick among the candidates, set for database sources
+    picked_by_model?: boolean // the decision model, not the name rules, chose this field
+    notes?: string[] // trade-offs of picking this field, for the person choosing
 }
 
 export interface ExternalDataSourceSyncSchema {
@@ -6624,8 +6468,10 @@ export interface ExternalDataSourceSyncSchema {
     incremental_fields: IncrementalField[]
     incremental_available: boolean
     append_available: boolean
-    cdc_available?: boolean
+    /** `null` when CDC is off for the source, `false` when this table has no primary key for CDC. */
+    cdc_available?: boolean | null
     xmin_available?: boolean
+    incremental_history_available?: boolean
     cdc_table_mode?: 'consolidated' | 'cdc_only' | 'both'
     supports_webhooks: boolean
     /** True when the resource has no API list endpoint and can only be populated via webhooks
@@ -6634,6 +6480,9 @@ export interface ExternalDataSourceSyncSchema {
     /** True when only a full refresh keeps the table equal to the origin (e.g. file imports), so the
      *  wizard defaults it to `full_refresh` even though incremental or append is available. */
     prefers_full_refresh?: boolean
+    /** True when the source reads the table's key from the table's definition (e.g. a Custom source
+     *  manifest), so a table without `detected_primary_keys` has no key even though it lists no columns. */
+    declares_primary_keys?: boolean
     description?: string | null
     should_sync_default: boolean
     primary_key_columns: string[] | null
@@ -6671,6 +6520,7 @@ export type IncrementalSyncBlockedReason = IncrementalSyncBlockedReasonEnumApi
 
 export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema {
     table?: SimpleDataWarehouseTable
+    last_checked_at?: ExternalDataSchemaApi['last_checked_at']
     /** The live table the schema syncs into, also before its first sync when the schema already names one. */
     table_id?: string | null
     /** The schema is linked to a self-managed table that its first sync will import. */
@@ -6692,6 +6542,8 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     cdc_table_mode?: 'consolidated' | 'cdc_only' | 'both'
     /** The history table's name, or `null` when the table keeps no history. Older history tables end in `_cdc`. */
     history_table_name?: string | null
+    /** The history table registered for the schema, whether or not its mode still writes it. Set on retrieve only. */
+    registered_history_table_name?: string | null
     /**
      * Why the last sync run could not merge rows on this table's primary key, or `null` when no such
      * failure is current. A later run that succeeds, or fails for another reason, clears it.
@@ -6699,6 +6551,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     incremental_sync_blocked?: IncrementalSyncBlockedReason | null
     /** Whether this table uses webhook sync, but its source has no enabled webhook. */
     webhook_not_registered?: boolean
+    webhook_issue?: ExternalDataSchemaApi['webhook_issue']
     /**
      * User-selected source columns to sync. `null` means "sync all columns".
      * Primary-key + active incremental columns are always retained even if not listed.
@@ -6706,7 +6559,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     enabled_columns?: string[] | null
     /** Source columns whose values are replaced with a one-way hash at sync time. */
     masked_columns?: string[] | null
-    available_columns?: { name: string; data_type?: string; is_nullable?: boolean }[]
+    available_columns?: SchemaAvailableColumn[]
     /** Exact source identifiers are available for sources that project columns upstream. */
     source_column_metadata_available?: boolean
     /**
@@ -6722,6 +6575,8 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     api_version_deprecation?: ExternalDataSourceApiVersionDeprecation | null
     /** The requesting user's effective access level for this table (inherits the source). */
     user_access_level?: AccessControlLevel
+    live_query_enabled?: ExternalDataSchemaApi['live_query_enabled']
+    live_query_unavailable_reason?: ExternalDataSchemaApi['live_query_unavailable_reason']
 }
 
 /** Lightweight parent-source summary embedded in the single-schema retrieve endpoint. */
@@ -6729,6 +6584,7 @@ export interface ExternalDataSchemaSourceSummary {
     id: string
     source_type: ExternalDataSourceType
     access_method?: ExternalDataSource['access_method']
+    direct_query_enabled?: boolean
     supports_column_selection?: boolean
     supports_row_filters?: boolean
     requires_exact_column_metadata?: boolean
@@ -6739,6 +6595,8 @@ export interface ExternalDataSchemaSourceSummary {
     api_version?: string | null
     /** Vendor API versions the source type supports — the schema override picker's options */
     supported_api_versions?: string[]
+    /** False when the source reads a whole bucket, so there is nothing to discover. */
+    supports_table_discovery?: boolean
 }
 
 export interface ExternalDataSchemaWithSource extends ExternalDataSourceSchema {
@@ -7514,6 +7372,7 @@ export type HogFunctionConfigurationContextId =
     | 'billing-alerts'
     | 'replay-vision-alerts'
     | 'replay-vision-requests'
+    | 'signals-reports'
 
 export type HogFunctionSubTemplateIdType =
     | 'early-access-feature-enrollment'
@@ -7536,6 +7395,7 @@ export type HogFunctionSubTemplateIdType =
     | 'health-check-resolved'
     | 'batch-export-run-failed'
     | 'replay-vision-request-completed'
+    | 'signals-report-ready'
 
 export type HogFunctionConfigurationType = Omit<
     HogFunctionType,
@@ -7959,9 +7819,27 @@ export interface ProjectTreeRef {
     ref: string | null
 }
 
+export type OAuthEmaIssuerConsentOrganization = {
+    id: string
+    name: string
+    verified_domains: string[]
+    /** Why this organization can't trust the client's issuer, or null when it can. */
+    disabled_reason: string | null
+}
+
+export type OAuthEmaIssuerConsent = {
+    scope: string
+    organizations: OAuthEmaIssuerConsentOrganization[]
+}
+
 export type OAuthMcpConsentContext = {
     is_mcp_resource: boolean
     scopes?: string[]
+}
+
+export type OAuthGrantAccess = {
+    scoped_teams: number[]
+    scoped_organizations: string[]
 }
 
 export type OAuthScopeResolution = {
@@ -7969,10 +7847,10 @@ export type OAuthScopeResolution = {
     scopes: string[]
     /** Whether the client sent no usable `scope` (omitted, or cut off mid-token), so the server picked the set. */
     was_defaulted: boolean
-    /** Scopes of `scopes` the user granted this app before, which a step-up keeps. Shown as granted and not removable. */
+    /** Scopes of `scopes` the user granted this app before for `earlier_access`, which a step-up there keeps. Shown as granted and not removable. */
     already_granted_scopes?: string[]
     /** Where the newest earlier grant applies. A step-up pre-selects it, so the token keeps its projects. Both lists empty means all of them. */
-    earlier_access?: { scoped_teams: number[]; scoped_organizations: string[] }
+    earlier_access?: OAuthGrantAccess
 }
 
 export type OAuthApplicationPublicMetadata = {
@@ -8026,8 +7904,6 @@ export interface DataWarehouseSourceRowCount {
     billing_period_start: string
     materialized_rows_in_billing_period: number
     total_rows: number
-    tracked_billing_rows: number
-    pending_billing_rows: number
 }
 
 export interface DataWarehouseActivityRecord {

@@ -19,7 +19,7 @@ import { extract } from "tar";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEST_DIR = join(__dirname, "..", "resources", "codex-acp");
 
-const CODEX_VERSION = "0.164.0";
+const CODEX_VERSION = "0.165.0";
 
 function nativeTarget() {
   const { platform, arch } = process;
@@ -82,7 +82,10 @@ export const BINARIES = [
 ];
 
 export const MAX_DOWNLOAD_ATTEMPTS = 5;
-const RETRIABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+// GitHub's release asset host answers 618 when its signed download URL has expired.
+const RETRIABLE_HTTP_STATUSES = new Set([
+  408, 425, 429, 500, 502, 503, 504, 618,
+]);
 
 class NonRetriableError extends Error {}
 

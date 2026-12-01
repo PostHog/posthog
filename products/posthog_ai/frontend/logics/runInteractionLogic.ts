@@ -45,6 +45,7 @@ import {
     type ModelChoiceApi,
     type ReasoningEffortEnumApi,
     RuntimeAdapterEnumApi,
+    TaskExecutionModeEnumApi,
     type TaskRunDetailDTOApi,
     type TaskRuntimeEnumApi,
     type WarmTaskResumeRequestApi,
@@ -57,6 +58,7 @@ import { rememberAttachmentPreview } from '../utils/attachmentPreviews'
 import type { PendingAttachment } from '../utils/attachments'
 import { extractCommentContexts, withCommentContexts } from '../utils/commentContext'
 import { contextItemLine, wrapWithPosthogContext } from '../utils/posthogContextBlock'
+import type { ReplySuggestions } from '../utils/replySuggestions'
 import { submitWithWarmRunRetry } from '../utils/warmRunSubmission'
 import { chatContextLogic, chatSendItems } from './chatContextLogic'
 import { codexBillingLogic, pickedCodexModelAccess, usesChatGptPlan } from './codexBillingLogic'
@@ -198,11 +200,15 @@ export interface runInteractionLogicValues {
     isThinking: boolean // runStreamLogic
     pendingPermissionRequest: PermissionRequestRecord | null // runStreamLogic
     permissionResponseRequestIds: Set<string> // runStreamLogic
+    replySuggestions: ReplySuggestions | null // runStreamLogic
     respondingToPermission: boolean // runStreamLogic
     runOpening: boolean // runStreamLogic
     runStarted: boolean // runStreamLogic
+    sessionEffort: string | null // runStreamLogic
+    sessionModel: string | null // runStreamLogic
     defaultEffort: string | null // taskRunDefaultsLogic
     defaultModel: string | null // taskRunDefaultsLogic
+    acceptedReplySuggestion: string | null
     canSend: boolean
     clearing: boolean
     composerActive: boolean
@@ -232,6 +238,7 @@ export interface runInteractionLogicValues {
     consentBlockedSource: 'draft' | 'queue' | 'steer'
     contextCandidates: AttachedContextItem[]
     deferredSteerRequestId: string | null
+    dismissedReplySuggestionTurn: number | null
     draftRecovery: DraftRecovery
     effortOverride: string | null
     hasUnresolvedApproval: boolean
@@ -247,6 +254,7 @@ export interface runInteractionLogicValues {
     queueHeld: boolean
     queueHold: QueueHold
     queuedMessages: QueuedMessage[]
+    replySuggestion: string | null
     selectedEffort: ReasoningEffortEnumApi
     selectedMode: PermissionMode
     selectedModel: string
@@ -266,11 +274,13 @@ export interface runInteractionLogicActions {
     contextDelivered: (
         taskId: string,
         items: AttachedContextItem[],
-        fromNewChat?: boolean | undefined
+        fromNewChat?: boolean | undefined,
+        wireItems?: AttachedContextItem[] | undefined
     ) => {
         fromNewChat: boolean
         items: AttachedContextItem[]
         taskId: string
+        wireItems: AttachedContextItem[]
     } // attachedContextLogic
     claimAttachmentsForQueue: () => {
         value: true
@@ -320,8 +330,8 @@ export interface runInteractionLogicActions {
         replayedFromHistory?: boolean
         status: RunStatus
     }) => {
-        errorMessage?: string | null | undefined
-        replayedFromHistory?: boolean | undefined
+        errorMessage?: string | null
+        replayedFromHistory?: boolean
         status: RunStatus
     } // runStreamLogic
     ingestPermissionRequest: (
@@ -333,6 +343,9 @@ export interface runInteractionLogicActions {
     } // runStreamLogic
     markPermissionRequestResolved: (requestId: string) => {
         requestId: string
+    } // runStreamLogic
+    markRunStarted: () => {
+        value: true
     } // runStreamLogic
     markTurnComplete: (isReplay?: boolean | undefined) => {
         isReplay: boolean
@@ -362,8 +375,8 @@ export interface runInteractionLogicActions {
         optionId: string
         requestId: string
     }) => {
-        answers?: Record<string, string> | undefined
-        customInput?: string | undefined
+        answers?: Record<string, string>
+        customInput?: string
         optionId: string
         requestId: string
     } // runStreamLogic
@@ -372,6 +385,13 @@ export interface runInteractionLogicActions {
     } // runStreamLogic
     setCurrentMode: (mode: string) => {
         mode: string
+    } // runStreamLogic
+    setSessionConfig: (
+        model: string | null,
+        effort: string | null
+    ) => {
+        effort: string | null
+        model: string | null
     } // runStreamLogic
     startOptimisticResume: (
         message: string,
@@ -386,6 +406,14 @@ export interface runInteractionLogicActions {
     releaseApplyBackTargets: (streamKey: string) => {
         streamKey: string
     } // toolStreamEventsLogic
+    acceptReplySuggestion: (
+        reply: string,
+        key: string
+    ) => {
+        key: string
+        reply: string
+        turnIndex: number | null
+    }
     applyPendingCommentText: () => {
         value: true
     }
@@ -395,6 +423,9 @@ export interface runInteractionLogicActions {
     blockOnConsent: (source?: 'draft' | 'queue' | 'steer') => {
         source: 'draft' | 'queue' | 'steer'
     }
+    clearAcceptedReplySuggestion: () => {
+        value: true
+    }
     clearConsentBlock: () => {
         value: true
     }
@@ -403,6 +434,9 @@ export interface runInteractionLogicActions {
     }
     clearQueue: () => {
         value: true
+    }
+    dismissReplySuggestion: (turnIndex: number) => {
+        turnIndex: number
     }
     enableTaskDraftPersistence: (
         userId: string,
@@ -438,6 +472,9 @@ export interface runInteractionLogicActions {
     }
     removeQueuedMessage: (id: string) => {
         id: string
+    }
+    reportReplySuggestionShown: (turnIndex: number) => {
+        turnIndex: number
     }
     resetComposerForm: (values?: { draft: string }) => {
         values?: {
@@ -574,6 +611,7 @@ export interface runInteractionLogicMeta {
         sessionBaseline: (defaultModel: string | null, defaultEffort: string | null, arg: any) => SessionBaseline
         selectedModel: (
             modelOverride: string | null,
+            sessionModel: string | null,
             arg: any,
             sessionBaseline: SessionBaseline,
             catalogue: ModelChoiceApi[],
@@ -583,6 +621,7 @@ export interface runInteractionLogicMeta {
         ) => string
         selectedEffort: (
             effortOverride: string | null,
+            sessionEffort: string | null,
             arg: any,
             sessionBaseline: SessionBaseline,
             selectedModel: string,
@@ -595,6 +634,12 @@ export interface runInteractionLogicMeta {
             arg: any,
             arg2: any
         ) => PermissionMode
+        replySuggestion: (
+            replySuggestions: ReplySuggestions | null,
+            dismissedReplySuggestionTurn: number | null,
+            isBusy: boolean,
+            isSubmitting: boolean
+        ) => string | null
         isBusy: (
             isThinking: boolean,
             runOpening: boolean,
@@ -699,6 +744,9 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                 'permissionResponseRequestIds',
                 'bootstrappedRunId',
                 'bootstrappedTaskId',
+                'replySuggestions',
+                'sessionModel',
+                'sessionEffort',
             ],
             attachedContextLogic,
             ['sentContextKeysByTask', 'seenContextLinesByTask'],
@@ -727,6 +775,8 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                 'cancelRun',
                 'markTurnComplete',
                 'setCurrentMode',
+                'markRunStarted',
+                'setSessionConfig',
                 'handleTerminalStatus',
                 'markPermissionRequestResolved',
                 'permissionResponseFailed',
@@ -790,6 +840,14 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
         queueDeliveryFailed: true,
         // Mirrors the queue editor's open/closed state into the logic, so an automatic drain waits for it.
         setQueueEditing: (editing: boolean) => ({ editing }),
+        acceptReplySuggestion: (reply: string, key: string) => ({
+            reply,
+            key,
+            turnIndex: values.replySuggestions?.turnIndex ?? null,
+        }),
+        dismissReplySuggestion: (turnIndex: number) => ({ turnIndex }),
+        reportReplySuggestionShown: (turnIndex: number) => ({ turnIndex }),
+        clearAcceptedReplySuggestion: true,
         // Pick the model / reasoning effort for the next message. Selection is held client-side only and
         // synced to the running agent (via `set_config_option`) at send time — not on each pick. The backend
         // doesn't persist live changes back to the run state, so the override is the source of truth.
@@ -829,6 +887,20 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
             {
                 setQueueEditing: (_, { editing }) => editing,
                 clearQueue: () => false,
+            },
+        ],
+        dismissedReplySuggestionTurn: [
+            null as number | null,
+            {
+                dismissReplySuggestion: (_, { turnIndex }) => turnIndex,
+                acceptReplySuggestion: (state, { turnIndex }) => turnIndex ?? state,
+            },
+        ],
+        acceptedReplySuggestion: [
+            null as string | null,
+            {
+                acceptReplySuggestion: (_, { reply }) => reply,
+                clearAcceptedReplySuggestion: () => null,
             },
         ],
         consentBlockedSource: ['draft' as 'draft' | 'queue' | 'steer', { blockOnConsent: (_, { source }) => source }],
@@ -902,12 +974,16 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
             null as string | null,
             {
                 setModel: (_, { model }) => model,
+                // The agent's confirmed config is authoritative, like its mode below. A stale pick that
+                // stayed would show the wrong model and sync it back on the next send.
+                setSessionConfig: (state, { model }) => (model ? null : state),
             },
         ],
         effortOverride: [
             null as string | null,
             {
                 setEffort: (_, { effort }) => effort,
+                setSessionConfig: (state, { effort }) => (effort ? null : state),
             },
         ],
         modeOverride: [
@@ -935,12 +1011,16 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
             null as string | null,
             {
                 setSentModel: (_, { model }) => model,
+                setSessionConfig: (state, { model }) => model ?? state,
+                markRunStarted: () => null,
             },
         ],
         sentEffort: [
             null as string | null,
             {
                 setSentEffort: (_, { effort }) => effort,
+                setSessionConfig: (state, { effort }) => effort ?? state,
+                markRunStarted: () => null,
             },
         ],
         sentMode: [
@@ -1059,6 +1139,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
         selectedModel: [
             (s) => [
                 s.modelOverride,
+                s.sessionModel,
                 (_, p) => p.currentModel,
                 s.sessionBaseline,
                 s.catalogue,
@@ -1068,6 +1149,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
             ],
             (
                 override: string | null,
+                sessionModel: string | null,
                 current: string | null | undefined,
                 baseline: SessionBaseline,
                 catalogue: ModelChoiceApi[],
@@ -1082,19 +1164,33 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                     getRuntimeAdapterForModel(catalogue, override) !== runtimeAdapter
                         ? null
                         : override
-                return compatibleOverride ?? current ?? baseline.model ?? getDefaultModelForTaskRuntime(taskRuntime)
+                return (
+                    compatibleOverride ??
+                    sessionModel ??
+                    current ??
+                    baseline.model ??
+                    getDefaultModelForTaskRuntime(taskRuntime)
+                )
             },
         ],
         selectedEffort: [
-            (s) => [s.effortOverride, (_, p) => p.currentEffort, s.sessionBaseline, s.selectedModel, s.catalogue],
+            (s) => [
+                s.effortOverride,
+                s.sessionEffort,
+                (_, p) => p.currentEffort,
+                s.sessionBaseline,
+                s.selectedModel,
+                s.catalogue,
+            ],
             (
                 override: string | null,
+                sessionEffort: string | null,
                 current: string | null | undefined,
                 baseline: SessionBaseline,
                 model: string,
                 catalogue: ModelChoiceApi[]
             ): ReasoningEffortEnumApi =>
-                resolveEffortForModel(catalogue, override ?? current ?? baseline.effort, model),
+                resolveEffortForModel(catalogue, override ?? sessionEffort ?? current ?? baseline.effort, model),
         ],
         // The permission mode to display and launch with: the client-side override, else the session's live
         // mode (from the stream's `current_mode_update` frames), else the run's stored launch mode, else the
@@ -1124,6 +1220,18 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                     startupOverride ?? override ?? getModeOption(current)?.value ?? getModeOption(initial)?.value
                 return picked ? resolveModeForRuntimeAdapter(adapter, picked) : getDefaultModeForRuntimeAdapter(adapter)
             },
+        ],
+        replySuggestion: [
+            (s) => [s.replySuggestions, s.dismissedReplySuggestionTurn, s.isBusy, s.isSubmitting],
+            (
+                replySuggestions: ReplySuggestions | null,
+                dismissedTurn: number | null,
+                isBusy: boolean,
+                isSubmitting: boolean
+            ): string | null =>
+                !replySuggestions || isBusy || isSubmitting || replySuggestions.turnIndex === dismissedTurn
+                    ? null
+                    : (replySuggestions.replies[0] ?? null),
         ],
         // The agent is actively working a turn — a follow-up typed now should stage rather than send.
         isBusy: [
@@ -1257,11 +1365,10 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                 values.selectedMode,
                 { resume_from_run_id: props.runId }
             )
-            // A run on the ChatGPT plan boots cold, so its draft releases the warm like an empty one.
             getWarmLogic()?.actions.noteDraft(
-                Boolean(values.composerForm.draft.trim()) &&
-                    !usesChatGptPlan(getRuntimeAdapterForModel(values.catalogue, values.selectedModel)),
-                createRequest as WarmTaskResumeRequestApi
+                Boolean(values.composerForm.draft.trim()),
+                createRequest as WarmTaskResumeRequestApi,
+                !usesChatGptPlan(getRuntimeAdapterForModel(values.catalogue, values.selectedModel))
             )
         }
 
@@ -1278,8 +1385,8 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
 
         // Dedupe can prune an item from the wire, such as a re-pick, but the chat still holds it. Recording the whole
         // set stops every later send in the resume chain from re-inflating it.
-        const recordDelivery = (items: AttachedContextItem[]): void => {
-            actions.contextDelivered(props.taskId, items)
+        const recordDelivery = (items: AttachedContextItem[], wireItems: AttachedContextItem[]): void => {
+            actions.contextDelivered(props.taskId, items, false, wireItems)
         }
 
         const restoreQueuedRows = (rows: QueuedMessage[], content: string): void => {
@@ -1477,19 +1584,23 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                         values.sentEffort ?? props.currentEffort ?? values.sessionBaseline.effort,
                         activeModel
                     )
-                    if (values.selectedModel !== activeModel) {
-                        await setConfigOption(MODEL_CONFIG_ID, values.selectedModel)
+                    // Read once, before the first command: the agent confirms the model with its whole config,
+                    // which clears the effort pick while the effort command is still to come.
+                    const wantedModel = values.selectedModel
+                    const wantedEffort = values.selectedEffort
+                    if (wantedModel !== activeModel) {
+                        await setConfigOption(MODEL_CONFIG_ID, wantedModel)
                         if (!isCurrent()) {
                             return
                         }
-                        actions.setSentModel(values.selectedModel)
+                        actions.setSentModel(wantedModel)
                     }
-                    if (values.selectedEffort !== activeEffort) {
-                        await setConfigOption(EFFORT_CONFIG_ID, values.selectedEffort)
+                    if (wantedEffort !== activeEffort) {
+                        await setConfigOption(EFFORT_CONFIG_ID, wantedEffort)
                         if (!isCurrent()) {
                             return
                         }
-                        actions.setSentEffort(values.selectedEffort)
+                        actions.setSentEffort(wantedEffort)
                     }
                     if (!isPiTaskRuntime(props.taskRuntime)) {
                         const modeAdapter = props.currentRuntimeAdapter ?? RuntimeAdapterEnumApi.Claude
@@ -1557,7 +1668,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                     // The SSE echo (`pushHumanMessage`) reopens the turn — always the raw text the user typed.
                     // The names ride along so the chips show on send, not when the turn echoes back.
                     actions.pushHumanMessage(content, stageAttachmentPreviews(sending))
-                    recordDelivery(deliveredContext)
+                    recordDelivery(deliveredContext, pendingContext)
                     // One attached while this send was in flight belongs to the next message.
                     actions.removeAttachments(sending.map((attachment) => attachment.id))
                     actions.finishTaskDraftDelivery()
@@ -1673,6 +1784,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                     const resumeRequest = {
                         resume_from_run_id: props.runId,
                         pending_user_message: wrapWithPosthogContext(content, pendingContext),
+                        mode: TaskExecutionModeEnumApi.Interactive,
                     }
                     const codexModelAccess = pickedCodexModelAccess(
                         getRuntimeAdapterForModel(values.catalogue, values.selectedModel)
@@ -1738,7 +1850,7 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
                     }
                     accepted = true
                     actions.finishTaskDraftDelivery()
-                    recordDelivery(deliveredContext)
+                    recordDelivery(deliveredContext, pendingContext)
                     // A failure leaves them staged for the retry.
                     actions.removeAttachments(sending.map((attachment) => attachment.id))
                     props.flushDraft?.()
@@ -1804,6 +1916,33 @@ export const runInteractionLogic = kea<runInteractionLogicType>([
     }),
     listeners(taskDraftListeners),
     listeners(({ actions, values, props, cache }) => ({
+        reportReplySuggestionShown: ({ turnIndex }) => {
+            posthog.capture('posthog ai reply suggestion shown', {
+                task_id: props.taskId,
+                turn_index: turnIndex,
+                suggestion_count: values.replySuggestions?.replies.length,
+            })
+        },
+        acceptReplySuggestion: ({ key, turnIndex }) => {
+            posthog.capture('posthog ai reply suggestion accepted', {
+                task_id: props.taskId,
+                turn_index: turnIndex,
+                key,
+            })
+        },
+        dismissReplySuggestion: ({ turnIndex }) => {
+            posthog.capture('posthog ai reply suggestion dismissed', { task_id: props.taskId, turn_index: turnIndex })
+        },
+        pushHumanMessage: ({ content }) => {
+            const accepted = values.acceptedReplySuggestion
+            if (accepted !== null) {
+                posthog.capture('posthog ai reply suggestion sent', {
+                    task_id: props.taskId,
+                    edited: content.trim() !== accepted,
+                })
+                actions.clearAcceptedReplySuggestion()
+            }
+        },
         hydrateTaskDraft: () => {
             const draft = values.composerForm.draft
             const commentLogic = props.taskId ? taskCommentContextsLogic.findMounted({ taskId: props.taskId }) : null

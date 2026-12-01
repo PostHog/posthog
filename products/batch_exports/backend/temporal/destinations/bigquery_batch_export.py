@@ -43,7 +43,7 @@ from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_or_settings
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import GoogleCloudServiceAccountIntegration
-from posthog.models.integration.google_cloud import InvalidGoogleTokenUriError, require_google_token_uri
+from posthog.models.integration.google_cloud import require_google_token_uri
 from posthog.models.team import Team
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.heartbeat import Heartbeater
@@ -73,6 +73,7 @@ from products.batch_exports.backend.temporal.pipeline.transformer import (
     ParquetStreamTransformer,
     PipelineTransformer,
     SchemaTransformer,
+    TypeTupleToCastMapping,
 )
 from products.batch_exports.backend.temporal.pipeline.types import BatchExportResult, reduce_batch_export_results
 from products.batch_exports.backend.temporal.queue import (
@@ -179,7 +180,7 @@ def bigquery_default_fields() -> list[BatchExportField]:
     batch_export_fields = default_fields()
     batch_export_fields.append(
         {
-            "expression": "nullIf(JSONExtractString(properties, '$ip'), '')",
+            "expression": "ip",
             "alias": "ip",
         }
     )
@@ -1363,12 +1364,34 @@ class BigQueryConsumer(Consumer):
         self.current_buffer = io.BytesIO()
 
 
-def _make_parquet_pipeline_transformer(table: BigQueryTable, max_file_size_bytes: int) -> PipelineTransformer:
+def _seconds_since_epoch_to_timestamp_us(arr: pa.Array) -> pa.Array:
+    """Convert expected timestamp columns that are expressed as seconds.
+
+    This is intended only for to resolve incompatibilities with the persons model.
+    """
+    # NOTE: Lossless. Required as Arrow does not support straight uint32 to timestamp.
+    int64_array = arr.cast(pa.int64())
+    # NOTE: Convert first to timestamp with second precision so that each number is treated as number of seconds. Going directly to us precision would treat each as number of microseconds!
+    ts_array = int64_array.cast(pa.timestamp("s", tz="UTC"))
+    return ts_array.cast(pa.timestamp("us", tz="UTC"))
+
+
+def _make_parquet_pipeline_transformer(
+    table: BigQueryTable, max_file_size_bytes: int, model_name
+) -> PipelineTransformer:
     """Helper to initialize a transformer for Parquet files."""
+    if model_name == "persons":
+        extra_compatible_types: TypeTupleToCastMapping | None = {
+            (pa.uint32(), pa.timestamp("us", tz="UTC")): _seconds_since_epoch_to_timestamp_us
+        }
+    else:
+        extra_compatible_types = None
+
     transformer = PipelineTransformer(
         transformers=(
             SchemaTransformer(
                 table=table,
+                extra_compatible_types=extra_compatible_types,
             ),
             ParquetStreamTransformer(
                 compression="zstd",
@@ -1470,11 +1493,6 @@ class BigQueryInsertInputs(BatchExportInsertInputs):
     data_interval_end: str
     dataset_id: str
     table_id: str
-    project_id: str | None = None
-    private_key: str | None = dataclasses.field(default=None, repr=False)
-    private_key_id: str | None = None
-    token_uri: str | None = None
-    client_email: str | None = None
     use_json_type: bool = False
     integration_id: int | None = None
 
@@ -1487,10 +1505,13 @@ class BigQueryIntegrationNotFoundError(Exception):
 
 async def _get_google_cloud_service_account_integration(
     inputs: BigQueryInsertInputs,
-) -> GoogleCloudServiceAccountIntegration | None:
-    """Get the Google Cloud impersonated service account integration."""
+) -> GoogleCloudServiceAccountIntegration:
+    """Get the Google Cloud service account integration linked to the batch export."""
     if inputs.integration_id is None:
-        return None
+        raise BigQueryIntegrationNotFoundError(
+            "BigQuery credentials are missing: the batch export has no linked integration. "
+            "Link a Google Cloud service account integration to the batch export."
+        )
 
     try:
         integration = await IntegrationManager.google_cloud_service_account.credentials.aget(
@@ -1508,15 +1529,7 @@ async def _get_google_cloud_service_account_integration(
 async def insert_into_bigquery_activity_from_stage(inputs: BigQueryInsertInputs) -> BatchExportResult:
     """Activity streams data from ClickHouse to BigQuery."""
     google_cloud_integration = await _get_google_cloud_service_account_integration(inputs)
-    if google_cloud_integration is not None:
-        project_id = google_cloud_integration.project_id
-    else:
-        if inputs.project_id is None:
-            # Mostly here for the type checkers
-            # TODO: Remove this once everyone is on an integration
-            raise ValueError("Missing required values")
-
-        project_id = inputs.project_id
+    project_id = google_cloud_integration.project_id
 
     bind_contextvars(
         team_id=inputs.team_id,
@@ -1598,45 +1611,12 @@ async def insert_into_bigquery_activity_from_stage(inputs: BigQueryInsertInputs)
         attempt = activity.info().attempt
         stage_table_id = f"stage_{inputs.table_id}_{data_interval_end_str}_{inputs.team_id}_{attempt}"
 
-        if google_cloud_integration is not None:
-            if not google_cloud_integration.has_key():
-                await verify_impersonated_service_account_ownership(
-                    google_cloud_integration.service_account_email, inputs.team_id
-                )
-                await ensure_our_google_cloud_credentials_are_valid()
-            try:
-                bq_client = BigQueryClient.from_service_account_integration(google_cloud_integration)
-            except InvalidGoogleTokenUriError:
-                raise
-            except Exception:
-                LOGGER.exception("Initialize client from service account failed")
-                # TODO: Migrate everyone and remove this
-                if (
-                    inputs.private_key is None
-                    or inputs.private_key_id is None
-                    or inputs.token_uri is None
-                    or inputs.client_email is None
-                ):
-                    # We cannot fallback to using inputs
-                    raise
-                bq_client = BigQueryClient.from_service_account_inputs(
-                    inputs.private_key, inputs.private_key_id, inputs.token_uri, inputs.client_email, project_id
-                )
-
-        else:
-            # TODO: Migrate everyone and remove this
-            if (
-                inputs.private_key is None
-                or inputs.private_key_id is None
-                or inputs.token_uri is None
-                or inputs.client_email is None
-            ):
-                # If this ever happens then it's fine to fail.
-                # Mostly here for the type checkers
-                raise ValueError("Missing required values")
-            bq_client = BigQueryClient.from_service_account_inputs(
-                inputs.private_key, inputs.private_key_id, inputs.token_uri, inputs.client_email, project_id
+        if not google_cloud_integration.has_key():
+            await verify_impersonated_service_account_ownership(
+                google_cloud_integration.service_account_email, inputs.team_id
             )
+            await ensure_our_google_cloud_credentials_are_valid()
+        bq_client = BigQueryClient.from_service_account_integration(google_cloud_integration)
 
         max_consumers = 1
         max_file_size_bytes_per_consumer = settings.BATCH_EXPORT_BIGQUERY_UPLOAD_CHUNK_SIZE_BYTES
@@ -1700,7 +1680,7 @@ async def insert_into_bigquery_activity_from_stage(inputs: BigQueryInsertInputs)
                     for index, consumer_table in enumerate(consumer_tables):
                         if can_perform_merge:
                             transformer = _make_parquet_pipeline_transformer(
-                                consumer_table, max_file_size_bytes_per_consumer
+                                consumer_table, max_file_size_bytes_per_consumer, model.name
                             )
                         else:
                             transformer = _make_jsonl_pipeline_transformer(
@@ -1805,11 +1785,6 @@ class BigQueryBatchExportWorkflow(PostHogWorkflow):
             team_id=inputs.team_id,
             table_id=inputs.table_id,
             dataset_id=inputs.dataset_id,
-            project_id=inputs.project_id,
-            private_key=inputs.private_key,
-            private_key_id=inputs.private_key_id,
-            token_uri=inputs.token_uri,
-            client_email=inputs.client_email,
             data_interval_start=data_interval.start.isoformat() if not should_backfill_from_beginning else None,
             data_interval_end=data_interval.end.isoformat(),
             exclude_events=inputs.exclude_events,
@@ -1819,6 +1794,7 @@ class BigQueryBatchExportWorkflow(PostHogWorkflow):
             backfill_details=inputs.backfill_details,
             is_backfill=is_backfill,
             batch_export_model=inputs.batch_export_model,
+            use_new_events_schema=inputs.use_new_events_schema,
             batch_export_id=inputs.batch_export_id,
             destination_default_fields=bigquery_default_fields(),
             integration_id=inputs.integration_id,

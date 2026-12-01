@@ -8,11 +8,13 @@ import { ProjectTreeRef } from '~/types'
 
 import { productsItemName } from '../navbar/tabs/productsCatalog'
 import { getCustomIcon } from './customIconRegistry'
-import { getDefaultTreeData, getDefaultTreeProducts, iconForType } from './defaultTree'
+import { getDefaultTreeData, getDefaultTreeProducts, iconForType, withProductShortcutHref } from './defaultTree'
 import {
     DATA_SOURCE_SHORTCUT_TYPE,
+    calculateMovePath,
     convertFileSystemEntryToTreeDataItem,
     escapePath,
+    findProductShortcut,
     isFileSystemEntryTypeEnabled,
     isProjectTreeItemActive,
     joinPath,
@@ -27,6 +29,14 @@ const catalogProducts = [...getDefaultTreeProducts(), ...getDefaultTreeData()].f
 )
 
 describe('project tree utils', () => {
+    it('keeps a named notebook app view out of the matching product shortcuts', () => {
+        const href = '/project/1/notebooks/weekly?view=app#appView=%7B%7D'
+        const saved = withProductShortcutHref({ id: 'view', type: 'notebook', path: 'Logs', href })
+
+        expect(saved).toMatchObject({ ref: 'weekly', href, path: 'Logs' })
+        expect(findProductShortcut({ path: 'Logs', href: '/logs' }, [saved])).toBeUndefined()
+    })
+
     describe('isFileSystemEntryTypeEnabled', () => {
         it.each([
             ['a Today type with its flag on', 'canvas', { 'today-rail-nav': true }, true],
@@ -197,6 +207,36 @@ describe('project tree utils', () => {
             expect(joinPath(['a\\n\\t', 'b'])).toEqual('a\\\\n\\\\t/b')
             expect(joinPath(['a'])).toEqual('a')
             expect(joinPath([])).toEqual('')
+        })
+    })
+
+    describe('calculateMovePath', () => {
+        const folder: FileSystemEntry = { id: 'f', path: 'Revenue', type: 'folder' }
+
+        it.each([
+            ['into another folder', folder, 'Finance', { newPath: 'Finance/Revenue', isValidMove: true }],
+            [
+                'into a sibling whose name starts the same',
+                folder,
+                'Revenue archive',
+                { newPath: 'Revenue archive/Revenue', isValidMove: true },
+            ],
+            [
+                'into its current parent',
+                { ...folder, path: 'Finance/Revenue' },
+                'Finance',
+                { newPath: 'Finance/Revenue', isValidMove: false },
+            ],
+            ['into itself', folder, 'Revenue', { newPath: 'Revenue/Revenue', isValidMove: false }],
+            ['into its own subfolder', folder, 'Revenue/Q3', { newPath: 'Revenue/Q3/Revenue', isValidMove: false }],
+            [
+                'a file into a folder of the same name',
+                { ...folder, type: 'insight' },
+                'Revenue',
+                { newPath: 'Revenue/Revenue', isValidMove: true },
+            ],
+        ])('moves %s', (_, item, destination, expected) => {
+            expect(calculateMovePath(item, destination)).toEqual(expected)
         })
     })
 

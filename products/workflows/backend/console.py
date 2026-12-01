@@ -7,12 +7,9 @@ from django.http import HttpRequest, HttpResponse
 
 import structlog
 
-from posthog.admin.admins.team_admin import TeamAdmin
-from posthog.admin.console.bridge import AdminViewBridge
 from posthog.admin.console.panels import Fact, Operation, Owner, Panel, ReasonForm, Tone
 from posthog.admin.console.registry import console
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.workflows.backend.facade.api import (
@@ -22,6 +19,8 @@ from products.workflows.backend.facade.api import (
     max_email_sending_tier,
     recompute_email_sending_tier,
     set_email_sending_tier,
+    suspend_email_sending,
+    unsuspend_email_sending,
 )
 
 logger = structlog.get_logger(__name__)
@@ -31,7 +30,7 @@ WORKFLOWS = Owner(name="Workflows", crest="workflows")
 
 class SuspendEmailSendingForm(forms.Form):
     reason = forms.CharField(
-        widget=forms.Textarea(attrs={"rows": 3}), help_text="The team sees this reason in their notification."
+        widget=forms.Textarea(attrs={"rows": 3}), help_text="The customer sees this reason in their notification."
     )
 
 
@@ -88,15 +87,59 @@ def recompute_tier(request: HttpRequest, obj: Model, form: forms.Form | None) ->
         messages.error(request, "Could not recompute the tier. Check the logs.")
         return HttpResponse(status=500)
     if decision is None:
-        messages.info(request, "The team was not evaluated: it is pinned, or its config changed while recomputing.")
+        messages.info(request, "The project was not evaluated: it is pinned, or its config changed while recomputing.")
     elif not decision.changed:
         explanation = TIER_HOLD_REASONS.get(decision.reason, f"decision reason: {decision.reason}")
-        messages.info(request, f"The team keeps tier {decision.previous_tier}: {explanation}.")
+        messages.info(request, f"The project keeps tier {decision.previous_tier}: {explanation}.")
     else:
         messages.success(
             request,
-            f"The team moved from tier {decision.previous_tier} to tier {decision.new_tier} ({decision.reason}).",
+            f"The project moved from tier {decision.previous_tier} to tier {decision.new_tier} ({decision.reason}).",
         )
+    return None
+
+
+def suspend(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
+    assert form is not None
+    change = suspend_email_sending(
+        obj.pk,
+        form.cleaned_data["reason"],
+        user_id=cast(User, request.user).pk,
+        was_impersonated=is_impersonated(request),
+    )
+    if change.previously_suspended_at is not None:
+        messages.info(
+            request, f"Email sending was already suspended, since {change.previously_suspended_at.isoformat()}."
+        )
+        return None
+    if change.notification_failed:
+        messages.error(
+            request,
+            "Suspended email sending, but the email or the notification to the customer failed. "
+            "Check the logs and tell the customer yourself.",
+        )
+        return HttpResponse(status=500)
+    messages.warning(
+        request, "Suspended workflow email sending. Workers pick this up within a few minutes. The customer was told."
+    )
+    return None
+
+
+def unsuspend(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
+    change = unsuspend_email_sending(
+        obj.pk, user_id=cast(User, request.user).pk, was_impersonated=is_impersonated(request)
+    )
+    if change.changed_at is None:
+        messages.info(request, "Email sending is not suspended.")
+        return None
+    if change.notification_failed:
+        messages.error(
+            request,
+            "Re-enabled email sending, but the email or the notification to the customer failed. "
+            "Check the logs and tell the customer yourself.",
+        )
+        return HttpResponse(status=500)
+    messages.success(request, "Re-enabled workflow email sending. The customer was told.")
     return None
 
 
@@ -106,17 +149,31 @@ class EmailSendingPanel(Panel):
     key = "email-sending"
     title = "Email sending"
     owner = WORKFLOWS
+    operation_keys = frozenset({"set-tier", "recompute-tier", "suspend", "unsuspend"})
 
     def facts(self, obj: Model) -> list[Fact]:
         state = get_email_sending_state(obj.pk)
-        if state is None or state.suspended_at is None:
-            status = Fact(label="Status", value="Sending enabled", tone=Tone.SUCCESS)
-        else:
+        if state is not None and state.suspended_at is not None:
             status = Fact(label="Status", value="Suspended", tone=Tone.DESTRUCTIVE)
+        elif state is not None and state.provider_paused:
+            status = Fact(label="Status", value="Paused by AWS SES", tone=Tone.DESTRUCTIVE)
+        else:
+            status = Fact(label="Status", value="Sending enabled", tone=Tone.SUCCESS)
         facts = [status]
         if state is not None and state.suspended_at is not None:
             facts.append(Fact(label="Suspended at", value=state.suspended_at.strftime("%b %-d, %Y %H:%M UTC")))
             facts.append(Fact(label="Reason", value=state.suspension_reason or "No reason recorded"))
+        if state is not None and state.provider_paused:
+            facts.append(
+                Fact(
+                    label="AWS SES pause",
+                    value="AWS paused this project's SES tenant. Re-enabling sending here does not lift it. "
+                    "The tenant has to be reinstated in AWS.",
+                    tone=Tone.WARNING,
+                )
+            )
+            if state.provider_reputation_impact:
+                facts.append(Fact(label="AWS reputation impact", value=state.provider_reputation_impact))
         if state is not None:
             facts.append(
                 Fact(
@@ -134,7 +191,7 @@ class EmailSendingPanel(Panel):
                 label="Set sending tier",
                 handler=set_tier,
                 danger=True,
-                description="Changes the team's daily email limit. A lower tier sends less.",
+                description="Changes the project's daily email limit. A lower tier sends less.",
                 form_class=SetEmailSendingTierForm,
                 undo_hint="To undo, set the previous tier again.",
                 form_initial={
@@ -147,7 +204,7 @@ class EmailSendingPanel(Panel):
                 label="Recompute tier",
                 handler=recompute_tier,
                 danger=True,
-                description="Runs the daily tier check now. It can lower the team's limits as well as raise them.",
+                description="Runs the daily tier check now. It can lower the project's limits as well as raise them.",
                 form_class=ReasonForm,
                 undo_hint="To undo a lower tier, set the tier back with Set sending tier and pin it.",
             ),
@@ -157,8 +214,8 @@ class EmailSendingPanel(Panel):
                 Operation(
                     key="unsuspend",
                     label="Re-enable sending",
-                    handler=AdminViewBridge(Team, TeamAdmin.unsuspend_email_sending_view),
-                    description="Workers pick this up within a few minutes. The team gets an email and a notification.",
+                    handler=unsuspend,
+                    description="Workers pick this up within a few minutes. The customer gets an email and a notification.",
                 ),
                 *tier_operations,
             ]
@@ -166,11 +223,21 @@ class EmailSendingPanel(Panel):
             Operation(
                 key="suspend",
                 label="Suspend sending",
-                handler=AdminViewBridge(Team, TeamAdmin.suspend_email_sending_view),
+                handler=suspend,
                 danger=True,
-                description="Stops workflow email for this team. The team gets an email and a notification.",
+                description="Stops workflow email for this project. The customer gets an email and a notification.",
                 form_class=SuspendEmailSendingForm,
                 undo_hint="To undo, use Re-enable sending in the Email sending panel.",
             ),
             *tier_operations,
         ]
+
+
+# Old Django admin URLs of team actions that moved. Staff keep bookmarks to them, query parameters included.
+for old, target in {
+    "set-email-sending-tier": "email-sending/set-tier/",
+    "recompute-email-sending-tier": "#panel-email-sending",
+    "suspend-email-sending": "email-sending/suspend/",
+    "unsuspend-email-sending": "#panel-email-sending",
+}.items():
+    console.register_moved_action(old_path=f"admin/posthog/team/<int:pk>/{old}/", record="team", target=target)

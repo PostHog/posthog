@@ -1,11 +1,16 @@
+import { dirname } from 'node:path'
+
 import { defineCommand } from '@/core/command'
+import type { SchemaSdk } from '@/core/config'
+import { EXIT_FAILURE, EXIT_SUCCESS } from '@/core/errors'
 import { absolutePath } from '@/core/paths'
 import { plural } from '@/core/text'
 
-import { configRoot, fetchDefinitions, isLanguage, LANGUAGE_INFO } from './shared'
+import { configRoot, fetchDefinitions, isLanguage, moduleInfo, projectSdk } from './shared'
 
 interface LanguageStatus {
     language: string
+    sdk: SchemaSdk | undefined
     file: string
     // `outdated` means the event definitions changed since the module was generated.
     status: 'up_to_date' | 'outdated' | 'missing' | 'unknown_language'
@@ -27,6 +32,7 @@ export default defineCommand({
             const file = absolutePath(root, saved.output_path)
             const base = {
                 language,
+                sdk: saved.sdk,
                 file: saved.output_path,
                 eventCount: saved.event_count ?? null,
                 updatedAt: saved.updated_at ?? null,
@@ -39,9 +45,11 @@ export default defineCommand({
                 languages.push({ ...base, status: 'missing' })
                 continue
             }
-            const definitions = await fetchDefinitions(ctx, language)
+            const sdk = await projectSdk(ctx, language, saved, dirname(file))
+            const definitions = await fetchDefinitions(ctx, language, sdk)
             languages.push({
                 ...base,
+                sdk,
                 status: saved.schema_hash === definitions.schema_hash ? 'up_to_date' : 'outdated',
                 eventCount: definitions.event_count,
             })
@@ -52,7 +60,7 @@ export default defineCommand({
     human({ result, out }) {
         if (result.languages.length === 0) {
             out.line(out.style('No typed SDKs yet.', 'yellow', 'bold'))
-            out.line(`Run ${out.style('hog schema pull --language typescript', 'bold')} to generate one.`)
+            out.notes({ notes: [`Run ${out.style('hog schema pull --language typescript', 'bold')} to generate one.`] })
             return
         }
         const labels = {
@@ -64,7 +72,7 @@ export default defineCommand({
         out.table(
             ['language', 'file', 'status', 'events', 'updated'],
             result.languages.map((entry) => [
-                isLanguage(entry.language) ? LANGUAGE_INFO[entry.language].name : entry.language,
+                isLanguage(entry.language) ? moduleInfo(entry.language, entry.sdk).name : entry.language,
                 entry.file,
                 labels[entry.status],
                 entry.eventCount,
@@ -72,9 +80,12 @@ export default defineCommand({
             ])
         )
         const stale = result.languages.filter((entry) => entry.status === 'outdated' || entry.status === 'missing')
-        if (stale.length > 0) {
-            out.line(`${plural(stale.length, 'module')} to update. Run ${out.style('hog schema pull', 'bold')}.`)
-        }
+        out.notes({
+            warnings:
+                stale.length > 0
+                    ? [`${plural(stale.length, 'module')} to update. Run ${out.style('hog schema pull', 'bold')}.`]
+                    : [],
+        })
     },
 
     agent({ result, out }) {
@@ -82,7 +93,9 @@ export default defineCommand({
     },
 
     exitCode: (result) =>
-        result.languages.length > 0 && result.languages.every((entry) => entry.status === 'up_to_date') ? 0 : 1,
+        result.languages.length > 0 && result.languages.every((entry) => entry.status === 'up_to_date')
+            ? EXIT_SUCCESS
+            : EXIT_FAILURE,
 
     telemetry: ({ result }) => ({
         languages: result.languages.map((entry) => (isLanguage(entry.language) ? entry.language : 'unknown')),

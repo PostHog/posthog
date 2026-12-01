@@ -1,20 +1,49 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from django.db import transaction
+from django.db.models import Model
 from django.utils import timezone
 
 import posthoganalytics
 from drf_spectacular.extensions import OpenApiSerializerExtension
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 
+from posthog.api.object_media_preview import visible_previews, with_preview_media
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.event_usage import groups
 from posthog.models import ObjectMediaPreview
 from posthog.models.organization import OrganizationMembership
 
+from products.event_definitions.backend.facade.api import update_definition_metadata
+from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
 from products.event_definitions.backend.models import EventDefinition
 
 from ee.models.event_definition import EnterpriseEventDefinition
+
+# The serializer fields that live in the metadata table, with the metadata field each one writes
+METADATA_FIELDS = {
+    "owner": "owner_id",
+    "description": "description",
+    "verified": "verified",
+    "verified_at": "verified_at",
+    "verified_by": "verified_by_id",
+    "hidden": "hidden",
+    "default_columns": "default_columns",
+}
+
+
+def split_definition_update(validated_data: dict) -> DefinitionMetadataChange:
+    """The metadata fields and the definition fields of a validated update, with users by id."""
+    metadata: dict[str, object] = {}
+    definition: dict[str, object] = {}
+    for name, value in validated_data.items():
+        if name in METADATA_FIELDS:
+            metadata[METADATA_FIELDS[name]] = value.pk if isinstance(value, Model) else value
+        else:
+            definition[name] = value
+    return DefinitionMetadataChange(metadata=metadata, definition=definition)
+
 
 if TYPE_CHECKING:
     from drf_spectacular.openapi import AutoSchema
@@ -85,6 +114,7 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
             "verified_at",
             "verified_by",
             "hidden",
+            "scheduled_deletion_at",
             "enforcement_mode",
             "primary_property",
             # Action fields
@@ -97,7 +127,11 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
             "default_columns",
             "media_preview_urls",
         )
-        extra_kwargs = {"owner": {"help_text": "ID of the user responsible for the event. Null removes the owner."}}
+        extra_kwargs = {
+            "owner": {"help_text": "ID of the user responsible for the event. Null removes the owner."},
+            # Null for a definition whose metadata nobody edited
+            "updated_at": {"allow_null": True},
+        }
         read_only_fields = [
             "id",
             "name",
@@ -107,6 +141,7 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
             "last_updated_at",
             "verified_at",
             "verified_by",
+            "scheduled_deletion_at",
             # Action fields
             "is_action",
             "action_id",
@@ -198,13 +233,22 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
             validated_data["verified_by"] = None
             validated_data["verified_at"] = None
 
+        # Unhiding (directly or by verifying) cancels a scheduled delete, even if the event is hidden again later
+        if validated_data.get("hidden") is False:
+            validated_data["scheduled_deletion_at"] = None
+
         # Remove post_to_slack field - it exists on Action model but not EventDefinition
         validated_data.pop("post_to_slack", None)
 
         return validated_data
 
-    def update(self, event_definition: EnterpriseEventDefinition, validated_data):
-        """Track analytics for verification toggle."""
+    def update(
+        self, event_definition: EnterpriseEventDefinition, validated_data: dict[str, Any]
+    ) -> EnterpriseEventDefinition:
+        """Write the metadata and any definition fields, and track a verification toggle.
+
+        The instance is read-only: it carries the definition and its metadata for the response.
+        """
         user = self.context["request"].user
 
         # Track verification status changes for analytics
@@ -223,7 +267,44 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
                     groups=groups(user.organization),
                 )
 
-        return super().update(event_definition, validated_data)
+        validated_data.pop("tags", None)
+        updated_by = validated_data.pop("updated_by", user)
+        change = split_definition_update(validated_data)
+        written = update_definition_metadata(
+            "event",
+            [event_definition.id],
+            lambda _current: change,
+            updated_by_id=updated_by.pk if updated_by else None,
+            update_definitions=bool(change.definition),
+        )
+        if not written:
+            raise exceptions.NotFound("Event definition not found.")
+        for name, value in validated_data.items():
+            setattr(event_definition, name, value)
+        event_definition.updated_by = updated_by
+        updated_at = written[0].after.updated_at
+        assert updated_at is not None  # every write sets it
+        event_definition.updated_at = updated_at
+        self._attempt_set_tags(self.initial_data.get("tags"), event_definition)
+        return event_definition
+
+    def create(self, validated_data: dict[str, Any]) -> EnterpriseEventDefinition:
+        validated_data.pop("tags", None)
+        user = self.context["request"].user
+        updated_by = validated_data.pop("updated_by", user)
+        change = split_definition_update(validated_data)
+        # One transaction, so a failed metadata write leaves no definition behind for a retry to collide with
+        with transaction.atomic():
+            event_definition = EventDefinition.objects.create(**change.definition)
+            written = update_definition_metadata(
+                "event",
+                [event_definition.id],
+                lambda _current: DefinitionMetadataChange(metadata=change.metadata),
+                updated_by_id=updated_by.pk if updated_by else None,
+            )
+        instance = EnterpriseEventDefinition.from_metadata(event_definition, written[0].after)
+        self._attempt_set_tags(self.initial_data.get("tags"), instance)
+        return instance
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -247,9 +328,7 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
 
         if not obj.id:
             return []
-        previews = (
-            ObjectMediaPreview.objects.filter(event_definition_id=obj.id)
-            .select_related("uploaded_media", "exported_asset")
-            .order_by("-updated_at")
+        previews = with_preview_media(ObjectMediaPreview.objects.filter(event_definition_id=obj.id)).order_by(
+            "-updated_at"
         )
-        return [p.media_url for p in previews if p.media_url]
+        return [p.media_url for p in visible_previews(previews, self.context.get("view")) if p.media_url]

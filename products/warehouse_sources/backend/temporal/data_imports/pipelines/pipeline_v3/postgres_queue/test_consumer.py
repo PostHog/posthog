@@ -16,6 +16,7 @@ from django.test import override_settings
 import psycopg
 import structlog
 
+from products.batch_exports.backend.facade.destinations.postgres import PostgreSQLConnectionError
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
     SCHEMA_DELETED_JOB_ERROR,
@@ -35,6 +36,12 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.errors import (
     DestinationConfigurationError,
     DestinationDeliveryError,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.writers.postgres import (
+    CONNECTION_CLOSED_DETAIL,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
+    INCOMPLETE_RUN_ERROR,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     GROUP_TABLE_HANDLES,
@@ -346,6 +353,9 @@ class TestProcessSingle:
             ("ExternalDataSchema matching query does not exist.", False),
             # A destination the customer configured refuses the connection.
             (str(DestinationConfigurationError("Prod", "The host name does not exist.")), False),
+            # A batch aged out of its claim window (IncompleteRunError) — self-healing, and
+            # already tracked by its own metric, so it must not also hit error tracking.
+            (INCOMPLETE_RUN_ERROR, False),
             # A genuine non-retryable failure must still surface so real bugs aren't hidden.
             ("20009.59 is too large to store in a Decimal128 of precision 24.", True),
             # Storage backend out of disk space is an operational condition operators need to
@@ -513,15 +523,53 @@ class TestProcessSingle:
         assert [a.attempt for c in mock_mark.call_args_list for a in c.kwargs["attempts"]] == expected_marked_attempts
         assert consumer._executing == {}
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # A sustained S3/object-store blip (TransientObjectStoreError, a NonReportableError
+            # subclass) is retryable in principle, so it must still reach error tracking only via
+            # the classification made further down the stack, not get captured just because this
+            # batch's own retry budget ran out.
+            TransientObjectStoreError("Generic S3 error"),
+            # A destination connect that exhausted its own internal retries without landing on a
+            # classified configuration problem (EXPECTED_USER_ERROR_PATTERNS) is also retryable,
+            # not a NonReportableError — the max-retries branch must consult is_expected_user_error
+            # too, the same as the non-retryable branch already does.
+            DestinationDeliveryError(
+                "Prod",
+                PostgreSQLConnectionError(
+                    "Failed to connect after 5 attempts due to an unrecoverable error. "
+                    "Please review connection configuration. Error message: connection failed: "
+                    'connection to server at "203.0.113.5", port 5432 failed: '
+                    "server closed the connection unexpectedly"
+                ),
+            ),
+            # writers/postgres.py's _client() rewrites a connect timeout into
+            # PostgreSQLConnectionError(CONNECT_TIMEOUT_DETAIL) before it ever reaches
+            # DestinationDeliveryError, so this is the actual text a timed-out destination
+            # connect carries here, not the client's raw "Timed-out while trying to connect
+            # for..." message.
+            DestinationDeliveryError(
+                "Prod",
+                PostgreSQLConnectionError(
+                    "The database did not answer on the host and port given. Check the host and "
+                    "port on the destination, and allow PostHog's IP addresses through your firewall."
+                ),
+            ),
+            DestinationDeliveryError("Prod", PostgreSQLConnectionError(CONNECTION_CLOSED_DETAIL)),
+        ],
+        ids=[
+            "non_reportable_s3_blip",
+            "destination_connect_exhausted",
+            "destination_connect_timeout",
+            "destination_connection_closed",
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_non_reportable_error_skips_error_tracking_even_at_max_attempts(self):
-        # A sustained S3/object-store blip (TransientObjectStoreError, a NonReportableError
-        # subclass) is retryable in principle, so it must still reach error tracking only via
-        # the classification made further down the stack, not get captured just because this
-        # batch's own retry budget ran out.
+    async def test_non_reportable_error_skips_error_tracking_even_at_max_attempts(self, error: Exception):
         consumer = _make_consumer(max_attempts=2)
         batch = _make_batch(latest_attempt=1)
-        consumer._process_batch = AsyncMock(side_effect=TransientObjectStoreError("Generic S3 error"))
+        consumer._process_batch = AsyncMock(side_effect=error)
 
         with (
             patch(
@@ -536,6 +584,49 @@ class TestProcessSingle:
         mock_fail.assert_called_once()
         assert "max retries exceeded" in mock_fail.call_args[1]["reason"]
         mock_capture.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            # A plain app-DB error, not wrapped at all.
+            DjangoOperationalError(
+                'connection to server at "10.0.0.5", port 5432 failed: server closed the connection unexpectedly'
+            ),
+            # deliver_batch_to_destinations wraps every exception it sees as a
+            # DestinationDeliveryError, including a Django ORM read against PostHog's own app
+            # DB (loading the destination's integration, the S3 writer's Team lookup, ...),
+            # not only a failed destination connect — the cause here is a plain
+            # django.db OperationalError, not PostgreSQLClient.connect's PostgreSQLConnectionError.
+            DestinationDeliveryError(
+                "Prod",
+                DjangoOperationalError(
+                    'connection to server at "10.0.0.5", port 5432 failed: server closed the connection unexpectedly'
+                ),
+            ),
+        ],
+        ids=["bare_app_db_error", "destination_delivery_error_wrapping_app_db_error"],
+    )
+    @pytest.mark.asyncio
+    async def test_connection_drop_text_still_reported_when_not_a_destination_error(self, error: Exception):
+        # DESTINATION_CONNECT_EXHAUSTED_PATTERNS matches generic libpq wording that an
+        # OperationalError against PostHog's own app DB or PgBouncer can carry too, not only a
+        # destination connect failure. That must still reach error tracking once retries exhaust.
+        consumer = _make_consumer(max_attempts=2)
+        batch = _make_batch(latest_attempt=1)
+        consumer._process_batch = AsyncMock(side_effect=error)
+
+        with (
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.consumer.BatchQueue.update_status_unless_failed",
+                new_callable=AsyncMock,
+            ),
+            patch.object(consumer, "_fail_run", new_callable=AsyncMock) as mock_fail,
+            patch.object(batch_consumer_module, "capture_exception") as mock_capture,
+        ):
+            await consumer._process_single(batch)
+
+        mock_fail.assert_called_once()
+        mock_capture.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_non_reportable_error_skips_error_tracking_on_first_attempt_too(self):
@@ -1390,6 +1481,60 @@ class TestAdminShutdownErrorClassification:
             consumer._shutdown.set()
             await asyncio.wait_for(run_task, timeout=5.0)
 
+        mock_capture.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_poll_failure_does_not_report_read_only_transaction_error(self):
+        # Reproduces the reported issue: a failover leaves the queue DB's connection open
+        # but rejects the claim upsert with ReadOnlySqlTransaction (SQLSTATE 25006) instead
+        # of dropping it. That isn't a psycopg.OperationalError, so it used to fall through
+        # every branch above once the internal retry in _with_queue_conn exhausted its
+        # attempts, escape the poll loop uncaught, and crash the whole consumer.
+        config = ConsumerConfig(
+            database_url="postgres://unused:unused@localhost/unused",
+            poll_interval_seconds=0.01,
+        )
+        consumer = BatchConsumer(config=config, process_batch=AsyncMock())
+
+        second_poll_started = asyncio.Event()
+        fetch_calls = 0
+
+        async def flaky_fetch(*args: Any, **kwargs: Any) -> list[PendingBatch]:
+            nonlocal fetch_calls
+            fetch_calls += 1
+            # Exhausts _with_queue_conn's own retry budget so the error actually reaches
+            # the poll loop's exception handling, rather than resolving internally.
+            if fetch_calls <= QUEUE_RETRY_MAX_ATTEMPTS:
+                raise psycopg.errors.ReadOnlySqlTransaction("cannot execute DELETE in a read-only transaction")
+            second_poll_started.set()
+            return []
+
+        with (
+            patch.object(
+                consumer, "_connect", new_callable=AsyncMock, side_effect=lambda **kwargs: _make_healthy_conn()
+            ),
+            patch.object(consumer, "_install_signal_handlers"),
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.consumer.BatchQueue.get_stale_executing",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.consumer.BatchQueue.get_unprocessed_and_lock",
+                side_effect=flaky_fetch,
+            ),
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.consumer.BatchQueue.release_all_owned_leases",
+                new_callable=AsyncMock,
+            ),
+            patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
+        ):
+            run_task = asyncio.create_task(consumer.run())
+            await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
+            consumer._shutdown.set()
+            await asyncio.wait_for(run_task, timeout=5.0)
+
+        assert fetch_calls == QUEUE_RETRY_MAX_ATTEMPTS + 1
         mock_capture.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2317,6 +2462,9 @@ class TestUpdateJobStatusToFailed:
         # failed" check and the write below — this must be a no-op, not a second
         # DoesNotExist raised on top of the batch's original failure.
         with (
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.consumer.close_old_connections"
+            ),
             patch(
                 "products.warehouse_sources.backend.models.external_data_job.ExternalDataJob.objects.filter",
             ) as mock_filter,
@@ -3950,7 +4098,9 @@ class TestUnlockGroup:
         fresh_conn = _make_healthy_conn()
         batches = [_make_batch()]
 
-        retry_error = psycopg.OperationalError("connection refused")
+        # Not a self-healing shape like a dropped connection or a connection refusal, so
+        # the retry exhaustion below must still reach error tracking.
+        retry_error = psycopg.OperationalError("password authentication failed for user")
         mock_unlock = AsyncMock(
             side_effect=[psycopg.OperationalError("another command is already in progress"), retry_error]
         )
@@ -4179,7 +4329,8 @@ class TestHeartbeatLoop:
 
         task = asyncio.create_task(consumer._heartbeat_loop())
         await asyncio.sleep(0.03)
-        time.sleep(1.0)  # block the event loop so the heartbeat cannot run
+        # nosemgrep: no-fixed-sleeps-in-tests -- blocks the event loop past the stall-dump deadline
+        time.sleep(1.0)
         assert "most recent call first" in capfd.readouterr().err
 
         await asyncio.sleep(0.03)  # the heartbeat resumes and arms the timer again
@@ -4832,6 +4983,10 @@ class TestIsRetryableError:
                 False,
             ),
             ("connection reset by peer", True),
+            # A destination's own server dropping the connection mid-handshake — the
+            # customer's infrastructure being briefly unreachable, not a bug — must stay
+            # retryable so the next scheduled run tries again.
+            ("server closed the connection unexpectedly", True),
         ],
     )
     def test_pattern_classification(self, message: str, retryable: bool):

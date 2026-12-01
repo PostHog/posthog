@@ -10,19 +10,6 @@
                 "../../uv.lock",
                 "../../common/**/*.py"
             ]
-        },
-        "backend:contract-check": {
-            "inputs": [
-                "backend/facade/**",
-                "backend/presentation/**",
-                "backend/temporal/**",
-                "backend/tasks/**",
-                "backend/models.py",
-                "backend/migrations/**",
-                "backend/signals.py"
-            ],
-            "outputs": [],
-            "cache": true
         }
     }
 }

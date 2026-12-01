@@ -12,6 +12,7 @@ from django.utils import timezone as django_timezone
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
+from temporalio.exceptions import CancelledError
 
 from posthog.schema import BaseMathType, DateRange, EventsNode, HogQLQueryModifiers, TrendsQuery
 
@@ -1293,6 +1294,50 @@ class TestEnsurePrecomputed(ClickhouseTestMixin, BaseTest):
         assert restored_result.ready is True
         assert restored_result.job_ids == [first_job_id]
 
+    @parameterized.expand(
+        [
+            ("not_enforced", False, (2, 23), (2, 27), True, [((2, 23), (2, 27), "band")]),
+            # Floor = ceil_day(Feb 20 12:00 + 48h + 2d) = Feb 25; its cap is Mar 25 - 4d = Mar 21.
+            ("starts_before_the_floor_misses", True, (2, 23), (2, 27), False, []),
+            ("starts_on_the_floor_caps_expiry", True, (2, 25), (2, 27), True, [((2, 25), (2, 27), (3, 21))]),
+            ("recent_window_keeps_band_ttl", True, (3, 10), (3, 12), True, [((3, 10), (3, 12), "band")]),
+            ("whole_range_before_floor_misses", True, (2, 1), (2, 20), False, []),
+        ]
+    )
+    def test_events_retention_bounds_job_ranges_and_expiry(
+        self,
+        _name: str,
+        enforced: bool,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        expected_ready: bool,
+        expected: list[tuple[tuple[int, int], tuple[int, int], tuple[int, int] | str]],
+    ) -> None:
+        now = datetime(2026, 3, 20, 12, tzinfo=UTC)
+        band_ttl = 7 * 24 * 60 * 60
+        self.team.event_retention_months = 1
+        self.team.save()
+
+        def day(month_day: tuple[int, int]) -> datetime:
+            return datetime(2026, *month_day, tzinfo=UTC)
+
+        with override_settings(EVENTS_DATA_RETENTION_ENFORCED=enforced), time_machine.travel(now, tick=False):
+            result = ensure_precomputed(
+                team=self.team,
+                insert_query=self.MANUAL_INSERT_QUERY,
+                time_range_start=day(start),
+                time_range_end=day(end),
+                ttl_seconds=band_ttl,
+            )
+
+        assert result.ready is expected_ready
+        jobs = PreaggregationJob.objects.filter(id__in=result.job_ids).order_by("time_range_start")
+        assert [(j.time_range_start, j.time_range_end, j.expires_at) for j in jobs] == [
+            (day(s), day(e), day(x) if isinstance(x, tuple) else now + timedelta(seconds=band_ttl))
+            for s, e, x in expected
+        ]
+        assert PreaggregationJob.objects.filter(team=self.team).count() == len(expected)
+
     def test_creates_jobs_for_missing_ranges(self):
         # Create job for Jan 1 only
         first_result = ensure_precomputed(
@@ -1620,6 +1665,7 @@ class TestParseTtlSchedule(SimpleTestCase):
             ("negative_empty_ttl", {"empty_result_ttl_seconds": -60}),
             ("zero_max_age", {"empty_result_max_age_seconds": 0}),
             ("negative_max_age", {"empty_result_max_age_seconds": -60}),
+            ("zero_source_change_max_age", {"source_change_max_age_seconds": 0}),
             ("zero_jitter", {"default_ttl_jitter_seconds": 0}),
             ("negative_jitter", {"default_ttl_jitter_seconds": -60}),
         ]
@@ -1952,6 +1998,34 @@ class TestComputationExecutorExecute(BaseTest):
         qi = LazyComputationQuery(query=s, table=LazyComputationTable.PREAGGREGATION_RESULTS, timezone="UTC")
         return qi, compute_query_hash(qi)
 
+    def test_retention_cap_expiring_mid_build_returns_a_miss(self) -> None:
+        # Floor = ceil_day(Feb 20 23:59:30 + 48h + 2d) = Feb 25, whose cap (Mar 21 00:00) is 30s ahead of now.
+        now = datetime(2026, 3, 20, 23, 59, 30, tzinfo=UTC)
+        query_info, _ = self._make_query_info()
+        inserts = 0
+
+        with time_machine.travel(now, tick=False) as traveller:
+
+            def insert_crossing_the_cap(_team: object, _job: object) -> int:
+                nonlocal inserts
+                inserts += 1
+                traveller.shift(60)
+                return 1
+
+            result = LazyComputationExecutor(
+                events_retention_months=1, wait_timeout_seconds=5.0, poll_interval_seconds=0.05
+            ).execute(
+                team=self.team,
+                query_info=query_info,
+                start=datetime(2026, 2, 25, tzinfo=UTC),
+                end=datetime(2026, 2, 26, tzinfo=UTC),
+                run_insert=insert_crossing_the_cap,
+            )
+
+        assert result.ready is False
+        assert inserts == 1
+        assert PreaggregationJob.objects.filter(team=self.team).count() == 1
+
     # --- Happy path ---
 
     def test_returns_immediately_when_all_ranges_ready(self):
@@ -2243,6 +2317,65 @@ class TestComputationExecutorExecute(BaseTest):
         else:
             assert job.id not in result.job_ids
             assert insert_count[0] == 1
+
+    @parameterized.expand(
+        [
+            ("source_changed_after_the_build", timedelta(hours=1), 1, True, 1, False),
+            ("source_changed_before_the_build", timedelta(hours=-1), 1, True, 0, False),
+            ("window_older_than_the_max_age", timedelta(hours=1), 10, True, 0, False),
+            ("check_only_reader_within_grace", timedelta(hours=1), 1, False, 0, True),
+        ]
+    )
+    def test_source_change_ends_freshness_of_earlier_jobs(
+        self,
+        _name: str,
+        changed_after_build: timedelta,
+        window_age_days: int,
+        run_inserts: bool,
+        expected_inserts: int,
+        expected_stale: bool,
+    ) -> None:
+        query_info, query_hash = self._make_query_info()
+
+        now = django_timezone.now()
+        window_end = datetime(now.year, now.month, now.day, tzinfo=UTC) - timedelta(days=window_age_days)
+        window_start = window_end - timedelta(days=1)
+        created_at = now - timedelta(hours=2)
+
+        job = PreaggregationJob.objects.create(
+            team=self.team,
+            query_hash=query_hash,
+            time_range_start=window_start,
+            time_range_end=window_end,
+            status=PreaggregationJob.Status.READY,
+            expires_at=now + timedelta(days=5),
+        )
+        PreaggregationJob.objects.filter(id=job.id).update(created_at=created_at)
+
+        schedule = TtlSchedule(
+            rules=[],
+            default_ttl_seconds=5 * 24 * 60 * 60,
+            source_changed_at=created_at + changed_after_build,
+            source_change_max_age_seconds=3 * 24 * 60 * 60,
+        )
+        insert_count = [0]
+
+        result = LazyComputationExecutor(
+            ttl_schedule=schedule,
+            run_inserts=run_inserts,
+            stale_while_revalidate_seconds=None if run_inserts else 6 * 60 * 60,
+        ).execute(
+            team=self.team,
+            query_info=query_info,
+            start=window_start,
+            end=window_end,
+            run_insert=lambda t, j: insert_count.__setitem__(0, insert_count[0] + 1),
+        )
+
+        assert result.ready is True
+        assert insert_count[0] == expected_inserts
+        assert result.stale is expected_stale
+        assert (job.id in result.job_ids) is (expected_inserts == 0)
 
     @parameterized.expand(
         [
@@ -2649,6 +2782,7 @@ class TestComputationExecutorExecute(BaseTest):
         )
 
         assert result.ready is False
+        assert result.wait_timed_out
         assert any("Timeout" in e for e in result.errors)
 
     def test_does_not_create_duplicate_for_pending_range(self):
@@ -2792,6 +2926,29 @@ class TestComputationExecutorExecute(BaseTest):
         assert insert_count[0] == 1
         assert len(result.errors) == 1
         assert result.job_ids == []
+
+    def test_cancelled_activity_propagates_and_fails_the_job(self):
+        query_info, query_hash = self._make_query_info()
+        insert_count = [0]
+
+        def cancelled(team, job):
+            insert_count[0] += 1
+            raise CancelledError("Cancelled")
+
+        executor = LazyComputationExecutor(max_retries=3)
+        with pytest.raises(CancelledError):
+            executor.execute(
+                team=self.team,
+                query_info=query_info,
+                start=datetime(2024, 1, 1, tzinfo=UTC),
+                end=datetime(2024, 1, 2, tzinfo=UTC),
+                run_insert=cancelled,
+            )
+
+        assert insert_count[0] == 1
+        assert list(PreaggregationJob.objects.filter(query_hash=query_hash).values_list("status", flat=True)) == [
+            PreaggregationJob.Status.FAILED
+        ]
 
     def test_non_retryable_error_does_not_block_future_queries(self):
         query_info, query_hash = self._make_query_info()
@@ -3534,6 +3691,7 @@ _INSERT_LOAD_BALANCING_CASES = [
     (LazyComputationTable.WEB_VITALS_PATHS_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_STATS_FRUSTRATION_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_GOALS_PREAGGREGATED, "in_order"),
+    (LazyComputationTable.SERIES_VALUES_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_SESSIONS_DIMENSIONAL_PREAGGREGATED, "in_order"),
     (LazyComputationTable.WEB_STATS_DIMENSIONAL_PREAGGREGATED, None),
     (LazyComputationTable.WEB_BOUNCES_DIMENSIONAL_PREAGGREGATED, None),
@@ -3669,6 +3827,21 @@ class TestInsertSettingsAppliedToInserts(BaseTest):
         assert insert_calls[0].kwargs["settings"].items() >= expected_overrides.items()
         # The coverage landed in this call, so quorum-skipping callers must not read it yet.
         assert result.freshly_built is True
+
+    def test_an_insert_gets_only_the_time_left_until_the_deadline(self):
+        with patch(
+            "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
+        ) as mock_execute:
+            ensure_precomputed(
+                team=self.team,
+                insert_query=self.INSERT_QUERY,
+                time_range_start=datetime(2024, 1, 1, tzinfo=UTC),
+                time_range_end=datetime(2024, 1, 2, tzinfo=UTC),
+                insert_deadline=time_mod.monotonic() + 30,
+            )
+
+        [insert_call] = [c for c in mock_execute.call_args_list if c.args[0].lstrip().startswith("INSERT")]
+        assert 1 <= insert_call.kwargs["settings"]["max_execution_time"] <= 30
 
     @parameterized.expand(
         [

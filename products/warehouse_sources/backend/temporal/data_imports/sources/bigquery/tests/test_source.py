@@ -49,6 +49,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BIGQUERY_MISSING_KEY_FILE_FIELDS_ERROR,
     BIGQUERY_NO_CREDENTIALS_ERROR,
     BIGQUERY_POSTHOG_CREDENTIALS_ERROR,
+    BIGQUERY_PROJECT_NOT_FOUND_ERROR,
     BIGQUERY_QUERY_CREATE_RETRY,
     BIGQUERY_QUERY_JOB_RETRY,
     BIGQUERY_READ_ROWS_RETRY,
@@ -968,6 +969,17 @@ def test_bigquery_rejects_non_google_token_uri_before_building_credentials(token
             False,
         ),
         (
+            # The project itself does not exist or was deleted, not only the dataset. Distinct
+            # from the dataset-not-found case above, which names an existing project.
+            NotFound(
+                "GET https://bigquery.googleapis.com/bigquery/v2/projects/my-project/datasets/"
+                "my_dataset/tables?prettyPrint=false: Project my-project is not found. Make sure "
+                "it references valid GCP project that hasn't been deleted.; Project id: my-project"
+            ),
+            BIGQUERY_PROJECT_NOT_FOUND_ERROR,
+            False,
+        ),
+        (
             Forbidden("403 Access Denied: Table my-project:my_dataset.t"),
             BIGQUERY_VALIDATION_PERMISSION_DENIED_ERROR,
             False,
@@ -1073,6 +1085,16 @@ def test_bigquery_source_validate_credentials_wires_config_and_region(use_custom
                 "there was an error operating on 'projects/some-project/locations/us/sessions/sess/"
                 "streams/strm': the user does not have 'bigquery.readsessions.getData' permission for "
                 "'projects/some-project/locations/us/sessions/sess/streams/strm'"
+            )
+        ),
+        # Storage Read API `create_read_session` denial when the BigQuery Storage API itself is
+        # disabled on the project, rather than a missing IAM permission — none of the permission-name
+        # keys above cover this project-level wording.
+        str(
+            PermissionDenied(
+                "BigQuery Storage API has not been used in project some-project before or it is "
+                "disabled. Enable it by visiting https://console.developers.google.com/apis/api/"
+                "bigquerystorage.googleapis.com/overview?project=some-project then retry."
             )
         ),
     ],
@@ -1213,6 +1235,23 @@ def test_non_retryable_errors_match_no_reservation_or_slots_configured():
             "Cannot run query: project does not have the reservation in the data region or no "
             "slots are configured; reason: invalid, message: Cannot run query: project does not "
             "have the reservation in the data region or no slots are configured\n\nLocation: US"
+        )
+    )
+    non_retryable_errors = BigQuerySource().get_non_retryable_errors()
+    assert any(key in observed_error for key in non_retryable_errors)
+
+
+def test_non_retryable_errors_match_too_many_values_in_line():
+    """A CSV file backing a BigQuery external table with a line that has more columns than the
+    table's schema expects fails every read of that file identically — retrying can't recover it,
+    the customer must fix or remove the malformed file."""
+    observed_error = str(
+        BadRequest(
+            "GET https://bigquery.googleapis.com/bigquery/v2/projects/my-project/queries/job-id"
+            "?maxResults=0&location=EU&prettyPrint=false: Error while reading table: "
+            "my-project.my_dataset.my_table, error message: Too many values in line. Found 23 "
+            "column(s) when expecting 21.; line_number: 2 byte_offset_to_start_of_line: 291 "
+            "File: gs://my-bucket/my-object.csv.gz\n\nLocation: EU\nJob ID: job-id"
         )
     )
     non_retryable_errors = BigQuerySource().get_non_retryable_errors()

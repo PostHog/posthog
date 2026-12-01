@@ -9,9 +9,6 @@ import { objectClean } from 'lib/utils/objects'
 import { retryImport } from 'lib/utils/retryImport'
 import { BillingUsageInteractionProps } from 'scenes/billing/types'
 import type { ExperimentWizardStepNavigation } from 'scenes/experiments/ExperimentWizard/experimentWizardLogic'
-import type { ExposureSource } from 'scenes/experiments/exposureContract'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
-import { ProductTourEvent } from 'scenes/product-tours/constants'
 import { SURVEY_CREATED_SOURCE } from 'scenes/surveys/constants'
 import { userLogic } from 'scenes/userLogic'
 
@@ -49,6 +46,7 @@ import {
     isExperimentExposureNode,
     isExperimentFunnelMetric,
     isExperimentMeanMetric,
+    isExperimentQuantileMetric,
     isExperimentRatioMetric,
     isExperimentRetentionMetric,
     Node,
@@ -61,13 +59,14 @@ import {
     ExperimentHoldoutType,
     ExperimentIdType,
     ExperimentStatsMethod,
-    ProductTour,
     PropertyFilterType,
     InsightModel,
     type SDK,
 } from '~/types'
 
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
+import type { ExposureSource } from 'products/experiments/frontend/exposureContract'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
 import type { Realm, UserType } from '../../types'
@@ -75,7 +74,6 @@ import type { Realm, UserType } from '../../types'
 export enum DashboardEventSource {
     LongPress = 'long_press',
     MoreDropdown = 'more_dropdown',
-    DashboardHeaderSaveDashboard = 'dashboard_header_save_dashboard',
     DashboardHeaderDiscardChanges = 'dashboard_header_discard_changes',
     DashboardHeaderExitFullscreen = 'dashboard_header_exit_fullscreen',
     Hotkey = 'hotkey',
@@ -86,8 +84,6 @@ export enum DashboardEventSource {
     MainNavigation = 'main_nav',
     DashboardsList = 'dashboards_list',
     SceneCommonButtons = 'scene_common_buttons',
-    CardEdgeHover = 'card_edge_hover',
-    CardDragHandle = 'card_drag_handle',
     DashboardFilters = 'dashboard_filters',
     DashboardInsightColorsModal = 'dashboard_insight_colors_modal',
     DashboardVariableOverride = 'dashboard_variable_override',
@@ -494,6 +490,14 @@ export function getEventPropertiesForMetric(
             }
         }
 
+        if (isExperimentQuantileMetric(metric)) {
+            return {
+                ...base,
+                ...getSourceProperties(metric.source),
+                quantile: metric.quantile,
+            }
+        }
+
         if (isExperimentRatioMetric(metric)) {
             const numeratorProps = getSourceProperties(metric.numerator)
             const denominatorProps = getSourceProperties(metric.denominator)
@@ -675,6 +679,7 @@ function funnelProperties(querySource: InsightQueryNode): SanitizedQuery {
     return {
         funnel_viz_type: querySource.funnelsFilter?.funnelVizType,
         funnel_order_type: querySource.funnelsFilter?.funnelOrderType,
+        funnel_summary_on_dashboards: querySource.funnelsFilter?.showSummaryOnDashboards === true,
     }
 }
 
@@ -1250,8 +1255,8 @@ export interface eventUsageLogicActions {
     }
     reportPersonsModalSearched: (params: { actorType?: string; teamId?: number | null }) => {
         params: {
-            actorType?: string | undefined
-            teamId?: number | null | undefined
+            actorType?: string
+            teamId?: number | null
         }
     }
     reportPersonsModalViewed: (params: any) => {
@@ -1259,19 +1264,6 @@ export interface eventUsageLogicActions {
     }
     reportPoEModeUpdated: (mode: string) => {
         mode: string
-    }
-    reportProductTourCreated: (
-        tour: ProductTour,
-        creationSource?: 'app' | 'toolbar'
-    ) => {
-        creationSource: 'app' | 'toolbar' | undefined
-        tour: ProductTour
-    }
-    reportProductTourListViewed: () => {
-        value: true
-    }
-    reportProductTourViewed: (tour: ProductTour) => {
-        tour: ProductTour
     }
     reportProductUnsubscribed: (product: string) => {
         product: string
@@ -1389,7 +1381,7 @@ export interface eventUsageLogicActions {
     }) => {
         props: {
             filter_type: string
-            property_filter_category?: PropertyFilterType | undefined
+            property_filter_category?: PropertyFilterType
             total_filter_count: number
         }
     }
@@ -1400,7 +1392,7 @@ export interface eventUsageLogicActions {
     }) => {
         props: {
             filter_type: string
-            property_filter_category?: PropertyFilterType | undefined
+            property_filter_category?: PropertyFilterType
             total_filter_count: number
         }
     }
@@ -1727,12 +1719,6 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
             source,
             meta,
         }),
-        reportProductTourViewed: (tour: ProductTour) => ({ tour }),
-        reportProductTourCreated: (tour: ProductTour, creationSource?: 'app' | 'toolbar') => ({
-            tour,
-            creationSource,
-        }),
-        reportProductTourListViewed: true,
         reportProductUnsubscribed: (product: string) => ({ product }),
         reportBillingCTAShown: true,
         reportBillingUsageInteraction: (properties: BillingUsageInteractionProps) => ({ properties }),
@@ -1914,7 +1900,7 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
             })
         },
         reportTimeToSeeData: async ({ payload }) => {
-            posthog.capture('time to see data', payload)
+            posthog.capture('time to see data', { ...payload, $update_person_last_seen_at: false })
         },
         reportGroupTypeDetailDashboardCreated: async () => {
             posthog.capture('group type detail dashboard created')
@@ -2350,30 +2336,6 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
             posthog.capture('flags code example language selected', {
                 language,
             })
-        },
-        reportProductTourViewed: ({ tour }) => {
-            posthog.capture(ProductTourEvent.VIEWED, {
-                tour_id: tour.id,
-                tour_name: tour.name,
-                tour_type: tour.content?.type ?? 'tour',
-                step_count: tour.content?.steps?.length ?? 0,
-                start_date: tour.start_date,
-                end_date: tour.end_date,
-            })
-        },
-        reportProductTourCreated: ({ tour, creationSource }) => {
-            posthog.capture(ProductTourEvent.CREATED, {
-                tour_id: tour.id,
-                tour_name: tour.name,
-                tour_type: tour.content?.type ?? 'tour',
-                step_count: tour.content?.steps?.length ?? 0,
-                has_targeting: !!tour.internal_targeting_flag,
-                auto_launch: tour.auto_launch,
-                creation_source: creationSource ?? 'app',
-            })
-        },
-        reportProductTourListViewed: () => {
-            posthog.capture(ProductTourEvent.LIST_VIEWED)
         },
         reportUserFeedbackButtonClicked: ({ source, meta }) => {
             posthog.capture('feedback button clicked', {

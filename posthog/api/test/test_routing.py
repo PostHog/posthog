@@ -1,34 +1,42 @@
 import re
 import random
 import pathlib
-import importlib
 import importlib.util
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 import pytest
-from posthog.test.base import APIBaseTest
+from posthog.test.base import APIBaseTest, count_organization_access_cache_round_trips
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from django.db.models import Count
 from django.db.models.functions import Lower
-from django.test import override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
-from django.urls import include, path
+from django.urls import URLResolver, get_resolver, include, path, resolve
 from django.utils import timezone
 
+import structlog
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from parameterized import parameterized
-from rest_framework import viewsets
+from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.current_alias_deprecation import (
+    CURRENT_ALIAS_DEPRECATION,
+    CURRENT_ALIAS_DOCS_URL,
+    CURRENT_ALIAS_SUNSET,
+)
+from posthog.api.request_scope import ScopeLevel, resolve_request_scope
 from posthog.api.routing import DefaultRouterPlusPlus, PathParameter, RouterRegistry, TeamAndOrgViewSetMixin
+from posthog.api.scope_resolution import STATE_DEPENDENT_VIEWS, reads_user_state, view_name
 from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
@@ -37,20 +45,26 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project import Project
 from posthog.models.scoping import get_current_team_id
 from posthog.models.team.team import Team
+from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.user_facet_settings import UserFacetSettings
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.permissions import APIScopePermission
 from posthog.products import product_app_names
 from posthog.queryset_paging import stable_queryset_ordering
 
-from products.annotations.backend.api.annotation import AnnotationSerializer
-from products.annotations.backend.models.annotation import Annotation
+from products.access_control.backend.models.access_control import AccessControl
+
+
+class FooSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = UploadedMedia
+        fields = ["id", "file_name", "archived_at"]
 
 
 class FooViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     scope_object = "INTERNAL"
-    queryset = Annotation.objects.all()
-    serializer_class = AnnotationSerializer
+    queryset = UploadedMedia.objects.all()
+    serializer_class = FooSerializer
 
     @action(detail=False, methods=["get"])
     def current_scope(self, request, **kwargs):
@@ -62,16 +76,29 @@ class FooViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         return Response({"products": list(facet_settings.values_list("product", flat=True))})
 
 
+class OrganizationFooViewSet(FooViewSet):
+    filter_rewrite_rules = {"organization_id": "team__organization_id"}
+
+
 class ScopedFooViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     scope_object = "annotation"
-    queryset = Annotation.objects.all()
-    serializer_class = AnnotationSerializer
+    scope_object_read_actions = ["list", "retrieve", "log_context"]
+    queryset = UploadedMedia.objects.all()
+    serializer_class = FooSerializer
+
+    @action(detail=False, methods=["get"])
+    def log_context(self, request, **kwargs):
+        return Response({"team_id": structlog.contextvars.get_contextvars().get("team_id")})
+
+
+class ScopedOrganizationFooViewSet(ScopedFooViewSet):
+    filter_rewrite_rules = {"organization_id": "team__organization_id"}
 
 
 class OrderedFooViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     scope_object = "INTERNAL"
-    queryset = Annotation.objects.filter(date_marker__isnull=False).order_by("date_marker")
-    serializer_class = AnnotationSerializer
+    queryset = UploadedMedia.objects.filter(archived_at__isnull=False).order_by("archived_at")
+    serializer_class = FooSerializer
 
 
 class TypedPathFooViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
@@ -110,25 +137,27 @@ def test_path_parameters_reject_parent_lookups_and_unsupported_types(path_parame
 
 
 def test_stable_queryset_ordering_adds_a_primary_key_tiebreaker() -> None:
-    queryset = stable_queryset_ordering(Annotation.objects.order_by("date_marker"))
+    queryset = stable_queryset_ordering(UploadedMedia.objects.order_by("archived_at"))
 
-    assert queryset.query.order_by == ("date_marker", "pk")
+    assert queryset.query.order_by == ("archived_at", "pk")
 
     expression_queryset = stable_queryset_ordering(FileSystem.objects.order_by(Lower("path")))
 
     assert expression_queryset.query.order_by[-1] == "pk"
 
-    annotated_queryset = stable_queryset_ordering(Annotation.objects.annotate(count=Count("id")).order_by("content"))
+    annotated_queryset = stable_queryset_ordering(
+        UploadedMedia.objects.annotate(count=Count("id")).order_by("file_name")
+    )
 
-    assert annotated_queryset.query.order_by == ("content", "pk")
+    assert annotated_queryset.query.order_by == ("file_name", "pk")
 
 
 def test_stable_queryset_ordering_leaves_sliced_and_values_grouped_querysets_unchanged() -> None:
-    sliced_queryset = Annotation.objects.order_by("date_marker")[:1]
+    sliced_queryset = UploadedMedia.objects.order_by("archived_at")[:1]
 
     assert stable_queryset_ordering(sliced_queryset) is sliced_queryset
 
-    grouped_queryset = Annotation.objects.values("team_id").annotate(count=Count("id")).order_by("team_id")
+    grouped_queryset = UploadedMedia.objects.values("team_id").annotate(count=Count("id")).order_by("team_id")
 
     assert stable_queryset_ordering(grouped_queryset).query.order_by == ("team_id",)
 
@@ -152,7 +181,7 @@ test_typed_foos_router = test_projects_router.register(
 test_typed_foos_router.register(r"bars", TypedPathFooViewSet, "project_typed_foo_bars", ["project_id", "foo_id"])
 
 test_organizations_router = test_router.register(r"organizations", FooViewSet, "organizations")
-test_organizations_router.register(r"foos", FooViewSet, "organization_foos", ["organization_id"])
+test_organizations_router.register(r"foos", OrganizationFooViewSet, "organization_foos", ["organization_id"])
 
 scoped_test_environments_router = test_router.register(r"scoped_environments", ScopedFooViewSet, "scoped_environments")
 scoped_test_environments_router.register(r"scoped_foos", ScopedFooViewSet, "scoped_environment_foos", ["team_id"])
@@ -164,7 +193,7 @@ scoped_test_organizations_router = test_router.register(
     r"scoped_organizations", ScopedFooViewSet, "scoped_organizations"
 )
 scoped_test_organizations_router.register(
-    r"scoped_foos", ScopedFooViewSet, "scoped_organization_foos", ["organization_id"]
+    r"scoped_foos", ScopedOrganizationFooViewSet, "scoped_organization_foos", ["organization_id"]
 )
 
 
@@ -204,46 +233,79 @@ class TestTeamAndOrgViewSetMixinSpanTagging(APIBaseTest):
         self.assertNotIn("team_id", self._root_span(exporter).attributes or {})
 
 
-@override_settings(ROOT_URLCONF=__name__)  # Use `urlpatterns` from this file and not from `posthog.urls`
-class TestTeamAndOrgViewSetMixin(APIBaseTest):
-    test_annotation: Annotation
+@override_settings(ROOT_URLCONF=__name__)
+class TestTeamAndOrgViewSetMixinLogContext(APIBaseTest):
+    """Every log line of a team-scoped request should name the team the view resolved."""
 
     def setUp(self):
         super().setUp()
-        other_org, _, other_org_team = Organization.objects.bootstrap(user=self.user)
-        self.other_org_annotation = Annotation.objects.create(team=other_org_team, organization=other_org)
+        self.key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Test key",
+            user=self.user,
+            secure_value=hash_key_value(self.key_value),
+            scopes=["*"],
+        )
+
+    def test_a_key_authenticated_request_binds_the_team(self):
+        # A fresh client carries no session, so `request.user` is anonymous for the whole
+        # middleware chain and DRF authenticates inside the view. That is the shape of every
+        # API-key call, and the middleware that reads `request.user` binds nothing for it.
+        response = Client().get(
+            f"/api/scoped_environments/{self.team.id}/scoped_foos/log_context/",
+            HTTP_AUTHORIZATION=f"Bearer {self.key_value}",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["team_id"], self.team.id)
+
+    def test_a_session_request_binds_the_url_team_over_the_users_current_team(self):
+        other_team = Team.objects.create(organization=self.organization, project=self.project)
+        self.user.current_team = self.team
+        self.user.save()
+
+        response = self.client.get(f"/api/scoped_environments/{other_team.id}/scoped_foos/log_context/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["team_id"], other_team.id)
+
+
+@override_settings(ROOT_URLCONF=__name__)  # Use `urlpatterns` from this file and not from `posthog.urls`
+class TestTeamAndOrgViewSetMixin(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        _, _, other_org_team = Organization.objects.bootstrap(user=self.user)
+        self.other_org_media = UploadedMedia.objects.create(team=other_org_team)
         _, other_project_team = Project.objects.create_with_team(
             initiating_user=self.user, organization=self.organization
         )
-        self.other_project_annotation = Annotation.objects.create(
-            team=other_project_team, organization=self.organization
-        )
+        self.other_project_media = UploadedMedia.objects.create(team=other_project_team)
         other_team = Team.objects.create(organization=self.organization, project=self.project)
-        self.other_team_annotation = Annotation.objects.create(team=other_team, organization=self.organization)
-        self.current_team_annotation = Annotation.objects.create(team=self.team, organization=self.organization)
+        self.other_team_media = UploadedMedia.objects.create(team=other_team)
+        self.current_team_media = UploadedMedia.objects.create(team=self.team)
 
     def test_team_nested_filtering(self):
         response = self.client.get(f"/api/team_nested/{self.team.id}/foos/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["count"], 1)  # Just current_team_annotation
+        self.assertEqual(response.json()["count"], 1)  # Just current_team_media
 
     def test_team_nested_pagination_adds_primary_key_tiebreaker(self):
         marker = timezone.now()
-        first = Annotation.objects.create(team=self.team, organization=self.organization, date_marker=marker)
-        second = Annotation.objects.create(team=self.team, organization=self.organization, date_marker=marker)
+        first = UploadedMedia.objects.create(team=self.team, archived_at=marker)
+        second = UploadedMedia.objects.create(team=self.team, archived_at=marker)
 
         first_page = self.client.get(f"/api/team_ordered/{self.team.id}/foos/?limit=1")
         second_page = self.client.get(f"/api/team_ordered/{self.team.id}/foos/?limit=1&offset=1")
 
         self.assertEqual(first_page.status_code, 200)
         self.assertEqual(second_page.status_code, 200)
-        self.assertEqual(first_page.json()["results"][0]["id"], first.id)
-        self.assertEqual(second_page.json()["results"][0]["id"], second.id)
+        self.assertEqual(first_page.json()["results"][0]["id"], str(first.id))
+        self.assertEqual(second_page.json()["results"][0]["id"], str(second.id))
 
     def test_project_nested_filtering(self):
         response = self.client.get(f"/api/projects/{self.team.id}/foos/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["count"], 2)  # Both current_team_annotation and other_team_annotation
+        self.assertEqual(response.json()["count"], 2)  # Both current_team_media and other_team_media
 
     @parameterized.expand(
         [
@@ -289,7 +351,7 @@ class TestTeamAndOrgViewSetMixin(APIBaseTest):
     def test_organization_nested_filtering(self):
         response = self.client.get(f"/api/organizations/{self.organization.id}/foos/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["count"], 3)  # All except other_org_annotation
+        self.assertEqual(response.json()["count"], 3)  # All except other_org_media
 
     def test_team_scope_context_set_from_url_team_not_user_current_team(self):
         # User's "current" team is set to self.team, but the URL targets another
@@ -318,6 +380,23 @@ class TestTeamAndOrgViewSetMixin(APIBaseTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["team_id"], self.team.id)
+
+    @override_settings(ORGANIZATION_ACCESS_CACHE_ENABLED=True)
+    def test_scoped_request_reads_membership_once_and_skips_access_controls_without_the_feature(self) -> None:
+        url = f"/api/scoped_projects/{self.team.id}/scoped_foos/"
+        self.client.get(url)
+
+        with (
+            count_organization_access_cache_round_trips() as cache_round_trips,
+            CaptureQueriesContext(connection) as queries,
+        ):
+            response = self.client.get(url)
+
+        assert response.status_code == 200
+        assert cache_round_trips("organization_access:") == 1
+        assert cache_round_trips("ip_restrictions:") == 2
+        assert cache_round_trips(None) == 3
+        assert not [query for query in queries.captured_queries if AccessControl._meta.db_table in query["sql"]]
 
     @parameterized.expand(
         [
@@ -406,7 +485,7 @@ class TestTeamAndOrgViewSetMixin(APIBaseTest):
 
 
 @override_settings(ROOT_URLCONF=__name__)
-class TestDeactivatedOrganizationBlocksTokens(APIBaseTest):
+class TestDeactivatedOrganizationBlocksRequests(APIBaseTest):
     def setUp(self):
         super().setUp()
         self.key_value = generate_random_token_personal()
@@ -416,7 +495,7 @@ class TestDeactivatedOrganizationBlocksTokens(APIBaseTest):
             secure_value=hash_key_value(self.key_value),
             scopes=["*"],
         )
-        Annotation.objects.create(team=self.team, organization=self.organization)
+        UploadedMedia.objects.create(team=self.team)
 
     def _get_with_key(self):
         return self.client.get(
@@ -439,12 +518,19 @@ class TestDeactivatedOrganizationBlocksTokens(APIBaseTest):
         self.assertEqual(response.json()["code"], "organization_deactivated")
         self.assertIn("Access revoked due to unpaid balance.", response.json()["detail"])
 
-    def test_session_auth_still_reaches_a_deactivated_organization(self):
-        self._deactivate()
+    @parameterized.expand([(False, 403), (True, 200), (None, 200)])
+    def test_session_auth_checks_organization_activation(self, is_active, expected_status):
+        self.organization.is_active = is_active
+        self.organization.save(update_fields=["is_active"])
 
         response = self.client.get(f"/api/scoped_environments/{self.team.id}/scoped_foos/")
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, expected_status)
+        if expected_status == 403:
+            self.assertEqual(response.json()["code"], "organization_deactivated")
+            self.organization.is_active = True
+            self.organization.save(update_fields=["is_active"])
+            self.assertEqual(self.client.get(f"/api/scoped_environments/{self.team.id}/scoped_foos/").status_code, 200)
 
     def test_a_key_still_reaches_an_active_organization_of_the_same_user(self):
         self._deactivate()
@@ -505,7 +591,7 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
         )
 
     def test_oauth_token_can_access_team_resources(self):
-        annotation = Annotation.objects.create(team=self.team, organization=self.organization, content="Test note")
+        media = UploadedMedia.objects.create(team=self.team, file_name="Test note")
 
         response = self.client.get(
             f"/api/scoped_environments/{self.team.id}/scoped_foos/",
@@ -514,7 +600,7 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["count"], 1)
-        self.assertEqual(response.json()["results"][0]["id"], annotation.id)
+        self.assertEqual(response.json()["results"][0]["id"], str(media.id))
 
     def test_oauth_token_cannot_access_other_team_resources(self):
         """Test that OAuth tokens respect team boundaries"""
@@ -522,8 +608,8 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
         from posthog.models import User
 
         other_user = User.objects.create(email="other@example.com")
-        other_org, _, other_team = Organization.objects.bootstrap(user=other_user)
-        Annotation.objects.create(team=other_team, organization=other_org)
+        _, _, other_team = Organization.objects.bootstrap(user=other_user)
+        UploadedMedia.objects.create(team=other_team)
 
         response = self.client.get(
             f"/api/scoped_environments/{other_team.id}/scoped_foos/",
@@ -535,7 +621,7 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
 
     def test_oauth_token_can_access_organization_resources(self):
         """Test that OAuth tokens can access organization-scoped resources"""
-        Annotation.objects.create(team=self.team, organization=self.organization)
+        UploadedMedia.objects.create(team=self.team)
 
         response = self.client.get(
             f"/api/scoped_organizations/{self.organization.id}/scoped_foos/",
@@ -565,7 +651,7 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
     def test_oauth_token_works_alongside_session_auth(self):
         """Test that OAuth authentication is part of the authentication chain"""
         # First, verify session auth works
-        Annotation.objects.create(team=self.team, organization=self.organization)
+        UploadedMedia.objects.create(team=self.team)
         response = self.client.get(f"/api/scoped_environments/{self.team.id}/scoped_foos/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["count"], 1)
@@ -737,3 +823,176 @@ def test_router_registry_add_rejects_products_caller():
     source = "def _caller():\n    registry.add('things', item)\n_caller()"
     with pytest.raises(RuntimeError, match="core-owned"):
         exec(compile(source, "products/fake/backend/routes.py", "exec"), namespace)
+
+
+class TestCurrentAliasDeprecationHeaders(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("project_route", "/api/projects/@current/feature_flags/", "/api/projects/{project_id}/feature_flags/"),
+            (
+                "query_string_kept",
+                "/api/projects/@current/feature_flags/?limit=1",
+                "/api/projects/{project_id}/feature_flags/?limit=1",
+            ),
+            (
+                "environment_route",
+                "/api/environments/@current/feature_flags/",
+                "/api/projects/{team_id}/feature_flags/",
+            ),
+            (
+                "organization_route",
+                "/api/organizations/@current/members/",
+                "/api/organizations/{organization_id}/members/",
+            ),
+            ("detail_route_has_no_parent_to_resolve", "/api/projects/@current/", None),
+        ]
+    )
+    def test_current_alias_response_is_deprecated_with_resolved_successor(
+        self, _name: str, url: str, successor: str | None
+    ) -> None:
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Deprecation"], CURRENT_ALIAS_DEPRECATION)
+        self.assertEqual(response["Sunset"], CURRENT_ALIAS_SUNSET)
+        docs_link = f'<{CURRENT_ALIAS_DOCS_URL}>; rel="deprecation"'
+        if successor is None:
+            self.assertEqual(response["Link"], docs_link)
+        else:
+            expected = successor.format(
+                project_id=self.team.project_id, team_id=self.team.id, organization_id=self.organization.id
+            )
+            self.assertEqual(response["Link"], f'<{expected}>; rel="successor-version", {docs_link}')
+
+    def test_refused_current_alias_request_gets_no_successor(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, project=self.project)
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Other team key",
+            user=self.user,
+            secure_value=hash_key_value(key_value),
+            scopes=["*"],
+            scoped_teams=[other_team.id],
+        )
+
+        response = self.client.get(
+            "/api/projects/@current/feature_flags/", headers={"Authorization": f"Bearer {key_value}"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response["Deprecation"], CURRENT_ALIAS_DEPRECATION)
+        self.assertEqual(response["Link"], f'<{CURRENT_ALIAS_DOCS_URL}>; rel="deprecation"')
+
+    def test_successor_keeps_the_path_encoded_and_leaves_out_credentials(self) -> None:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Query string key", user=self.user, secure_value=hash_key_value(key_value), scopes=["*"]
+        )
+        self.client.logout()
+
+        response = self.client.options(
+            f"/api/projects/@current/feature_flags/1%3Fa%0Ab/?limit=1&personal_api_key={key_value}"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        successor = f"/api/projects/{self.team.project_id}/feature_flags/1%3Fa%0Ab/?limit=1"
+        self.assertEqual(
+            response["Link"], f'<{successor}>; rel="successor-version", <{CURRENT_ALIAS_DOCS_URL}>; rel="deprecation"'
+        )
+
+    def test_request_naming_its_project_is_not_deprecated(self) -> None:
+        response = self.client.get(f"/api/projects/{self.team.project_id}/feature_flags/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Deprecation", response)
+
+
+class TestStateDependentViews(SimpleTestCase):
+    def test_every_entry_names_a_routed_view(self) -> None:
+        routed: set[str] = set()
+        patterns = list(get_resolver().url_patterns)
+        while patterns:
+            pattern = patterns.pop()
+            if isinstance(pattern, URLResolver):
+                patterns.extend(pattern.url_patterns)
+                continue
+            name = view_name(pattern.callback)
+            routed.add(name)
+            routed.update(f"{name}.{action}" for action in (getattr(pattern.callback, "actions", None) or {}).values())
+
+        assert sorted(STATE_DEPENDENT_VIEWS - routed) == []
+
+    @parameterized.expand(
+        [
+            ("github_without_a_team", "github", {}, True),
+            ("github_with_a_blank_team", "github", {"team_id": ""}, True),
+            ("github_with_a_team", "github", {"team_id": 5}, False),
+            ("slack_with_a_team", "slack", {"team_id": 5, "slack_team_id": "T1"}, False),
+        ]
+    )
+    def test_integration_start_reads_user_state_only_without_a_team_in_the_body(
+        self, _name: str, provider: str, body: dict[str, Any], expected: bool
+    ) -> None:
+        request = RequestFactory().post(f"/api/users/@me/integrations/{provider}/start/")
+        request.resolver_match = resolve(request.path)
+
+        assert reads_user_state(request, SimpleNamespace(data=body)) is expected
+
+
+class TestResolveRequestScope(SimpleTestCase):
+    path_team = Team(id=11, project_id=10, organization_id=UUID("00000000-0000-0000-0000-00000000000a"))
+    token_team = Team(id=21, project_id=20, organization_id=UUID("00000000-0000-0000-0000-00000000000b"))
+    key_team = Team(id=31, project_id=30, organization_id=UUID("00000000-0000-0000-0000-00000000000c"))
+
+    @parameterized.expand(
+        [
+            ("path_id", ScopeLevel.TEAM, {"team_id": "11"}, False, False, ("path", "11")),
+            ("path_wins_over_token_and_key", ScopeLevel.TEAM, {"team_id": "11"}, True, True, ("path", "11")),
+            ("alias_takes_token", ScopeLevel.TEAM, {"team_id": "@current"}, True, False, ("token", "21")),
+            ("token_names_project", ScopeLevel.PROJECT, {"project_id": "@current"}, True, False, ("token", "20")),
+            ("token_before_secret_key", ScopeLevel.TEAM, {"team_id": "@current"}, True, True, ("token", "21")),
+            (
+                "view_without_token_takes_key",
+                ScopeLevel.TEAM,
+                {"team_id": "@current"},
+                False,
+                True,
+                ("secret_key", "31"),
+            ),
+            (
+                "organization_from_key",
+                ScopeLevel.ORGANIZATION,
+                {"organization_id": "@current"},
+                False,
+                True,
+                ("secret_key", "00000000-0000-0000-0000-00000000000c"),
+            ),
+            (
+                "organization_path",
+                ScopeLevel.ORGANIZATION,
+                {"organization_id": "00000000-0000-0000-0000-00000000000a"},
+                False,
+                True,
+                ("path", "00000000-0000-0000-0000-00000000000a"),
+            ),
+            ("flat_route_without_credential", ScopeLevel.TEAM, {}, False, False, None),
+            ("alias_without_credential", ScopeLevel.PROJECT, {"project_id": "@current"}, False, False, None),
+        ]
+    )
+    def test_resolves_scope_from_the_request_only(
+        self,
+        _name: str,
+        level: ScopeLevel,
+        path_kwargs: dict[str, str],
+        accepts_token: bool,
+        has_secret_key: bool,
+        expected: tuple[str, str] | None,
+    ) -> None:
+        resolved = resolve_request_scope(
+            level,
+            path_kwargs=path_kwargs,
+            token_team=(lambda: self.token_team) if accepts_token else None,
+            secret_key_team=self.key_team if has_secret_key else None,
+        )
+
+        assert (None if resolved is None else (resolved.source.value, resolved.scope_id)) == expected

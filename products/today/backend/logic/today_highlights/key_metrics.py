@@ -5,10 +5,12 @@ from urllib.parse import quote
 
 from products.customer_analytics.backend.facade.api import get_key_metric_names, get_key_metrics
 from products.customer_analytics.backend.facade.contracts import KeyMetric
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.api import exact
+from products.highlights.backend.facade.enums import HighlightLabel, HighlightMetricReason, HighlightUnit
 
 from ...facade import contracts
-from ...facade.enums import HighlightLabel, HighlightMetricReason, HighlightUnit, PulseSlotStatus
-from ..highlight_rules import exact
+from ...facade.enums import PulseSlotStatus
 from ..highlight_trends import detect
 from ..highlight_types import Candidate, Context, DailyValueNotReady, Found, Source
 
@@ -22,7 +24,11 @@ PULSE_DAYS = 28
 
 
 def find(context: Context) -> Found:
-    slots = [contracts.PulseSlot(key=key, name=name) for key, name in get_key_metric_names(team=context.team).items()]
+    slots = [
+        contracts.PulseSlot(key=key, name=name)
+        for key, name in get_key_metric_names(team=context.team).items()
+        if key not in context.hidden
+    ]
     context.publish_pulse(Found(), slots)
     metrics = get_key_metrics(team=context.team, user=context.user)
     deadline = monotonic() + 20
@@ -34,7 +40,9 @@ def find(context: Context) -> Found:
         raise DailyValueNotReady("key_metrics")
     shown = [metric for metric in metrics if metric.this_week or metric.last_week]
     candidates = [candidate for metric in shown if (candidate := _same_weekday(context, metric)) is not None]
-    found = Found(items=tuple(candidates), pulse=tuple(tile(metric) for metric in shown))
+    found = Found(
+        items=tuple(candidates), pulse=tuple(tile(metric) for metric in shown if metric.key not in context.hidden)
+    )
     keys = {metric.key for metric in found.pulse}
     context.publish_pulse(
         found,
@@ -43,8 +51,8 @@ def find(context: Context) -> Found:
     return found
 
 
-def tile(metric: KeyMetric) -> contracts.HighlightMetric:
-    return contracts.HighlightMetric(
+def tile(metric: KeyMetric) -> highlight_contracts.HighlightMetric:
+    return highlight_contracts.HighlightMetric(
         key=metric.key,
         name=metric.name,
         value=metric.this_week,

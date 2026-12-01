@@ -1,1 +1,1 @@
-0238_rated_usage_delivery
+0267_signalscoutconfig_max_messages_per_day

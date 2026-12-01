@@ -26,6 +26,7 @@ from posthog.hogql.constants import DEFAULT_RETURNED_ROWS
 from posthog.api.test.test_personal_api_keys import PersonalAPIKeysBaseTest
 from posthog.constants import DEFAULT_SURVEY_APPEARANCE, AvailableFeature
 from posthog.models import Team
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
@@ -35,7 +36,12 @@ from posthog.test.persons import create_person
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest
-from products.cohorts.backend.models.cohort import Cohort
+from products.cohorts.backend.models.cohort import Cohort, CohortType
+from products.cohorts.backend.models.team_access import (
+    RealtimeCohortAccessPurpose,
+    RealtimeCohortLevel,
+    RealtimeCohortTeamAccess,
+)
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.product_analytics.backend.facade.models import Insight
 from products.product_tours.backend.models import ProductTour
@@ -48,7 +54,9 @@ from products.surveys.backend.api.survey import (
     get_surveys_response,
     nh3_clean_with_allow_list,
     normalize_survey_appearance,
+    sync_survey_flags_active_state,
 )
+from products.surveys.backend.facade.api import existing_survey_ids
 from products.surveys.backend.models import MAX_ITERATION_COUNT, Survey, SurveyResponseArchive
 
 
@@ -86,6 +94,74 @@ class TestSurvey(APIBaseTest):
             }
         ]
         assert response_data["created_by"]["id"] == self.user.id
+
+    @parameterized.expand(
+        [
+            (
+                "no_appearance",
+                None,
+                None,
+                {"displayThankYouMessage": True, "thankYouMessageHeader": "Thank you for your feedback!"},
+            ),
+            (
+                "partial_appearance",
+                {"backgroundColor": "#ffffff"},
+                None,
+                {
+                    "backgroundColor": "#ffffff",
+                    "displayThankYouMessage": True,
+                    "thankYouMessageHeader": "Thank you for your feedback!",
+                },
+            ),
+            ("explicit_opt_out", {"displayThankYouMessage": False}, None, {"displayThankYouMessage": False}),
+            (
+                "team_default",
+                None,
+                {"thankYouMessageHeader": "Thanks from the team"},
+                {"displayThankYouMessage": True, "thankYouMessageHeader": "Thanks from the team"},
+            ),
+            (
+                "team_header_html_is_sanitized",
+                None,
+                {"thankYouMessageHeader": "<script>alert(1)</script>Thanks"},
+                {"displayThankYouMessage": True, "thankYouMessageHeader": "Thanks"},
+            ),
+            (
+                "team_appearance_not_an_object",
+                None,
+                "dark",
+                {"displayThankYouMessage": True, "thankYouMessageHeader": "Thank you for your feedback!"},
+            ),
+            (
+                "team_null_values",
+                None,
+                {"displayThankYouMessage": None, "thankYouMessageHeader": None},
+                {"displayThankYouMessage": True, "thankYouMessageHeader": "Thank you for your feedback!"},
+            ),
+        ]
+    )
+    def test_create_defaults_thank_you_screen(
+        self, _name: str, appearance: dict | None, team_appearance: dict | str | None, expected: dict
+    ) -> None:
+        if team_appearance:
+            self.team.survey_config = {"appearance": team_appearance}
+            self.team.save(update_fields=["survey_config"])
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "Hosted survey",
+                "type": "external_survey",
+                "questions": [{"type": "open", "question": "How was it?"}],
+                "appearance": appearance,
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.content
+        assert response.json()["appearance"].items() >= expected.items()
+        stored_appearance = Survey.objects.get(id=response.json()["id"]).appearance
+        assert stored_appearance is not None
+        assert stored_appearance.items() >= expected.items()
 
     def test_can_create_survey_with_translations(self):
         response = self.client.post(
@@ -241,14 +317,14 @@ class TestSurvey(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("default_sentinel", "default"),
-            ("language_name_alias", "english"),
-            ("empty_subtag", ""),
-            ("includes_invalid_chars", "en US"),
-            ("non_bcp47_word", "custom-customer-locale"),
+            ("default_sentinel", "default", "translation_language_reserved"),
+            ("language_name_alias", "english", "translation_language_invalid"),
+            ("empty_subtag", "", "translation_language_empty"),
+            ("includes_invalid_chars", "en US", "translation_language_invalid"),
+            ("non_bcp47_word", "custom-customer-locale", "translation_language_invalid"),
         ]
     )
-    def test_translation_rejects_invalid_language_codes(self, _name: str, lang_code: str) -> None:
+    def test_translation_rejects_invalid_language_codes(self, _name: str, lang_code: str, expected_code: str) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/surveys/",
             data={
@@ -262,43 +338,40 @@ class TestSurvey(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "translation" in response.json()["detail"].lower()
+        assert response.json()["code"] == expected_code
 
-    def test_translation_rejects_base_language_collision(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "survey_level",
+                {"translations": {"en": {"name": "Translated"}}},
+                "Survey translation: 'en'",
+            ),
+            (
+                "question_level",
+                {"questions": [{"type": "open", "question": "Question?", "translations": {"EN": {"question": "Hi"}}}]},
+                "Question 1 translation: 'EN'",
+            ),
+        ]
+    )
+    def test_translation_rejects_base_language_collision(self, _name: str, payload: dict, context: str) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/surveys/",
             data={
                 "name": "Survey",
                 "type": "popover",
-                "base_language": "en",
                 "questions": [{"type": "open", "question": "Question?"}],
-                "translations": {"en": {"name": "Translated"}},
+                **payload,
             },
             format="json",
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-        assert "base language" in response.json()["detail"].lower()
-
-    def test_translation_rejects_base_language_collision_in_question(self) -> None:
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/surveys/",
-            data={
-                "name": "Survey",
-                "type": "popover",
-                "base_language": "es",
-                "questions": [
-                    {
-                        "type": "open",
-                        "question": "¿Cómo estás?",
-                        "translations": {"ES": {"question": "Hola"}},
-                    }
-                ],
-            },
-            format="json",
+        assert response.json()["detail"] == (
+            f"{context} matches the survey's base language ('en'), so the untranslated text already covers it. "
+            "Remove this translation, or set base_language to the language the untranslated text is written in."
         )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-        assert "base language" in response.json()["detail"].lower()
+        assert response.json()["code"] == "translation_language_matches_base"
 
     def test_survey_defaults_to_english_base_language(self) -> None:
         response = self.client.post(
@@ -447,15 +520,39 @@ class TestSurvey(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "collides" in response.json()["detail"].lower()
 
-    def test_base_language_change_rejects_collision_with_existing_translation(self) -> None:
-        """Changing base_language to a code already present in translations is rejected."""
+    @parameterized.expand(
+        [
+            (
+                "survey_level",
+                {
+                    "questions": [{"type": "open", "id": "q1", "question": "Question?"}],
+                    "translations": {"fr": {"name": "French"}},
+                },
+            ),
+            (
+                "question_level",
+                {
+                    "questions": [
+                        {
+                            "type": "open",
+                            "id": "q1",
+                            "question": "Question?",
+                            "translations": {"fr": {"question": "Q?"}},
+                        }
+                    ]
+                },
+            ),
+        ]
+    )
+    def test_base_language_change_rejects_collision_with_existing_translation(
+        self, _name: str, translated_fields: dict
+    ) -> None:
         survey = Survey.objects.create(
             team=self.team,
             name="Multi-language survey",
             type="popover",
             base_language="en",
-            questions=[{"type": "open", "id": "q1", "question": "Question?"}],
-            translations={"fr": {"name": "French"}},
+            **translated_fields,
         )
 
         response = self.client.patch(
@@ -466,6 +563,50 @@ class TestSurvey(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "base_language" in response.json() or "translation" in response.content.decode().lower()
+        assert response.json()["code"] == "translation_language_matches_base"
+
+    @parameterized.expand(
+        [
+            (
+                "survey_level",
+                {
+                    "questions": [{"type": "open", "id": "q1", "question": "Question?"}],
+                    "translations": {"en": {"name": "Legacy"}},
+                },
+            ),
+            (
+                "question_level",
+                {
+                    "questions": [
+                        {
+                            "type": "open",
+                            "id": "q1",
+                            "question": "Question?",
+                            "translations": {"en": {"question": "Q?"}},
+                        }
+                    ]
+                },
+            ),
+        ]
+    )
+    def test_unchanged_base_language_keeps_legacy_translations_editable(
+        self, _name: str, translated_fields: dict
+    ) -> None:
+        survey = Survey.objects.create(
+            team=self.team,
+            name="Legacy survey",
+            type="popover",
+            base_language="en",
+            **translated_fields,
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/surveys/{survey.id}/",
+            data={"base_language": "EN", "name": "Renamed"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
 
     @parameterized.expand(
         [
@@ -1201,10 +1342,12 @@ class TestSurvey(APIBaseTest):
             ANY,
             "feature flag created",
             {
+                "feature_flag_id": ff_instance.id,
                 "groups_count": 1,
                 "has_variants": False,
                 "variants_count": 0,
                 "has_rollout_percentage": True,
+                "condition_rollout_percentages": [100],
                 "has_filters": True,
                 "filter_count": 2,
                 "created_at": ff_instance.created_at,
@@ -1603,7 +1746,7 @@ class TestSurvey(APIBaseTest):
         ).json()
 
         # Includes one query for the project's replay gates
-        with self.assertNumQueries(17):
+        with self.assertNumQueries(15):
             response = self.client.get(f"/api/projects/{self.team.id}/feature_flags")
             self.assertEqual(response.status_code, status.HTTP_200_OK)
             result = response.json()
@@ -1694,7 +1837,78 @@ class TestSurvey(APIBaseTest):
         assert survey_with_targeting.json() == {
             "type": "validation_error",
             "code": "behavioral_cohort_found",
-            "detail": "Cohort 'cohort2' has an event-based condition on '$pageview' (performed_event_first_time) and cannot be used in surveys.",
+            "detail": (
+                "Cohort 'cohort2' has an event-based condition on '$pageview' (performed_event_first_time) and cannot be used in surveys. "
+                "To show the survey after someone does an event, add an event trigger to the survey's display conditions. "
+                "To keep this audience, duplicate the cohort as a static cohort and target that."
+            ),
+            "attr": None,
+        }
+
+    @parameterized.expand(
+        [
+            (
+                "realtime_off",
+                None,
+                "Realtime is off for cohort 'Weekly visitors', so surveys can't target it. Open the cohort's page to "
+                "turn realtime on, or to see why it can't be turned on.",
+            ),
+            (
+                "realtime_not_ready",
+                datetime(2026, 1, 1, tzinfo=UTC),
+                "Cohort 'Weekly visitors' isn't ready for surveys yet. Preparing a cohort usually takes under 30 "
+                "minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows "
+                "as realtime.",
+            ),
+        ]
+    )
+    def test_survey_targeting_a_realtime_cohort_that_can_become_targetable_is_refused_without_static_copy_advice(
+        self, _name: str, realtime_enabled_at: datetime | None, expected_detail: str
+    ):
+        RealtimeCohortTeamAccess.objects.create(
+            team=self.team,
+            level=RealtimeCohortLevel.SERVING,
+            purpose=RealtimeCohortAccessPurpose.BETA,
+        )
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Weekly visitors",
+            cohort_type=CohortType.REALTIME,
+            realtime_enabled_at=realtime_enabled_at,
+            filters={
+                "properties": {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "key": "$pageview",
+                            "event_type": "events",
+                            "time_value": 1,
+                            "time_interval": "week",
+                            "value": "performed_event",
+                            "type": "behavioral",
+                        }
+                    ],
+                }
+            },
+        )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "survey on a realtime cohort",
+                "type": "popover",
+                "targeting_flag_filters": {
+                    "groups": [{"properties": [{"key": "id", "value": cohort.pk, "operator": "in", "type": "cohort"}]}]
+                },
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {
+            "type": "validation_error",
+            "code": "realtime_cohort_not_ready",
+            "detail": expected_detail,
             "attr": None,
         }
 
@@ -2803,7 +3017,7 @@ class TestSurvey(APIBaseTest):
                             "operator": "is_not_set",
                         },
                         {
-                            "key": "$last_seen_survey_date",
+                            "key": "$survey_last_seen_date",
                             "type": "person",
                             "value": "is_not_set",
                             "operator": "is_not_set",
@@ -2828,7 +3042,7 @@ class TestSurvey(APIBaseTest):
                             "operator": "is_not_set",
                         },
                         {
-                            "key": "$last_seen_survey_date",
+                            "key": "$survey_last_seen_date",
                             "type": "person",
                             "value": "7d",
                             "operator": "is_date_before",
@@ -2922,10 +3136,35 @@ class TestSurvey(APIBaseTest):
         assert len(survey.internal_targeting_flag.filters["groups"]) == 2
 
         second_group = survey.internal_targeting_flag.filters["groups"][1]
-        last_seen_property = next((p for p in second_group["properties"] if p["key"] == "$last_seen_survey_date"), None)
+        last_seen_property = next((p for p in second_group["properties"] if p["key"] == "$survey_last_seen_date"), None)
         assert last_seen_property is not None
         assert last_seen_property["value"] == "14d"
         assert last_seen_property["operator"] == "is_date_before"
+
+    @parameterized.expand(
+        [
+            ("text", "7"),
+            # A JSON integer has no width limit, and this one is wider than a float.
+            ("oversized_number", -(10**309)),
+        ]
+    )
+    def test_survey_rejects_a_wait_period_that_is_not_a_number(self, _name: str, wait_period_days: object):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "Survey with a bad wait period",
+                "type": "popover",
+                "questions": [{"type": "open", "question": "What do you think?"}],
+                "conditions": {
+                    "seenSurveyWaitPeriodInDays": wait_period_days,
+                },
+            },
+            format="json",
+        )
+        response_data = response.json()
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response_data
+        assert "seenSurveyWaitPeriodInDays" in response_data["detail"]
+        assert not Survey.objects.filter(name="Survey with a bad wait period").exists()
 
     def test_can_list_surveys(self):
         self.client.post(
@@ -2967,7 +3206,10 @@ class TestSurvey(APIBaseTest):
                             "question": "What would you want to improve from notebooks?",
                         }
                     ],
-                    "appearance": None,
+                    "appearance": {
+                        "displayThankYouMessage": True,
+                        "thankYouMessageHeader": "Thank you for your feedback!",
+                    },
                     "created_at": ANY,
                     "created_by": ANY,
                     "targeting_flag": None,
@@ -3029,6 +3271,7 @@ class TestSurvey(APIBaseTest):
                     ],
                     "iteration_count": None,
                     "iteration_frequency_days": None,
+                    "repeat_until_stopped": False,
                     "iteration_start_dates": [],
                     "current_iteration": None,
                     "current_iteration_start_date": None,
@@ -3069,6 +3312,9 @@ class TestSurvey(APIBaseTest):
         results = response.json()["results"]
         assert len(results) == 1
         assert results[0]["id"] == str(regular_survey.id)
+        assert existing_survey_ids([regular_survey.id, product_tour_survey.id], team_id=self.team.id) == {
+            regular_survey.id
+        }
 
     def test_updating_survey_name_validates(self):
         survey_with_targeting = self.client.post(
@@ -3540,6 +3786,89 @@ class TestSurvey(APIBaseTest):
         self.assertIsNotNone(updated_data["questions"][1]["id"])
         self.assertNotIn(updated_data["questions"][1]["id"], original_question_ids)
 
+    @parameterized.expand(
+        [
+            # Each payload item is (index of the stored question it edits or None for a new one, overrides, send its id).
+            # Expected is, per returned question, the index of the stored question whose id it must carry, or None for a fresh id.
+            (
+                "no_ids_one_field_changed",
+                [(0, {}, False), (1, {"hasOpenChoice": True}, False), (2, {}, False)],
+                [0, 1, 2],
+            ),
+            (
+                "no_ids_reworded_is_indistinguishable_from_replaced",
+                [(0, {"question": "Reworded?"}, False), (1, {}, False), (2, {}, False)],
+                [None, 1, 2],
+            ),
+            ("no_ids_reordered", [(2, {}, False), (0, {}, False), (1, {}, False)], [2, 0, 1]),
+            ("no_ids_first_removed", [(1, {}, False), (2, {}, False)], [1, 2]),
+            (
+                "no_ids_question_added",
+                [(0, {}, False), (1, {}, False), (2, {}, False), (None, {"question": "Anything else?"}, False)],
+                [0, 1, 2, None],
+            ),
+            ("no_ids_type_changed", [(0, {"type": "rating", "scale": 5}, False), (1, {}, False)], [None, 1]),
+            ("ids_reordered", [(2, {}, True), (1, {}, True), (0, {}, True)], [2, 1, 0]),
+            (
+                "ids_with_new_question_in_removed_slot",
+                [
+                    (0, {}, True),
+                    (None, {"type": "single_choice", "question": "Which add-on?", "choices": ["None", "Some"]}, False),
+                    (2, {}, True),
+                ],
+                [0, None, 2],
+            ),
+            (
+                "ids_with_removed_question_readded_without_id",
+                [(0, {}, True), (1, {}, False), (2, {}, True)],
+                [0, 1, 2],
+            ),
+            (
+                "no_ids_twin_stored_questions_are_ambiguous",
+                [(3, {}, False), (1, {}, True), (2, {}, True)],
+                [None, 1, 2],
+                [{"type": "open", "question": "What brought you here?", "description": "Second copy"}],
+            ),
+            (
+                "no_ids_twin_sent_questions_are_ambiguous",
+                [(0, {}, False), (0, {"description": "Copy"}, False), (1, {}, True), (2, {}, True)],
+                [None, None, 1, 2],
+            ),
+        ]
+    )
+    def test_question_ids_survive_questions_patch(self, _name, payload_spec, expected_sources, extra_stored=()):
+        stored: list[dict[str, Any]] = [
+            {"id": str(uuid.uuid4()), "type": "open", "question": "What brought you here?"},
+            {"id": str(uuid.uuid4()), "type": "single_choice", "question": "Which plan?", "choices": ["Free", "Paid"]},
+            {"id": str(uuid.uuid4()), "type": "rating", "question": "How likely to recommend?", "scale": 10},
+            *({"id": str(uuid.uuid4()), **extra} for extra in extra_stored),
+        ]
+        survey = Survey.objects.create(
+            team=self.team, created_by=self.user, name="live survey", type="popover", questions=stored
+        )
+
+        questions = []
+        for source, overrides, send_id in payload_spec:
+            base = stored[source] if source is not None else {"type": "open"}
+            question = {**base, **overrides}
+            if not send_id:
+                question.pop("id", None)
+            questions.append(question)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/surveys/{survey.id}/", data={"questions": questions}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        returned_ids = [q["id"] for q in response.json()["questions"]]
+        stored_ids = {q["id"] for q in stored}
+        for returned_id, source in zip(returned_ids, expected_sources, strict=True):
+            if source is None:
+                assert returned_id and returned_id not in stored_ids
+            else:
+                assert returned_id == stored[source]["id"]
+        assert len(set(returned_ids)) == len(returned_ids)
+
     def test_custom_question_ids_accepted_when_creating_survey(self):
         """Test that custom question IDs are accepted when creating a survey."""
         custom_id_1 = "custom-id-1"
@@ -3967,6 +4296,7 @@ class TestSurveyQuestionValidation(APIBaseTest):
             },
         ]
         assert response_data["appearance"] == {
+            "displayThankYouMessage": True,
             "thankYouMessageHeader": "Thanks for your feedback!",
             "thankYouMessageDescription": "<b>We'll use it to make notebooks better.</b>",
             "shuffleQuestions": True,
@@ -4129,6 +4459,7 @@ class TestSurveyQuestionValidation(APIBaseTest):
         assert response_data["name"] == "Notebooks beta release survey"
         assert response_data["questions"] == []
         assert response_data["appearance"] == {
+            "displayThankYouMessage": True,
             "thankYouMessageHeader": " ",
             "thankYouMessageDescription": "",
         }
@@ -5458,15 +5789,18 @@ class TestSurveysRecurringIterations(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("once", "once"),
-            ("null", None),
+            ("once", "once", {"iteration_count": 2}),
+            ("null", None, {"iteration_count": 2}),
+            ("once_from_open_ended", "once", {"repeat_until_stopped": True}),
         ]
     )
-    def test_switching_schedule_to_non_recurring_clears_iteration_fields(self, _name: str, schedule: Optional[str]):
+    def test_switching_schedule_to_non_recurring_clears_iteration_fields(
+        self, _name: str, schedule: Optional[str], repeat_payload: dict
+    ):
         survey = self._create_recurring_survey()
         self.client.patch(
             f"/api/projects/{self.team.id}/surveys/{survey.id}/",
-            data={"start_date": datetime.now(), "iteration_count": 2, "iteration_frequency_days": 30},
+            data={"start_date": datetime.now(), "iteration_frequency_days": 30, **repeat_payload},
         )
 
         response = self.client.patch(
@@ -5481,14 +5815,19 @@ class TestSurveysRecurringIterations(APIBaseTest):
         assert response_data["iteration_frequency_days"] is None
         assert response_data["iteration_start_dates"] == []
         assert response_data["current_iteration"] is None
+        assert response_data["repeat_until_stopped"] is False
 
     @parameterized.expand(
         [
-            ("schedule_omitted", {}),
-            ("schedule_null", {"schedule": None}),
+            ("schedule_omitted", {}, {"iteration_count": 2}, 2),
+            ("schedule_null", {"schedule": None}, {"iteration_count": 2}, 2),
+            # Open-ended keeps the current and the next window; the count the caller sent is dropped.
+            ("open_ended", {}, {"iteration_count": 5, "repeat_until_stopped": True}, None),
         ]
     )
-    def test_setting_iterations_without_a_schedule_marks_the_survey_recurring(self, _name: str, schedule_payload: dict):
+    def test_setting_iterations_without_a_schedule_marks_the_survey_recurring(
+        self, _name: str, schedule_payload: dict, repeat_payload: dict, expected_iteration_count: Optional[int]
+    ):
         survey = self._create_non_recurring_survey()
         assert survey.schedule == Survey.Schedule.ONCE
 
@@ -5496,8 +5835,8 @@ class TestSurveysRecurringIterations(APIBaseTest):
             f"/api/projects/{self.team.id}/surveys/{survey.id}/",
             data={
                 "start_date": datetime.now(),
-                "iteration_count": 2,
                 "iteration_frequency_days": 30,
+                **repeat_payload,
                 **schedule_payload,
             },
         )
@@ -5505,9 +5844,49 @@ class TestSurveysRecurringIterations(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         response_data = response.json()
         assert response_data["schedule"] == "recurring"
-        assert response_data["iteration_count"] == 2
+        assert response_data["iteration_count"] == expected_iteration_count
         assert response_data["iteration_frequency_days"] == 30
         assert len(response_data["iteration_start_dates"]) == 2
+
+    @parameterized.expand(
+        [
+            # A fixed count sent alone ends an open-ended schedule instead of being stored and ignored.
+            ("count_ends_open_ended", True, {"iteration_count": 5}, 200, ("recurring", 5, 30, False)),
+            ("flag_off_without_a_count", True, {"repeat_until_stopped": False}, 400, None),
+            ("flag_null_without_a_count", True, {"repeat_until_stopped": None}, 400, None),
+            (
+                "flag_with_zero_frequency",
+                False,
+                {"repeat_until_stopped": True, "iteration_frequency_days": 0},
+                400,
+                None,
+            ),
+            ("flag_on_a_once_survey", False, {"repeat_until_stopped": True}, 200, ("recurring", None, 30, True)),
+            ("count_zero_turns_repeats_off", True, {"iteration_count": 0}, 200, ("recurring", 0, 30, False)),
+            ("frequency_cleared_on_open_ended", True, {"iteration_frequency_days": None}, 400, None),
+        ]
+    )
+    def test_patching_repeat_until_stopped(
+        self, _name: str, open_ended: bool, payload: dict, expected_status: int, expected: Optional[tuple]
+    ):
+        survey = self._create_non_recurring_survey()
+        Survey.objects.filter(pk=survey.pk).update(
+            schedule=Survey.Schedule.RECURRING if open_ended else Survey.Schedule.ONCE,
+            repeat_until_stopped=open_ended,
+            iteration_frequency_days=30,
+        )
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/surveys/{survey.id}/", data=payload, format="json")
+
+        assert response.status_code == expected_status
+        if expected is not None:
+            data = response.json()
+            assert (
+                data["schedule"],
+                data["iteration_count"],
+                data["iteration_frequency_days"],
+                data["repeat_until_stopped"],
+            ) == expected
 
     def test_can_handle_non_nil_current_iteration(self):
         survey = self._create_non_recurring_survey()
@@ -5625,6 +6004,21 @@ class TestSurveyAPITokens(PersonalAPIKeysBaseTest, APIBaseTest):
 
         data = response.json()
         self.assertEqual(data, survey_counts)
+
+    @parameterized.expand(
+        [
+            ("survey_only", ["survey:read"]),
+            ("without_export_read", ["survey:read", "session_recording:read"]),
+        ]
+    )
+    def test_site_snapshot_needs_every_scope_its_image_needs(self, _name: str, scopes: list[str]):
+        self.key.scopes = scopes
+        self.key.save()
+        survey = Survey.objects.create(team=self.team, name="Draft", type="popover")
+
+        response = self._do_request(f"/api/projects/{self.team.id}/surveys/{survey.id}/site_snapshot/?device=desktop")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
 class TestResponsesCount(ClickhouseTestMixin, APIBaseTest):
@@ -7852,6 +8246,18 @@ class TestSurveyLifecycleActions(APIBaseTest):
         # Verify the response includes the updated start_date
         self.assertIsNotNone(response.json()["start_date"])
 
+    def test_launch_persists_the_iteration_schedule_of_a_recurring_survey(self):
+        self.survey.iteration_count = 2
+        self.survey.iteration_frequency_days = 30
+        self.survey.save()
+
+        self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        self.survey.refresh_from_db()
+        self.assertEqual(self.survey.current_iteration, 1)
+        self.assertEqual(self.survey.current_iteration_start_date, self.survey.start_date)
+        self.assertEqual(len(self.survey.iteration_start_dates or []), 2)
+
     def test_launch_is_idempotent_when_already_launched(self):
         original_start = datetime(2024, 1, 1, tzinfo=UTC)
         self.survey.start_date = original_start
@@ -7898,6 +8304,129 @@ class TestSurveyLifecycleActions(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.survey.refresh_from_db()
         self.assertEqual(self.survey.end_date, original_end)
+
+    def test_repeated_launch_activates_flags_left_inactive_on_a_running_survey(self):
+        original_start = datetime(2024, 1, 1, tzinfo=UTC)
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-repeat", created_by=self.user, active=False
+        )
+        internal_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-repeat-custom", created_by=self.user, active=False
+        )
+        self.survey.start_date = original_start
+        self.survey.targeting_flag = targeting_flag
+        self.survey.internal_targeting_flag = internal_flag
+        self.survey.save()
+
+        response = self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        targeting_flag.refresh_from_db()
+        internal_flag.refresh_from_db()
+        self.survey.refresh_from_db()
+        self.assertTrue(targeting_flag.active)
+        self.assertTrue(internal_flag.active)
+        self.assertEqual(self.survey.start_date, original_start)
+        self.assertTrue(response.json()["internal_targeting_flag"]["active"])
+
+    @parameterized.expand([("launch",), ("patch_start",)])
+    def test_starting_leaves_an_archived_survey_flag_disabled(self, via: str):
+        internal_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-archived-custom", created_by=self.user, active=False, archived=True
+        )
+        self.survey.internal_targeting_flag = internal_flag
+        self.survey.save()
+        url = f"/api/projects/{self.team.id}/surveys/{self.survey.id}/"
+
+        if via == "launch":
+            response = self.client.post(f"{url}launch/")
+        else:
+            response = self.client.patch(
+                url, data={"start_date": datetime.now(UTC) - timedelta(hours=1)}, format="json"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        internal_flag.refresh_from_db()
+        self.assertFalse(internal_flag.active)
+
+    def test_creating_a_running_survey_activates_its_targeting_flag(self):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "Running at creation",
+                "type": "popover",
+                "start_date": datetime.now(UTC) - timedelta(hours=1),
+                "questions": [{"type": "open", "question": "Q?"}],
+                "targeting_flag_filters": {
+                    "groups": [
+                        {
+                            "properties": [{"key": "plan", "value": ["pro"], "operator": "exact", "type": "person"}],
+                            "rollout_percentage": None,
+                        }
+                    ]
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
+        self.assertTrue(FeatureFlag.objects.get(id=response.json()["targeting_flag"]["id"]).active)
+
+    def test_launch_attributes_the_flag_change_to_the_launching_user(self):
+        other_user = User.objects.create_and_join(self.organization, "flag-editor@example.com", None)
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-attribution", created_by=other_user, active=False
+        )
+        targeting_flag.last_modified_by = other_user
+        targeting_flag.save()
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+
+        self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        activation = ActivityLog.objects.filter(scope="FeatureFlag", item_id=str(targeting_flag.id)).latest(
+            "created_at"
+        )
+        self.assertEqual(activation.user, self.user)
+
+    def test_flag_sync_follows_a_lifecycle_change_committed_after_the_survey_loaded(self):
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-concurrent-stop", created_by=self.user, active=True
+        )
+        self.survey.start_date = datetime(2024, 1, 1, tzinfo=UTC)
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+        stale_survey = Survey.objects.select_related("targeting_flag").get(id=self.survey.id)
+        Survey.objects.filter(id=self.survey.id).update(end_date=datetime(2024, 2, 1, tzinfo=UTC))
+
+        sync_survey_flags_active_state(stale_survey, self.user)
+
+        targeting_flag.refresh_from_db()
+        self.assertFalse(targeting_flag.active)
+
+    def test_flag_sync_keeps_filters_written_after_the_flags_loaded(self):
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-stale", created_by=self.user, active=False
+        )
+        self.survey.start_date = datetime(2024, 1, 1, tzinfo=UTC)
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+        survey = Survey.objects.select_related("targeting_flag").get(id=self.survey.id)
+        edited_filters = {"groups": [{"properties": [], "rollout_percentage": 50}]}
+        FeatureFlag.objects.filter(id=targeting_flag.id).update(filters=edited_filters)
+
+        sync_survey_flags_active_state(survey, self.user)
+
+        targeting_flag.refresh_from_db()
+        self.assertTrue(targeting_flag.active)
+        self.assertEqual(targeting_flag.filters, edited_filters)
+        assert survey.targeting_flag is not None
+        self.assertTrue(survey.targeting_flag.active)
+        logged = ActivityLog.objects.filter(scope="FeatureFlag", item_id=str(targeting_flag.id)).latest("created_at")
+        assert logged.detail is not None
+        logged_fields = {change["field"] for change in logged.detail["changes"]}
+        self.assertIn("active", logged_fields)
+        self.assertNotIn("filters", logged_fields)
 
 
 class TestSurveyFlagWritesUnderApprovalPolicies(APIBaseTest):
@@ -7947,16 +8476,28 @@ class TestSurveyFlagWritesUnderApprovalPolicies(APIBaseTest):
         assert self.survey.internal_targeting_flag is not None
         return self.survey.targeting_flag.active, self.survey.internal_targeting_flag.active
 
-    @parameterized.expand([("feature_flag.enable",), ("feature_flag.disable",), ("feature_flag.update",)])
-    def test_start_and_stop_mirror_flag_state_without_a_change_request(self, action_key: str) -> None:
+    @parameterized.expand(
+        [
+            (action_key, via)
+            for action_key in ("feature_flag.enable", "feature_flag.disable", "feature_flag.update")
+            for via in ("patch", "lifecycle_endpoint")
+        ]
+    )
+    def test_start_and_stop_mirror_flag_state_without_a_change_request(self, action_key: str, via: str) -> None:
         self._create_policy(action_key)
         url = f"/api/projects/{self.team.id}/surveys/{self.survey.id}/"
 
-        response = self.client.patch(url, data={"start_date": datetime.now(UTC) - timedelta(days=1)}, format="json")
+        if via == "patch":
+            response = self.client.patch(url, data={"start_date": datetime.now(UTC) - timedelta(days=1)}, format="json")
+        else:
+            response = self.client.post(f"{url}launch/")
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._flag_states() == (True, True)
 
-        response = self.client.patch(url, data={"end_date": datetime.now(UTC) - timedelta(hours=1)}, format="json")
+        if via == "patch":
+            response = self.client.patch(url, data={"end_date": datetime.now(UTC) - timedelta(hours=1)}, format="json")
+        else:
+            response = self.client.post(f"{url}stop/")
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._flag_states() == (False, False)
 

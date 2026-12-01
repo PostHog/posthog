@@ -24,16 +24,12 @@ from posthog.models import Team, User
 from posthog.temporal.common.client import sync_connect
 from posthog.week_start_day import WeekStartDay
 
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightFindings, HighlightSource
+from products.highlights.backend.facade.enums import HighlightInterval, HighlightLabel, HighlightMetricReason
+
 from ..facade import contracts
-from ..facade.contracts import HighlightCandidate, HighlightFindings, HighlightSource
-from ..facade.enums import (
-    HighlightInterval,
-    HighlightLabel,
-    HighlightPinStatus,
-    HighlightPriority,
-    HighlightsStatus,
-    PulseSlotStatus,
-)
+from ..facade.enums import HighlightPinStatus, HighlightPriority, HighlightsStatus, PulseSlotStatus
 from ..models import TodayHighlights
 from ..temporal.inputs import (
     HIGHLIGHTS_WORKFLOW_NAME,
@@ -49,6 +45,7 @@ from . import pulse_pins
 from .highlight_registry import load_sources, source_product
 from .highlight_types import CACHE_SECONDS, Context, property_restrictions
 from .pinned import PINNED_METRICS
+from .today_highlights import key_metrics as key_metrics_source
 from .today_highlights.routine import PULSE_CANDIDATES
 
 logger = structlog.get_logger(__name__)
@@ -57,6 +54,8 @@ FAILED_CACHE_SECONDS = 60
 COMPUTING_SECONDS = 5 * 60
 START_LOCK_SECONDS = 30
 MAX_ITEMS = 6
+ROW_TILES = 4
+KEY_METRICS_SOURCE = key_metrics_source.SOURCE.name
 MAX_PER_FAMILY = 2
 MIN_SCORE = 0.2
 URGENT_RISK_SCORE = 0.75
@@ -81,12 +80,11 @@ def get_highlights(
 ) -> contracts.Highlights:
     now = timezone.now()
     day = now.astimezone(team.timezone_info).date()
-    pins = [
-        PinnedNumber(key=pin.key, dashboard_id=pin.dashboard_id)
-        for pin in pulse_pins.get_pins(team=team, user_id=user.id, scopes=scopes)
-    ]
+    choices = pulse_pins.get_choices(team=team, user_id=user.id, scopes=scopes)
+    pins = [PinnedNumber(key=pin.key, dashboard_id=pin.dashboard_id) for pin in choices.pins]
+    hidden = choices.hidden
     key = _key(team, user, scopes)
-    pins_key = _pins_key(pins)
+    pins_key = _pins_key(pins, hidden)
     rows = (
         TodayHighlights.objects.for_team(team.id)
         .filter(user_id=user.id, key=key, local_day=day)
@@ -109,6 +107,7 @@ def get_highlights(
             key,
             pins,
             pins_key,
+            hidden,
             after=latest.id if latest else None,
         )
         status = HighlightsStatus.COMPUTING
@@ -144,7 +143,7 @@ def get_highlights(
             return replace(content, status=status)
     if ready is not None:
         with suppress(ValidationError):
-            return replace(_HIGHLIGHTS.validate_python(ready.content), status=status)
+            return replace(_with_slots(_HIGHLIGHTS.validate_python(ready.content)), status=status)
     return contracts.Highlights(
         status=status,
         generated_at=None,
@@ -162,10 +161,12 @@ def _key(team: Team, user: User, scopes: frozenset[str] | None) -> str:
     return hashlib.sha256(f"{granted}:{restrictions}".encode()).hexdigest()[:32]
 
 
-def _pins_key(pins: Sequence[PinnedNumber]) -> str:
-    if not pins:
+def _pins_key(pins: Sequence[PinnedNumber], hidden: Sequence[str] = ()) -> str:
+    if not pins and not hidden:
         return ""
     signature = ",".join(f"{pin.key}@{pin.dashboard_id or ''}" for pin in pins)
+    if hidden:
+        signature += "|" + ",".join(sorted(hidden))
     return hashlib.sha256(signature.encode()).hexdigest()[:32]
 
 
@@ -184,6 +185,7 @@ def _start(
     key: str,
     pins: list[PinnedNumber],
     pins_key: str,
+    hidden: list[str],
     after: UUID | None,
 ) -> None:
     lock = f"today_highlights:start:{team.id}:{user.id}:{key}:{pins_key}:{day.isoformat()}:{after}"
@@ -200,6 +202,7 @@ def _start(
         scopes=None if scopes is None else sorted(scopes),
         source_names=[source.name for source in load_sources()],
         pins=pins,
+        hidden=hidden,
     )
     try:
         asyncio.run(
@@ -214,6 +217,10 @@ def _start(
     except Exception as error:
         logger.exception("today_highlights_start_failed", highlights_id=str(row.id))
         capture_exception(error, {"highlights_id": str(row.id), "product": "today"})
+
+
+def _with_slots(content: contracts.Highlights) -> contracts.Highlights:
+    return content if content.pulse_slots is not None else _pulse_content(content, {}, [])
 
 
 def _pulse_content(
@@ -261,7 +268,65 @@ def _pulse_content(
             replace(slot, status=PulseSlotStatus.ERROR) if slot.status == PulseSlotStatus.PENDING else slot
             for slot in selected
         ]
-    return replace(content, pulse_slots=selected)
+    key_metrics = (
+        {
+            *(slot.key for slot in progress[KEY_METRICS_SOURCE].slots),
+            *(metric.key for metric in progress[KEY_METRICS_SOURCE].found.pulse),
+        }
+        if KEY_METRICS_SOURCE in progress
+        else set()
+    )
+    key_metrics |= {m.key for m in content.pulse if m.reason == HighlightMetricReason.KEY_METRIC}
+    selected = _key_metrics_without_own_numbers(selected, key_metrics, set(pin_order))
+    selected = _popular_within_row(selected, set(pin_order))
+    kept = {slot.key for slot in selected}
+    fallbacks = key_metrics | {m.key for m in content.pulse if m.reason == HighlightMetricReason.POPULAR}
+    pulse = [m for m in content.pulse if m.key in kept or m.key not in fallbacks]
+    return replace(content, pulse=pulse, pulse_slots=selected)
+
+
+def _with_fallbacks(
+    chosen: list[highlight_contracts.HighlightMetric], suggested: list[highlight_contracts.HighlightMetric]
+) -> list[highlight_contracts.HighlightMetric]:
+    fallback_reasons = (HighlightMetricReason.KEY_METRIC, HighlightMetricReason.POPULAR)
+    others = [metric for metric in suggested if metric.reason not in fallback_reasons]
+    if chosen or others:
+        return [*chosen, *others]
+    key_metrics = [metric for metric in suggested if metric.reason == HighlightMetricReason.KEY_METRIC]
+    if key_metrics:
+        return key_metrics
+    return [metric for metric in suggested if metric.reason == HighlightMetricReason.POPULAR][:ROW_TILES]
+
+
+def _key_metrics_without_own_numbers(
+    slots: list[contracts.PulseSlot], key_metrics: set[str], pinned: set[str]
+) -> list[contracts.PulseSlot]:
+    own = any(
+        slot.status != PulseSlotStatus.ERROR
+        and (slot.key in pinned or (slot.key not in key_metrics and slot.reason != HighlightMetricReason.POPULAR))
+        for slot in slots
+    )
+    if not own:
+        return slots
+    return [slot for slot in slots if slot.key not in key_metrics or slot.key in pinned]
+
+
+def _popular_within_row(slots: list[contracts.PulseSlot], pinned: set[str]) -> list[contracts.PulseSlot]:
+    popular = sorted(
+        (slot for slot in slots if slot.reason == HighlightMetricReason.POPULAR),
+        key=lambda slot: slot.status == PulseSlotStatus.ERROR,
+    )
+    others = [slot for slot in slots if slot.reason != HighlightMetricReason.POPULAR]
+    live = sum(slot.status != PulseSlotStatus.ERROR for slot in others)
+    shown = {slot.key for slot in popular[:ROW_TILES]} if live == 0 else set()
+    released = [slot.key for slot in others if slot.status == PulseSlotStatus.ERROR and slot.key not in pinned]
+    overflow = min(len(shown), len(others) + len(shown) - ROW_TILES)
+    dropped = set(released[::-1][: max(0, overflow)])
+    return [
+        slot
+        for slot in slots
+        if slot.key not in dropped and (slot.reason != HighlightMetricReason.POPULAR or slot.key in shown)
+    ]
 
 
 def publish_pulse(inputs: HighlightSourceInputs, found: HighlightFindings, slots: list[contracts.PulseSlot]) -> None:
@@ -300,7 +365,7 @@ def publish_pulse(inputs: HighlightSourceInputs, found: HighlightFindings, slots
         row.save(update_fields=["content"])
 
 
-def publish_pinned(inputs: ResolvePinsInputs, metric: contracts.HighlightMetric) -> None:
+def publish_pinned(inputs: ResolvePinsInputs, metric: highlight_contracts.HighlightMetric) -> None:
     source = HighlightSourceInputs(
         team_id=inputs.team_id,
         user_id=inputs.user_id,
@@ -312,7 +377,7 @@ def publish_pinned(inputs: ResolvePinsInputs, metric: contracts.HighlightMetric)
     publish_pulse(source, HighlightFindings(pulse=(metric,)), [])
 
 
-def _published_pins(progress: Mapping[str, PulseSourceProgress]) -> dict[str, contracts.HighlightMetric]:
+def _published_pins(progress: Mapping[str, PulseSourceProgress]) -> dict[str, highlight_contracts.HighlightMetric]:
     published = progress.get(PINNED_SOURCE)
     return {metric.key: metric for metric in published.found.pulse} if published else {}
 
@@ -326,6 +391,7 @@ def run_source(inputs: HighlightSourceInputs) -> HighlightSourceResult:
         None if inputs.scopes is None else frozenset(inputs.scopes),
         frozenset(inputs.pinned),
         publish_pulse=partial(publish_pulse, inputs) if inputs.highlights_id is not None else None,
+        hidden=frozenset(inputs.hidden),
     )
     if source is None or not context.allows(*source.scopes):
         return HighlightSourceResult(source_name=inputs.source_name, found=None, failed=False)
@@ -365,10 +431,8 @@ def finalize(inputs: FinalizeHighlightsInputs) -> None:
             **{metric.key: metric for metric in PINNED_METRICS.validate_json(inputs.pinned)},
         },
     )
-    if "_pulse_sources" in row.content:
-        highlights = _pulse_content(
-            highlights, progress, _HIGHLIGHTS.validate_python(row.content).pulse_slots or [], complete=True
-        )
+    previous_slots = _HIGHLIGHTS.validate_python(row.content).pulse_slots if "_pulse_sources" in row.content else []
+    highlights = _pulse_content(highlights, progress, previous_slots or [], complete=True)
     failed = [result for result in inputs.results if result.failed]
     usable = bool(highlights.items or highlights.pulse)
     row.status = (
@@ -397,16 +461,16 @@ def build_highlights(
     team: Team,
     day: date,
     pins: Sequence[str] = (),
-    pinned: Mapping[str, contracts.HighlightMetric] | None = None,
+    pinned: Mapping[str, highlight_contracts.HighlightMetric] | None = None,
 ) -> contracts.Highlights:
-    offered: dict[str, contracts.HighlightMetric] = {}
+    offered: dict[str, highlight_contracts.HighlightMetric] = {}
     for source in sorted(sources, key=lambda source: source.pulse_order):
         for metric in found[source.name].pulse if source.name in found else ():
             offered.setdefault(metric.key, metric)
     resolved = {**offered, **(pinned or {})}
     chosen = [resolved[key] for key in pins if key in resolved]
     suggested = [metric for key, metric in offered.items() if key not in pins]
-    pulse = [*chosen, *suggested][:PULSE_CANDIDATES]
+    pulse = _with_fallbacks(chosen, suggested)[:PULSE_CANDIDATES]
     ranked = rank([replace(c, source=name) for name, result in found.items() for c in result.items])
     return contracts.Highlights(
         status=HighlightsStatus.READY,
@@ -458,7 +522,7 @@ def priority(label: HighlightLabel, score: float) -> HighlightPriority:
     return HighlightPriority.P3 if score >= MINOR_OPPORTUNITY_SCORE else HighlightPriority.P4
 
 
-def _period_starts(metric: contracts.HighlightMetric, team: Team, day: date) -> list[date]:
+def _period_starts(metric: highlight_contracts.HighlightMetric, team: Team, day: date) -> list[date]:
     back = range(len(metric.series), 0, -1)
     if metric.interval == HighlightInterval.WEEK:
         first_weekday = 0 if team.week_start_day == WeekStartDay.MONDAY else 6

@@ -2,10 +2,9 @@ import { useActions, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
 import { useMemo, useRef } from 'react'
 
-import { IconChevronDown } from '@posthog/icons'
-import { LemonButton, LemonCard, LemonModal, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
+import { IconChevronDown, IconEllipsis, IconTrash } from '@posthog/icons'
+import { LemonButton, LemonCard, LemonMenu, LemonModal, LemonSelect, LemonTag, Link, Spinner } from '@posthog/lemon-ui'
 
-import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { TZLabel } from 'lib/components/TZLabel'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
@@ -23,11 +22,14 @@ import { userLogic } from 'scenes/userLogic'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { useTodayPeopleTitle } from '~/layout/today/todayPeopleRows'
+import { TodayScenePinButton } from '~/layout/today/TodayScenePinButton'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType, Breadcrumb } from '~/types'
 
 import { conversationsTicketsAttachmentsCreate } from 'products/conversations/frontend/generated/api'
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
+import { pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
 
 import { AssigneeIconDisplay, AssigneeLabelDisplay, AssigneeSelect } from '../../components/Assignee'
 import { ChannelsTag, getChannelThreadUrl } from '../../components/Channels/ChannelsTag'
@@ -55,9 +57,9 @@ import { reportTimelineExtras } from './ThreadReports'
 // (the ticket row carries them through on navigation). Rebuild the list URL from
 // them so the back arrow returns to the view the user came from rather than the
 // unfiltered ticket list.
-export function ticketListBackTo(searchParams: Record<string, any>): Breadcrumb {
+export function ticketListBackTo(searchParams: Record<string, any>, name: string = 'Ticket list'): Breadcrumb {
     return {
-        name: 'Ticket list',
+        name,
         path: combineUrl(urls.supportTickets(), searchParams).url,
         key: 'supportTickets',
     }
@@ -96,6 +98,16 @@ export function simplifiedRepliesFor(ticket: Ticket, emailRecipients: string): S
     }
 }
 
+// Email tickets store the sender address as distinct_id, and the backend can match the person
+// by their email property instead, so that address need not be one of the person's distinct_ids.
+export function personDistinctIdForTicket(ticket: Ticket): string {
+    const personDistinctIds = ticket.person?.distinct_ids
+    if (!personDistinctIds?.length || personDistinctIds.includes(ticket.distinct_id)) {
+        return ticket.distinct_id
+    }
+    return pickBestPersonDistinctId(personDistinctIds) ?? ticket.distinct_id
+}
+
 export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Element {
     const logic = supportTicketSceneLogic({ id: ticketId || 'new' })
     const {
@@ -113,7 +125,6 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
         olderMessagesLoading,
         linkedReports,
         chatPanelWidth,
-        hasUnsavedChanges,
         unsavedTicketChanges,
         ticketUpdating,
         ticketDeleting,
@@ -149,7 +160,6 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
         setTags,
         setSnoozedUntil,
         sendMessage,
-        updateTicket,
         loadOlderMessages,
         setDraftContent,
         setDraftIsPrivate,
@@ -167,6 +177,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
 
     const { user } = useValues(userLogic)
     const { featureFlags } = useValues(featureFlagLogic)
+    const ticketsTitle = useTodayPeopleTitle('support')
     const simplifiedReplies = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_SIMPLIFIED_REPLIES]
     // Widget tickets stay images only until the widget can render file links.
     const canAttachFiles =
@@ -176,7 +187,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
     const { currentTeam } = useValues(teamLogic)
     const aiSuggestionsEnabled = !!currentTeam?.conversations_settings?.ai_suggestions_enabled
 
-    const conversationsSettingsUrl = urls.settings('environment-conversations', 'conversations-general')
+    const conversationsSettingsUrl = urls.settings('environment-conversations', 'conversations-channels')
     const replyDisabledReason: JSX.Element | undefined = emailReplyBlockedReason
         ? {
               email_disabled: (
@@ -263,6 +274,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
         <SceneContent className="flex-1 min-h-0 pb-4">
             <SupportTicketSceneMenuBar ticketId={ticketId} />
             <SceneTitleSection
+                nameAction={<TodayScenePinButton />}
                 name={`Ticket: ${ticket?.ticket_number?.toString() || ticket?.id || ''}`}
                 nameSuffix={
                     ticket && ticket.identity_verified !== true ? (
@@ -270,8 +282,8 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                     ) : undefined
                 }
                 description=""
-                resourceType={{ type: 'conversation' }}
-                forceBackTo={ticketListBackTo(searchParams)}
+                resourceType={ticketsTitle?.resourceType ?? { type: 'conversation' }}
+                forceBackTo={ticketListBackTo(searchParams, ticketsTitle?.name ?? undefined)}
             />
             <LemonModal title="Full email" isOpen={fullEmailMessageId !== null} onClose={closeFullEmail}>
                 {fullEmailContentLoading ? (
@@ -380,7 +392,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                                         type="secondary"
                                         onClick={(e) => {
                                             e.stopPropagation()
-                                            newInternalTab(urls.personByDistinctId(ticket.distinct_id))
+                                            newInternalTab(urls.personByDistinctId(personDistinctIdForTicket(ticket)))
                                         }}
                                     >
                                         View person
@@ -392,7 +404,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                                             ticket.person
                                                 ? {
                                                       id: ticket.person.id,
-                                                      distinct_id: ticket.distinct_id,
+                                                      distinct_id: personDistinctIdForTicket(ticket),
                                                       distinct_ids: ticket.person.distinct_ids,
                                                       // Merge anonymous_traits as fallback for missing person properties
                                                       properties: {
@@ -416,7 +428,34 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                         )}
 
                         {/* Ticket info */}
-                        <h3 className="text-sm font-semibold mb-2">Ticket info</h3>
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                            <div className="flex items-center gap-1">
+                                <h3 className="text-sm font-semibold">Ticket info</h3>
+                                {ticketUpdating && <Spinner className="text-muted-alt" />}
+                            </div>
+                            <LemonMenu
+                                items={[
+                                    {
+                                        label: 'Delete ticket',
+                                        icon: <IconTrash />,
+                                        status: 'danger',
+                                        onClick: () => deleteTicket(),
+                                        disabledReason:
+                                            deleteDisabledReason ?? (ticketDeleting ? 'Deleting ticket…' : undefined),
+                                        'data-attr': 'ticket-delete',
+                                    },
+                                ]}
+                                placement="bottom-end"
+                            >
+                                <LemonButton
+                                    size="xsmall"
+                                    icon={<IconEllipsis />}
+                                    tooltip="More ticket actions"
+                                    aria-label="More ticket actions"
+                                    data-attr="ticket-more-menu"
+                                />
+                            </LemonMenu>
+                        </div>
                         <div className="space-y-2 text-xs">
                             {ticket?.created_at && (
                                 <div className="flex justify-between">
@@ -511,6 +550,20 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                                 <div className="flex justify-between items-center">
                                     <span className="text-muted-alt">Zendesk ID</span>
                                     <LemonTag type="highlight">#{ticket.zendesk_ticket_id}</LemonTag>
+                                </div>
+                            )}
+                            {ticket?.intercom_conversation_id && (
+                                <div className="flex justify-between items-center">
+                                    <span className="text-muted-alt">Intercom ID</span>
+                                    <LemonTag type="highlight">#{ticket.intercom_conversation_id}</LemonTag>
+                                </div>
+                            )}
+                            {ticket?.pylon_issue_id && (
+                                <div className="flex justify-between items-center gap-2">
+                                    <span className="text-muted-alt shrink-0">Pylon ID</span>
+                                    <LemonTag type="highlight" className="truncate" title={ticket.pylon_issue_id}>
+                                        {ticket.pylon_issue_id}
+                                    </LemonTag>
                                 </div>
                             )}
                             {ticket?.session_context?.current_url && (
@@ -627,34 +680,6 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
                                     disabledReason={sendDisabledReason}
                                 />
                             </div>
-                        </div>
-                        <div className="mt-3 pt-3 border-t flex justify-between gap-2">
-                            <LemonButton
-                                type="secondary"
-                                status="danger"
-                                size="small"
-                                onClick={() => deleteTicket()}
-                                loading={ticketDeleting}
-                                disabledReason={deleteDisabledReason}
-                                data-attr="ticket-delete"
-                            >
-                                Delete ticket
-                            </LemonButton>
-                            <AccessControlAction
-                                resourceType={AccessControlResourceType.Ticket}
-                                minAccessLevel={AccessControlLevel.Editor}
-                                userAccessLevel={ticket?.user_access_level}
-                            >
-                                <LemonButton
-                                    type="primary"
-                                    size="small"
-                                    onClick={() => updateTicket()}
-                                    loading={ticketUpdating}
-                                    disabledReason={!hasUnsavedChanges ? 'No changes to save' : undefined}
-                                >
-                                    Save changes
-                                </LemonButton>
-                            </AccessControlAction>
                         </div>
                     </LemonCard>
 
