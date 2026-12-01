@@ -268,6 +268,33 @@ class TestDashboardV2Boards(APIBaseTest):
             resolve_object_names("dashboard_v2_board", [granted["id"]], self.team.id)[granted["id"]].name == "Granted"
         )
 
+    def test_a_board_viewer_cannot_raise_their_own_access_through_central_settings(self) -> None:
+        board = self._create(_board("Shared")).json()
+        member = self._member()
+        membership = OrganizationMembership.objects.get(user=member)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="dashboard_v2_board",
+            resource_id=board["id"],
+            access_level="viewer",
+            organization_member=membership,
+        )
+        self.client.force_login(member)
+
+        res = self.client.put(
+            f"/api/projects/{self.team.pk}/access_control_object_rules",
+            {
+                "resource": "dashboard_v2_board",
+                "resource_id": board["id"],
+                "access_level": "manager",
+                "organization_member": str(membership.id),
+            },
+            format="json",
+        )
+
+        assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
+        assert not AccessControl.objects.filter(resource_id=board["id"], access_level="manager").exists()
+
     def test_endpoints_are_not_found_without_the_flag(self) -> None:
         uid = self._create(_board()).json()["uid"]
         self.flag_on = False

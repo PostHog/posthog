@@ -942,7 +942,11 @@ def add_user_app_context(
     from posthog.models.user_home_settings import UserHomeSettings
     from posthog.user_permissions import UserPermissions
 
-    from products.access_control.backend.facade.user_access_control import ACCESS_CONTROL_RESOURCES, UserAccessControl
+    from products.access_control.backend.facade.user_access_control import (
+        ACCESS_CONTROL_RESOURCES,
+        NAVIGATION_ONLY_RESOURCES,
+        UserAccessControl,
+    )
     from products.tasks.backend.facade.access import get_cached_posthog_ai_access_decision
 
     user = cast("User", request.user)
@@ -958,13 +962,9 @@ def add_user_app_context(
         user_access_control = UserAccessControl(user=user, team=None)
     with tracer.start_as_current_span("template.rbac.effective"):
         effective_access: dict[str, Any] = {}
-        for resource in ACCESS_CONTROL_RESOURCES:
+        for resource in (*ACCESS_CONTROL_RESOURCES, *NAVIGATION_ONLY_RESOURCES):
             with tracer.start_as_current_span(f"template.rbac.effective.{resource}"):
                 effective_access[resource] = user_access_control.effective_access_level_for_resource(resource)
-        # Not a settings resource of its own, but a board grant must open the boards scene when dashboard access is none
-        effective_access["dashboard_v2_board"] = user_access_control.effective_access_level_for_resource(
-            "dashboard_v2_board"
-        )
         posthog_app_context["effective_resource_access_control"] = effective_access
     with tracer.start_as_current_span("template.rbac.levels"):
         resource_access: dict[str, Any] = {}
