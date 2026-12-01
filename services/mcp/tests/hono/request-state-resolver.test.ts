@@ -394,25 +394,25 @@ describe('RequestStateResolver MCP client contexts', () => {
     )
 
     it.each([
-        { caller: 'a Claude connector in the test arm', variant: 'test', listed: true, exposures: ['test'] },
+        { caller: 'a Claude connector in the text arm', variant: 'text', listed: true, exposures: ['text'] },
         { caller: 'a Claude connector in the control arm', variant: 'control', listed: false, exposures: ['control'] },
         {
             caller: 'a Claude connector whose project has events',
-            variant: 'test',
+            variant: 'text',
             ingestedEvent: true,
             listed: false,
             exposures: [],
         },
         {
-            caller: 'Cursor in the test arm',
-            variant: 'test',
+            caller: 'Cursor in the text arm',
+            variant: 'text',
             props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
             listed: false,
             exposures: [],
         },
         {
-            caller: 'a task run in the test arm',
-            variant: 'test',
+            caller: 'a task run in the text arm',
+            variant: 'text',
             props: { taskId: 'task-1' },
             listed: false,
             exposures: [],

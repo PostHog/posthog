@@ -1088,8 +1088,9 @@ describe('ToolExecutor', () => {
                 excludes: [githubConnectUrl],
             },
             {
-                caller: 'Cowork',
+                caller: 'Cowork on a session that Claude web opened',
                 vendorClient: 'Cowork',
+                sessionVendorClient: 'ClaudeAI',
                 includes: ['`hog setup --region us`'],
                 excludes: [githubConnectUrl],
             },
@@ -1120,38 +1121,42 @@ describe('ToolExecutor', () => {
                 includes: ['Tool get-started not found'],
                 excludes: ['phc_example'],
             },
-        ])('answers $caller', async ({ vendorClient, tools, ingestedEvent, variant, includes, excludes }) => {
-            const base = makeToolExecutorState([])
-            const state = makeToolExecutorState(tools ?? [{ name: 'wizard-install-start' }], {
-                useSingleExec: true,
-                getStarted: { variant: variant ?? 'test', awaitingFirstEvent: !ingestedEvent },
-                requestContext: { ...base.requestContext, mcpVendorClient: vendorClient },
-                context: {
-                    ...base.context,
-                    api: mockApi({
-                        publicBaseUrl: 'https://us.posthog.com',
-                        getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
-                    }),
-                    stateManager: {
-                        getCachedOrFetchProject: async () => ({
-                            id: 7,
-                            name: 'Example',
-                            api_token: 'phc_example',
-                            ingested_event: ingestedEvent ?? false,
+        ])(
+            'answers $caller',
+            async ({ vendorClient, sessionVendorClient, tools, ingestedEvent, variant, includes, excludes }) => {
+                const base = makeToolExecutorState([])
+                const state = makeToolExecutorState(tools ?? [{ name: 'wizard-install-start' }], {
+                    useSingleExec: true,
+                    getStarted: { variant: variant ?? 'text', awaitingFirstEvent: !ingestedEvent },
+                    requestContext: { ...base.requestContext, mcpVendorClient: vendorClient },
+                    sessionContext: sessionVendorClient ? { mcpVendorClient: sessionVendorClient } : null,
+                    context: {
+                        ...base.context,
+                        api: mockApi({
+                            publicBaseUrl: 'https://us.posthog.com',
+                            getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
                         }),
-                        getOrFetchIntegrationKinds: async () => [],
-                    },
-                } as any,
-            })
+                        stateManager: {
+                            getCachedOrFetchProject: async () => ({
+                                id: 7,
+                                name: 'Example',
+                                api_token: 'phc_example',
+                                ingested_event: ingestedEvent ?? false,
+                            }),
+                            getOrFetchIntegrationKinds: async () => [],
+                        },
+                    } as any,
+                })
 
-            const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, state)) as any
-            const text: string = result.content[0].text
+                const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, state)) as any
+                const text: string = result.content[0].text
 
-            expect({
-                includes: includes.filter((fact) => !text.includes(fact)),
-                excludes: excludes.filter((fact) => text.includes(fact)),
-            }).toEqual({ includes: [], excludes: [] })
-        })
+                expect({
+                    includes: includes.filter((fact) => !text.includes(fact)),
+                    excludes: excludes.filter((fact) => text.includes(fact)),
+                }).toEqual({ includes: [], excludes: [] })
+            }
+        )
     })
 
     // A render-ui app loads its own data with a direct `tools/call`, reading

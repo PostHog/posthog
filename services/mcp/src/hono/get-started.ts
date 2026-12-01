@@ -30,7 +30,7 @@ const CLOUD_HOSTS = [
 type CloudHost = (typeof CLOUD_HOSTS)[number]
 
 export interface GetStartedExperiment {
-    variant: 'control' | 'test'
+    variant: 'control' | 'text'
     awaitingFirstEvent: boolean
 }
 
@@ -46,7 +46,7 @@ type GetStartedCaller = Pick<
     | 'requestContext'
 >
 
-// The experiment measures signups through the claude.ai connector, so every other client stays out of both arms.
+// The experiment measures signups through the claude.ai connector, so every other client stays out of every arm.
 function isExperimentCaller(caller: GetStartedCaller): boolean {
     return (
         !caller.isImpersonated &&
@@ -70,7 +70,7 @@ export async function resolveGetStartedExperiment(
     flag: FlagValue,
     caller: GetStartedCaller
 ): Promise<GetStartedExperiment | undefined> {
-    if ((flag !== 'control' && flag !== 'test') || !isExperimentCaller(caller)) {
+    if ((flag !== 'control' && flag !== 'text') || !isExperimentCaller(caller)) {
         return undefined
     }
     // A project that could not be read counts as one with events, so a failed read neither lists the tool nor reports an exposure.
@@ -79,12 +79,12 @@ export async function resolveGetStartedExperiment(
 }
 
 export function listsGetStarted(state: Pick<ResolvedState, 'getStarted'>): boolean {
-    return state.getStarted?.variant === 'test' && state.getStarted.awaitingFirstEvent
+    return state.getStarted?.variant === 'text' && state.getStarted.awaitingFirstEvent
 }
 
-// A client can keep a tool list from before the first event, so the test arm answers the call after the list drops the tool.
+// A client can keep a tool list from before the first event, so the text arm answers the call after the list drops the tool.
 export function servesGetStarted(state: Pick<ResolvedState, 'getStarted'>): boolean {
-    return state.getStarted?.variant === 'test'
+    return state.getStarted?.variant === 'text'
 }
 
 export function buildGetStartedToolEntry(): McpTool {
