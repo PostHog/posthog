@@ -3192,9 +3192,12 @@ class TestOrganizationFeatureFlagDeleteInProjects(APIBaseTest):
         assert expected_error in failure["error_message"]
         assert not self._is_deleted(self.flag_2)
 
-    def test_unexpected_error_still_reports_the_other_projects(self):
+    @parameterized.expand([("before_the_write", False), ("after_the_write", True)])
+    def test_unexpected_error_still_reports_the_other_projects(self, _name, error_after_write):
         def fail_in_team_2(flag, *, team, user, request):
             if team == self.team_2:
+                if error_after_write:
+                    delete_flag(flag, team=team, user=user, request=request)
                 raise RuntimeError("internal detail")
             return delete_flag(flag, team=team, user=user, request=request)
 
@@ -3203,16 +3206,21 @@ class TestOrganizationFeatureFlagDeleteInProjects(APIBaseTest):
         ):
             response = self._delete([self.team_2.id, self.team.id])
 
+        team_2_deleted = [{"project_id": self.team_2.id, "flag_id": self.flag_2.id}]
+        team_2_failed = [{"project_id": self.team_2.id, "error_message": DELETE_UNEXPECTED_ERROR}]
         assert response.json() == {
-            "deleted": [{"project_id": self.team.id, "flag_id": self.flag_1.id}],
-            "failed": [{"project_id": self.team_2.id, "error_message": DELETE_UNEXPECTED_ERROR}],
+            "deleted": [
+                *(team_2_deleted if error_after_write else []),
+                {"project_id": self.team.id, "flag_id": self.flag_1.id},
+            ],
+            "failed": [] if error_after_write else team_2_failed,
         }
 
     @parameterized.expand(
         [
             ("private_project", "project", "none", "Project not found."),
             ("flags_viewer", "feature_flag", "viewer", DELETE_PERMISSION_ERROR),
-            ("flag_denied", "feature_flag_object", "none", DELETE_PERMISSION_ERROR),
+            ("flag_denied", "feature_flag_object", "none", "Feature flag not found."),
         ]
     )
     def test_requires_edit_access_in_each_project(self, _name, resource, access_level, expected_error):

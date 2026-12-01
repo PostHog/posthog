@@ -688,12 +688,23 @@ class OrganizationFeatureFlagView(
         if team is None or not authorization.check(resource=Resource.project(team.pk), action=Action.VIEW):
             raise NotFound("Project not found.")
         flag = FeatureFlag.objects.filter(key=feature_flag_key, team=team).first()
-        if flag is None:
+        # A flag that the user cannot view gets the same error as a missing flag, so that the response
+        # does not tell the user that the key exists in that project.
+        if flag is None or not authorization.check(resource=resource_for_object(flag, team=team), action=Action.VIEW):
             raise NotFound("Feature flag not found.")
         if not authorization.check(resource=resource_for_object(flag, team=team), action=Action.DELETE):
             raise PermissionDenied(DELETE_PERMISSION_ERROR)
         user = cast(User, request.user)
-        return delete_flag(flag, team=team, user=user, request=FlagLifecycleWriteRequest(request))
+        try:
+            return delete_flag(flag, team=team, user=user, request=FlagLifecycleWriteRequest(request))
+        except Exception as e:
+            # The flag write saves the deletion before its response steps run, for example the payload
+            # decryption for a personal API key. An error in those steps must not report a saved deletion
+            # as a failure, because a retry then finds no flag.
+            if FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk, team=team, deleted=True).exists():
+                capture_exception(e)
+                return flag
+            raise
 
     def _copy_dependency_flags_to_target(
         self,
