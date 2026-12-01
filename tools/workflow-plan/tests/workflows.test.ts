@@ -99,6 +99,7 @@ const depotBackend = suite(DEPOT_BACKEND, backendSelectors)
 const frontend = suite('ci-frontend.yml', frontendSelectors)
 const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
+const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
 const storybook = suite('ci-storybook.yml')
 const PINNED_WORKFLOWS = [DEPOT_BACKEND, 'ci-frontend.yml']
 
@@ -525,6 +526,78 @@ const EXPECTATIONS: Expectation[] = [
             steps: { images: { 'Check runtime startup, relay transport and enrollment': { outcome: 'failure' } } },
         },
         { results: { images: 'failure', publish: 'skipped' } }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        llmAnalyticsImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        )
+    ),
+    llmAnalyticsImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['posthog_llm_analytics_build', 'deploy_dispatch'], skipped: ['ordered_image_alias'] }
+    ),
+    llmAnalyticsImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    llmAnalyticsImage(
+        {
+            name: 'labeled PR',
+            github: pullRequest({ labels: ['build-llm-analytics-image'] }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    llmAnalyticsImage(
+        { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { skipped: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    llmAnalyticsImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    llmAnalyticsImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    llmAnalyticsImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { posthog_llm_analytics_build: { build: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_llm_analytics_build: 'failure',
+                deploy_dispatch: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    llmAnalyticsImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_llm_analytics_build: 'success',
+                deploy_dispatch: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
     ),
     deltalite({ name: 'ready PR' }, { runs: ['check-version', 'build-wheels'], skipped: ['publish'] }),
     deltalite(
