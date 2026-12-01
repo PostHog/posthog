@@ -27,7 +27,7 @@ import { FetchResponse, fetch, internalFetch } from '~/common/utils/request'
 import { createTestTeamFixture, uniqueTestId } from '~/tests/helpers/sql'
 
 import { Hub, Team } from '../../../types'
-import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../../types'
+import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, isEmailQueue } from '../../types'
 import { HOG_FILTERS_EXAMPLES } from '../../_tests/examples'
 import { createExampleHogFlowInvocation } from '../../_tests/fixtures-hogflows'
 import { CohortMembershipRepository } from '../cohorts/cohort-membership-repository'
@@ -4027,7 +4027,6 @@ if (not res.success) { throw Error(res.error) }`,
                 { priority: 0, metadata: { originQueue: 'hogflow', originPriority: 2, tries: 1 } },
                 { priority: 0, metadata: { originQueue: 'hogflow', originPriority: 2, tries: 1 } },
                 { priority: 1, metadata: expect.objectContaining({ originQueue: 'hogflow', originPriority: 2 }) },
-                { priority: 1, metadata: expect.objectContaining({ originQueue: 'hogflow', originPriority: 2 }) },
             ])
 
             let workflowResult = emailResult
@@ -4097,7 +4096,7 @@ if (not res.success) { throw Error(res.error) }`,
                 await ses.close()
             })
 
-            const twoEmailFlow = (nextRecipient: string): HogFlow =>
+            const twoEmailFlow = (nextRecipient: string, delayBetween?: string): HogFlow =>
                 new FixtureHogFlowBuilder()
                     .withTeamId(team.id)
                     .withExitCondition('exit_only_at_end')
@@ -4108,11 +4107,19 @@ if (not res.success) { throw Error(res.error) }`,
                                 config: { type: 'event', filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {} },
                             },
                             email_1: emailAction('Delayed Email'),
+                            ...(delayBetween
+                                ? { delay: { type: 'delay', config: { delay_duration: delayBetween } } as const }
+                                : {}),
                             email_2: emailAction('Next Email', nextRecipient),
                         },
                         edges: [
                             { from: 'trigger', to: 'email_1', type: 'continue' },
-                            { from: 'email_1', to: 'email_2', type: 'continue' },
+                            ...(delayBetween
+                                ? [
+                                      { from: 'email_1', to: 'delay', type: 'continue' as const },
+                                      { from: 'delay', to: 'email_2', type: 'continue' as const },
+                                  ]
+                                : [{ from: 'email_1', to: 'email_2', type: 'continue' as const }]),
                             { from: 'email_2', to: 'exit', type: 'continue' },
                         ],
                     })
@@ -4198,6 +4205,30 @@ if (not res.success) { throw Error(res.error) }`,
 
                 expect(secondDequeue.finished).toBe(true)
                 expect(ses.delivered.map((email) => email.subject)).toEqual(['Delayed Email', 'Next Email'])
+            })
+
+            it.each([
+                ['two emails in a row', undefined],
+                ['an email, a delay and an email', '1h'],
+            ])('spends one email-queue dequeue, so one SES pacing token, on each email of %s', async (_name, delay) => {
+                const { executor: runner } = createExecutor(createEmailService({ ses }))
+                let result = await runner.execute(flowInvocation(twoEmailFlow('next@example.com', delay)))
+                let emailQueueDequeues = 0
+
+                for (let dequeue = 0; dequeue < 6 && !result.finished; dequeue++) {
+                    const currentAction = result.invocation.state.currentAction
+                    if (currentAction && (result.invocation.queueScheduledAt?.toMillis() ?? 0) > Date.now()) {
+                        currentAction.startedAtTimestamp = DateTime.utc().minus({ hours: 2 }).toMillis()
+                    }
+                    emailQueueDequeues += isEmailQueue(result.invocation.queue) ? 1 : 0
+                    result = await runner.execute(result.invocation)
+                }
+
+                expect({
+                    finished: result.finished,
+                    sent: ses.delivered.map((email) => email.subject),
+                    emailQueueDequeues,
+                }).toEqual({ finished: true, sent: ['Delayed Email', 'Next Email'], emailQueueDequeues: 2 })
             })
 
             it('charges the team budget for the next email, though the delayed one had paid already', async () => {
