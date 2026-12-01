@@ -276,6 +276,19 @@ describe('oauthAuthorizeLogic', () => {
         expect(logic.values.effectiveScopes).toEqual(['openid'])
     })
 
+    it.each([
+        { requested: ['openid', 'insight:read'], expected: false },
+        { requested: ['openid', 'insight:write'], expected: true },
+        { requested: ['openid', 'insight:read', 'comment:read'], expected: true },
+        { requested: ['openid', 'email', 'insight:read'], expected: true },
+    ])('identifies additional access for $requested', ({ requested, expected }) => {
+        logic.actions.setScopes(requested)
+        logic.actions.setEarlierGrant(['openid', 'insight:read'], { scoped_teams: [22], scoped_organizations: [] })
+        logic.actions.setOauthAuthorizationValues({ access_type: 'teams', scoped_teams: [22] })
+
+        expect(logic.values.isStepUp).toBe(expected)
+    })
+
     it('clamps an optional write above a required read floor to the floor, never below', () => {
         logic.actions.setScopes(['openid', 'feature_flag:write'])
         withRequiredScopes(['feature_flag:read'])
