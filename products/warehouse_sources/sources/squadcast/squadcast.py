@@ -49,6 +49,9 @@ AUDIT_LOG_WINDOW_DAYS = 90
 # How far past now the schedule override window reaches, so planned overrides are synced too.
 OVERRIDE_LOOKAHEAD_DAYS = 365
 
+# Bounds the override pages read for one schedule (PAGE_SIZE overrides each).
+MAX_OVERRIDE_PAGES_PER_SCHEDULE = 100
+
 # Window start used on full refresh / first sync (predates Squadcast's launch).
 FULL_REFRESH_START = datetime(2015, 1, 1, tzinfo=UTC)
 
@@ -77,6 +80,9 @@ class SquadcastResumeConfig:
     # Position within the bookmarked team: an offset, a page cursor, or an ISO window start,
     # depending on the endpoint's pagination style. None means "start the team from the top".
     cursor: str | None = None
+    # Incident fan-out only: the creation time of the incident whose child rows were yielded last.
+    # A resume skips the window's incidents created before it.
+    incident_created_at: str | None = None
 
 
 def _hosts_for_region(region: str | None) -> RegionHosts:
@@ -309,34 +315,60 @@ def _iter_incident_export_windows(
             )
 
 
+def _incident_created_at(incident: dict[str, Any]) -> datetime | None:
+    value = incident.get("created_at")
+    if value is None:
+        return None
+    try:
+        return _parse_datetime(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _iter_incident_children(
     client: SquadcastClient,
     config: SquadcastEndpointConfig,
     team_id: str,
     start_cursor: str | None,
+    start_after: str | None,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
-    db_incremental_field_last_value: Any,
 ) -> Iterator[list[dict[str, Any]]]:
-    window_start = _export_window_start(start_cursor, db_incremental_field_last_value)
+    window_start = _export_window_start(start_cursor, None)
+    resume_after = _parse_datetime(start_after) if start_after else None
 
     now = datetime.now(UTC)
     while window_start < now:
         window_end = min(window_start + timedelta(days=INCIDENT_EXPORT_WINDOW_DAYS), now)
-        # Stage the start of the current window, not the next one: a resume re-reads this
-        # window's incidents, and merge dedupes their child rows on the primary key.
-        resumable_source_manager.save_state(
-            SquadcastResumeConfig(team_id=team_id, cursor=format_datetime(window_start))
-        )
+        window_cursor = format_datetime(window_start)
+        resumable_source_manager.save_state(SquadcastResumeConfig(team_id=team_id, cursor=window_cursor))
 
         incidents = _get_incident_export_rows(client, team_id, window_start, window_end, config.export_filters)
         if not incidents:
             resumable_source_manager.safe_point()
 
-        for incident in incidents:
+        # The export order is not documented. Sorted by creation time, the staged position covers
+        # every incident before it, so a resume skips only incidents already read. Incidents
+        # without a creation time sort first.
+        dated = sorted(
+            ((_incident_created_at(incident), incident) for incident in incidents),
+            key=lambda pair: pair[0] or datetime.min.replace(tzinfo=UTC),
+        )
+        position: str | None = None
+        for created_at, incident in dated:
             incident_id = incident.get("id")
             if not incident_id:
                 continue
+            if resume_after is not None and (created_at is None or created_at < resume_after):
+                continue
+            if created_at is not None:
+                position = format_datetime(created_at)
+            # Stage this incident's position before its rows. format_datetime truncates, so a
+            # resume reads this incident again, and merge dedupes its rows.
+            resumable_source_manager.save_state(
+                SquadcastResumeConfig(team_id=team_id, cursor=window_cursor, incident_created_at=position)
+            )
+
             try:
                 rows = _extract_rows(client.get(config.path.format(incident_id=incident_id)), config.envelope)
             except requests.HTTPError as exc:
@@ -360,6 +392,7 @@ def _iter_incident_children(
             else:
                 resumable_source_manager.safe_point()
 
+        resume_after = None
         window_start = window_end
 
 
@@ -407,7 +440,7 @@ def _get_postmortem_rows(
 
 
 def _iter_schedule_child_pages(
-    client: SquadcastClient, config: SquadcastEndpointConfig, schedule_id: Any
+    client: SquadcastClient, config: SquadcastEndpointConfig, schedule_id: Any, logger: FilteringBoundLogger
 ) -> Iterator[list[Any]]:
     path = config.path.format(schedule_id=schedule_id)
     if config.pagination != "schedule_overrides":
@@ -421,7 +454,7 @@ def _iter_schedule_child_pages(
         "endTime": format_datetime(datetime.now(UTC) + timedelta(days=OVERRIDE_LOOKAHEAD_DAYS)),
     }
     cursor: str | None = None
-    while True:
+    for _ in range(MAX_OVERRIDE_PAGES_PER_SCHEDULE):
         params: dict[str, Any] = {**window, "pageSize": PAGE_SIZE}
         if cursor:
             params["cursor"] = cursor
@@ -432,6 +465,10 @@ def _iter_schedule_child_pages(
         cursor = page_info.get("nextCursor") if page_info.get("hasNext") else None
         if not cursor:
             return
+    logger.warning(
+        f"Squadcast: overrides of schedule {schedule_id} stopped at {MAX_OVERRIDE_PAGES_PER_SCHEDULE} pages; "
+        "results may be truncated"
+    )
 
 
 def _iter_schedule_children(
@@ -463,7 +500,7 @@ def _iter_schedule_children(
             if schedule_id is None:
                 continue
             try:
-                for rows in _iter_schedule_child_pages(client, config, schedule_id):
+                for rows in _iter_schedule_child_pages(client, config, schedule_id, logger):
                     for row in rows:
                         if isinstance(row, dict):
                             row.setdefault("scheduleID", schedule_id)
@@ -480,6 +517,7 @@ def _iter_schedule_children(
                         f"Squadcast: cannot read '{config.path}' of schedule {schedule_id} for team {team_id} "
                         f"(status={exc.response.status_code}), skipping"
                     )
+                    resumable_source_manager.safe_point()
                 else:
                     raise
 
@@ -590,6 +628,7 @@ def _iter_team_rows(
     config: SquadcastEndpointConfig,
     team_id: str,
     start_cursor: str | None,
+    start_after: str | None,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[SquadcastResumeConfig],
     db_incremental_field_last_value: Any,
@@ -608,7 +647,7 @@ def _iter_team_rows(
         yield from _iter_schedule_children(client, config, team_id, start_cursor, logger, resumable_source_manager)
     elif config.pagination == "incident_children":
         yield from _iter_incident_children(
-            client, config, team_id, start_cursor, logger, resumable_source_manager, db_incremental_field_last_value
+            client, config, team_id, start_cursor, start_after, logger, resumable_source_manager
         )
     else:
         assert config.team_param is not None
@@ -662,18 +701,20 @@ def get_rows(
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     remaining = team_ids
     resume_cursor: str | None = None
+    resume_after: str | None = None
     if resume is not None and resume.team_id is not None and resume.team_id in team_ids:
         remaining = team_ids[team_ids.index(resume.team_id) :]
         resume_cursor = resume.cursor
+        resume_after = resume.incident_created_at
         logger.debug(f"Squadcast: resuming {endpoint} from team {resume.team_id}, cursor={resume_cursor}")
 
     for index, team_id in enumerate(remaining):
-        start_cursor = resume_cursor
-        resume_cursor = None  # only the resumed-into team uses the saved cursor
+        start_cursor, start_after = resume_cursor, resume_after
+        resume_cursor = resume_after = None  # only the resumed-into team uses the saved cursor
 
         try:
             yield from _iter_team_rows(
-                client, config, team_id, start_cursor, logger, resumable_source_manager, last_value
+                client, config, team_id, start_cursor, start_after, logger, resumable_source_manager, last_value
             )
         except requests.HTTPError as exc:
             # The connecting user's role may not grant access to every team. Skip teams we

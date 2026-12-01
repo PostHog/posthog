@@ -10,9 +10,7 @@ from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 # Stamped onto every fan-out row by the transport; not part of the upstream payload.
 _TEAM_ID_COLUMN = "ID of the Squadcast team the row belongs to (added by PostHog during sync)."
-_INCIDENT_CREATED_AT_COLUMN = (
-    "Creation time of the parent incident (added by PostHog during sync); the incremental cursor."
-)
+_INCIDENT_CREATED_AT_COLUMN = "Creation time of the parent incident (added by PostHog during sync)."
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "incidents": {
@@ -292,16 +290,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://developers.incidents.cloud.solarwinds.com/api-reference/overrides",
         "columns": {
             "id": "Identifier of the override, unique within its schedule.",
-            "orgID": "ID of the organization the override belongs to.",
-            "teamID": "ID of the team the override belongs to.",
-            "scheduleID": "ID of the schedule the override applies to.",
-            "startTime": "Time at which the override starts.",
-            "endTime": "Time at which the override ends.",
+            "org_id": "ID of the organization the override belongs to.",
+            "schedule_id": "ID of the schedule the override applies to.",
+            "start_time": "Time at which the override starts.",
+            "end_time": "Time at which the override ends.",
             "reason": "Reason given for the override.",
-            "overriddenParticipant": "Participant group that the override replaces; each participant has an ID and a type.",
-            "overrideWith": "Participant group that is on call during the override; each participant has an ID and a type.",
-            "createdAt": "Time at which the override was created.",
-            "updatedAt": "Time at which the override was last updated.",
+            "overridden_participant": "Participant group that the override replaces; each participant has an ID and a type.",
+            "override_with": "Participant group that is on call during the override; each participant has an ID and a type.",
+            "created_at": "Time at which the override was created.",
+            "updated_at": "Time at which the override was last updated.",
             "team_id": _TEAM_ID_COLUMN,
         },
     },

@@ -45,6 +45,8 @@ class SquadcastEndpointConfig:
     sensitive_fields: tuple[str, ...] = ()
     # Extra incident export filters for "incident_children" endpoints, as (param, value) pairs.
     export_filters: tuple[tuple[str, str], ...] = ()
+    # False for tables a new source does not sync until the user turns them on.
+    sync_by_default: bool = True
 
 
 _CREATED_AT_INCREMENTAL: list[IncrementalField] = [
@@ -61,17 +63,6 @@ _TIMESTAMP_INCREMENTAL: list[IncrementalField] = [
         "label": "timestamp",
         "type": IncrementalFieldType.DateTime,
         "field": "timestamp",
-        "field_type": IncrementalFieldType.DateTime,
-    },
-]
-
-# Stamped onto incident child rows from the parent incident. The fan-out windows key on incident
-# creation, so this is the only field a server-side filter can resume from.
-_INCIDENT_CREATED_AT_INCREMENTAL: list[IncrementalField] = [
-    {
-        "label": "incident_created_at",
-        "type": IncrementalFieldType.DateTime,
-        "field": "incident_created_at",
         "field_type": IncrementalFieldType.DateTime,
     },
 ]
@@ -151,28 +142,28 @@ SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
         partition_key="timestamp",
         incremental_fields=_TIMESTAMP_INCREMENTAL,
     ),
+    # The two incident child tables are full refresh and off by default. Notes and responders are
+    # added while an incident is open, after its creation, and no filter selects incidents by
+    # their child changes. Each sync reads one child list per exported incident.
     "incident_notes": SquadcastEndpointConfig(
-        # The war room notes of each incident. The export's `notes=present` filter skips the
-        # incidents with no notes, so the fan-out reads only incidents that have some. Notes added
-        # later to incidents created before the watermark are only picked up by a full refresh.
+        # The export's `notes=present` filter skips the incidents with no notes.
         path="/v3/incidents/{incident_id}/warroom",
         pagination="incident_children",
         team_param="owner_id",
         export_filters=(("notes", "present"),),
         primary_keys=("incident_id", "id"),
         partition_key="created_at",
-        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
+        sync_by_default=False,
     ),
     "incident_additional_responders": SquadcastEndpointConfig(
-        # One request per exported incident: the export has no filter for incidents with
-        # additional responders. A responder id is a user or squad id, so it repeats across incidents.
+        # A responder id is a user or squad id, so it repeats across incidents.
         path="/v3/incidents/{incident_id}/additional-responders",
         pagination="incident_children",
         team_param="owner_id",
         envelope=("data", "additional_responders"),
         primary_keys=("incident_id", "type", "id"),
         partition_key="incident_created_at",
-        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
+        sync_by_default=False,
     ),
     "schedule_overrides": SquadcastEndpointConfig(
         # Full refresh: the required `startTime`/`endTime` filter keys on when the override
