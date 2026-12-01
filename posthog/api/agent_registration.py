@@ -68,7 +68,7 @@ class AgentAuthErrorSerializer(serializers.Serializer):
 
 
 class AgentCapabilitySerializer(serializers.Serializer):
-    capability = serializers.ChoiceField(choices=ProductKey, help_text="The product this capability turns on.")
+    capability = serializers.ChoiceField(choices=list(ProductKey), help_text="The product this capability turns on.")
     granted = serializers.BooleanField(help_text="Whether the agent can turn this product on before the claim.")
     reason = serializers.CharField(
         required=False, help_text="Why the capability isn't granted. `requires_claim` means a person must claim first."
@@ -98,14 +98,14 @@ class AgentRegistrationStatusSerializer(serializers.Serializer):
 
 class AgentProductsRequestSerializer(serializers.Serializer):
     products = serializers.ListField(
-        child=serializers.ChoiceField(choices=ProductKey),
+        child=serializers.ChoiceField(choices=list(ProductKey)),
         allow_empty=False,
         help_text="The products the agent picked. Products that need a claim fail with `capability_requires_claim`.",
     )
 
 
 class AgentProductResultSerializer(serializers.Serializer):
-    product = serializers.ChoiceField(choices=ProductKey, help_text="The product.")
+    product = serializers.ChoiceField(choices=list(ProductKey), help_text="The product.")
     status = serializers.ChoiceField(
         choices=ProductResult.choices,
         help_text="`enabled` turned on a project setting, `intent_recorded` needed no setting.",

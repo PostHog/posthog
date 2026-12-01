@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlparse
 
 import time_machine
@@ -6,7 +7,6 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, f
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
-from django.http import HttpResponse
 from django.test import override_settings
 from django.utils import timezone
 
@@ -25,21 +25,25 @@ from posthog.models.agent_registration import AgentRegistration
 from posthog.models.oauth import OAuthAccessToken
 from posthog.models.product_intent.product_intent import ProductIntent
 from posthog.tasks.agent_registration import delete_expired_agent_registrations
+
+if TYPE_CHECKING:
+    from rest_framework.response import _MonkeyPatchedResponse
 from posthog.test.authentication_checks import covers_authentication
 
 FORM = "application/x-www-form-urlencoded"
 
 
-class AgentRegistrationFlowMixin:
-    client: APIClient
-    agent: APIClient
+class AgentRegistrationTestCase(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.agent = APIClient()
 
     def register(self, remote_addr: str = "127.0.0.1") -> dict:
         response = self.agent.post("/oauth/token/", {"type": "anonymous"}, format="json", REMOTE_ADDR=remote_addr)
         assert response.status_code == status.HTTP_201_CREATED, response.content
         return response.json()
 
-    def exchange(self, assertion: str) -> HttpResponse:
+    def exchange(self, assertion: str) -> "_MonkeyPatchedResponse":
         return self.agent.post(
             "/oauth/token/",
             urlencode({"grant_type": JWT_BEARER_GRANT_TYPE, "assertion": assertion}),
@@ -57,14 +61,14 @@ class AgentRegistrationFlowMixin:
         assert response.status_code == status.HTTP_200_OK, response.content
         return response.json()["claim_attempt"]
 
-    def poll(self, registered: dict) -> HttpResponse:
+    def poll(self, registered: dict) -> "_MonkeyPatchedResponse":
         return self.agent.post(
             "/oauth/token/",
             urlencode({"grant_type": tokens.CLAIM_GRANT_TYPE, "claim_token": registered["claim_token"]}),
             content_type=FORM,
         )
 
-    def submit_claim_page(self, attempt: dict, user_code: str) -> HttpResponse:
+    def submit_claim_page(self, attempt: dict, user_code: str) -> "_MonkeyPatchedResponse":
         query = urlparse(attempt["verification_uri"]).query
         attempt_token = query.removeprefix("claim_attempt_token=")
         return self.client.post(
@@ -75,11 +79,7 @@ class AgentRegistrationFlowMixin:
 
 
 @override_settings(AGENT_ANONYMOUS_REGISTRATION_ENABLED=True)
-class TestAnonymousAgentRegistration(AgentRegistrationFlowMixin, APIBaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-        self.agent = APIClient()
-
+class TestAnonymousAgentRegistration(AgentRegistrationTestCase):
     def test_registration_creates_an_ownerless_project_with_unclaimed_limits(self) -> None:
         registered = self.register()
 
@@ -99,10 +99,10 @@ class TestAnonymousAgentRegistration(AgentRegistrationFlowMixin, APIBaseTest):
         exchanged = self.exchange(registered["identity_assertion"])
         self.assertEqual(exchanged.status_code, status.HTTP_200_OK, exchanged.content)
         self.assertNotIn("refresh_token", exchanged.json())
-        headers = {"HTTP_AUTHORIZATION": f"Bearer {exchanged.json()['access_token']}"}
+        auth = f"Bearer {exchanged.json()['access_token']}"
         team = Team.objects.get(api_token=registered["project"]["api_token"])
 
-        project = self.agent.get("/api/agent_registration/project/", **headers)
+        project = self.agent.get("/api/agent_registration/project/", HTTP_AUTHORIZATION=auth)
         self.assertEqual(project.status_code, status.HTTP_200_OK, project.content)
         self.assertEqual(project.json()["project"]["api_token"], team.api_token)
 
@@ -110,7 +110,7 @@ class TestAnonymousAgentRegistration(AgentRegistrationFlowMixin, APIBaseTest):
             "/api/agent_registration/products/",
             {"products": ["session_replay", "product_analytics"]},
             format="json",
-            **headers,
+            HTTP_AUTHORIZATION=auth,
         )
         self.assertEqual(enabled.status_code, status.HTTP_200_OK, enabled.content)
         team.refresh_from_db()
@@ -124,14 +124,14 @@ class TestAnonymousAgentRegistration(AgentRegistrationFlowMixin, APIBaseTest):
             "/api/agent_registration/products/",
             {"products": ["error_tracking", "data_warehouse"]},
             format="json",
-            **headers,
+            HTTP_AUTHORIZATION=auth,
         )
         self.assertEqual(blocked.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(blocked.json()["error"], "capability_requires_claim")
         team.refresh_from_db()
         self.assertFalse(team.autocapture_exceptions_opt_in)
 
-        general_api = self.agent.get(f"/api/projects/{team.id}/", **headers)
+        general_api = self.agent.get(f"/api/projects/{team.id}/", HTTP_AUTHORIZATION=auth)
         self.assertEqual(general_api.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_claim_makes_the_person_owner_and_replaces_the_agent_credentials(self) -> None:
@@ -158,9 +158,11 @@ class TestAnonymousAgentRegistration(AgentRegistrationFlowMixin, APIBaseTest):
         self.assertEqual(access_token.scoped_teams, [team.id])
 
         token_client = APIClient()
-        token_headers = {"HTTP_AUTHORIZATION": f"Bearer {access_token.token}"}
-        self.assertEqual(token_client.get(f"/api/projects/{team.id}/", **token_headers).status_code, 200)
-        self.assertEqual(token_client.get(f"/api/projects/{self.team.id}/", **token_headers).status_code, 403)
+        token_auth = f"Bearer {access_token.token}"
+        self.assertEqual(token_client.get(f"/api/projects/{team.id}/", HTTP_AUTHORIZATION=token_auth).status_code, 200)
+        self.assertEqual(
+            token_client.get(f"/api/projects/{self.team.id}/", HTTP_AUTHORIZATION=token_auth).status_code, 403
+        )
 
         revoked = self.agent.get("/api/agent_registration/project/", HTTP_AUTHORIZATION=f"Bearer {pre_claim_token}")
         self.assertEqual(revoked.status_code, status.HTTP_401_UNAUTHORIZED)
@@ -261,11 +263,7 @@ class TestAnonymousAgentRegistration(AgentRegistrationFlowMixin, APIBaseTest):
         self.assertTrue(Organization.objects.get(pk=organization_ids["expired"]).is_pending_deletion)
 
 
-class TestAnonymousAgentRegistrationDisabled(AgentRegistrationFlowMixin, APIBaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-        self.agent = APIClient()
-
+class TestAnonymousAgentRegistrationDisabled(AgentRegistrationTestCase):
     def test_token_endpoint_ignores_registrations_while_the_flag_is_off(self) -> None:
         response = self.agent.post("/oauth/token/", {"type": "anonymous"}, format="json")
 
@@ -274,11 +272,7 @@ class TestAnonymousAgentRegistrationDisabled(AgentRegistrationFlowMixin, APIBase
 
 
 @override_settings(AGENT_ANONYMOUS_REGISTRATION_ENABLED=True)
-class TestAgentRegistrationEvents(AgentRegistrationFlowMixin, ClickhouseTestMixin, APIBaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-        self.agent = APIClient()
-
+class TestAgentRegistrationEvents(ClickhouseTestMixin, AgentRegistrationTestCase):
     def test_events_counts_only_the_registered_project(self) -> None:
         registered = self.register()
         team = Team.objects.get(api_token=registered["project"]["api_token"])
