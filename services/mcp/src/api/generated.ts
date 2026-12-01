@@ -110952,8 +110952,8 @@ export namespace Schemas {
     export interface QueryBatchQuery {
       /** What to run. */
       target: QueryBatchTarget;
-      /** The panel's time range. Relative expressions keep the cache key the same across reloads. */
-      time: QueryBatchTime;
+      /** The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour. */
+      time?: QueryBatchTime | null;
       /**
          * SQL variable values by variable ID, as `/query` takes in `variables_override`.
          * @nullable
