@@ -17,6 +17,7 @@ import { urls } from 'scenes/urls'
 
 import { Experiment } from '~/types'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { hasEnded } from 'products/experiments/frontend/experimentStatus'
 import {
     ExperimentWatchCardStrengthEnumApi,
@@ -32,7 +33,6 @@ import {
     type ExperimentWatchEmptyAction,
     experimentReplayTabLogic,
 } from './experimentReplayTabLogic'
-import { VariantTag } from './VariantTag'
 
 const STRENGTH_WORD: Record<Exclude<ExperimentWatchCardStrengthEnumApi, 'only'>, string> = {
     far_more: 'Far more common',

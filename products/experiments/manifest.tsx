@@ -8,7 +8,7 @@ export const manifest: ProductManifest = {
     name: 'Experiments',
     activityDescribers: {
         [ActivityScope.EXPERIMENT]: () =>
-            import('scenes/experiments/experimentActivityDescriber').then(
+            import('products/experiments/frontend/components/activity-descriptions/experimentActivityDescriber').then(
                 (module) => module.experimentActivityDescriber
             ),
     },

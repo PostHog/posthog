@@ -24,6 +24,7 @@ import {
 } from '~/scenes/experiments/ExperimentForm/VariantDistributionEditor'
 import { MultivariateFlagVariant } from '~/types'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { modalsLogic } from 'products/experiments/frontend/modalsLogic'
 import { getBaselineVariantKey, getExperimentVariants } from 'products/experiments/frontend/utils'
@@ -31,7 +32,6 @@ import { getBaselineVariantKey, getExperimentVariants } from 'products/experimen
 import { HoldoutSelector } from './HoldoutSelector'
 import { VariantNotes } from './VariantNotes'
 import { VariantScreenshot } from './VariantScreenshot'
-import { VariantTag } from './VariantTag'
 
 export function DistributionModal(): JSX.Element {
     const { experiment, experimentLoading } = useValues(experimentLogic)

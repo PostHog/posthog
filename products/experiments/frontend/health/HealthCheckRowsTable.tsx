@@ -3,8 +3,8 @@ import { useValues } from 'kea'
 import { LemonTable } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { FeatureFlagReleaseConditionsChange } from 'products/feature_flags/frontend/FeatureFlagReleaseConditionsChange'
 

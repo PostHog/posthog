@@ -2,12 +2,12 @@ import { useActions, useValues } from 'kea'
 
 import { LemonButton, LemonDialog, LemonInput, LemonLabel, LemonModal } from '@posthog/lemon-ui'
 
-import { ExperimentMetricForm } from 'scenes/experiments/ExperimentMetricForm'
 import { exposureCriteriaModalLogic } from 'scenes/experiments/ExperimentView/exposureCriteriaModalLogic'
 
 import type { ExperimentExposureCriteria, ExperimentMetric } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import { ExperimentMetricForm } from 'products/experiments/frontend/components/ExperimentMetricForm'
 import { resolveFilterTestAccounts, resolvedExposureEvent } from 'products/experiments/frontend/exposureContract'
 import { getMetricIncompleteReason } from 'products/experiments/frontend/utils'
 import {

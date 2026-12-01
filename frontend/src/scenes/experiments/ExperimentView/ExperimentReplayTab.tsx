@@ -32,6 +32,7 @@ import {
     type ExperimentReplayMetricFilterMode,
     isFunnelMode,
 } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import { NOT_A_FUNNEL_REASON } from 'products/experiments/frontend/utils'
 
 import { ExperimentBehaviorComparison, ExperimentBehaviorComparisonToggle } from './ExperimentBehaviorComparison'
@@ -43,7 +44,6 @@ import {
     experimentReplayTabLogic,
 } from './experimentReplayTabLogic'
 import { ExperimentScannerEntryPoint } from './ExperimentScannerEntryPoint'
-import { VariantTag } from './VariantTag'
 
 // LemonSegmentedButton values must be strings; the logic stores null for "All". '$' is not an
 // allowed character in variant keys, so the '$' prefix guarantees no collision with a real

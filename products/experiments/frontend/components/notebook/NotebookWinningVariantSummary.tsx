@@ -1,6 +1,6 @@
 import { ExperimentMetric, NewExperimentQueryResponse } from '~/queries/schema/schema-general'
-import { VariantTag } from '~/scenes/experiments/ExperimentView/VariantTag'
 
+import { VariantTag } from 'products/experiments/frontend/components/ExperimentView/VariantTag'
 import {
     ExperimentVariantResult,
     formatChanceToWinForGoal,
