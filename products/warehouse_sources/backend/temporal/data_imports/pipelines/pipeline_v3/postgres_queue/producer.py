@@ -33,7 +33,12 @@ from products.warehouse_sources.backend.temporal.data_imports.util import (
     PostHogInternalDatabaseError,
     is_transient_internal_db_error,
 )
-from products.warehouse_sources_queue.backend.core.jobs_db import BATCH_TABLE, LOADED_PREFIX_CURSOR_KEY, BatchQueue
+from products.warehouse_sources_queue.backend.core.jobs_db import (
+    BATCH_TABLE,
+    INSERTED_BATCH_RETURNING_SQL,
+    LOADED_PREFIX_CURSOR_KEY,
+    BatchQueue,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -246,7 +251,7 @@ class PostgresProducer:
         with _queue_db_errors():
             cursor = self._conn.execute(
                 f"""
-        INSERT INTO {BATCH_TABLE} (
+        INSERT INTO {BATCH_TABLE} AS b (
             team_id, schema_id, source_id, job_id, run_uuid,
             batch_index, s3_path, row_count, byte_size, is_final_batch,
             total_batches, total_rows, sync_type, cumulative_row_count,
@@ -261,11 +266,13 @@ class PostgresProducer:
         WHERE job_id = %(job_id)s AND run_uuid = %(run_uuid)s
         ORDER BY batch_index DESC, created_at DESC
         LIMIT 1
+        {INSERTED_BATCH_RETURNING_SQL}
                 """,
                 {"job_id": self._job_id, "run_uuid": run_uuid},
             )
         if cursor.rowcount != 1:
             raise RuntimeError(f"Could not finalize resumed queue run {run_uuid}")
+        BatchQueue.publish_inserted_batches(self._conn, cursor.fetchall())
         self._batches_sent += 1
         self._logger.info("resumed_run_final_batch_inserted", run_uuid=run_uuid)
 
@@ -373,9 +380,9 @@ class PostgresProducer:
             metadata["continued_job_ids"] = self._continued_job_ids
 
         with _queue_db_errors():
-            self._conn.execute(
+            cursor = self._conn.execute(
                 f"""
-        INSERT INTO {BATCH_TABLE} (
+        INSERT INTO {BATCH_TABLE} AS b (
             team_id, schema_id, source_id, job_id, run_uuid,
             batch_index, s3_path, row_count, byte_size, is_final_batch,
             total_batches, total_rows, sync_type, cumulative_row_count,
@@ -386,6 +393,7 @@ class PostgresProducer:
             %(total_batches)s, %(total_rows)s, %(sync_type)s, %(cumulative_row_count)s,
             %(resource_name)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, %(destination_ids)s, now()
         )
+        {INSERTED_BATCH_RETURNING_SQL}
                 """,
                 {
                     "team_id": self._team_id,
@@ -409,6 +417,7 @@ class PostgresProducer:
                     "destination_ids": json.dumps(self._destination_ids),
                 },
             )
+            BatchQueue.publish_inserted_batches(self._conn, cursor.fetchall())
 
         self._batches_sent += 1
         if is_final_batch:

@@ -1858,7 +1858,7 @@ class BatchConsumer:
                 batch_id=batch.id,
                 job_state=self._adapter.waiting_retry_state,
                 attempt=attempt,
-                error_response={"error": str(err)[:1000]},
+                error_response={"error": str(err)[:1000], "error_class": type(err).__name__},
                 batch_created_at=batch.created_at,
             )
 

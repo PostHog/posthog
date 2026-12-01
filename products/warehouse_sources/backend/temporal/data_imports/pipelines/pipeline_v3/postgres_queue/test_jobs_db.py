@@ -8,9 +8,14 @@ from typing import Any, NamedTuple
 from uuid import uuid4
 
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from django.conf import settings
 
 import psycopg
+import redis.exceptions
+
+from posthog.redis import get_client
 
 from products.warehouse_sources.backend.temporal.data_imports.metrics import LOCK_TAKEOVER_LATEST_ERROR
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
@@ -22,6 +27,12 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     ConsumerConfig,
     DeltaBatchConsumerAdapter,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
+    PostgresProducer,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import BatchWriteResult
+from products.warehouse_sources_queue.backend.core import batch_events
+from products.warehouse_sources_queue.backend.core.batch_events import BatchEventPublisher
 from products.warehouse_sources_queue.backend.core.jobs_db import (
     _SYNC_POOLS,
     BATCH_TABLE,
@@ -3380,3 +3391,238 @@ class TestGetFailedRuns:
         refs = await BatchQueue.get_failed_runs(conn, grace_seconds=0, lookback_seconds=86_400, limit=10)
 
         assert refs == []
+
+
+class _BatchStream:
+    def __init__(self, publisher: BatchEventPublisher) -> None:
+        self._publisher = publisher
+        self._client = get_client(
+            settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_REDIS_URL,
+            socket_timeout=batch_events.REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=batch_events.REDIS_CONNECT_TIMEOUT_SECONDS,
+        )
+
+    def reset(self) -> None:
+        assert self._publisher.flush(5)
+        self._client.delete(settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM)
+
+    def read(self) -> list[dict[str, str]]:
+        assert self._publisher.flush(5)
+        return [
+            {key.decode(): value.decode() for key, value in fields.items()}
+            for _, fields in self._client.xrange(settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM)
+        ]
+
+    def transitions(self) -> list[tuple[str, str, str, str]]:
+        return [(e["batch_id"], e["state"], e["attempt"], e["error_class"]) for e in self.read()]
+
+
+@pytest.fixture
+def batch_stream():
+    publisher = BatchEventPublisher(error_backoff_initial_seconds=0.0)
+    with (
+        patch.object(batch_events, "_publisher", publisher),
+        patch.object(batch_events, "feature_enabled_or_false", return_value=True),
+    ):
+        stream = _BatchStream(publisher)
+        stream.reset()
+        yield stream
+        stream.reset()
+
+
+@pytest.mark.django_db(transaction=True)
+class TestBatchEvents:
+    @pytest.mark.asyncio
+    async def test_insert_publishes_pending_with_the_batch_row(self, conn, batch_stream):
+        bid = await _insert_batch(conn, team_id=7, schema_id="s-7", source_id="src-7", run_uuid="r-7", row_count=5)
+
+        [event] = batch_stream.read()
+
+        created_at = await _batch_created_at(conn, bid)
+        assert event["ts"].isdigit()
+        assert {k: v for k, v in event.items() if k != "ts"} == {
+            "batch_id": bid,
+            "created_at": created_at.isoformat(),
+            "team_id": "7",
+            "schema_id": "s-7",
+            "source_id": "src-7",
+            "run_uuid": "r-7",
+            "state": "pending",
+            "attempt": "0",
+            "row_count": "5",
+            "byte_size": str(_BATCH_DEFAULTS["byte_size"]),
+            "sync_type": _BATCH_DEFAULTS["sync_type"],
+            "error_class": "",
+        }
+
+    def test_producer_inserts_publish_pending(self, _db_url, batch_stream):
+        producer = PostgresProducer(
+            database_url=_db_url,
+            team_id=3,
+            job_id="job-p",
+            schema_id="schema-p",
+            source_id="source-p",
+            resource_name="r",
+            sync_type="incremental",
+            run_uuid="run-p",
+            logger=MagicMock(),
+        )
+        try:
+            producer.send_batch_notification(
+                BatchWriteResult(batch_index=0, s3_path="s3://b/p", row_count=10, byte_size=99, timestamp_ns=1)
+            )
+            producer.send_final_batch_for_resumed_run("run-p")
+        finally:
+            producer.close()
+
+        events = batch_stream.read()
+        assert [(e["state"], e["team_id"], e["run_uuid"], e["row_count"], e["byte_size"]) for e in events] == [
+            ("pending", "3", "run-p", "10", "99"),
+            ("pending", "3", "run-p", "10", "99"),
+        ]
+        assert len({e["batch_id"] for e in events}) == 2
+
+    @pytest.mark.asyncio
+    async def test_claim_publishes_claimed_for_each_claimed_batch(self, conn, batch_stream):
+        first = await _insert_batch(conn, batch_index=0)
+        second = await _insert_batch(conn, batch_index=1)
+        await _insert_batch(conn, schema_id="schema-leased")
+        await conn.execute(
+            f"""INSERT INTO {LEASE_TABLE} (team_id, schema_id, owner_token, expires_at)
+                VALUES (1, 'schema-leased', %s, now() + interval '5 minutes')""",
+            (OWNER_B,),
+        )
+        batch_stream.reset()
+
+        claimed = await _claim(conn)
+
+        assert {str(b.id) for b in claimed} == {first, second}
+        assert batch_stream.transitions() == [(first, "claimed", "0", ""), (second, "claimed", "0", "")]
+
+    @pytest.mark.parametrize("guarded", [False, True])
+    @pytest.mark.asyncio
+    async def test_status_writes_publish_state_changes_only(self, conn, batch_stream, guarded):
+        bid = await _insert_batch(conn)
+        batch_stream.reset()
+        write = BatchQueue.update_status_unless_failed if guarded else BatchQueue.update_status
+
+        await write(conn, batch_id=bid, job_state="executing", attempt=1)
+        # The consumer heartbeat re-inserts the same state and attempt.
+        await write(conn, batch_id=bid, job_state="executing", attempt=1)
+        await write(
+            conn,
+            batch_id=bid,
+            job_state="waiting_retry",
+            attempt=1,
+            error_response={
+                "error": "401 for https://customer.example.com/?api_key=sk_live_x",
+                "error_class": "HTTPError",
+            },
+        )
+        await write(conn, batch_id=bid, job_state="executing", attempt=2)
+        await write(conn, batch_id=bid, job_state="succeeded", attempt=2)
+
+        events = batch_stream.read()
+        assert [(e["state"], e["attempt"], e["error_class"]) for e in events] == [
+            ("executing", "1", ""),
+            ("waiting_retry", "1", "HTTPError"),
+            ("executing", "2", ""),
+            ("succeeded", "2", ""),
+        ]
+        assert not any("customer.example.com" in value for event in events for value in event.values())
+
+    @pytest.mark.asyncio
+    async def test_refused_write_over_failed_publishes_nothing(self, conn, batch_stream):
+        bid = await _insert_batch(conn, run_uuid="run-guard")
+        await BatchQueue.fail_run(conn, run_uuid="run-guard", team_id=1, schema_id="schema-1", reason="cancelled")
+        batch_stream.reset()
+
+        written = await BatchQueue.update_status_unless_failed(conn, batch_id=bid, job_state="succeeded", attempt=1)
+
+        assert written is False
+        assert batch_stream.read() == []
+
+    @pytest.mark.parametrize(
+        "transition, expected_error_class",
+        [
+            ("fail_run", "run_failed"),
+            ("fail_run_sync", "run_failed"),
+            ("fail_batches_for_job_sync", "job_failed"),
+            ("supersede_other_runs", "superseded"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_bulk_fail_publishes_one_failed_event_per_batch(
+        self, conn, sync_conn, batch_stream, transition, expected_error_class
+    ):
+        doomed = [await _insert_batch(conn, run_uuid="run-old", job_id="job-b", batch_index=i) for i in range(3)]
+        done = await _insert_batch(conn, run_uuid="run-old", job_id="job-b", batch_index=3)
+        await BatchQueue.update_status(conn, batch_id=done, job_state="succeeded", attempt=1)
+        batch_stream.reset()
+
+        if transition == "fail_run":
+            count = await BatchQueue.fail_run(conn, run_uuid="run-old", team_id=1, schema_id="schema-1", reason="x")
+        elif transition == "fail_run_sync":
+            count = BatchQueue.fail_run_sync(sync_conn, run_uuid="run-old", reason="x")
+        elif transition == "fail_batches_for_job_sync":
+            count = BatchQueue.fail_batches_for_job_sync(sync_conn, job_id="job-b", reason="x")
+        else:
+            count = BatchQueue.supersede_other_runs(
+                sync_conn, job_id="job-b", current_run_uuid="run-new", spare_runs_with_progress=False
+            )
+
+        events = batch_stream.read()
+        assert count == 3
+        assert sorted(e["batch_id"] for e in events) == sorted(doomed)
+        assert {(e["state"], e["attempt"], e["error_class"]) for e in events} == {("failed", "0", expected_error_class)}
+
+    @pytest.mark.asyncio
+    async def test_shutdown_marker_publishes_executing_with_shutdown_class(self, conn, batch_stream):
+        bid = await _insert_batch(conn)
+        await BatchQueue.update_status(conn, batch_id=bid, job_state="executing", attempt=2)
+        batch_stream.reset()
+
+        marked = await BatchQueue.mark_shutdown_interruptions(
+            conn, attempts=[ExecutingAttempt(batch_id=bid, batch_created_at=None, attempt=2)]
+        )
+
+        assert marked == 1
+        assert batch_stream.transitions() == [(bid, "executing", "2", "shutdown")]
+
+    @pytest.mark.asyncio
+    async def test_flag_off_publishes_nothing(self, conn, sync_conn, batch_stream):
+        with patch.object(batch_events, "feature_enabled_or_false", return_value=False):
+            bid = await _insert_batch(conn, run_uuid="run-off", job_id="job-off")
+            await _claim(conn)
+            await BatchQueue.update_status(conn, batch_id=bid, job_state="executing", attempt=1)
+            BatchQueue.fail_batches_for_job_sync(sync_conn, job_id="job-off", reason="x")
+
+        assert batch_stream.read() == []
+        assert (await _batch_state(conn, bid)).state == "failed"
+
+    @pytest.mark.parametrize(
+        "error",
+        [redis.exceptions.TimeoutError("Timeout reading from socket"), redis.exceptions.ConnectionError("refused")],
+    )
+    @pytest.mark.asyncio
+    async def test_redis_failure_never_fails_the_queue_write(self, conn, sync_conn, batch_stream, error):
+        with patch.object(batch_events, "get_client", side_effect=error):
+            bid = await _insert_batch(conn, run_uuid="run-r", job_id="job-r")
+            await BatchQueue.update_status(conn, batch_id=bid, job_state="executing", attempt=1)
+            failed = BatchQueue.fail_batches_for_job_sync(sync_conn, job_id="job-r", reason="x")
+            assert batch_events.get_publisher().flush(5)
+
+        assert failed == 1
+        assert (await _batch_state(conn, bid)).state == "failed"
+        assert batch_stream.read() == []
+
+    @pytest.mark.asyncio
+    async def test_write_inside_an_open_transaction_publishes_nothing(self, conn, sync_conn, batch_stream):
+        await _insert_batch(conn, run_uuid="run-t", job_id="job-t")
+        batch_stream.reset()
+
+        with sync_conn.transaction():
+            failed = BatchQueue.fail_batches_for_job_sync(sync_conn, job_id="job-t", reason="x")
+
+        assert failed == 1
+        assert batch_stream.read() == []

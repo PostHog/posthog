@@ -19,7 +19,7 @@ import json
 import time
 import random
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -30,9 +30,25 @@ from psycopg.rows import dict_row
 
 from posthog.dataclasses import frozen
 
+from products.warehouse_sources_queue.backend.core.batch_events import (
+    ERROR_CLASS_JOB_FAILED,
+    ERROR_CLASS_RUN_FAILED,
+    ERROR_CLASS_SHUTDOWN,
+    ERROR_CLASS_SUPERSEDED,
+    EVENT_RETURNING_COLUMNS,
+    BatchEvent,
+    error_class_from_response,
+    events_from_rows,
+    publish_batch_events,
+)
+
 BATCH_TABLE = "sourcebatch"
 STATUS_TABLE = "sourcebatchstatus"
 LEASE_TABLE = "sourcegrouplease"
+
+# Append to an `INSERT INTO {BATCH_TABLE} AS b ...` so that the writer can pass the cursor
+# to BatchQueue.publish_inserted_batches.
+INSERTED_BATCH_RETURNING_SQL = f"RETURNING {EVENT_RETURNING_COLUMNS}"
 
 # Lock order for `sourcegrouplease`: a statement that locks more than one lease row
 # must take those locks in ascending (team_id, schema_id).
@@ -256,7 +272,8 @@ def build_status_dual_write_sql(*, with_batch_created_at: bool) -> str:
     0-row no-op so they never churn the batch heap; the monotonic
     ``state_changed_at`` check makes cross-connection races converge to the status
     row with the greatest ``created_at`` — the same answer the latest-status
-    lateral gives.
+    lateral gives. It returns the updated batch row, so a heartbeat re-insert
+    returns nothing and publishes no batch event.
     """
     created_at_predicate = (
         "b.created_at = %(batch_created_at)s"
@@ -279,6 +296,7 @@ def build_status_dual_write_sql(*, with_batch_created_at: bool) -> str:
           AND ((b.latest_state, b.latest_attempt) IS DISTINCT FROM (ins.job_state, ins.attempt)
                OR b.state_changed_at IS NULL)
           AND (b.state_changed_at IS NULL OR b.state_changed_at <= ins.created_at)
+        RETURNING {EVENT_RETURNING_COLUMNS}
     """
 
 
@@ -289,9 +307,11 @@ def build_status_dual_write_unless_failed_sql(
     terminal 'failed', so a consumer's newer executing/succeeded rows can't
     un-retire a batch fail_run already failed. A 'failed' carrying
     ``%(supersedable_failed_error)s`` (the lock-takeover sentinel) stays writable —
-    takeover deliberately lets an in-flight batch finish. Returns the INSERT count
-    (0 = refused); the column UPDATE is a designed no-op for heartbeat re-inserts,
-    so its rowcount can't be the signal.
+    takeover deliberately lets an in-flight batch finish. Returns one row: the INSERT
+    count (0 = refused), then the updated batch columns, NULL when the column UPDATE
+    changed nothing. The UPDATE is a designed no-op for heartbeat re-inserts, so its
+    rowcount can't be the refusal signal, but it is the state-change signal for the
+    batch event.
 
     ``with_expected_state_changed_at`` arms a compare-and-swap on the caller's
     observed ``state_changed_at`` — the recovery sweep's fence against a live owner
@@ -340,9 +360,11 @@ def build_status_dual_write_unless_failed_sql(
               AND ((b.latest_state, b.latest_attempt) IS DISTINCT FROM (ins.job_state, ins.attempt)
                    OR b.state_changed_at IS NULL)
               AND (b.state_changed_at IS NULL OR b.state_changed_at <= ins.created_at)
-            RETURNING b.id
+            RETURNING {EVENT_RETURNING_COLUMNS}
         )
-        SELECT count(*) FROM ins
+        SELECT (SELECT count(*) FROM ins) AS inserted, upd.*
+        FROM (SELECT 1) AS one
+        LEFT JOIN upd ON true
     """
 
 
@@ -377,6 +399,7 @@ def _bulk_fail_dual_write_sql(where_sql: str) -> str:
         WHERE b.id = t.id
           AND b.created_at = t.created_at
           AND (b.state_changed_at IS NULL OR b.state_changed_at <= ins.created_at)
+        RETURNING {EVENT_RETURNING_COLUMNS}
     """
 
 
@@ -1125,7 +1148,9 @@ MARK_SHUTDOWN_INTERRUPTIONS_SQL = f"""
             AS m(batch_id, batch_created_at, attempt)
     ),
     target AS (
-        SELECT b.id, m.attempt, COALESCE(b.state_changed_at, now()) AS attempt_started_at
+        SELECT b.id, m.attempt, COALESCE(b.state_changed_at, now()) AS attempt_started_at,
+            b.created_at, b.team_id, b.schema_id, b.source_id, b.run_uuid,
+            b.row_count, b.byte_size, b.sync_type, b.latest_state, b.latest_attempt
         FROM marks m
         JOIN {BATCH_TABLE} b ON b.id = m.batch_id
         WHERE b.created_at > now() - interval '{PARTITION_PRUNING_INTERVAL}'
@@ -1141,7 +1166,10 @@ MARK_SHUTDOWN_INTERRUPTIONS_SQL = f"""
         FROM target t
         RETURNING batch_id
     )
-    SELECT count(*) FROM ins
+    SELECT t.id, t.created_at, t.team_id, t.schema_id, t.source_id, t.run_uuid,
+        t.row_count, t.byte_size, t.sync_type, t.latest_state, t.latest_attempt
+    FROM target t
+    JOIN ins ON ins.batch_id = t.id
 """
 
 
@@ -1276,6 +1304,22 @@ class PendingBatch:
             "replace_scope": self.metadata.get("replace_scope"),
             "continued_job_ids": self.metadata.get("continued_job_ids"),
         }
+
+
+def _claimed_event(batch: PendingBatch) -> BatchEvent:
+    return BatchEvent(
+        batch_id=str(batch.id),
+        created_at=batch.created_at,
+        team_id=batch.team_id,
+        schema_id=batch.schema_id,
+        source_id=batch.source_id,
+        run_uuid=batch.run_uuid,
+        state="claimed",
+        attempt=batch.latest_attempt,
+        row_count=batch.row_count,
+        byte_size=batch.byte_size,
+        sync_type=batch.sync_type,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1634,9 +1678,9 @@ class BatchQueue:
         metadata: dict[str, Any],
     ) -> str:
         """Insert a batch row into the queue. Returns the new batch id."""
-        row = await conn.execute(
+        cursor = await conn.execute(
             f"""
-            INSERT INTO {BATCH_TABLE} (
+            INSERT INTO {BATCH_TABLE} AS b (
                 id, team_id, schema_id, source_id, job_id, run_uuid,
                 batch_index, s3_path, row_count, byte_size, is_final_batch,
                 total_batches, total_rows, sync_type, cumulative_row_count,
@@ -1648,7 +1692,7 @@ class BatchQueue:
                 %(total_batches)s, %(total_rows)s, %(sync_type)s, %(cumulative_row_count)s,
                 %(resource_name)s, %(is_resume)s, %(is_first_ever_sync)s, %(metadata)s, now()
             )
-            RETURNING id
+            {INSERTED_BATCH_RETURNING_SQL}
             """,
             {
                 "team_id": team_id,
@@ -1671,8 +1715,17 @@ class BatchQueue:
                 "metadata": json.dumps(metadata),
             },
         )
-        batch_id: str = str((await row.fetchone())[0])  # type: ignore[index]
+        rows = await cursor.fetchall()
+        BatchQueue.publish_inserted_batches(conn, rows)
+        batch_id: str = str(rows[0][0])
         return batch_id
+
+    @staticmethod
+    def publish_inserted_batches(
+        conn: psycopg.Connection[Any] | psycopg.AsyncConnection[Any], rows: Sequence[Sequence[Any]]
+    ) -> None:
+        """Publish 'pending' events for rows that an INSERT returned with ``INSERTED_BATCH_RETURNING_SQL``."""
+        publish_batch_events(conn, lambda: events_from_rows(rows, error_class=None))
 
     # -- reads (consumer side) -------------------------------------------------
 
@@ -1872,8 +1925,11 @@ class BatchQueue:
             next_team_cursor = row.pop("next_team_cursor")
             full = row.pop("window_full")
             wrapped = row.pop("window_wrapped")
+        batches = [PendingBatch(**row) for row in rows if row["id"] is not None]
+        if batches:
+            publish_batch_events(conn, lambda: [_claimed_event(batch) for batch in batches])
         return _ClaimedWindow(
-            batches=[PendingBatch(**row) for row in rows if row["id"] is not None],
+            batches=batches,
             next_team_cursor=next_team_cursor,
             full=full,
             wrapped=wrapped,
@@ -1918,10 +1974,15 @@ class BatchQueue:
         }
         if batch_created_at is not None:
             params["batch_created_at"] = batch_created_at
-        await conn.execute(
+        cursor = await conn.execute(
             build_status_dual_write_sql(with_batch_created_at=batch_created_at is not None),
             params,
         )
+        changed = await cursor.fetchall()
+        if changed:
+            publish_batch_events(
+                conn, lambda: events_from_rows(changed, error_class=error_class_from_response(error_response))
+            )
 
     @staticmethod
     async def update_status_unless_failed(
@@ -1962,6 +2023,11 @@ class BatchQueue:
             params,
         )
         row = await cursor.fetchone()
+        if row is not None and row[1] is not None:
+            changed = row[1:]
+            publish_batch_events(
+                conn, lambda: events_from_rows([changed], error_class=error_class_from_response(error_response))
+            )
         return bool(row and row[0])
 
     @staticmethod
@@ -2347,8 +2413,10 @@ class BatchQueue:
                 "error_response": json.dumps({SHUTDOWN_MARKER_KEY: True}),
             },
         )
-        row = await cursor.fetchone()
-        return int(row[0]) if row else 0
+        marked = await cursor.fetchall()
+        if marked:
+            publish_batch_events(conn, lambda: events_from_rows(marked, error_class=ERROR_CLASS_SHUTDOWN))
+        return len(marked)
 
     @staticmethod
     async def get_interruption_history(
@@ -2383,7 +2451,10 @@ class BatchQueue:
                 "error_response": json.dumps({"error": reason}),
             },
         )
-        return cursor.rowcount or 0
+        failed = await cursor.fetchall()
+        if failed:
+            publish_batch_events(conn, lambda: events_from_rows(failed, error_class=ERROR_CLASS_RUN_FAILED))
+        return len(failed)
 
     @staticmethod
     def fail_run_sync(
@@ -2400,7 +2471,10 @@ class BatchQueue:
                 "error_response": json.dumps({"error": reason}),
             },
         )
-        return cursor.rowcount or 0
+        failed = cursor.fetchall()
+        if failed:
+            publish_batch_events(conn, lambda: events_from_rows(failed, error_class=ERROR_CLASS_RUN_FAILED))
+        return len(failed)
 
     @staticmethod
     def fail_batches_for_job_sync(
@@ -2422,7 +2496,10 @@ class BatchQueue:
                 "error_response": json.dumps({"error": reason}),
             },
         )
-        return cursor.rowcount or 0
+        failed = cursor.fetchall()
+        if failed:
+            publish_batch_events(conn, lambda: events_from_rows(failed, error_class=ERROR_CLASS_JOB_FAILED))
+        return len(failed)
 
     @staticmethod
     def supersede_other_runs(
@@ -2486,7 +2563,10 @@ class BatchQueue:
                 "error_response": json.dumps({"error": "superseded by newer attempt", "superseded": True}),
             },
         )
-        return cursor.rowcount or 0
+        superseded = cursor.fetchall()
+        if superseded:
+            publish_batch_events(conn, lambda: events_from_rows(superseded, error_class=ERROR_CLASS_SUPERSEDED))
+        return len(superseded)
 
     @staticmethod
     async def get_failed_runs(
