@@ -1,4 +1,5 @@
 import { useActions, useValues } from 'kea'
+import { useRef } from 'react'
 
 import { workflowLogic } from '../../workflowLogic'
 import { AddToStaticCohortConfiguration } from './components/AddToStaticCohortConfiguration'
@@ -10,7 +11,7 @@ import { StepSchemaErrors } from './components/StepSchemaErrors'
 import { SurveyResponseWaitConfiguration } from './components/SurveyResponseWaitConfiguration'
 import { SandboxSenderChoiceProvider } from './email/SandboxSenderChoiceProvider'
 import { StepFunctionNode } from './hogFunctionStepLogic'
-import { slackRecipientMode, switchSlackRecipientMode } from './slackRecipientMode'
+import { SlackRecipientMode, SlackStepInputs, slackRecipientMode, switchSlackRecipientMode } from './slackRecipientMode'
 import { SHOW_SURVEY_TEMPLATE_ID } from './surveyResponseWait'
 
 export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }): JSX.Element {
@@ -22,6 +23,7 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
     const inputs = node.data.config.inputs
     const mappings = 'mappings' in node.data.config ? node.data.config.mappings : undefined
     const slackMode = slackRecipientMode(templateId)
+    const slackInputsLeftByMode = useRef<Partial<Record<SlackRecipientMode, SlackStepInputs>>>({})
 
     const functionConfiguration = (
         <HogFlowFunctionConfiguration
@@ -46,10 +48,16 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
             {slackMode && (
                 <SlackRecipientModeConfiguration
                     mode={slackMode}
-                    onChange={(mode) =>
-                        mode !== slackMode &&
-                        partialSetWorkflowActionConfig(node.id, switchSlackRecipientMode(inputs, mode))
-                    }
+                    onChange={(mode) => {
+                        if (mode === slackMode) {
+                            return
+                        }
+                        slackInputsLeftByMode.current[slackMode] = inputs
+                        partialSetWorkflowActionConfig(
+                            node.id,
+                            switchSlackRecipientMode(inputs, mode, slackInputsLeftByMode.current[mode])
+                        )
+                    }}
                 />
             )}
             {templateId === 'template-posthog-opt-out-of-messages' && (

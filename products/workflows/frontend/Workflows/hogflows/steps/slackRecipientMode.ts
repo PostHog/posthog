@@ -24,11 +24,14 @@ export function slackRecipientMode(templateId: string | undefined): SlackRecipie
     return null
 }
 
-/** The step config for the other recipient mode. The input form fills in that template's defaults. */
+export type SlackStepInputs = Record<string, CyclotronJobInputType>
+
+/** The step config for the other recipient mode, with the inputs that mode had before it was left. */
 export function switchSlackRecipientMode(
-    inputs: Record<string, CyclotronJobInputType> | undefined,
-    mode: SlackRecipientMode
-): { template_id: string; inputs: Record<string, CyclotronJobInputType> } {
+    inputs: SlackStepInputs | undefined,
+    mode: SlackRecipientMode,
+    inputsLeftInMode: SlackStepInputs = {}
+): { template_id: string; inputs: SlackStepInputs } {
     const kept = Object.fromEntries(SHARED_INPUT_KEYS.filter((key) => inputs?.[key]).map((key) => [key, inputs![key]]))
-    return { template_id: TEMPLATE_ID_BY_MODE[mode], inputs: kept }
+    return { template_id: TEMPLATE_ID_BY_MODE[mode], inputs: { ...inputsLeftInMode, ...kept } }
 }
