@@ -161,7 +161,6 @@ Examples:
 Most topic rules live in guides under `.agents/`, not in this file.
 Before your first edit, plan, or review finding, open every guide whose area the task touches.
 Reviewing a diff counts: the diff touches the areas it changes.
-A review also applies [REVIEW.md](REVIEW.md) and every `REVIEW.md` in a parent directory of a changed file.
 Each guide's row below holds its full trigger. A section may still link one part of a guide for a rule it states.
 
 | Guide                                                                  | Read it before you write or review                                                                                                                                                                                                                                                            |
@@ -172,6 +171,10 @@ Each guide's row below holds its full trigger. A section may still link one part
 | [.agents/ci.md](.agents/ci.md)                                         | A workflow, `.nvmrc`, a publish job, event ingestion, tests that read event properties, or a flaky CI run                                                                                                                                                                                     |
 | [.agents/agent-automation.md](.agents/agent-automation.md)             | The automation of a convention, a Claude Code hook, `.claude/settings.json`, a lint-staged task, or a pre-commit check                                                                                                                                                                        |
 | [.agents/security.md](.agents/security.md)                             | Auth, secrets, encrypting or signing data, service-to-service calls, raw SQL, HogQL string building, a new external origin, an inline script under the Content Security Policy, or a PR for a security fix                                                                                    |
+
+## Code review rules
+
+A review applies [REVIEW.md](REVIEW.md) and every `REVIEW.md` in a parent directory of a changed file.
 
 ## CI / GitHub Actions
 

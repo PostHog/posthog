@@ -4,12 +4,13 @@ A `REVIEW.md` in a subdirectory adds rules only for changes under that directory
 
 ## What must-fix means here
 
-Must-fix is P0 or P1 in PostHog Review, and Important in a Claude review.
+Must-fix is the highest severity a review tool has, such as P0 or P1 in PostHog Review.
 Reserve it for a finding that would break behavior, expose data, or block a rollback: incorrect logic, a query that is not scoped to the caller's team, a secret or person data in a log line or error message, and a migration that the code running before the deploy cannot work with.
 Rate a broken rule from `AGENTS.md` or a guide by what the break causes.
 
 Style, naming, file layout, and refactoring suggestions are never must-fix.
-PostHog Review does not report them, and a Claude review reports at most five, as Nits.
+Report at most five of them, at the lowest severity.
+PostHog Review does not report them at all.
 
 ## Require evidence
 
