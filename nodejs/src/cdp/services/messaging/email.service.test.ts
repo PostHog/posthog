@@ -268,6 +268,7 @@ describe('EmailService', () => {
                 sesEndpoint: hub.SES_ENDPOINT,
                 sesTrackedConfigurationSet: hub.SES_TRACKED_CONFIGURATION_SET,
                 sesUntrackedConfigurationSet: hub.SES_UNTRACKED_CONFIGURATION_SET,
+                sesOneAttemptTeams: '*',
                 ...config,
             },
             hub.integrationManager,
@@ -864,17 +865,29 @@ describe('EmailService', () => {
                 })
             })
 
-            it('fails the job without a resend when SES records the email and answers 500', async () => {
-                ses.failWith({ acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } })
+            it.each([
+                [
+                    'fails the job without a resend',
+                    'on',
+                    '*',
+                    { error: 'Failed to send email via SES: Internal failure', sent: 1 },
+                ],
+                ['resends the email as the SDK retries', 'off', '', { error: undefined, sent: 2 }],
+            ])(
+                '%s when SES records the email and answers 500, for a team %s the one-attempt list',
+                async (_name, _list, sesOneAttemptTeams, expected) => {
+                    ses.failOnce({
+                        acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' },
+                    })
 
-                const result = await service.executeSendEmail(invocation)
+                    const result = await createService({ sesOneAttemptTeams }).executeSendEmail(invocation)
 
-                expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
-                    finished: true,
-                    error: 'Failed to send email via SES: Internal failure',
-                    sent: 1,
-                })
-            })
+                    expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
+                        finished: true,
+                        ...expected,
+                    })
+                }
+            )
 
             it.each(throttleCases)('counts an SES send that fails with %s as throttled', async (_name, fault) => {
                 const labels = { result: 'throttled' }

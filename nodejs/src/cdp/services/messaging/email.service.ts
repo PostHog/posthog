@@ -565,6 +565,7 @@ export interface EmailServiceConfig {
     workflowRunLinkTagTeams?: string
     templateTagsTeams?: string
     textPartTeams?: string
+    sesOneAttemptTeams?: string
     attachmentSendDeadlineMs?: number
     ownershipCheckTimeoutMs?: number
 }
@@ -676,6 +677,7 @@ export class EmailService {
     private stillOwnsJob: JobOwnershipCheck = () => Promise.resolve(true)
     private templateTagsTeams: ValueMatcher<number>
     private textPartTeams: ValueMatcher<number>
+    private sesOneAttemptTeams: ValueMatcher<number>
 
     constructor(
         private sesConfig: EmailServiceConfig,
@@ -705,6 +707,7 @@ export class EmailService {
         this.workflowRunLinkTagTeams = buildIntegerMatcher(this.sesConfig.workflowRunLinkTagTeams, true)
         this.templateTagsTeams = buildIntegerMatcher(this.sesConfig.templateTagsTeams, true)
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
+        this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
     }
 
     private textPart(params: CyclotronInvocationQueueParametersEmailType, teamId: number): string {
@@ -1854,7 +1857,9 @@ export class EmailService {
         }
 
         const outcome = await this.sesTransport.send(
-            deadline ? { email: sendEmailParams, files, deadline } : { email: sendEmailParams }
+            deadline
+                ? { email: sendEmailParams, files, deadline }
+                : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
         )
         return messageIdOrSendError(outcome, from.email)
     }

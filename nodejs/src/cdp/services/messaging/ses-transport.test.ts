@@ -64,6 +64,19 @@ async function metricValue(name: string, labels: Record<string, string>): Promis
     return sample?.value ?? 0
 }
 
+type RetryToken = { getRetryCount: () => number; getRetryDelay: () => number }
+
+const retryToken = (retryCount: number): RetryToken => ({ getRetryCount: () => retryCount, getRetryDelay: () => 0 })
+
+const retriesTwice = {
+    acquireInitialRetryToken: (): Promise<RetryToken> => Promise.resolve(retryToken(0)),
+    refreshRetryTokenForRetry: (token: RetryToken): Promise<RetryToken> =>
+        token.getRetryCount() < 2
+            ? Promise.resolve(retryToken(token.getRetryCount() + 1))
+            : Promise.reject(new Error('no retries left')),
+    recordSuccess: () => {},
+}
+
 const notFound: LookupAnswer = (_options, callback) =>
     callback(
         Object.assign(new Error('getaddrinfo ENOTFOUND ses.invalid'), {
@@ -116,7 +129,7 @@ describe('SesTransport', () => {
     }
 
     const sends = {
-        'an email': () => ({ email }),
+        'an email': () => ({ email, oneAttempt: true }),
         'an email with files': () => withFiles,
     }
     const sendKinds = Object.keys(sends) as (keyof typeof sends)[]
@@ -178,7 +191,7 @@ describe('SesTransport', () => {
     ] as const
 
     it.each(endingsAfterTheRequest.flatMap(([ending, end]) => sendKinds.map((kind) => [ending, kind, end] as const)))(
-        'when SES reads the request and %s, sends %s once and counts it as possibly sent',
+        'when SES reads the request and %s, sends %s once and counts it as possibly sent, also when the caller passes a retry strategy',
         async (_ending, kind, endTheConnection) => {
             let requests = 0
             const port = await listen(
@@ -190,7 +203,7 @@ describe('SesTransport', () => {
                     })
                 })
             )
-            transport = sesTransportFor({ endpoint: `http://127.0.0.1:${port}` })
+            transport = sesTransportFor({ endpoint: `http://127.0.0.1:${port}` }, { retryStrategy: retriesTwice })
             const labels = { result: 'may_have_sent' }
             const before = await metricValue('cdp_ses_send_results_total', labels)
 
@@ -372,4 +385,112 @@ describe('SesTransport', () => {
             expect(outcome).toEqual(expectedOutcome)
         }
     )
+
+    describe('an email of a team off the one-attempt list', () => {
+        const pooledSend = { email, oneAttempt: false }
+
+        it('sends each email on the same pooled connection', async () => {
+            let answered = 0
+            const ses = await sesPeer('https', (_request, response) => answerAccepted(response, `m-${++answered}`))
+            transport = sesTransportFor({ endpoint: ses.endpoint })
+
+            const first = await transport.send(pooledSend)
+            const second = await transport.send(pooledSend)
+
+            expect({ outcomes: [first.kind, second.kind], connections: ses.connections.size }).toEqual({
+                outcomes: ['accepted', 'accepted'],
+                connections: 1,
+            })
+        })
+
+        const SES = ['127.0.0.1']
+        const NOTHING_LISTENS = ['127.0.0.2', '127.0.0.3']
+        const internalFailure = [500, 'InternalFailure'] as const
+        const throttle = [429, 'TooManyRequestsException'] as const
+        const accepted = [200, ''] as const
+        const throttledRetryOfAPossiblySentEmail = {
+            kind: 'unknown',
+            message:
+                'SES throttled a retry after an earlier attempt that may have sent the email, so it is not sent again.',
+        }
+
+        it.each([
+            [
+                'answers 500, then accepts the retry',
+                [SES],
+                [internalFailure, accepted],
+                { kind: 'accepted', messageId: 'm-2' },
+                0,
+            ],
+            [
+                'answers 500, then throttles both retries',
+                [SES],
+                [internalFailure, throttle, throttle],
+                throttledRetryOfAPossiblySentEmail,
+                1,
+            ],
+            [
+                'answers 500, every address refuses the next connection, then SES throttles the last retry',
+                [SES, NOTHING_LISTENS, SES],
+                [internalFailure, throttle],
+                throttledRetryOfAPossiblySentEmail,
+                1,
+            ],
+            [
+                'every address refuses the first connection, then SES throttles both retries',
+                [NOTHING_LISTENS, SES],
+                [throttle, throttle],
+                {
+                    kind: 'not_sent',
+                    reason: 'throttled',
+                    errorName: 'TooManyRequestsException',
+                    message: 'TooManyRequestsException',
+                },
+                0,
+            ],
+        ] as const)(
+            'when SES %s, retries as the SDK does and ends as the attempts that may have reached SES say',
+            async (_name, addressesForEachLookup, answers, expectedOutcome, countedAsMayHaveSent) => {
+                const requests: number[] = []
+                const port = await listen(
+                    createServer((request, response) => {
+                        request.resume()
+                        request.on('end', () => {
+                            const [status, errorType] = answers[requests.length]
+                            requests.push(status)
+                            if (status === 200) {
+                                answerAccepted(response, `m-${requests.length}`)
+                            } else {
+                                answerSesError(response, status, errorType)
+                            }
+                        })
+                    })
+                )
+                let lookups = 0
+                lookupAnswers('ses.example.test', (options, callback) =>
+                    loopbackAddresses(
+                        ...addressesForEachLookup[Math.min(lookups++, addressesForEachLookup.length - 1)]
+                    )(options, callback)
+                )
+                transport = sesTransportFor(
+                    { endpoint: `http://ses.example.test:${port}` },
+                    { retryStrategy: retriesTwice }
+                )
+                const labels = { result: 'may_have_sent' }
+                const before = await metricValue('cdp_ses_send_results_total', labels)
+
+                const outcome = await transport.send(pooledSend)
+
+                expect({
+                    outcome,
+                    answered: requests,
+                    counted: (await metricValue('cdp_ses_send_results_total', labels)) - before,
+                }).toEqual({
+                    outcome: expectedOutcome,
+                    answered: answers.map(([status]) => status),
+                    counted: countedAsMayHaveSent,
+                })
+            }
+        )
+    })
 })

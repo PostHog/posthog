@@ -1,6 +1,6 @@
 import { SESv2Client, SESv2ClientConfig, SendEmailCommand, SendEmailCommandInput } from '@aws-sdk/client-sesv2'
 import { NodeHttpHandler } from '@smithy/node-http-handler'
-import { Agent as HttpAgent } from 'node:http'
+import { AgentOptions, Agent as HttpAgent } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
 import { Socket } from 'node:net'
 import { Duplex } from 'node:stream'
@@ -12,9 +12,11 @@ export type { MessageHeader } from '@aws-sdk/client-sesv2'
 
 export type SesEmail = SendEmailCommandInput
 
-export type SesClientOptions = Pick<SESv2ClientConfig, 'region' | 'endpoint' | 'credentials'>
+export type SesClientOptions = Pick<SESv2ClientConfig, 'region' | 'endpoint' | 'credentials' | 'retryStrategy'>
 
-export type SesSend = { email: SesEmail } | { email: SesEmail; files: LoadedAttachment[]; deadline: AbortSignal }
+export type SesSend =
+    | { email: SesEmail; oneAttempt: boolean }
+    | { email: SesEmail; files: LoadedAttachment[]; deadline: AbortSignal }
 
 const SES_THROTTLE_ERROR_NAMES = ['TooManyRequestsException', 'ThrottlingException'] as const
 export type SesThrottleErrorName = (typeof SES_THROTTLE_ERROR_NAMES)[number]
@@ -72,40 +74,42 @@ const markFailuresUntil =
         return socket
     }
 
-const ONE_REQUEST_PER_CONNECTION = { keepAlive: false, maxSockets: Infinity }
+const ONE_REQUEST_PER_CONNECTION: AgentOptions = { keepAlive: false, maxSockets: Infinity }
 
-class OneRequestPerHttpConnection extends HttpAgent {
-    constructor() {
-        super(ONE_REQUEST_PER_CONNECTION)
-    }
+const SDK_DEFAULT_POOL: AgentOptions = { keepAlive: true, maxSockets: 50 }
 
+class HttpAgentThatMarksEarlyFailures extends HttpAgent {
     override createConnection(...args: Parameters<HttpAgent['createConnection']>): Duplex | null | undefined {
         return markFailuresUntil('connect')(super.createConnection(...args))
     }
 }
 
-class OneRequestPerHttpsConnection extends HttpsAgent {
-    constructor() {
-        super(ONE_REQUEST_PER_CONNECTION)
-    }
-
+class HttpsAgentThatMarksEarlyFailures extends HttpsAgent {
     override createConnection(...args: Parameters<HttpsAgent['createConnection']>): Duplex | null | undefined {
         return markFailuresUntil('secureConnect')(super.createConnection(...args))
     }
 }
 
-const oneAttemptOnANewConnection = (): Partial<SESv2ClientConfig> => ({
-    maxAttempts: 1,
-    requestHandler: new NodeHttpHandler({
-        httpAgent: new OneRequestPerHttpConnection(),
-        httpsAgent: new OneRequestPerHttpsConnection(),
-    }),
-})
+const connectionsOf = (agent: AgentOptions): NodeHttpHandler =>
+    new NodeHttpHandler({
+        httpAgent: new HttpAgentThatMarksEarlyFailures(agent),
+        httpsAgent: new HttpsAgentThatMarksEarlyFailures(agent),
+    })
 
 type FailedSend = Exclude<SesSendOutcome, { kind: 'accepted' }>
 
+type NotSentReason = SesSendOutcomeOf<'not_sent'>['reason']
+
 const SES_DID_NOT_CONFIRM_BEFORE_THE_DEADLINE =
     'SES did not answer before the send deadline. It may have sent the email, so it is not sent again.'
+
+const AFTER_AN_ATTEMPT_THAT_MAY_HAVE_SENT = {
+    throttled: 'SES throttled a retry after an earlier attempt that may have sent the email, so it is not sent again.',
+    before_deadline:
+        'SES did not answer a retry before the send deadline, after an earlier attempt that may have sent the email, so it is not sent again.',
+    never_reached_ses:
+        'A retry never reached SES, after an earlier attempt that may have sent the email, so it is not sent again.',
+} satisfies Record<NotSentReason, string>
 
 const sesThrottleResponsesTotal = new Counter({
     name: 'cdp_ses_throttle_responses_total',
@@ -157,10 +161,14 @@ type Attempt =
     | { reached: 'ses_refused_it'; status: number }
     | { reached: 'may_have_reached_ses' }
 
-function watchTheAttempt(command: SendEmailCommand): () => Attempt {
+type Attempts = { last: Attempt; anEarlierMayHaveReachedSes: boolean }
+
+function watchTheAttempts(command: SendEmailCommand): () => Attempts {
     let attempt: Attempt = { reached: 'not_started' }
+    let anEarlierMayHaveReachedSes = false
     command.middlewareStack.add(
         (next) => async (args) => {
+            anEarlierMayHaveReachedSes ||= attempt.reached === 'may_have_reached_ses'
             attempt = { reached: 'may_have_reached_ses' }
             try {
                 const httpAnswer = await next(args)
@@ -179,12 +187,23 @@ function watchTheAttempt(command: SendEmailCommand): () => Attempt {
                 throw error
             }
         },
-        { step: FIRST_STEP_AFTER_SIGNING, priority: BENEATH_THE_DESERIALIZER, name: 'watchTheAttempt' }
+        { step: FIRST_STEP_AFTER_SIGNING, priority: BENEATH_THE_DESERIALIZER, name: 'watchTheAttempts' }
     )
-    return () => attempt
+    return () => ({ last: attempt, anEarlierMayHaveReachedSes })
 }
 
-function failedSend(attempt: Attempt, error: unknown, deadline: AbortSignal | undefined): FailedSend {
+function failedSend(
+    { last, anEarlierMayHaveReachedSes }: Attempts,
+    error: unknown,
+    deadline?: AbortSignal
+): FailedSend {
+    const failure = failedAttempt(last, error, deadline)
+    return failure.kind === 'not_sent' && anEarlierMayHaveReachedSes
+        ? { kind: 'unknown', message: AFTER_AN_ATTEMPT_THAT_MAY_HAVE_SENT[failure.reason] }
+        : failure
+}
+
+function failedAttempt(attempt: Attempt, error: unknown, deadline: AbortSignal | undefined): FailedSend {
     switch (attempt.reached) {
         case 'never_left_the_worker':
             return { kind: 'not_sent', reason: 'never_reached_ses', message: attempt.why }
@@ -244,17 +263,27 @@ function withAttachments(email: SesEmail, files: LoadedAttachment[]): SesEmail {
 }
 
 export class SesTransport {
-    private readonly client: SESv2Client
+    private readonly oneAttempt: SESv2Client
+    private readonly pooled: SESv2Client
 
-    constructor({ region, endpoint, credentials }: SesClientOptions) {
-        this.client = new SESv2Client({ region, endpoint, credentials, ...oneAttemptOnANewConnection() })
+    constructor(options: SesClientOptions) {
+        const { region, endpoint, credentials } = options
+        this.oneAttempt = new SESv2Client({
+            region,
+            endpoint,
+            credentials,
+            maxAttempts: 1,
+            requestHandler: connectionsOf(ONE_REQUEST_PER_CONNECTION),
+        })
+        this.pooled = new SESv2Client({ ...options, requestHandler: connectionsOf(SDK_DEFAULT_POOL) })
     }
 
     async send(send: SesSend): Promise<SesSendOutcome> {
         const kind: SendKind = 'files' in send ? 'files' : 'plain'
         const deadline = 'files' in send ? send.deadline : undefined
+        const client = 'files' in send || send.oneAttempt ? this.oneAttempt : this.pooled
         const command = new SendEmailCommand('files' in send ? withAttachments(send.email, send.files) : send.email)
-        const attempt = watchTheAttempt(command)
+        const attempts = watchTheAttempts(command)
         const startedAt = performance.now()
         const observeDuration = (result: 'success' | 'error'): void =>
             sesSendDurationMs
@@ -264,9 +293,9 @@ export class SesTransport {
             const response = deadline
                 ? await settleBeforeAbortEvenWhileCredentialsStall(
                       deadline,
-                      this.client.send(command, { abortSignal: deadline })
+                      client.send(command, { abortSignal: deadline })
                   )
-                : await this.client.send(command)
+                : await client.send(command)
             if (!response.MessageId) {
                 throw new Error('No messageId returned from SES')
             }
@@ -275,7 +304,7 @@ export class SesTransport {
             return { kind: 'accepted', messageId: response.MessageId }
         } catch (error: unknown) {
             observeDuration('error')
-            const failure = failedSend(attempt(), error, deadline)
+            const failure = failedSend(attempts(), error, deadline)
             if (failure.kind === 'not_sent' && failure.reason === 'throttled') {
                 sesThrottleResponsesTotal.inc({ error_code: failure.errorName })
             }
@@ -285,7 +314,8 @@ export class SesTransport {
     }
 
     destroy(): void {
-        this.client.destroy()
+        this.oneAttempt.destroy()
+        this.pooled.destroy()
     }
 }
 
