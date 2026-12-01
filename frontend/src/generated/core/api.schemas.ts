@@ -5898,6 +5898,11 @@ export interface EnterprisePropertyDefinitionApi {
     readonly group_type_index: number | null
     /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
     readonly query_usage: QueryUsageApi | null
+    /**
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, and when the values could not be loaded in time.
+     * @nullable
+     */
+    readonly example_values: readonly string[] | null
 }
 
 export interface PaginatedEnterprisePropertyDefinitionListApi {
@@ -5942,6 +5947,11 @@ export interface PatchedEnterprisePropertyDefinitionApi {
     readonly group_type_index?: number | null
     /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
     readonly query_usage?: QueryUsageApi | null
+    /**
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, and when the values could not be loaded in time.
+     * @nullable
+     */
+    readonly example_values?: readonly string[] | null
 }
 
 /**
@@ -8161,7 +8171,7 @@ export type PropertyDefinitionsListParams = {
      */
     group_type_index?: number
     /**
-     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. `example_values` adds up to three values seen recently, for event properties on the list. Pass values as repeated or comma-separated parameters.
      */
     include?: PropertyDefinitionsListIncludeItem[]
     /**
@@ -8226,6 +8236,7 @@ export type PropertyDefinitionsListIncludeItem =
     (typeof PropertyDefinitionsListIncludeItem)[keyof typeof PropertyDefinitionsListIncludeItem]
 
 export const PropertyDefinitionsListIncludeItem = {
+    ExampleValues: 'example_values',
     QueryUsage: 'query_usage',
 } as const
 

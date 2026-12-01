@@ -4803,6 +4803,8 @@ export interface PropertyDefinition {
     warehouse_origin?: WarehousePropertyOrigin | null
     /** Only set when the request asked for `include=query_usage` or sorted by query usage. */
     query_usage?: QueryUsageApi | null
+    /** Up to three recent values, only set on the list when the request asked for `include=example_values`. */
+    example_values?: string[] | null
 }
 
 export interface WarehousePropertyOrigin {

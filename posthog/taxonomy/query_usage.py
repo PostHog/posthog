@@ -49,6 +49,7 @@ MAX_DEFINITIONS_FOR_USAGE_ORDERING = 250_000
 
 class DefinitionInclude(TextChoices):
     QUERY_USAGE = "query_usage", "Query usage"
+    EXAMPLE_VALUES = "example_values", "Example values"
 
 
 INCLUDE_PARAMETER = OpenApiParameter(
@@ -57,7 +58,7 @@ INCLUDE_PARAMETER = OpenApiParameter(
     location=OpenApiParameter.QUERY,
     required=False,
     many=True,
-    enum=DefinitionInclude.values,
+    enum=[DefinitionInclude.QUERY_USAGE.value],
     description=(
         "Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the "
         "last 30 days. Pass values as repeated or comma-separated parameters."

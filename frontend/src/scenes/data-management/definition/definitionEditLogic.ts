@@ -83,6 +83,7 @@ export interface definitionEditLogicActions {
                   created_at?: string
                   description?: string
                   example?: string
+                  example_values?: null | string[]
                   hidden?: boolean
                   id: string
                   is_action?: boolean
@@ -133,6 +134,7 @@ export interface definitionEditLogicActions {
                   created_at?: string
                   description?: string
                   example?: string
+                  example_values?: null | string[]
                   hidden?: boolean
                   id: string
                   is_action?: boolean

@@ -15,6 +15,7 @@ import { DefinitionQueryUsageCell } from 'scenes/data-management/definition/usag
 import { DefinitionsSceneTabs } from 'scenes/data-management/DefinitionsSceneTabs'
 import { DefinitionHeader, getPropertyDefinitionIcon } from 'scenes/data-management/events/DefinitionHeader'
 import { propertyDefinitionsTableLogic } from 'scenes/data-management/properties/propertyDefinitionsTableLogic'
+import { PropertyExampleValues } from 'scenes/data-management/properties/PropertyExampleValues'
 import { PropertyTypeSwitch } from 'scenes/data-management/properties/PropertyTypeSwitch'
 import { verifiedFilterFromOption, verifiedFilterValue, verifiedOptions } from 'scenes/data-management/utils'
 import { sceneConfigurations } from 'scenes/scenes'
@@ -91,6 +92,13 @@ export function PropertyDefinitionsTable(): JSX.Element {
         },
         ...(showQueryUsage
             ? [
+                  {
+                      title: 'Examples',
+                      key: 'example_values',
+                      render: function Render(_, definition: PropertyDefinition) {
+                          return <PropertyExampleValues values={definition.example_values} />
+                      },
+                  } as LemonTableColumn<PropertyDefinition, keyof PropertyDefinition | undefined>,
                   {
                       title: 'Queries · 30d',
                       key: 'query_usage',

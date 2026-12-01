@@ -50,6 +50,12 @@ from posthog.taxonomy.definition_listing import (
     definition_read_db_alias,
 )
 from posthog.taxonomy.definition_search import search_plan
+from posthog.taxonomy.property_examples import (
+    EXAMPLE_VALUES_CONTEXT_KEY,
+    PROPERTY_INCLUDE_PARAMETER,
+    ExampleValuesFieldMixin,
+    fetch_example_values,
+)
 from posthog.taxonomy.query_usage import (
     INCLUDE_PARAMETER,
     MAX_DEFINITIONS_FOR_USAGE_ORDERING,
@@ -792,7 +798,11 @@ ALWAYS_EXCLUDED_EVENT_PROPERTIES = set(
 
 
 class PropertyDefinitionSerializer(
-    PropertyDefinitionTypeSerializerMixin, QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
+    PropertyDefinitionTypeSerializerMixin,
+    QueryUsageFieldMixin,
+    ExampleValuesFieldMixin,
+    TaggedItemSerializerMixin,
+    serializers.ModelSerializer,
 ):
     warehouse_origin = serializers.JSONField(
         read_only=True,
@@ -816,6 +826,7 @@ class PropertyDefinitionSerializer(
             "type",
             "group_type_index",
             "query_usage",
+            "example_values",
         )
 
     def validate(self, data):
@@ -1093,12 +1104,30 @@ class PropertyDefinitionViewSet(
 
     def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
         serializer = super().get_serializer(*args, **kwargs)
-        if args and self._wants_query_usage():
-            definitions = list(args[0]) if kwargs.get("many") else [args[0]]
+        if not args:
+            return serializer
+        definitions = list(args[0]) if kwargs.get("many") else [args[0]]
+        if self._wants_query_usage():
             serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id(
                 definitions, with_previous=self.action == "retrieve"
             )
+        if self.action == "list" and DefinitionInclude.EXAMPLE_VALUES in requested_includes(self.request):
+            examples = self._example_values_by_name(definitions)
+            if examples is not None:
+                serializer.context[EXAMPLE_VALUES_CONTEXT_KEY] = examples
         return serializer
+
+    def _example_values_by_name(self, definitions: list[PropertyDefinition]) -> dict[str, list[str]] | None:
+        # Hidden and restricted properties keep their values out of the list.
+        restricted = self._get_restricted_property_names("event")
+        names = [
+            definition.name
+            for definition in definitions
+            if definition.type == PropertyDefinition.Type.EVENT
+            and not getattr(definition, "hidden", False)
+            and definition.name not in restricted
+        ]
+        return fetch_example_values(self.team, names)
 
     def _wants_query_usage(self) -> bool:
         if self.action not in ("list", "retrieve"):
@@ -1172,7 +1201,7 @@ class PropertyDefinitionViewSet(
         )
         return EnterprisePropertyDefinition.from_metadata(non_enterprise_property, metadata)
 
-    @extend_schema(parameters=[PropertyDefinitionQuerySerializer, INCLUDE_PARAMETER])
+    @extend_schema(parameters=[PropertyDefinitionQuerySerializer, PROPERTY_INCLUDE_PARAMETER])
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         event_type = request.query_params.get("type", "event")
 

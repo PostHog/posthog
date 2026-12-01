@@ -23,6 +23,8 @@ import { groupsModel } from '../../../models/groupsModel'
 import type { Noun } from '../../../models/groupsModel'
 import type { GroupType, GroupTypeIndex } from '../../../types'
 
+const LIST_INCLUDES = 'query_usage,example_values'
+
 export interface Filters {
     property: string
     type: string
@@ -237,7 +239,7 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
 
                     if (!url) {
                         url = api.propertyDefinitions.determineListEndpoint(
-                            values.showQueryUsage ? { include: 'query_usage' } : {}
+                            values.showQueryUsage ? { include: LIST_INCLUDES } : {}
                         )
                     }
                     cache.propertiesStartTime = performance.now()
@@ -310,7 +312,7 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                 group_type_index: values.filters.group_type_index,
                 verified: values.filters.verified,
                 ordering: values.showQueryUsage ? values.filters.ordering : undefined,
-                include: values.showQueryUsage ? 'query_usage' : undefined,
+                include: values.showQueryUsage ? LIST_INCLUDES : undefined,
                 tags: values.filters.tags?.length ? JSON.stringify(values.filters.tags) : undefined,
             }
             actions.loadPropertyDefinitions(

@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from typing import Any, Optional, Union, cast
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, run_clickhouse_statement_in_parallel
@@ -10,6 +11,7 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.clickhouse.client import sync_execute
 from posthog.hogql_queries.utils.event_usage import PROPERTY_USAGE_APP_SOURCE
 from posthog.models import ActivityLog, Organization, Team
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
@@ -1374,3 +1376,36 @@ class TestPropertyDefinitionQueryUsage(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == expected_status
         assert response.json()["code"] == expected_code
+
+
+class TestPropertyDefinitionExampleValues(ClickhouseTestMixin, APIBaseTest):
+    def test_lists_the_first_values_of_visible_event_properties(self) -> None:
+        from ee.models.property_definition import EnterprisePropertyDefinition
+
+        PropertyDefinition.objects.create(team=self.team, name="plan", type=PropertyDefinition.Type.EVENT)
+        PropertyDefinition.objects.create(team=self.team, name="never_seen", type=PropertyDefinition.Type.EVENT)
+        EnterprisePropertyDefinition.objects.create(
+            team=self.team, name="secret", type=PropertyDefinition.Type.EVENT, hidden=True
+        )
+        now = datetime.now()
+        sync_execute(
+            "INSERT INTO property_values (team_id, property_type, property_key, property_value, property_count, last_seen) VALUES",
+            [
+                (self.team.pk, "event", "plan", value, 1, now)
+                # An unmerged duplicate must not take one of the three places.
+                for value in ("pro", "free", "enterprise", "basic", "basic")
+            ]
+            + [(self.team.pk, "event", "secret", "hunter2", 1, now)],
+        )
+
+        response = self.client.get(
+            f"/api/projects/{self.team.pk}/property_definitions/", {"type": "event", "include": "example_values"}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        examples = {row["name"]: row["example_values"] for row in response.json()["results"]}
+        assert (examples["plan"], examples["never_seen"], examples["secret"]) == (
+            ["basic", "enterprise", "free"],
+            [],
+            None,
+        )
