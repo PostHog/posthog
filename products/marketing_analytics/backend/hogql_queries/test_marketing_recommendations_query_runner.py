@@ -84,17 +84,6 @@ SESSION_START_MS = 1768478400000  # 2026-01-15 12:00 UTC
 
 
 class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, BaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-        # Fixtures use small counts, so only the tests of the data floors keep the defaults.
-        self._set_thresholds(1, 1)
-
-    def _set_thresholds(self, min_campaign_conversions: int | None, min_clicks: int | None) -> None:
-        config = self.team.marketing_analytics_config
-        config.recommendation_min_campaign_conversions = min_campaign_conversions
-        config.recommendation_min_clicks = min_clicks
-        config.save()
-
     def _table(self, name: str, columns: dict[str, str], csv: str) -> str:
         with TemporaryDirectory() as directory:
             path = Path(directory) / f"{name}.csv"
@@ -156,12 +145,13 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         if has_status:
             stats_columns["segments_ad_network_type"] = "String"
             stats_rows = [f"{row},SEARCH" for row in stats_rows] + [
-                "1,2026-01-16,1000000000,10,SEARCH",
+                "1,2026-01-16,1000000000,20,SEARCH",
                 "1,2026-01-15,500000000,0,SEARCH_PARTNERS",
+                f"{count},2026-01-16,0,20,SEARCH",
                 # Extra spend is judged on 30 days that end a week before the selected dates, against the 30 before
                 # them, and only once every day of that earlier period is synced.
                 f"{count},2025-12-28,0,30,SEARCH",
-                f"{count},2025-11-25,500000000,16,SEARCH",
+                f"{count},2025-11-25,500000000,36,SEARCH",
                 *(f"{count},2025-11-{day},0,0,SEARCH" for day in range(26, 31)),
                 *(f"{count},2025-12-{day:02d},0,0,SEARCH" for day in range(1, 25 if previous_fully_synced else 24)),
             ]
@@ -228,7 +218,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "metrics_cost_micros": "Int64",
                 "metrics_conversions": "Float64",
             },
-            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,30\n",
         )
 
         def run(include_resolved: bool = False, user: User | None = None) -> tuple[bool, list[tuple[str, str | None]]]:
@@ -483,7 +473,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
     @parameterized.expand(
         [
             ("primary_actions_by_default", None, BOTH_SPLITS, "alpha", 100.0, "target_cpa", []),
-            ("selected_secondary_action", [SIGNUP], BOTH_SPLITS, "beta", 200.0, "campaign", []),
+            ("selected_secondary_action", [SIGNUP], BOTH_SPLITS, "beta", 200.0, "account", []),
             ("no_split_tables", [SIGNUP], (), "alpha", 100.0, "target_cpa", ["conversion_action_tables_not_synced"]),
             (
                 "only_campaign_split",
@@ -503,14 +493,14 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "target_cpa",
                 [],
             ),
-            ("manager_account_action", [MANAGER_SIGNUP], BOTH_SPLITS, "beta", 200.0, "campaign", [], MANAGER_SIGNUP),
+            ("manager_account_action", [MANAGER_SIGNUP], BOTH_SPLITS, "beta", 200.0, "account", [], MANAGER_SIGNUP),
             (
                 "performance_max_terms_without_performance_max_campaigns",
                 [SIGNUP],
                 (*BOTH_SPLITS, "performance_max"),
                 "beta",
                 200.0,
-                "campaign",
+                "account",
                 [],
             ),
             (
@@ -1035,7 +1025,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             },
             "ad_group_id,segments_date,metrics_cost_micros,metrics_clicks,metrics_conversions\n"
             "11,2026-01-15,300000000,200,0\n"
-            "12,2026-01-15,300000000,200,20\n"
+            "12,2026-01-15,300000000,200,40\n"
             "13,2026-01-15,300000000,200,0\n"
             # Spend after the selected dates does not count.
             "11,2026-02-05,900000000,500,30\n",
@@ -1161,7 +1151,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
         ]
 
-    def test_customer_goals_and_data_floors_change_the_cache_key(self) -> None:
+    def test_marking_a_goal_as_customer_changes_the_cache_key(self) -> None:
         def cache_key() -> str:
             return MarketingAnalyticsRecommendationsQueryRunner(
                 query=MarketingAnalyticsRecommendationsQuery(dateRange=DateRange(date_from="2026-01-01")),
@@ -1182,10 +1172,8 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         before = cache_key()
         self.team.marketing_analytics_config.conversion_goals = [{**goal, "counts_as_customer": True}]
         self.team.marketing_analytics_config.save()
-        with_customers = cache_key()
-        self._set_thresholds(None, None)
 
-        assert len({before, with_customers, cache_key()}) == 3
+        assert cache_key() != before
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):

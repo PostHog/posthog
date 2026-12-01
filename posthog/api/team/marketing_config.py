@@ -27,7 +27,6 @@ from posthog.schema import (
 from posthog.models import TeamMarketingAnalyticsConfig
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
-from products.marketing_analytics.backend.facade.api import DEFAULT_MIN_CAMPAIGN_CONVERSIONS, DEFAULT_MIN_CLICKS
 
 # The filters a conversion goal can carry, rather than every filter HogQL knows about. The goal
 # runtime resolves these through `property_to_expr` with an event scope, where `revenue_analytics`
@@ -139,15 +138,6 @@ class MarketingAnalyticsCampaignFieldPreferencesField(serializers.JSONField):
     pass
 
 
-class RecommendationThresholdDefaultsSerializer(serializers.Serializer):
-    min_campaign_conversions = serializers.IntegerField(
-        help_text="Conversions a campaign needs when recommendation_min_campaign_conversions is null."
-    )
-    min_clicks = serializers.IntegerField(
-        help_text="Clicks a search term or ad group needs when recommendation_min_clicks is null."
-    )
-
-
 class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAccessControlSerializerMixin):
     sources_map = MarketingAnalyticsSourcesMapField(
         required=False,
@@ -203,29 +193,6 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
             "in campaign_name_mappings still take precedence."
         ),
     )
-    recommendation_min_campaign_conversions = serializers.IntegerField(
-        required=False,
-        allow_null=True,
-        min_value=1,
-        max_value=10000,
-        help_text=(
-            "Conversions a campaign needs in the selected dates before Google Ads recommendations judge its cost per "
-            "conversion. Null uses the default in recommendation_threshold_defaults."
-        ),
-    )
-    recommendation_min_clicks = serializers.IntegerField(
-        required=False,
-        allow_null=True,
-        min_value=1,
-        max_value=100000,
-        help_text=(
-            "Clicks a search term or ad group needs in the selected dates before Google Ads recommendations judge how "
-            "it performs. Null uses the default in recommendation_threshold_defaults."
-        ),
-    )
-    recommendation_threshold_defaults = serializers.SerializerMethodField(
-        help_text="The data floors recommendations use when the two recommendation_min_* settings are null."
-    )
 
     class Meta:
         model = TeamMarketingAnalyticsConfig
@@ -238,17 +205,7 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
             "campaign_name_mappings",
             "custom_source_mappings",
             "campaign_field_preferences",
-            "recommendation_min_campaign_conversions",
-            "recommendation_min_clicks",
-            "recommendation_threshold_defaults",
         ]
-
-    @extend_schema_field(RecommendationThresholdDefaultsSerializer)
-    def get_recommendation_threshold_defaults(self, instance: TeamMarketingAnalyticsConfig) -> dict[str, int]:
-        return {
-            "min_campaign_conversions": DEFAULT_MIN_CAMPAIGN_CONVERSIONS,
-            "min_clicks": DEFAULT_MIN_CLICKS,
-        }
 
     def to_internal_value(self, data):
         internal_value = super().to_internal_value(data)
@@ -301,10 +258,6 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
 
         if "campaign_field_preferences" in validated_data:
             instance.campaign_field_preferences = validated_data["campaign_field_preferences"]
-
-        for field in ("recommendation_min_campaign_conversions", "recommendation_min_clicks"):
-            if field in validated_data:
-                setattr(instance, field, validated_data[field])
 
         instance.save()
         return instance

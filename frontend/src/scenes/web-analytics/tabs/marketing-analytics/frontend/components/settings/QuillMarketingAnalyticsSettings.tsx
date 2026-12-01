@@ -8,7 +8,6 @@ import { AttributionSettings } from './AttributionSettings'
 import { ConversionGoalsConfiguration } from './ConversionGoalsConfiguration'
 import { ExternalDataSourceConfiguration } from './ExternalDataSourceConfiguration'
 import { MarketingIntegrationAdvancedSettings } from './MarketingIntegrationAdvancedSettings'
-import { RecommendationThresholdsSettings } from './RecommendationThresholdsSettings'
 
 export function QuillMarketingAnalyticsSettings({ hideBaseCurrency }: { hideBaseCurrency: boolean }): JSX.Element {
     return (
@@ -19,8 +18,6 @@ export function QuillMarketingAnalyticsSettings({ hideBaseCurrency }: { hideBase
             <ConversionGoalsConfiguration />
             <Separator />
             <AttributionSettings />
-            <Separator />
-            <RecommendationThresholdsSettings />
             {!hideBaseCurrency && (
                 <>
                     <Separator />

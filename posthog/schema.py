@@ -2468,14 +2468,6 @@ class MarketingAnalyticsRecommendationStep(BaseModel):
     )
 
 
-class MarketingAnalyticsRecommendationThresholdDefaults(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    min_campaign_conversions: float
-    min_clicks: float
-
-
 class MarketingAnalyticsSearchConversion(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -34659,9 +34651,6 @@ class MarketingAnalyticsConfig(BaseModel):
     conversion_goals: list[ConversionGoalFilter1 | ConversionGoalFilter2 | ConversionGoalFilter3] | None = None
     custom_source_mappings: dict[str, list[str]] | None = None
     filter_test_accounts: bool | None = None
-    recommendation_min_campaign_conversions: float | None = None
-    recommendation_min_clicks: float | None = None
-    recommendation_threshold_defaults: MarketingAnalyticsRecommendationThresholdDefaults | None = None
     sources_map: dict[str, SourceMap] | None = None
 
 

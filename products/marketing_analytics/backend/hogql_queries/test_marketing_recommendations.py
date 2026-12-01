@@ -38,7 +38,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     recommend,
 )
 from products.marketing_analytics.backend.hogql_queries.recommendation_identity import validate_identity
-from products.marketing_analytics.backend.hogql_queries.recommendation_thresholds import RecommendationThresholds
+from products.marketing_analytics.backend.hogql_queries.recommendation_settings import RecommendationSettings
 
 COPY = ("Product analytics for teams", "Understand your users")
 TRADEMARK = PolicyTopic(topic="TRADEMARKS_IN_AD_TEXT", type="PROHIBITED", texts=("Acme", "Acme Pro"))
@@ -83,8 +83,8 @@ def _term(
 
 
 # Fixtures use small counts, so only the tests of the data floors set them.
-LOW_DATA_THRESHOLDS = RecommendationThresholds(min_campaign_conversions=1, min_clicks=0)
-FLOORS = RecommendationThresholds(min_campaign_conversions=15, min_clicks=100)
+LOW_DATA_SETTINGS = RecommendationSettings(min_campaign_conversions=1, min_clicks=0)
+FLOORS = RecommendationSettings(min_campaign_conversions=15, min_clicks=100)
 
 
 def _inputs(
@@ -94,7 +94,7 @@ def _inputs(
     term_keywords: tuple[TermKeywordStats, ...] = (),
     ranking_pages: tuple[RankingPage, ...] = (),
     keywords: tuple[Keyword, ...] = (),
-    thresholds: RecommendationThresholds = LOW_DATA_THRESHOLDS,
+    settings: RecommendationSettings = LOW_DATA_SETTINGS,
 ) -> RecommendationInputs:
     return RecommendationInputs(
         keywords=keywords,
@@ -107,7 +107,7 @@ def _inputs(
         currency="USD",
         days=30,
         customer_id="1234567890",
-        thresholds=thresholds,
+        settings=settings,
     )
 
 
@@ -230,7 +230,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             }
         )
         rules = [
-            rec for rec in recommend(_inputs((campaign,), terms, thresholds=FLOORS)) if rec.rule == "budget_constrained"
+            rec for rec in recommend(_inputs((campaign,), terms, settings=FLOORS)) if rec.rule == "budget_constrained"
         ]
         assert bool(rules) == expected
         if expected:
@@ -451,7 +451,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             _term("waste", "c1", cost=300, conversions=0),
         )
 
-        waste = next(rec for rec in recommend(_inputs(campaigns, terms, thresholds=FLOORS)) if rec.subject == "waste")
+        waste = next(rec for rec in recommend(_inputs(campaigns, terms, settings=FLOORS)) if rec.subject == "waste")
 
         assert waste.rule == "spend_without_conversions"
         assert waste.cpa is not None
@@ -876,8 +876,8 @@ class TestMarketingRecommendations(SimpleTestCase):
         assert '"cheap keeper"' in steps[2].text
         assert "costly converter" not in steps[2].text and "cheap but excluded" not in steps[2].text
         assert all(step.linkText and step.linkText in step.text for step in steps if step.url)
-        floor = replace(LOW_DATA_THRESHOLDS, min_campaign_conversions=3)
-        assert not [rec for rec in recommend(replace(inputs, thresholds=floor)) if rec.rule == "review_campaign"]
+        floor = replace(LOW_DATA_SETTINGS, min_campaign_conversions=3)
+        assert not [rec for rec in recommend(replace(inputs, settings=floor)) if rec.rule == "review_campaign"]
 
     @parameterized.expand(
         [
@@ -980,10 +980,12 @@ class TestMarketingRecommendations(SimpleTestCase):
             "funnel analysis": (150, "gain", "estimated"),
             "cohort analysis": (300, "gain", "estimated"),
         }
-        floor = replace(LOW_DATA_THRESHOLDS, min_clicks=61)
-        assert not [
-            rec for rec in recommend(_inputs((_campaign(),), terms, thresholds=floor)) if rec.rule == "content_gap"
-        ]
+        floor = replace(LOW_DATA_SETTINGS, min_clicks=61)
+        assert {
+            rec.subject
+            for rec in recommend(_inputs((_campaign(),), terms, settings=floor))
+            if rec.rule == "content_gap"
+        } == set(gaps)
 
     @parameterized.expand(
         [
@@ -1045,7 +1047,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             (
                 "variant_of_a_search_under_the_click_floor",
                 "funnel tracking tool",
-                None,
+                "Search",
                 None,
                 None,
                 "ELIGIBLE",
@@ -1143,8 +1145,8 @@ class TestMarketingRecommendations(SimpleTestCase):
                 final_urls=("https://example.com/replay", "https://example.com/replay?id=abc", "https://example.com/"),
             ),
         )
-        thresholds = replace(LOW_DATA_THRESHOLDS, min_clicks=min_clicks)
-        inputs = replace(_inputs(campaigns, terms, organic, keywords, pages, thresholds=thresholds), ads=ads)
+        settings = replace(LOW_DATA_SETTINGS, min_clicks=min_clicks)
+        inputs = replace(_inputs(campaigns, terms, organic, keywords, pages, settings=settings), ads=ads)
 
         gaps = {
             rec.subject: (rec.campaign, rec.identity.customer_id, rec.identity.campaign_id)
@@ -1399,9 +1401,7 @@ class TestMarketingRecommendations(SimpleTestCase):
 
         recs = [
             rec
-            for rec in recommend(
-                _inputs((pmax, *search), terms, thresholds=replace(FLOORS, min_campaign_conversions=5))
-            )
+            for rec in recommend(_inputs((pmax, *search), terms, settings=replace(FLOORS, min_campaign_conversions=5)))
             if rec.level == "campaign" and rec.identity.campaign_id == "pmax"
         ]
 
@@ -1833,7 +1833,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             }
         )
 
-        rows = [rec for rec in recommend(_inputs((campaign,), thresholds=FLOORS)) if rec.rule == "search_settings"]
+        rows = [rec for rec in recommend(_inputs((campaign,), settings=FLOORS)) if rec.rule == "search_settings"]
 
         assert [(rec.subject, rec.impact, rec.impactType, len(rec.steps or [])) for rec in rows] == (
             [("Search", *expected)] if expected else []
@@ -1923,7 +1923,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             below_average_ctr_keywords=ratings.get("below_average_ctr_keywords", ()),
             below_average_relevance_keywords=ratings.get("below_average_relevance_keywords", ()),
         )
-        inputs = replace(_inputs((_campaign(**campaign),), thresholds=FLOORS), ad_groups=(ad_group,))
+        inputs = replace(_inputs((_campaign(**campaign),), settings=FLOORS), ad_groups=(ad_group,))
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "ad_copy"]
 
@@ -2005,7 +2005,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             **({"target_cpa": setup["campaign_target_cpa"]} if "campaign_target_cpa" in setup else {}),
         )
         terms = (_term("example pricing", "c1", float(setup["brand_cost"]), 0),) if "brand_cost" in setup else ()
-        inputs = replace(_inputs((campaign,), terms, thresholds=FLOORS), ad_groups=ad_groups)
+        inputs = replace(_inputs((campaign,), terms, settings=FLOORS), ad_groups=ad_groups)
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "review_ad_group" and rec.subject == "Integrations"]
 

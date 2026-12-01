@@ -40754,15 +40754,6 @@
                 "filter_test_accounts": {
                     "type": "boolean"
                 },
-                "recommendation_min_campaign_conversions": {
-                    "type": ["number", "null"]
-                },
-                "recommendation_min_clicks": {
-                    "type": ["number", "null"]
-                },
-                "recommendation_threshold_defaults": {
-                    "$ref": "#/definitions/MarketingAnalyticsRecommendationThresholdDefaults"
-                },
                 "sources_map": {
                     "additionalProperties": {
                         "$ref": "#/definitions/SourceMap"
@@ -41118,19 +41109,6 @@
                 }
             },
             "required": ["text"],
-            "type": "object"
-        },
-        "MarketingAnalyticsRecommendationThresholdDefaults": {
-            "additionalProperties": false,
-            "properties": {
-                "min_campaign_conversions": {
-                    "type": "number"
-                },
-                "min_clicks": {
-                    "type": "number"
-                }
-            },
-            "required": ["min_campaign_conversions", "min_clicks"],
             "type": "object"
         },
         "MarketingAnalyticsRecommendationsConversionSource": {

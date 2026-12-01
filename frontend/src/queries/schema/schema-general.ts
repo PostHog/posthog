@@ -9734,14 +9734,6 @@ export interface MarketingAnalyticsConfig {
     campaign_name_mappings?: Record<string, Record<string, string[]>>
     custom_source_mappings?: Record<string, string[]>
     campaign_field_preferences?: Record<string, CampaignFieldPreference>
-    recommendation_min_campaign_conversions?: number | null
-    recommendation_min_clicks?: number | null
-    recommendation_threshold_defaults?: MarketingAnalyticsRecommendationThresholdDefaults
-}
-
-export interface MarketingAnalyticsRecommendationThresholdDefaults {
-    min_campaign_conversions: number
-    min_clicks: number
 }
 
 export enum MarketingAnalyticsDrillDownLevel {

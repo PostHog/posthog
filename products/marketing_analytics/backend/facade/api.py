@@ -15,9 +15,6 @@ from products.marketing_analytics.backend.hogql_queries.recommendation_identity 
     InvalidRecommendationIdentity,
     RecommendationKey,
 )
-from products.marketing_analytics.backend.hogql_queries.recommendation_thresholds import (
-    DEFAULT_RECOMMENDATION_THRESHOLDS,
-)
 from products.marketing_analytics.backend.models.recommendation_resolution import (
     RecommendationResolution,
     RecommendationResolutionState,
@@ -28,12 +25,7 @@ from products.marketing_analytics.backend.models.recommendation_resolution impor
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
-DEFAULT_MIN_CAMPAIGN_CONVERSIONS: int = DEFAULT_RECOMMENDATION_THRESHOLDS.min_campaign_conversions
-DEFAULT_MIN_CLICKS: int = DEFAULT_RECOMMENDATION_THRESHOLDS.min_clicks
-
 __all__ = [
-    "DEFAULT_MIN_CAMPAIGN_CONVERSIONS",
-    "DEFAULT_MIN_CLICKS",
     "InvalidRecommendationIdentity",
     "RecommendationResolutionState",
     "RecommendationResolver",

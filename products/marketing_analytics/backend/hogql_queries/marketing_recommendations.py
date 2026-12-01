@@ -28,9 +28,9 @@ from products.marketing_analytics.backend.hogql_queries.recommendation_identity 
     RecommendationKey,
     recommendation_identity,
 )
-from products.marketing_analytics.backend.hogql_queries.recommendation_thresholds import (
-    DEFAULT_RECOMMENDATION_THRESHOLDS,
-    RecommendationThresholds,
+from products.marketing_analytics.backend.hogql_queries.recommendation_settings import (
+    DEFAULT_RECOMMENDATION_SETTINGS,
+    RecommendationSettings,
 )
 
 RECOMMENDATION_SOURCE_TYPES = ("GoogleAds", "GoogleSearchConsole")
@@ -435,7 +435,7 @@ class RecommendationInputs:
     active_keywords: tuple[ActiveKeyword, ...] = ()
     # None when no goal counts as customer, so PostHog cannot tell who is one.
     customer_visits: tuple[CampaignVisits, ...] | None = None
-    thresholds: RecommendationThresholds = DEFAULT_RECOMMENDATION_THRESHOLDS
+    settings: RecommendationSettings = DEFAULT_RECOMMENDATION_SETTINGS
     negative_keywords: tuple[NegativeKeyword, ...] = ()
     keyword_tracking: KeywordTracking | None = None
     ads: tuple[Ad, ...] = ()
@@ -731,8 +731,8 @@ class _Recommender:
     def __init__(self, inputs: RecommendationInputs) -> None:
         self.inputs = inputs
         self.per_month = 30 / max(inputs.days, 1)
-        self.min_conversions = inputs.thresholds.min_campaign_conversions
-        self.min_clicks = inputs.thresholds.min_clicks
+        self.min_conversions = inputs.settings.min_campaign_conversions
+        self.min_clicks = inputs.settings.min_clicks
         self.brands = brands_from_site_urls(inputs.site_urls)
         # Query rows come back in no fixed order, and the campaign that carries a shared budget's recommendation must not change between runs.
         self.campaigns = {campaign.id: campaign for campaign in sorted(inputs.campaigns, key=lambda c: c.id)}
@@ -1900,7 +1900,6 @@ class _Recommender:
             if (benchmark := benchmarks.get(term.term))
             and term.term not in self.brand_terms
             and term.conversions >= 2
-            and term.clicks >= self.min_clicks
             and term.cost / term.conversions <= benchmark.cpa
             and (not term.organic or term.organic.position > 10)
             and not self._in_striking_distance(term, competitors)
@@ -2468,7 +2467,6 @@ class _Recommender:
             )
             for term in terms
             if term.conversions > 0
-            and term.clicks >= self.min_clicks
             and term.term not in self.brand_terms
             and not ((benchmark := benchmarks.get(term.term)) and term.cost / term.conversions > benchmark.cpa)
             and (stems := _word_stems(term.term))
