@@ -25,6 +25,7 @@ from products.replay_vision.backend.api.backfills import (
     ReplayScannerBackfillViewSet,
 )
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.capacity import InFlight, backfill_dispatch_budget
 from products.replay_vision.backend.core.constants import (
     APPLY_SCANNER_WORKFLOW_NAME,
     MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
@@ -68,7 +69,6 @@ from products.replay_vision.backend.temporal.backfill_types import (
     PrepareBackfillTickOutput,
 )
 from products.replay_vision.backend.temporal.backfill_workflow import BackfillScannerWorkflow
-from products.replay_vision.backend.temporal.constants import backfill_dispatch_budget
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_types import CandidateSessionPayload
 from products.replay_vision.backend.temporal.types import CreateObservationInputs
@@ -130,7 +130,8 @@ def _make_backfill(scanner: ReplayScanner, **overrides) -> ReplayScannerBackfill
 def test_backfill_dispatch_budget_takes_the_tightest_cap(
     scanner_in_flight: int, team_in_flight: int, backfill_in_flight: int, expected: int
 ) -> None:
-    assert backfill_dispatch_budget(scanner_in_flight, team_in_flight, backfill_in_flight) == expected
+    in_flight = InFlight(team=team_in_flight, scanner=scanner_in_flight, backfill=backfill_in_flight)
+    assert backfill_dispatch_budget(in_flight) == expected
 
 
 @pytest.mark.django_db(transaction=True)

@@ -241,7 +241,7 @@ jobs:
             # gate reads this output, so the label cannot reach them while the paths
             # filter says false. Nothing under .github/ is in the backend filter, so
             # a sharding or timing script change was untestable on its own PR.
-            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true') && 'true' || 'false' }}
+            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true' || steps.filter.outputs.product_prompts_read_at_runtime == 'true' || steps.filter.outputs.core_markdown_read_at_runtime == 'true') && 'true' || 'false' }}
             timing_scripts: ${{ fromJSON(toJSON(steps.filter.outputs)).timing_scripts }}
             backend_files: ${{ steps.filter.outputs.backend_files }}
             migrations: ${{ steps.filter.outputs.migrations || 'true' }}
@@ -249,8 +249,8 @@ jobs:
             # migrations, and a step env string over 128 KiB fails the spawn (E2BIG).
             migrations_review_files: ${{ steps.filter.outputs.migrations_review_files }}
             migrations_any: ${{ steps.filter.outputs.migrations_any || 'true' }}
-            # What the replay gate in check-migrations keys off. A ClickHouse or
-            # async-migration change does not pay for a replay of a history the Django
+            # What the replay gate in check-migrations keys off. A ClickHouse
+            # migration change does not pay for a replay of a history the Django
             # planner never sees.
             migration_replay: ${{ steps.filter.outputs.migration_replay || 'true' }}
             tasks_temporal: ${{ steps.filter.outputs.tasks_temporal || 'true' }}
@@ -258,7 +258,7 @@ jobs:
             # The label has to reach discovery as well: `backend` alone only starts the
             # discover job, which then sees no legacy change and no affected product and
             # emits an empty matrix. A forced legacy change makes it test everything.
-            legacy: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || (steps.filter.outputs.legacy || 'true') }}
+            legacy: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.legacy || 'true') == 'true' || steps.filter.outputs.core_markdown_read_at_runtime == 'true') && 'true' || 'false' }}
             schema: ${{ steps.filter.outputs.schema || 'true' }}
             product_yamls: ${{ steps.filter.outputs.product_yamls || 'false' }}
             repo_invariants: ${{ steps.filter.outputs.repo_invariants || 'false' }}
@@ -305,6 +305,8 @@ jobs:
                   reuse-filters: |
                       backend
                       product_skills_read_at_runtime
+                      product_prompts_read_at_runtime
+                      core_markdown_read_at_runtime
                       legacy
                       schema
                       timing_scripts
@@ -461,10 +463,27 @@ jobs:
                         - turbo.json
                         - bin/download-mmdb
                         - bin/hogli
+                      # Skills that backend code reads at runtime. tasks hashes every product's
+                      # skills tree, so every skills file counts, and the backend filter's
+                      # '!**/*.md' exclude would veto its Markdown. CROSS_PRODUCT_SKILLS_READERS in
+                      # turbo-discover.js names the products each skills file reaches.
                       product_skills_read_at_runtime:
-                        - 'products/signals/skills/**'
-                        - 'products/review_hog/skills/**'
-                        - 'products/workflows/skills/**'
+                        - 'products/*/skills/**'
+                      # Prompts that product code sends to a model, or that its tests read. The
+                      # backend filter's '!**/*.md' exclude vetoes them, and no include can undo an
+                      # exclude, so they need a filter of their own. Any Markdown in a prompts/
+                      # directory counts, so a new prompt file needs no entry here.
+                      # isProductPromptMarkdown in turbo-discover.js matches the same files.
+                      product_prompts_read_at_runtime:
+                        - 'products/**/prompts/**/*.md'
+                        - '!products/*/frontend/**'
+                        - '!products/desktop/**'
+                      # Core Markdown that Django reads at runtime, which the backend and legacy
+                      # filters' Markdown excludes veto. It sets `legacy` as well as `backend`,
+                      # because only a legacy edit runs Django for a file outside products/.
+                      # CORE_MARKDOWN_READ_AT_RUNTIME in turbo-discover.js lists the same files.
+                      core_markdown_read_at_runtime:
+                        - posthog/templates/llms_txt.md
                       legacy:
                         # Non-product backend code — when only products/ change,
                         # turbo-discover uses Turbo query affectedness to detect changed
@@ -571,7 +590,6 @@ jobs:
                       migration_replay:
                         - '**/migrations/*.py'
                         - '!posthog/clickhouse/migrations/*.py'
-                        - '!posthog/async_migrations/migrations/*.py'
                         - 'products/db_routing.yaml'
                         - 'posthog/product_db_config.py'
                         - 'posthog/product_db_router.py'
@@ -4050,7 +4068,7 @@ jobs:
                       fi
                       # No --store-durations, because the timing data describes legacy-table runs only.
                       # shellcheck disable=SC2086
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call "${json_targets[@]}" -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call "${json_targets[@]}" \
                           "${JSON_SPLIT[@]}" \
                           "${RETRY_ARGS[@]}" -r fEsxXR \
                           --junitxml=junit-core.xml \
@@ -4073,7 +4091,7 @@ jobs:
                                           --splitting-algorithm="$SPLITTING_ALGORITHM" "${SPLIT_GRANULARITY[@]}")
                       fi
                       # shellcheck disable=SC2086
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $targets -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $targets \
                           "${SELECTED_SPLIT[@]}" \
                           "${RETRY_ARGS[@]}" -r fEsxXR \
                           --junitxml=junit-core.xml \
@@ -4089,7 +4107,7 @@ jobs:
                         full_ignores+=(--ignore=posthog/hogql_queries --ignore=posthog/hogql)
                     fi
                     # shellcheck disable=SC2086
-                    timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $full_targets -m "not async_migrations" \
+                    timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $full_targets \
                         --ignore=posthog/temporal \
                         --ignore=posthog/dags \
                         --ignore=common/hogvm/python/test \
@@ -4186,7 +4204,7 @@ jobs:
                                           --splitting-algorithm="$SPLITTING_ALGORITHM" "${SPLIT_GRANULARITY[@]}")
                       fi
                       # shellcheck disable=SC2086
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $TEMPORAL_FILES -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $TEMPORAL_FILES \
                           "${SELECTED_SPLIT[@]}" \
                           "${RETRY_ARGS[@]}" -r fEsxXR \
                           --junitxml=junit-temporal.xml \
@@ -4195,7 +4213,7 @@ jobs:
                       # No per-test pytest --timeout; rely on TEST_RUN_TIMEOUT as the single
                       # safety net. The per-test timeout also terminates the whole process, so it adds
                       # no protection beyond that bound.
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call posthog/temporal products/signals/backend/emission -m "not async_migrations" \
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call posthog/temporal products/signals/backend/emission \
                           --splits ${{ matrix.concurrency }} --group ${{ matrix.group }} \
                           --durations=100 --durations-min=1.0 --store-durations \
                           --pytest-durations=100 \
@@ -4460,7 +4478,7 @@ jobs:
                   printf '  %s\n' "${failed[@]}"
                   set +e
                   # shellcheck disable=SC2086
-                  pytest -v --tb=short --reuse-db -o junit_duration_report=call "${failed[@]}" -m "not async_migrations" \
+                  pytest -v --tb=short --reuse-db -o junit_duration_report=call "${failed[@]}" \
                       --force-reruns 2 --reruns-delay 1 -r fEsxXR \
                       --junitxml="$rerun_dir/junit.xml" \
                       $PYTEST_ARGS
