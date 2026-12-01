@@ -272,7 +272,7 @@ class PostgresProducer:
             )
         if cursor.rowcount != 1:
             raise RuntimeError(f"Could not finalize resumed queue run {run_uuid}")
-        BatchQueue.publish_inserted_batches(self._conn, cursor.fetchall())
+        BatchQueue.publish_inserted_batches(self._conn, cursor)
         self._batches_sent += 1
         self._logger.info("resumed_run_final_batch_inserted", run_uuid=run_uuid)
 
@@ -417,7 +417,7 @@ class PostgresProducer:
                     "destination_ids": json.dumps(self._destination_ids),
                 },
             )
-            BatchQueue.publish_inserted_batches(self._conn, cursor.fetchall())
+            BatchQueue.publish_inserted_batches(self._conn, cursor)
 
         self._batches_sent += 1
         if is_final_batch:

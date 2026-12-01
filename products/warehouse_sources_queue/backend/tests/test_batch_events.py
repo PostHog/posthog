@@ -210,12 +210,17 @@ def test_bulk_transition_publishes_every_event_in_order(publisher, flag_on, stre
 def test_disabled_publisher_publishes_nothing_and_builds_no_events(
     publisher, stream, flag_value: bool | None, redis_url: str
 ) -> None:
-    built = []
+    built: list[int] = []
+
+    def build() -> list[BatchEvent]:
+        built.append(1)
+        return [_event()]
+
     with (
         override_settings(WAREHOUSE_SOURCES_QUEUE_EVENTS_REDIS_URL=redis_url),
         patch.object(batch_events, "feature_enabled_or_false", return_value=flag_value),
     ):
-        publish_batch_events(_conn(), lambda: built.append(1) or [_event()])
+        publish_batch_events(_conn(), build)
 
     assert built == []
     assert _entries(publisher, stream) == []

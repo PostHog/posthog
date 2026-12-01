@@ -19,7 +19,7 @@ import json
 import time
 import random
 import threading
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1716,16 +1716,17 @@ class BatchQueue:
             },
         )
         rows = await cursor.fetchall()
-        BatchQueue.publish_inserted_batches(conn, rows)
+        publish_batch_events(conn, lambda: events_from_rows(rows, error_class=None))
         batch_id: str = str(rows[0][0])
         return batch_id
 
     @staticmethod
-    def publish_inserted_batches(
-        conn: psycopg.Connection[Any] | psycopg.AsyncConnection[Any], rows: Sequence[Sequence[Any]]
-    ) -> None:
-        """Publish 'pending' events for rows that an INSERT returned with ``INSERTED_BATCH_RETURNING_SQL``."""
-        publish_batch_events(conn, lambda: events_from_rows(rows, error_class=None))
+    def publish_inserted_batches(conn: psycopg.Connection[Any], cursor: psycopg.Cursor[Any]) -> None:
+        """Publish 'pending' events for the rows of an INSERT that ends with ``INSERTED_BATCH_RETURNING_SQL``.
+
+        The cursor is read only when publishing is on, so a disabled publisher adds no work to the insert.
+        """
+        publish_batch_events(conn, lambda: events_from_rows(cursor.fetchall(), error_class=None))
 
     # -- reads (consumer side) -------------------------------------------------
 

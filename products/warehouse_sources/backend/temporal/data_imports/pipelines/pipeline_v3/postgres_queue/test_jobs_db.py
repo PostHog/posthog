@@ -3413,8 +3413,9 @@ class _BatchStream:
             for _, fields in self._client.xrange(settings.WAREHOUSE_SOURCES_QUEUE_EVENTS_STREAM)
         ]
 
-    def transitions(self) -> list[tuple[str, str, str, str]]:
-        return [(e["batch_id"], e["state"], e["attempt"], e["error_class"]) for e in self.read()]
+    def transitions(self) -> list[dict[str, str]]:
+        keys = ("batch_id", "state", "attempt", "error_class")
+        return [{key: entry[key] for key in keys} for entry in self.read()]
 
 
 @pytest.fixture
@@ -3497,7 +3498,10 @@ class TestBatchEvents:
         claimed = await _claim(conn)
 
         assert {str(b.id) for b in claimed} == {first, second}
-        assert batch_stream.transitions() == [(first, "claimed", "0", ""), (second, "claimed", "0", "")]
+        assert batch_stream.transitions() == [
+            {"batch_id": first, "state": "claimed", "attempt": "0", "error_class": ""},
+            {"batch_id": second, "state": "claimed", "attempt": "0", "error_class": ""},
+        ]
 
     @pytest.mark.parametrize("guarded", [False, True])
     @pytest.mark.asyncio
@@ -3587,7 +3591,9 @@ class TestBatchEvents:
         )
 
         assert marked == 1
-        assert batch_stream.transitions() == [(bid, "executing", "2", "shutdown")]
+        assert batch_stream.transitions() == [
+            {"batch_id": bid, "state": "executing", "attempt": "2", "error_class": "shutdown"}
+        ]
 
     @pytest.mark.asyncio
     async def test_flag_off_publishes_nothing(self, conn, sync_conn, batch_stream):
