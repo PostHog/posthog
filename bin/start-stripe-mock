@@ -5,18 +5,11 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT/services/stripe-mock"
 
 unset VIRTUAL_ENV
-# Keep the environment outside Uvicorn's recursive reload root.
-export UV_PROJECT_ENVIRONMENT="$REPO_ROOT/.flox/cache/stripe-mock-venv"
-mkdir -p "$(dirname "$UV_PROJECT_ENVIRONMENT")"
-if [[ -e .venv || -L .venv ]]; then
-    legacy_venv=$(mktemp -d "$(dirname "$UV_PROJECT_ENVIRONMENT")/stripe-mock-legacy.XXXXXX")
-    mv .venv "$legacy_venv/venv"
-    echo "Moved the old Stripe mock virtual environment to $legacy_venv/venv"
-fi
+export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
 
 uv sync --quiet
 
-exec "$UV_PROJECT_ENVIRONMENT/bin/uvicorn" stripe_mock.main:app \
+exec .venv/bin/uvicorn stripe_mock.main:app \
     --host 0.0.0.0 \
     --port "${STRIPE_MOCK_PORT:-12111}" \
     --reload \

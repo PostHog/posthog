@@ -28,15 +28,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 (cd "$REPO_ROOT/services/mcp" && pnpm run --silent build:cli:catalog >/dev/null 2>&1 ||
     echo "Couldn't build the CLI tool catalog. Run: pnpm --filter=@posthog/mcp run build:cli:catalog" >&2) &
 
-# Granian's ignore filter runs after watchfiles registers recursive watches.
-product_paths=$(python "$REPO_ROOT/bin/product_reload_paths.py" ./products)
-product_reload_args=()
-while IFS= read -r path; do
-    if [[ -n "$path" ]]; then
-        product_reload_args+=(--reload-paths "$path")
-    fi
-done <<< "$product_paths"
-
 # --workers-kill-timeout bounds the reload. Granian defaults it to disabled, which means it joins
 # the old worker with no timeout and only escalates to a hard kill when the flag is set. An open SSE
 # stream (an agent run log held by a browser tab) never finishes on its own, so without this the
@@ -48,7 +39,7 @@ python ${DEBUG:+ -m debugpy --listen 127.0.0.1:5678} -m granian \
     --reload \
     --reload-paths ./posthog \
     --reload-paths ./ee \
-    "${product_reload_args[@]}" \
+    --reload-paths ./products \
     --reload-paths ./frontend/src/products.json \
     --host $HOST_BIND \
     --log-level debug \
