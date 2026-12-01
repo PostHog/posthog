@@ -14281,6 +14281,24 @@ export namespace Schemas {
      * Mapping of external data source id to that source's column mapping.
      */
     export type MarketingAnalyticsSourceMapping = Record<string, SourceMap>;
+    export type MarketingAnalyticsTargetCpa = {
+        /**
+         * Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used.
+         */
+        conversionUnit: string;
+        /**
+         * Currency of the ad account when the target was saved.
+         */
+        currency: string;
+        value: number;
+    };
+    /**
+     * Target CPA per Google Ads customer id.
+     */
+    export type MarketingAnalyticsTargetCpaByAccount = Record<
+        string,
+        MarketingAnalyticsTargetCpa
+    >;
     export type MinimalPerson = {
         /**
          * Numeric person ID.
@@ -17684,39 +17702,18 @@ export namespace Schemas {
         events: unknown;
         filter_test_accounts: boolean;
     }>;
-    export type RecommendationThresholdDefaults = {
-        /**
-         * Conversions a campaign needs when recommendation_min_campaign_conversions is null.
-         */
-        min_campaign_conversions: number;
-        /**
-         * Clicks a search term or ad group needs when recommendation_min_clicks is null.
-         */
-        min_clicks: number;
-    };
-    export type TeamMarketingAnalyticsConfig = {
-        sources_map?: MarketingAnalyticsSourceMapping | undefined;
-        conversion_goals?: MarketingAnalyticsConversionGoalList | undefined;
-        attribution_window_days?: number | undefined;
-        attribution_mode?: AttributionModeEnum | undefined;
-        filter_test_accounts?: boolean | undefined;
-        campaign_name_mappings?:
-            | MarketingAnalyticsCampaignNameMappings
-            | undefined;
-        custom_source_mappings?:
-            | MarketingAnalyticsCustomSourceMappings
-            | undefined;
-        campaign_field_preferences?:
-            | MarketingAnalyticsCampaignFieldPreferences
-            | undefined;
-        recommendation_min_campaign_conversions?: (number | null) | undefined;
-        recommendation_min_clicks?: (number | null) | undefined;
-        /**
-         * The data floors recommendations use when the two recommendation_min_* settings are null.
-         */
-        recommendation_threshold_defaults: RecommendationThresholdDefaults &
-            unknown;
-    };
+    export type TeamMarketingAnalyticsConfig = Partial<{
+        sources_map: MarketingAnalyticsSourceMapping;
+        conversion_goals: MarketingAnalyticsConversionGoalList;
+        attribution_window_days: number;
+        attribution_mode: AttributionModeEnum;
+        filter_test_accounts: boolean;
+        campaign_name_mappings: MarketingAnalyticsCampaignNameMappings;
+        custom_source_mappings: MarketingAnalyticsCustomSourceMappings;
+        campaign_field_preferences: MarketingAnalyticsCampaignFieldPreferences;
+        brand_names: Array<string> | null;
+        target_cpa_by_account: MarketingAnalyticsTargetCpaByAccount | null;
+    }>;
     export type TeamCustomerAnalyticsPinnedAccountProperty = {
         /**
          * Type of this default pinned account property: a custom property, a relationship, or a built-in account field.
