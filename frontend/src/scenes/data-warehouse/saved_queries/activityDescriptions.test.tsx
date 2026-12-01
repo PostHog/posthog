@@ -10,7 +10,8 @@ import { dataWarehouseSavedQueryActivityDescriber } from './activityDescriptions
 function describeText(
     changes: ActivityChange[],
     activity: string = 'updated',
-    trigger: ActivityLogItem['detail']['trigger'] = null
+    trigger: ActivityLogItem['detail']['trigger'] = null,
+    context: ActivityLogItem['detail']['context'] = null
 ): string {
     const logItem: ActivityLogItem = {
         user: { first_name: 'Max', last_name: 'Hog', email: 'max@posthog.com' },
@@ -18,7 +19,7 @@ function describeText(
         created_at: '2026-03-01T00:00:00Z',
         scope: ActivityScope.DATA_WAREHOUSE_SAVED_QUERY,
         item_id: '7',
-        detail: { name: 'daily view', changes, merge: null, trigger },
+        detail: { name: 'daily view', changes, merge: null, trigger, context },
     }
     const { description } = dataWarehouseSavedQueryActivityDescriber(logItem)
     const { container } = render(<>{description}</>)
@@ -95,11 +96,8 @@ describe('dataWarehouseSavedQueryActivityDescriber', () => {
             describeText(
                 [change('query', { query: 'select 1 from stg' }, { query: 'select 1 from staging' })],
                 'updated',
-                {
-                    job_type: 'model_rename',
-                    job_id: 'renamed-view-id',
-                    payload: { old_name: 'stg', new_name: 'staging' },
-                }
+                null,
+                { renamed_model_id: 'renamed-view-id', old_name: 'stg', new_name: 'staging' }
             )
         ).toBe('Max Hog updated the query on daily view because the view stg was renamed to staging')
     })

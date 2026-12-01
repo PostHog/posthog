@@ -2862,7 +2862,9 @@ class TestSavedQuery(APIBaseTest):
             time_machine.travel(renamed_at, tick=False),
         ):
             response = self.client.post(
-                f"{url}/rename/", {"name": "staging.signups", "plan_token": plan.json()["plan_token"]}
+                f"{url}/rename/",
+                {"name": "staging.signups", "plan_token": plan.json()["plan_token"]},
+                headers={"x-posthog-intent": "Renaming the signups staging view"},
             )
         # Once before the locks, once under them, once for the response.
         assert create_for.call_count == 3
@@ -2888,10 +2890,15 @@ class TestSavedQuery(APIBaseTest):
             (change["field"], change["before"], change["after"])
             for change in cast(dict[str, Any], rewrite_activity.detail)["changes"]
         ] == [("query", dependent.query, {"kind": "HogQLQuery", "query": after})]
+        assert cast(dict[str, Any], rewrite_activity.detail)["context"] == {
+            "renamed_model_id": str(renamed.id),
+            "old_name": "stg_signups",
+            "new_name": "staging.signups",
+        }
         assert cast(dict[str, Any], rewrite_activity.detail)["trigger"] == {
-            "job_type": "model_rename",
-            "job_id": str(renamed.id),
-            "payload": {"old_name": "stg_signups", "new_name": "staging.signups"},
+            "job_type": "agent",
+            "job_id": "",
+            "payload": {"intent": "Renaming the signups staging view"},
         }
         stored = DataWarehouseSavedQuery.objects.get(id=dependent.id)
         assert stored.query == {"kind": "HogQLQuery", "query": after}

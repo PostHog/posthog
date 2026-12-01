@@ -16,7 +16,7 @@ from posthog.hogql.errors import BaseHogQLError, CompilationBudgetExceededError
 
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
-from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, log_activity
+from posthog.models.activity_logging.activity_log import ActivityContextBase, Change, Detail, log_activity
 
 from products.data_modeling.backend.facade.contracts import (
     ModelRenameBlocked,
@@ -52,8 +52,15 @@ from products.data_tools.backend.facade.models import DataWarehouseJoin
 MANAGED_VIEW_RENAME_REFUSAL = "Cannot update a query from a managed viewset"
 ENDPOINT_VIEW_RENAME_REFUSAL = "This view belongs to an endpoint, so it cannot be renamed."
 TOO_MANY_VIEWS_TO_CHECK = "This rename affects too many views to check at once."
-# Also read by the frontend saved query activity describer, so keep the two in sync.
-MODEL_RENAME_JOB_TYPE = "model_rename"
+
+
+# Read by the frontend saved query activity describer, so keep the two in sync. It is the context, not the
+# trigger, so that the request's verified or agent trigger still attaches to the entry.
+@frozen(slots=False)
+class ModelRenameContext(ActivityContextBase):
+    renamed_model_id: str
+    old_name: str
+    new_name: str
 
 
 def _refusal(saved_query: DataWarehouseSavedQuery) -> str | None:
@@ -448,10 +455,8 @@ def apply_model_rename(
     plan = computed.plan
     _accept(plan, plan_token, authorize)
     # Without it, a rewritten model's entry reads as a hand edit of its query by `user`.
-    trigger = Trigger(
-        job_type=MODEL_RENAME_JOB_TYPE,
-        job_id=str(computed.renamed.id),
-        payload={"old_name": computed.renamed.name, "new_name": new_name},
+    context = ModelRenameContext(
+        renamed_model_id=str(computed.renamed.id), old_name=computed.renamed.name, new_name=new_name
     )
     for rewrite in computed.rewrites:
         before_query = dict(rewrite.dependent.query or {})
@@ -476,7 +481,7 @@ def apply_model_rename(
                         after=rewrite.dependent.query,
                     )
                 ],
-                trigger=trigger,
+                context=context,
             ),
         )
     for join, renamed_join in zip(computed.joins, plan.joins, strict=True):

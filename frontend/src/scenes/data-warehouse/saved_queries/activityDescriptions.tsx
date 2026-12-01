@@ -250,13 +250,20 @@ function describePlanFloorClamp(logItem: ActivityLogItem, viewName: JSX.Element)
     }
 }
 
-// A rename of another view rewrote this view's query to read the new name; without the trigger check the
-// rewrite reads as a hand edit. job_type must stay in sync with MODEL_RENAME_JOB_TYPE in
+// A rename of another view rewrote this view's query to read the new name; without the context check the
+// rewrite reads as a hand edit. The fields must stay in sync with ModelRenameContext in
 // products/data_modeling/backend/logic/model_rename.py.
-const MODEL_RENAME_TRIGGER_JOB_TYPE = 'model_rename'
+function renameContext(logItem: ActivityLogItem): { old_name: string; new_name: string } | null {
+    const { old_name, new_name } = logItem.detail?.context ?? {}
+    return typeof old_name === 'string' && typeof new_name === 'string' ? { old_name, new_name } : null
+}
 
-function describeRenameRewrite(logItem: ActivityLogItem, user: JSX.Element, viewName: JSX.Element): HumanizedChange {
-    const { old_name, new_name } = logItem.detail?.trigger?.payload ?? {}
+function describeRenameRewrite(
+    { old_name, new_name }: { old_name: string; new_name: string },
+    logItem: ActivityLogItem,
+    user: JSX.Element,
+    viewName: JSX.Element
+): HumanizedChange {
     const reason = (
         <>
             because the view <strong>{old_name}</strong> was renamed to <strong>{new_name}</strong>
@@ -317,8 +324,9 @@ export function dataWarehouseSavedQueryActivityDescriber(
         }
     }
 
-    if (logItem.activity === 'updated' && logItem.detail?.trigger?.job_type === MODEL_RENAME_TRIGGER_JOB_TYPE) {
-        return describeRenameRewrite(logItem, user, viewName)
+    const rename = logItem.activity === 'updated' ? renameContext(logItem) : null
+    if (rename) {
+        return describeRenameRewrite(rename, logItem, user, viewName)
     }
 
     if (logItem.activity === 'updated') {
