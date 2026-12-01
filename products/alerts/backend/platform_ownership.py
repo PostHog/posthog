@@ -18,7 +18,7 @@ from django.db import transaction
 
 import posthoganalytics
 
-from posthog.models.activity_logging.model_activity import get_current_user, get_was_impersonated
+from posthog.models.activity_logging.model_activity import ActingUserContext, get_current_user, get_was_impersonated
 from posthog.models.team.team import Team
 from posthog.tasks.alerts.utils import next_check_at_after_schedule_restriction_change
 
@@ -439,17 +439,19 @@ def write_native_alert_edit(
         raise PlatformCannotOwn("The alerts platform runs this alert, and it can't run checks at this frequency.")
     upsert = platform_upsert_of(alert)
     assert upsert is not None
-    updated = update_configuration(
-        team_id=team_id,
-        source_kinds=[SourceKind.INSIGHT.value],
-        configuration_id=view.id,
-        change=_platform_change_of(upsert),
-        snooze_until=alert.snoozed_until,
-        snooze_changed=snooze_changed,
-        cadence=upsert,
-        rescheduled=rescheduled,
-        source_checked=True,
-    )
+    # The copy's own save signal logs a copy that never had a row, and reads its actor from the request.
+    with ActingUserContext(user, was_impersonated=bool(was_impersonated)):
+        updated = update_configuration(
+            team_id=team_id,
+            source_kinds=[SourceKind.INSIGHT.value],
+            configuration_id=view.id,
+            change=_platform_change_of(upsert),
+            snooze_until=alert.snoozed_until,
+            snooze_changed=snooze_changed,
+            cadence=upsert,
+            rescheduled=rescheduled,
+            source_checked=True,
+        )
     if updated is not None and view.legacy_configuration_id is not None:
         # A copy whose row is gone keeps its history where its row's edits wrote it.
         log_platform_alert_edit(

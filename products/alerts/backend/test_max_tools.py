@@ -231,6 +231,13 @@ class TestUpsertAlertTool(BaseTest):
         assert (updated.name, updated.check_interval_minutes) == ("Daily signups below 50", 60 * 24)
         assert updated.source_config["condition"]["threshold"]["bounds"]["lower"] == 50.0
         assert not await AlertConfiguration.objects.filter(team=self.team).aexists()
+        platform_logged = [
+            user_id
+            async for user_id in ActivityLog.objects.filter(
+                team_id=self.team.id, scope="PlatformAlertConfiguration", activity="updated"
+            ).values_list("user_id", flat=True)
+        ]
+        assert platform_logged and set(platform_logged) == {self.user.id}
 
         def can_view(_access_control: UserAccessControl, obj: object, *_args: object) -> bool:
             return not isinstance(obj, Insight)
