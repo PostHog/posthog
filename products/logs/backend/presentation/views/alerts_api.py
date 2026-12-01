@@ -1791,9 +1791,14 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         scopes = get_authenticator_scopes(request.successful_authenticator)
         if scopes is None:
             return False
-        return "*" in scopes or not scopes_missing_after_legacy_fallback(
+        if "*" not in scopes and scopes_missing_after_legacy_fallback(
             request, self, scopes, [f"{self.scope_object}:write"]
-        )
+        ):
+            return False
+        # A token's scopes do not limit what its user may do, and a user restricted to viewer can still
+        # create a key with write scopes. Access control refuses that user's writes, so require the
+        # level that a write needs.
+        return self.user_access_control.check_access_level_for_resource(self.scope_object, "editor")
 
     def get_serializer_class(self) -> type[LogsAlertConfigurationSerializer]:
         # Only a single-alert read carries the destinations. Every other action would pay

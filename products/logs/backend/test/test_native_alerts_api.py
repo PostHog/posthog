@@ -370,6 +370,35 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         )
         assert relabelled.json()["annotations"] == {"summary": "Checkout errors"}
 
+    def test_a_terraform_read_from_a_member_restricted_to_viewer_does_not_stamp(self, *_: object) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        url = f"{self.base_url}{self._create_without_logs_row()}/"
+        member = self._create_user("viewer@example.com", level=OrganizationMembership.Level.MEMBER)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="logs",
+            access_level="viewer",
+            organization_member=member.organization_memberships.get(organization=self.organization),
+        )
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Terraform", user=member, secure_value=hash_key_value(key_value), scopes=["logs:write"]
+        )
+
+        read = self.client.get(
+            url,
+            headers={
+                "User-Agent": "posthog/terraform-provider; version: 1.0.40",
+                "Authorization": f"Bearer {key_value}",
+            },
+        )
+
+        assert read.status_code == status.HTTP_200_OK, read.json()
+        assert self.client.get(url).json()["managed_via"] == {}
+
     def test_an_anonymous_request_for_the_current_project_is_refused_not_failed(self, *_: object) -> None:
         self.client.logout()
 
