@@ -283,38 +283,25 @@ export const isLockTimeout = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03'
 
 export class CyclotronEnqueueRefusedError extends Error {
-    constructor(message: string, options?: ErrorOptions) {
-        super(message, options)
+    constructor(message: string) {
+        super(message)
         this.name = 'CyclotronEnqueueRefusedError'
     }
 }
-
-const notCommittedBeforeDeadline = (cause?: unknown): CyclotronEnqueueRefusedError =>
-    new CyclotronEnqueueRefusedError('Cyclotron V2 enqueue did not commit before its deadline', { cause })
-
-export const ENQUEUE_REPLY_GRACE_MS = 1_000
-
-const noReplyBeforeDeadline = (): Error =>
-    new Error('Cyclotron V2 enqueue got no reply from Postgres before its deadline')
 
 export const isDefiniteDatabaseAnswer = (error: unknown): boolean =>
     error instanceof CyclotronEnqueueRefusedError ||
     (error instanceof DatabaseError && !/^(08|57P)/.test(error.code ?? '08'))
 
 // The operation keeps running past the deadline, so its late result goes to `onLate`.
-function beforeDeadline<T>(
-    operation: Promise<T>,
-    deadline: number,
-    onLate: (value: T) => void = () => {},
-    timedOut: () => Error = () => new Error('Timed out reading an idempotency key')
-): Promise<T> {
+function beforeDeadline<T>(operation: Promise<T>, deadline: number, onLate: (value: T) => void = () => {}): Promise<T> {
     let timer: NodeJS.Timeout | undefined
     let expired = false
     const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(
             () => {
                 expired = true
-                reject(timedOut())
+                reject(new Error('Timed out reading an idempotency key'))
             },
             Math.max(0, deadline - Date.now())
         )
@@ -471,16 +458,13 @@ export class CyclotronV2Manager {
      * key). Mixing overwrite + non-overwrite in the same batch isn't supported
      * — pre-split into separate calls if you need that.
      */
-    async bulkCreateJobs(inputs: CyclotronV2JobInit[], { deadline }: { deadline?: number } = {}): Promise<string[]> {
+    async bulkCreateJobs(inputs: CyclotronV2JobInit[]): Promise<string[]> {
         if (inputs.length === 0) {
             return []
         }
 
         const jobs = inputs.map((input) => CyclotronV2JobInitSchema.parse(input))
         const overwriteExisting = jobs.some((j) => j.overwriteExisting)
-        if (deadline !== undefined && jobs.some((job) => this.fairDequeueQueues.includes(job.queueName))) {
-            throw new Error('bulkCreateJobs with a deadline does not support fair-dequeue queues')
-        }
 
         await this.insertGuard()
 
@@ -515,13 +499,10 @@ export class CyclotronV2Manager {
         let result: { rows: { id: string }[] }
         try {
             result = await timeEnqueuePhase('insert', 'manager', () =>
-                deadline === undefined
-                    ? this.insertJobRows(this.pool, jobs, ids, dequeueSeqs, upsertClause)
-                    : this.insertJobRowsBefore(deadline, jobs, ids, dequeueSeqs, upsertClause)
+                this.insertJobRows(this.pool, jobs, ids, dequeueSeqs, upsertClause)
             )
         } catch (err) {
-            const cause = err instanceof CyclotronEnqueueRefusedError && err.cause !== undefined ? err.cause : err
-            dbWriteFailureCounter.labels({ kind: isTransientPgError(cause) ? 'transient' : 'logical' }).inc()
+            dbWriteFailureCounter.labels({ kind: isTransientPgError(err) ? 'transient' : 'logical' }).inc()
             throw err
         }
 
@@ -744,57 +725,6 @@ export class CyclotronV2Manager {
         } catch (error) {
             await client.query('ROLLBACK').catch(() => undefined)
             throw error
-        }
-    }
-
-    private async insertJobRowsBefore(
-        deadline: number,
-        jobs: CyclotronV2JobInit[],
-        ids: string[],
-        dequeueSeqs: (string | null)[],
-        conflictClause: string
-    ): Promise<{ rows: { id: string }[] }> {
-        const notCommitted = notCommittedBeforeDeadline
-        const client = await beforeDeadline(
-            this.pool.connect(),
-            deadline,
-            (late) => late.release(),
-            notCommitted
-        ).catch((error: unknown) => {
-            throw error instanceof CyclotronEnqueueRefusedError ? error : notCommitted(error)
-        })
-        const answered = <T>(reply: Promise<T>): Promise<T> =>
-            beforeDeadline(reply, deadline + ENQUEUE_REPLY_GRACE_MS, () => {}, noReplyBeforeDeadline)
-        let commitSent = false
-        let finished = false
-        try {
-            const remainingMs = Math.floor(deadline - Date.now())
-            if (remainingMs <= 0) {
-                throw notCommitted()
-            }
-            await answered(client.query(`BEGIN; SET LOCAL statement_timeout = ${remainingMs}`))
-            if (Date.now() >= deadline) {
-                throw notCommitted()
-            }
-            const result = await answered(this.insertJobRows(client, jobs, ids, dequeueSeqs, conflictClause))
-            if (Date.now() >= deadline) {
-                throw notCommitted()
-            }
-            commitSent = true
-            await answered(client.query('COMMIT'))
-            finished = true
-            return result
-        } catch (error) {
-            if (commitSent) {
-                throw error
-            }
-            finished = await answered(client.query('ROLLBACK')).then(
-                () => true,
-                () => false
-            )
-            throw isDefiniteDatabaseAnswer(error) ? error : notCommitted(error)
-        } finally {
-            client.release(!finished)
         }
     }
 

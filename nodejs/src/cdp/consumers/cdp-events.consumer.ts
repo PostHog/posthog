@@ -9,7 +9,6 @@ import { captureException } from '~/common/utils/posthog'
 import { convertToHogFunctionInvocationGlobals } from '../../cdp/utils'
 import { HealthCheckResult, PluginsServerConfig, RawClickHouseEvent, Team } from '../../types'
 import { CDP_EVENTS_DLQ_OUTPUT } from '../outputs/outputs'
-import { ENQUEUE_REPLY_GRACE_MS } from '../services/cyclotron-v2/manager'
 import { CdpDeadLetterService } from '../services/dead-letter/cdp-dead-letter.service'
 import { HogFlowInvocationPipeline } from '../services/hog-flow-invocation-pipeline.service'
 import { HogFunctionInvocationPipeline } from '../services/hog-function-invocation-pipeline.service'
@@ -244,7 +243,7 @@ export class CdpEventsConsumer<
             return await this.hogflowQueue.queueInvocations(invocations)
         }
         const { failure, provenNotQueued } = await queueWithinBudget(invocations, {
-            queue: (chunk, deadline) => this.hogflowQueue.queueInvocations(chunk, { deadline }),
+            queue: (chunk) => this.hogflowQueue.queueInvocations(chunk),
             chunkSize: this.config.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE,
             parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
             budgetMs: this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS,
@@ -266,12 +265,11 @@ export class CdpEventsConsumer<
         const limits = {
             CONSUMER_REBALANCE_TIMEOUT_MS: this.config.CONSUMER_REBALANCE_TIMEOUT_MS,
             CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
-            CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS: this.config.CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS,
         }
         for (const [name, limitMs] of Object.entries(limits)) {
-            if (budgetMs + ENQUEUE_REPLY_GRACE_MS >= limitMs) {
+            if (budgetMs >= limitMs) {
                 throw new Error(
-                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) plus the ${ENQUEUE_REPLY_GRACE_MS} ms reply grace must be below ${name} (${limitMs}): a retry past it can outlive a rebalance, time out the batch, or queue again a job the janitor already deleted`
+                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be below ${name} (${limitMs}): a retry past it can outlive a rebalance or time out the batch`
                 )
             }
         }

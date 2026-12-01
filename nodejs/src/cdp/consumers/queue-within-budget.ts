@@ -1,16 +1,13 @@
 import { chunk } from 'lodash'
-import { DatabaseError } from 'pg'
 
 import { isDefiniteDatabaseAnswer } from '../services/cyclotron-v2/manager'
 import { CyclotronJobInvocation } from '../types'
 
 const FIRST_RETRY_DELAY_MS = 100
 const MAX_RETRY_DELAY_MS = 2_000
-const UNIQUE_VIOLATION = '23505'
-const JOB_ID_KEY = 'cyclotron_jobs_pkey'
 
 export type BudgetedEnqueue = {
-    queue: (invocations: CyclotronJobInvocation[], deadline: number) => Promise<void>
+    queue: (invocations: CyclotronJobInvocation[]) => Promise<void>
     chunkSize: number
     parallel: boolean
     budgetMs: number
@@ -72,17 +69,15 @@ async function queueChunk(
     deadline: number,
     fence: AbortSignal
 ): Promise<ChunkOutcome> {
-    let mayHaveCommitted = false
     for (let retryDelayMs = FIRST_RETRY_DELAY_MS; ; retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_DELAY_MS)) {
         try {
-            await queue(invocations, deadline)
+            await queue(invocations)
             return { status: 'queued' }
         } catch (error) {
-            if (mayHaveCommitted && isJobIdTaken(error)) {
-                return { status: 'queued' }
+            if (!isDefiniteDatabaseAnswer(error)) {
+                return { status: 'unknown', error }
             }
-            mayHaveCommitted ||= !isRefused(error)
-            const outcome: ChunkOutcome = mayHaveCommitted ? { status: 'unknown', error } : { status: 'refused', error }
+            const outcome: ChunkOutcome = { status: 'refused', error }
             if (fence.aborted || Date.now() + retryDelayMs >= deadline) {
                 return outcome
             }
@@ -104,12 +99,4 @@ function delayUnlessAborted(ms: number, fence: AbortSignal): Promise<void> {
         const timer = setTimeout(done, ms)
         fence.addEventListener('abort', done)
     })
-}
-
-function isJobIdTaken(error: unknown): boolean {
-    return error instanceof DatabaseError && error.code === UNIQUE_VIOLATION && error.constraint === JOB_ID_KEY
-}
-
-function isRefused(error: unknown): boolean {
-    return isDefiniteDatabaseAnswer(error)
 }

@@ -6,16 +6,14 @@ import { queueWithinBudget } from './queue-within-budget'
 
 const BUDGET_MS = 1_000
 
-const pgError = (code: string, constraint?: string): DatabaseError => {
+const pgError = (code: string): DatabaseError => {
     const error = new DatabaseError(`pg ${code}`, 0, 'error')
     error.code = code
-    error.constraint = constraint
     return error
 }
 
 const refusedTable = (): Error => pgError('42P01')
 const connectionLost = (): Error => new Error('Connection terminated unexpectedly')
-const jobIdTaken = (): Error => pgError('23505', 'cyclotron_jobs_pkey')
 const queueFull = (): Error => new CyclotronEnqueueRefusedError('Cyclotron V2 queue is full')
 
 const invocationsOf = (count: number): CyclotronJobInvocation[] =>
@@ -64,25 +62,11 @@ describe('queueWithinBudget', () => {
     it.each([
         { name: 'a refused table', first: refusedTable },
         { name: 'a full queue', first: queueFull },
-        { name: 'a lost connection', first: connectionLost },
     ])('queues a chunk that a retry inserts after $name', async ({ first }) => {
         const result = await run(invocationsOf(2), (attempt) => (attempt === 0 ? first() : undefined))
 
         expect(result.failure).toBeUndefined()
         expect(result.stored).toEqual(['run-0', 'run-1'])
-    })
-
-    it('counts a chunk as queued when its retry finds the job id taken after a lost reply', async () => {
-        const result = await run(invocationsOf(1), (attempt) => (attempt === 0 ? connectionLost() : jobIdTaken()))
-
-        expect(result.failure).toBeUndefined()
-    })
-
-    it('fails a taken job id on the first attempt, because no attempt of this batch could have written it', async () => {
-        const result = await run(invocationsOf(1), () => jobIdTaken())
-
-        expect(result.failure).toMatchObject({ code: '23505' })
-        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0'])
     })
 
     it.each([
@@ -105,12 +89,22 @@ describe('queueWithinBudget', () => {
         }
     )
 
-    it('keeps a chunk out of the proven list once any attempt may have committed it', async () => {
-        const result = await run(invocationsOf(1), (attempt) => (attempt === 0 ? connectionLost() : refusedTable()))
+    it.each([
+        { name: 'a lost connection', error: connectionLost },
+        { name: 'a terminated backend', error: () => pgError('57P01') },
+        { name: 'a broken connection', error: () => pgError('08006') },
+    ])(
+        'fails a chunk at once after $name, which may have committed it, and keeps it out of the proven list',
+        async ({ error }) => {
+            const first = error()
+            const result = await run(invocationsOf(1), (attempt) => (attempt === 0 ? first : undefined))
 
-        expect(result.failure).toMatchObject({ code: '42P01' })
-        expect(result.provenNotQueued).toEqual([])
-    })
+            expect(result.failure).toBe(first)
+            expect(result.stored).toEqual([])
+            expect(result.settledAfterMs).toBe(0)
+            expect(result.provenNotQueued).toEqual([])
+        }
+    )
 
     it.each([
         { name: 'with the failed attempt', closeAfterMs: 0, close: (fence: AbortController) => fence.abort() },
