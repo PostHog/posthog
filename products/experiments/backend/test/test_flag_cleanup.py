@@ -34,7 +34,6 @@ class TestCleanupPlan(TestCase):
                 {"control", "red", "blue"},
                 False,
             ),
-            # A shipped variant is kept whatever the conclusion, because the flag already serves it.
             (
                 "inconclusive_shipped",
                 "inconclusive",
