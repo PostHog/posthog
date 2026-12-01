@@ -60,7 +60,7 @@ describe('messageIdOf', () => {
     })
 
     it.each<[string, Step]>([
-        ['another email step of the run', { actionId: 'email-2', actionStepCount: 4 }],
+        ['another email step of the run at the same step count', { actionId: 'email-2' }],
         ['a loop that visits the same step again', { actionStepCount: 7 }],
         ['another run, such as a batch child or a replayed event', { runId: new UUIDT().toString() }],
     ])('gives %s a message id of its own', (_name, step) => {
