@@ -157,6 +157,11 @@ RUN cd services/mcp && pnpm run build:cli:catalog && test -s dist/cli-catalog.js
 #
 FROM ghcr.io/astral-sh/uv:0.13.4 AS uv
 
+# The upstream s5cmd v2.3.0 binaries use Go 1.22, which is end of life. Build from source with a
+# supported Go toolchain so that image scans do not report Go standard library CVEs.
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS s5cmd
+RUN CGO_ENABLED=0 GOBIN=/out go install -ldflags="-s -w" github.com/peak/s5cmd/v2@v2.3.0
+
 # Same as pyproject.toml so that uv can pick it up and doesn't need to download a different Python version.
 FROM python:3.14.7-slim-bookworm@sha256:9ab8d9c8514b44f90cf0029dd42fdd7e9e211e639c8b995304cc04568dee900f AS posthog-build
 COPY --from=uv /uv /uvx /bin/
@@ -347,7 +352,9 @@ RUN apt-get update && \
 # `create_channel_definitions_file` management command shells out to `npx prettier` to regenerate a
 # checked-in file; it is not run in this image.
 COPY --from=node-base /usr/local/bin/node /usr/local/bin/node
-RUN ln -s /usr/local/bin/node /usr/local/bin/nodejs && node --version
+# The deploy chart's asset-upload hook runs s5cmd to copy frontend/dist to S3.
+COPY --from=s5cmd /out/s5cmd /usr/local/bin/s5cmd
+RUN ln -s /usr/local/bin/node /usr/local/bin/nodejs && node --version && s5cmd version
 
 # Install and use a non-root user.
 # Pin uid/gid to a fixed, host-safe value (avoid 1000, which maps to ec2-user on the nodes).
