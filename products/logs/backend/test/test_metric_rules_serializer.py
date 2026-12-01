@@ -143,6 +143,25 @@ class TestLogsMetricRuleSerializerValidation(SimpleTestCase):
             ("not_a_group", {"key": "service.name"}),
             ("list_shape", [{"type": "AND", "values": []}]),
             ("vacuous_group", {"type": "AND", "values": []}),
+            (
+                "re2_incompatible_regex",
+                {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "type": "AND",
+                            "values": [
+                                {
+                                    "key": "message",
+                                    "type": "log_attribute",
+                                    "operator": "regex",
+                                    "value": r"(?<=token=)\S+",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ),
         ]
     )
     def test_rejects_malformed_filter_group(self, _label, filter_group):

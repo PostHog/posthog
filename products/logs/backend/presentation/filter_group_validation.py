@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import re2
+
 # Keep aligned with `MAX_FILTER_GROUP_DEPTH` / `MAX_FILTER_GROUP_NODES` in
 # `nodejs/src/logs/sampling/filter-group-match.ts` and
 # `compile-rules.ts`. Both depth and breadth are bounded so an adversarially
@@ -116,3 +118,63 @@ def filter_group_has_empty_group(node: Any) -> bool:
     if len(values) == 0:
         return True
     return any(filter_group_has_empty_group(child) for child in values)
+
+
+# Keep aligned with `SupportedPropertyOperator` in `nodejs/src/logs/sampling/property-filter-match.ts`.
+# The matcher returns false for any other operator. A missing operator means `exact`.
+SUPPORTED_LEAF_OPERATORS = frozenset(
+    {
+        "exact",
+        "is_not",
+        "is_set",
+        "is_not_set",
+        "icontains",
+        "not_icontains",
+        "starts_with",
+        "not_starts_with",
+        "ends_with",
+        "not_ends_with",
+        "regex",
+        "not_regex",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "in",
+        "not_in",
+    }
+)
+
+_RE2_QUIET = re2.Options()
+_RE2_QUIET.log_errors = False
+
+
+def leaf_matcher_error(leaf: dict[str, Any]) -> str | None:
+    """Rejects a leaf the ingestion matcher can never match. Checks the operator and regex only, not the leaf type."""
+    operator = leaf.get("operator")
+    if operator is not None and operator not in SUPPORTED_LEAF_OPERATORS:
+        return f"Operator '{operator}' is not supported in rule filters."
+    if operator in ("regex", "not_regex"):
+        # The matcher compiles with RE2 and treats a pattern it rejects as never matching.
+        pattern = leaf.get("value")
+        if not isinstance(pattern, str):
+            return "Regex filters need a single pattern string."
+        try:
+            re2.compile(pattern, options=_RE2_QUIET)
+        except re2.error:
+            return f"Invalid regular expression: '{pattern}'. Lookarounds and backreferences are not supported."
+    return None
+
+
+def filter_group_matcher_error(node: Any) -> str | None:
+    """Runs `leaf_matcher_error` on every leaf. Call after the depth check bounds the tree."""
+    if not isinstance(node, dict):
+        return None
+    values = node.get("values")
+    if isinstance(values, list) and node.get("type") in ("AND", "OR"):
+        for child in values:
+            error = filter_group_matcher_error(child)
+            if error:
+                return error
+        return None
+    return leaf_matcher_error(node)
