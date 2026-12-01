@@ -1803,16 +1803,12 @@ facade-signature	products.notebooks.backend.facade.widgets	revert_widget_version
 facade-signature	products.notebooks.backend.facade.widgets	start_widget_generation	param:notebook	products.notebooks.backend.models.Notebook	1
 facade-signature	products.notebooks.backend.facade.widgets	update_reusable_widget_demo_data	param:rows	builtins.object	1
 facade-signature	products.notifications.backend.facade.api	create_notification	return	products.notifications.backend.models.NotificationEvent	1
-facade-signature	products.product_analytics.backend.facade.account_filters	plan_test_account_filter_update	param:query	typing.Any	1
-facade-signature	products.product_analytics.backend.facade.api	create_insight_variable	param:default_value	typing.Any	1
 facade-signature	products.product_analytics.backend.facade.api	insights_including_soft_deleted_for_team	return	products.product_analytics.backend.models.insight.Insight	1
 facade-signature	products.product_analytics.backend.facade.api	map_stale_to_latest	param:stale_variables	builtins.dict	1
 facade-signature	products.product_analytics.backend.facade.api	map_stale_to_latest	return	builtins.dict	1
 facade-signature	products.product_analytics.backend.facade.api	recently_viewed_insights	return	products.product_analytics.backend.models.insight.Insight	1
-facade-signature	products.product_analytics.backend.facade.api	viewable_saved_queries	return	typing.Any	1
 facade-signature	products.product_analytics.backend.facade.api	with_last_viewed_at	param:insights	django.db.models.query.QuerySet	1
 facade-signature	products.product_analytics.backend.facade.api	with_last_viewed_at	return	django.db.models.query.QuerySet	1
-facade-signature	products.product_analytics.backend.facade.contracts	InsightVariableDefinition.__init__	field:default_value	typing.Any	1
 facade-signature	products.product_analytics.backend.facade.models	generate_insight_filters_hash	param:insight	products.product_analytics.backend.models.insight.Insight	1
 facade-signature	products.product_analytics.backend.facade.models	resolve_insight_by_id_or_short_id	param:queryset	django.db.models.query.QuerySet	1
 facade-signature	products.product_analytics.backend.facade.models	resolve_insight_by_id_or_short_id	param:queryset	products.product_analytics.backend.models.insight.Insight	1
