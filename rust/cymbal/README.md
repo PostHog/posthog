@@ -80,6 +80,57 @@ Cymbal removes incoming properties with the `$adaptive_ingestion_` prefix, so on
 When the counters fail, the exception is kept and gets no property.
 `cymbal_adaptive_ingestion_events_total` counts exceptions by outcome: `seen`, `over_issue_line`, `over_project_line`, `no_baseline`, and `error`.
 
+## Team database slots (processing mode)
+
+Team database slots measure how many Postgres connections one team holds on a pod. It runs in shadow mode only: it never delays or drops an exception.
+It is off by default.
+
+A slot is the connection that Linking holds to find or create an issue when the issue cache does not know the fingerprint.
+Linking takes it once for each distinct fingerprint in a batch, so a team's slot count follows its new fingerprints, not its exception volume.
+The slot is taken before the wait for a pool connection, so a call that waits for the pool also counts.
+The error tracking consumer sends each team to one Cymbal pod, so a pod's count is the team's count across the fleet.
+
+When a team goes over its limit, it is hot for a window.
+The exceptions that arrive for a hot team in that window are counted.
+A warning log names the team, at most once a minute for each team.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CYMBAL_TEAM_DB_SLOTS_MODE` | `off` | Set to `shadow` to record slot use. Any other value stops startup. |
+| `CYMBAL_TEAM_DB_SLOTS` | `8` | The limit for each team on each pod. It must be at least 1. |
+| `CYMBAL_TEAM_DB_SLOTS_OVERRIDES` | empty | Comma-separated `team_id:limit` pairs that replace the limit for those teams. A malformed or duplicate entry stops startup. |
+| `CYMBAL_TEAM_HOT_WINDOW_SECS` | `10` | How long a team stays hot after it goes over its limit. |
+
+| Metric | Records |
+| --- | --- |
+| `cymbal_team_db_slots_calls_total` | slot calls, by `outcome`: `within` or `over_limit` |
+| `cymbal_team_db_slots_in_flight` | the team's count when a call takes a slot |
+| `cymbal_team_db_slots_hot_events_total` | exceptions that arrive for a hot team, by `team_id`. Only hot teams get a series, up to 50 teams per pod. Later hot teams share `team_id="other"`. |
+| `cymbal_team_db_slots_teams` | the teams that the pod tracks |
+
+## Batch time budget (processing mode)
+
+The batch time budget measures how often a `/process` batch takes longer than its budget, and where. It runs in shadow mode only: it never cuts a batch short.
+It is off by default.
+
+The budget starts when the batch enters the exception pipeline.
+Each stage runs over the whole batch before the next one starts, so a check after each stage finds the stage that was running when the budget ran out.
+Linking counts the events that get an issue after the budget ran out.
+A budget that cuts would return the ones among them that had not yet taken their database connection to Node for a retry.
+
+The budget applies to every `/process` call, because Cymbal does not yet know which lane sent a batch.
+During a flood, slow batches from the overflow lane count too.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `CYMBAL_MAIN_LANE_BUDGET_MODE` | `off` | Set to `shadow` to record the budget. Any other value stops startup. |
+| `CYMBAL_MAIN_LANE_BUDGET_MS` | `5000` | The budget for each batch, in milliseconds. It must be at least 1. |
+
+| Metric | Records |
+| --- | --- |
+| `cymbal_main_lane_budget_exceeded_total` | batches over the budget, by the `stage` that was running when it ran out |
+| `cymbal_main_lane_budget_unfinished_events_total` | events that get an issue after the budget ran out |
+
 ## Issue-created rate limit (notifications mode)
 
 Notifications mode caps issue-created workflow starts per team. One Redis token
