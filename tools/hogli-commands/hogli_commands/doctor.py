@@ -1911,9 +1911,7 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
         is_orphan = False
         if not manager:
             root_ppid, root_args = all_procs[root]
-            # launchd adopts both a dev process whose parent died and every GUI app and
-            # terminal. An app runs from / when launched from the Dock, but from the repo
-            # when started from a repo shell, so its cwd cannot tell the two apart.
+            # launchd also adopts apps, and an app started from a repo shell runs from the repo.
             root_is_app = "/Applications/" in root_args or _is_excluded(root_args)
             is_orphan = root_ppid <= 1 and not root_is_app and runs_from_repo(root)
             if not is_orphan:
