@@ -41,7 +41,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
         eligible = await workflow.execute_activity(
             list_proposed_metrics_teams, start_to_close_timeout=_LIST_TIMEOUT, retry_policy=_LIST_RETRY_POLICY
         )
-        requested = eligible if input.team_ids is None else input.team_ids
+        requested = eligible if input.team_ids is None else list(dict.fromkeys(input.team_ids))
         # The eligible list holds only project teams, so a requested child environment drops out here as well.
         allowed = set(eligible)
         team_ids = [team_id for team_id in requested if team_id in allowed]
@@ -51,8 +51,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
         window_end = workflow.now()
         window_start = window_end - timedelta(days=input.lookback_days)
 
-        suggested = failed = draft_failures = 0
-        skipped = len(requested) - len(team_ids)
+        suggested = skipped = failed = draft_failures = 0
         for team_id in team_ids:
             try:
                 result = await workflow.execute_activity(
@@ -76,6 +75,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                 suggested += 1
         return {
             "teams": len(requested),
+            "not_eligible": len(requested) - len(team_ids),
             "suggested": suggested,
             "skipped": skipped,
             "failed": failed,

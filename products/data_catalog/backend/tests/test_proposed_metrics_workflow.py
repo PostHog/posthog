@@ -33,9 +33,18 @@ async def environment() -> AsyncIterator[WorkflowEnvironment]:
 @pytest.mark.parametrize(
     "team_ids,ran,expected",
     [
-        (None, [1, 2, 3], {"teams": 3, "suggested": 1, "skipped": 1, "failed": 1, "draft_failures": 3}),
-        # Team 7 is not on the compute list, so a start that names it does not run it.
-        ([2, 7], [2], {"teams": 2, "suggested": 1, "skipped": 1, "failed": 0, "draft_failures": 3}),
+        (
+            None,
+            [1, 2, 3],
+            {"teams": 3, "not_eligible": 0, "suggested": 1, "skipped": 1, "failed": 1, "draft_failures": 3},
+        ),
+        # Team 7 is not on the compute list, so a start that names it does not run it. Team 2 is named twice and runs
+        # once.
+        (
+            [2, 7, 2],
+            [2],
+            {"teams": 2, "not_eligible": 1, "suggested": 1, "skipped": 0, "failed": 0, "draft_failures": 3},
+        ),
     ],
 )
 @pytest.mark.asyncio
