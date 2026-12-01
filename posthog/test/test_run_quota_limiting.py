@@ -1,5 +1,7 @@
 import uuid
+import asyncio
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -11,11 +13,12 @@ from temporalio import activity, workflow
 from temporalio.client import Client
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.service import RPCError, RPCStatusCode
-from temporalio.testing import WorkflowEnvironment
+from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Organization
 from posthog.temporal.quota_limiting.run_quota_limiting import (
+    SYNC_ENDED_BILLING_PERIODS_TIMEOUT,
     SYNC_ENDED_BILLING_PERIODS_WORKFLOW_ID,
     QuotaLimitingResult,
     RunQuotaLimitingAllOrgsInputs,
@@ -24,8 +27,14 @@ from posthog.temporal.quota_limiting.run_quota_limiting import (
     SyncEndedBillingPeriodsInputs,
     SyncEndedBillingPeriodsResult,
     SyncEndedBillingPeriodsWorkflow,
+    run_quota_limiting_all_orgs,
+    sync_ended_billing_periods,
     sync_organizations_from_billing,
 )
+
+from ee.billing.quota_limiting import QuotaLimitingRunResult
+
+MODULE = "posthog.temporal.quota_limiting.run_quota_limiting"
 
 
 @pytest.fixture(autouse=True)
@@ -42,6 +51,76 @@ def test_sync_keeps_going_after_an_organization_fails() -> None:
         result = sync_organizations_from_billing(["org-a", "org-b", "org-deleted", "org-c"], min_interval_s=0)
 
     assert result == SyncEndedBillingPeriodsResult(synced=2, failed=1)
+
+
+@pytest.mark.asyncio
+async def test_billing_sync_stops_once_its_activity_is_cancelled() -> None:
+    first_sync_started = threading.Event()
+    release_first_sync = threading.Event()
+    sync_loop_ended = threading.Event()
+    synced: list[str] = []
+
+    def sync(organization_id: str, *, timeout: tuple[float, float]) -> None:
+        synced.append(organization_id)
+        first_sync_started.set()
+        release_first_sync.wait(timeout=10)
+
+    env = ActivityEnvironment()
+    with (
+        patch(f"{MODULE}.sync_organization_from_billing", side_effect=sync),
+        patch(f"{MODULE}.logger") as logger,
+    ):
+        logger.info.side_effect = lambda *args, **kwargs: sync_loop_ended.set()
+        activity_run = asyncio.ensure_future(
+            env.run(sync_ended_billing_periods, SyncEndedBillingPeriodsInputs(organization_ids=["org-a", "org-b"]))
+        )
+        await asyncio.to_thread(first_sync_started.wait, 10)
+        env.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await activity_run
+        release_first_sync.set()
+        await asyncio.to_thread(sync_loop_ended.wait, 10)
+
+    assert synced == ["org-a"]
+
+
+@pytest.mark.asyncio
+async def test_billing_sync_stops_at_its_deadline() -> None:
+    with (
+        patch(f"{MODULE}.SYNC_STOP_BEFORE_TIMEOUT", SYNC_ENDED_BILLING_PERIODS_TIMEOUT),
+        patch(f"{MODULE}.sync_organization_from_billing"),
+    ):
+        result = await ActivityEnvironment().run(
+            sync_ended_billing_periods, SyncEndedBillingPeriodsInputs(organization_ids=["org-a"])
+        )
+
+    assert result == SyncEndedBillingPeriodsResult(synced=0, failed=0)
+
+
+@pytest.mark.asyncio
+async def test_quota_run_gives_organizations_past_the_cap_a_turn() -> None:
+    ended_period_org_ids = ["org-a", "org-b"]
+    run_result = QuotaLimitingRunResult(
+        quota_limited_orgs={},
+        quota_limiting_suspended_orgs={},
+        orgs_with_usage={},
+        discarded_orgs=set(),
+        stats={},
+        ended_period_org_ids=ended_period_org_ids,
+    )
+    handed_over: set[str] = set()
+    with (
+        patch(f"{MODULE}.MAX_ENDED_PERIOD_ORGS_PER_RUN", 1),
+        patch("ee.billing.quota_limiting.update_all_orgs_billing_quotas", return_value=run_result),
+        patch("posthog.quota_spine_comparison.compare_with_spine"),
+    ):
+        # A uniform sample misses one of two IDs in 30 runs with odds of about 1 in 500 million.
+        for _ in range(30):
+            result = await ActivityEnvironment().run(run_quota_limiting_all_orgs, RunQuotaLimitingAllOrgsInputs())
+            assert len(result.ended_period_org_ids) == 1
+            handed_over.update(result.ended_period_org_ids)
+
+    assert handed_over == set(ended_period_org_ids)
 
 
 @workflow.defn(name="sync-ended-billing-periods")

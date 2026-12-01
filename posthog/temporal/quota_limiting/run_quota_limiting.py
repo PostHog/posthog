@@ -1,9 +1,14 @@
 import json
 import time
+import random
 import logging
+import threading
 import dataclasses
 from collections.abc import Callable, Sequence
 from datetime import timedelta
+
+from django.conf import settings
+from django.db import DatabaseError, InterfaceError, close_old_connections
 
 import structlog
 from temporalio import activity, common, workflow
@@ -28,6 +33,9 @@ MAX_ENDED_PERIOD_ORGS_PER_RUN = 5_000
 # The same rate as the `sync_from_billing` Celery task.
 BILLING_SYNC_MIN_INTERVAL_S = 0.2
 BILLING_SYNC_TIMEOUT = (5.0, 30.0)
+SYNC_ENDED_BILLING_PERIODS_TIMEOUT = timedelta(hours=2)
+# Long enough for the request in flight to finish, so the thread is done before the timeout frees the workflow ID.
+SYNC_STOP_BEFORE_TIMEOUT = timedelta(minutes=5)
 
 
 @dataclasses.dataclass
@@ -90,7 +98,11 @@ async def run_quota_limiting_all_orgs(
             run_result = await async_update_all_orgs_billing_quotas()
             result = QuotaLimitingResult(
                 **run_result.stats,
-                ended_period_org_ids=run_result.ended_period_org_ids[:MAX_ENDED_PERIOD_ORGS_PER_RUN],
+                # A fixed prefix would let organizations whose period billing never moves hold back the rest.
+                ended_period_org_ids=random.sample(
+                    run_result.ended_period_org_ids,
+                    min(len(run_result.ended_period_org_ids), MAX_ENDED_PERIOD_ORGS_PER_RUN),
+                ),
             )
         except ImportError:
             pass
@@ -106,28 +118,49 @@ def sync_organizations_from_billing(
     *,
     min_interval_s: float = BILLING_SYNC_MIN_INTERVAL_S,
     on_progress: Callable[[int], None] | None = None,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> SyncEndedBillingPeriodsResult:
     synced = failed = 0
+    stopped = False
     for done, organization_id in enumerate(organization_ids, start=1):
+        if should_stop():
+            stopped = True
+            break
         started = time.monotonic()
         try:
             sync_organization_from_billing(organization_id, timeout=BILLING_SYNC_TIMEOUT)
             synced += 1
         except Organization.DoesNotExist:
             pass
-        except Exception:
+        except Exception as error:
             # The organization keeps its ended period, so the next quota run asks again.
             failed += 1
+            if isinstance(error, (DatabaseError, InterfaceError)) and not settings.TEST:
+                # A broken connection stays on this thread and would fail every organization after this one.
+                close_old_connections()
             logger.warning("sync_ended_billing_period_failed", organization_id=organization_id, exc_info=True)
         if on_progress:
             on_progress(done)
         time.sleep(max(0.0, min_interval_s - (time.monotonic() - started)))
-    logger.info("sync_ended_billing_periods_done", synced=synced, failed=failed, requested=len(organization_ids))
+    logger.info(
+        "sync_ended_billing_periods_done",
+        synced=synced,
+        failed=failed,
+        requested=len(organization_ids),
+        stopped=stopped,
+    )
     return SyncEndedBillingPeriodsResult(synced=synced, failed=failed)
 
 
 @activity.defn(name="sync-ended-billing-periods")
 async def sync_ended_billing_periods(inputs: SyncEndedBillingPeriodsInputs) -> SyncEndedBillingPeriodsResult:
+    deadline = time.monotonic() + (SYNC_ENDED_BILLING_PERIODS_TIMEOUT - SYNC_STOP_BEFORE_TIMEOUT).total_seconds()
+    # Cancelling the activity cannot stop its thread, so the loop checks this before each organization.
+    activity_ended = threading.Event()
+
+    def should_stop() -> bool:
+        return activity_ended.is_set() or time.monotonic() >= deadline
+
     async with Heartbeater() as heartbeater:
 
         def on_progress(done: int) -> None:
@@ -136,9 +169,14 @@ async def sync_ended_billing_periods(inputs: SyncEndedBillingPeriodsInputs) -> S
         # Thread-sensitive calls share one thread, and the next quota run must not wait behind these requests.
         @database_sync_to_async(thread_sensitive=False)
         def sync_all() -> SyncEndedBillingPeriodsResult:
-            return sync_organizations_from_billing(inputs.organization_ids, on_progress=on_progress)
+            return sync_organizations_from_billing(
+                inputs.organization_ids, on_progress=on_progress, should_stop=should_stop
+            )
 
-        return await sync_all()
+        try:
+            return await sync_all()
+        finally:
+            activity_ended.set()
 
 
 @workflow.defn(name="sync-ended-billing-periods")
@@ -150,7 +188,7 @@ class SyncEndedBillingPeriodsWorkflow(PostHogWorkflow):
         return await workflow.execute_activity(
             sync_ended_billing_periods,
             inputs,
-            start_to_close_timeout=timedelta(hours=2),
+            start_to_close_timeout=SYNC_ENDED_BILLING_PERIODS_TIMEOUT,
             heartbeat_timeout=timedelta(minutes=2),
             # The next quota run finds every organization that a failed attempt left with an ended period.
             retry_policy=common.RetryPolicy(maximum_attempts=1),
