@@ -542,9 +542,16 @@ jobs:
             fail-fast: false
             matrix:
                 include:
+                    # The parallel lane is Jest-bound: its test step is most of the job, so a
+                    # second shard buys wall clock. The serial lane is the opposite, where the
+                    # per-shard setup is most of the job and extra shards only add runners.
                     - lane: parallel
                       shard: 1
-                      shard_count: 1
+                      shard_count: 2
+                      runner: depot-ubuntu-24.04-4
+                    - lane: parallel
+                      shard: 2
+                      shard_count: 2
                       runner: depot-ubuntu-24.04-4
                     - lane: serial
                       shard: 1
@@ -793,7 +800,7 @@ jobs:
                   # jest-junit's outputDir resolves against the jest process cwd, which is the
                   # workspace root for the turbo invocation but `nodejs/` if a shard ever runs
                   # jest directly; cover both.
-                  # Lane-qualified: serial 1/3 and parallel 1/1 are both shard 1, and the
+                  # Lane-qualified: serial 1/3 and parallel 1/2 are both shard 1, and the
                   # artifact list returns one entry per name, so a lane-less name hides one.
                   name: junit-results-nodejs-${{ matrix.lane }}-${{ matrix.shard }}${{ github.run_attempt != '1' && format('-attempt{0}', github.run_attempt) || '' }}
                   path: |
