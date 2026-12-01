@@ -73,6 +73,11 @@ import {
 
 import { EXPERIMENT_MIN_EXPOSURES_FOR_RESULTS, NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
+import {
+    featureFlagVariantProperty,
+    getExposureSource,
+    resolvedExposureEvent,
+} from 'products/experiments/frontend/exposureContract'
 import { featureFlagCalledMetricNames } from 'products/experiments/frontend/featureFlagCalledMetrics'
 import { experimentsHealthRetrieve, experimentsMigrateCreate } from 'products/experiments/frontend/generated/api'
 import type { ExperimentHealthApi } from 'products/experiments/frontend/generated/api.schemas'
@@ -102,10 +107,19 @@ import {
 } from 'products/experiments/frontend/health/healthPanelChecks'
 import { type HealthPanelFinding, healthPanelFindings } from 'products/experiments/frontend/health/healthPanelFindings'
 import {
+    addExposureToMetric,
+    compose,
+    getExperimentExecutionMode,
+    getExperimentRefreshMode,
+    getInsight,
+    getQuery,
+} from 'products/experiments/frontend/metricQueryUtils'
+import {
     experimentsLogic,
     getShippedVariantKey,
     isSingleVariantShipped,
 } from 'products/experiments/frontend/scenes/experimentsLogic'
+import { holdoutsLogic } from 'products/experiments/frontend/scenes/holdoutsLogic'
 import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 import {
@@ -116,16 +130,6 @@ import {
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
 import type { ExperimentHoldoutType, ExperimentIdType } from '../../types'
 import { experimentMetricsLogic, resultsQueryToLoaded } from './experimentMetricsLogic'
-import { featureFlagVariantProperty, getExposureSource, resolvedExposureEvent } from './exposureContract'
-import { holdoutsLogic } from './holdoutsLogic'
-import {
-    addExposureToMetric,
-    compose,
-    getExperimentExecutionMode,
-    getExperimentRefreshMode,
-    getInsight,
-    getQuery,
-} from './metricQueryUtils'
 import { getDefaultMetricTitle } from './MetricsView/shared/utils'
 import { modalsLogic } from './modalsLogic'
 import {
@@ -247,7 +251,8 @@ function changedHealthCheckInputs(
     return before ? HEALTH_CHECK_INPUTS.filter((field) => !objectsEqual(before[field], after[field])) : null
 }
 
-type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update'
+// pinned: the values of `trigger` on `experiment health rechecked`, so renaming one breaks insights
+export type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update' | 'results_run'
 
 function generateRefreshId(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -2648,10 +2653,11 @@ export const experimentLogic = kea<experimentLogicType>([
                             healthBefore,
                             health,
                             values.healthUi,
-                            changedHealthCheckInputs(inputsBefore, inputs)
+                            changedHealthCheckInputs(inputsBefore, inputs),
+                            trigger
                         )
                     }
-                    return health
+                    return health ?? (trigger === 'results_run' ? healthBefore : null)
                 },
             },
         ],

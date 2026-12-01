@@ -191,12 +191,14 @@ from products.workflows.backend.facade.batch_jobs import (
 )
 from products.workflows.backend.facade.blast_radius import (
     SUPPORTED_DEDUPE_KEYS,
+    audience_sizing_data_scopes,
     get_account_audience_ids_page,
     get_account_audience_size,
     get_account_group_type_name,
     get_audience_size,
     is_account_audience,
     parse_account_audience_filters,
+    reject_launch_reading_restricted_properties,
     reject_unusable_audience_conditions,
 )
 from products.workflows.backend.facade.broadcast_conversion import (
@@ -5876,9 +5878,20 @@ class HogFlowVersionMetricsRequestSerializer(AppMetricsRequestSerializer):
     )
 
 
-@extend_schema(extensions={"x-product": "workflows"})
+# Broadcasts are hog flows too, so these operations also show on the broadcasts API docs page.
+_BROADCAST_DOCS = {"x-product": "workflows", "x-swagger-tag": ["workflows", "broadcasts"]}
+
+
+@extend_schema(extensions={"x-product": "workflows", "x-swagger-tag": "workflows"})
 @extend_schema_view(
-    metrics=extend_schema(parameters=[AppMetricsRequestSerializer], responses=AppMetricResponseSerializer),
+    metrics=extend_schema(
+        parameters=[AppMetricsRequestSerializer], responses=AppMetricResponseSerializer, extensions=_BROADCAST_DOCS
+    ),
+    create=extend_schema(extensions=_BROADCAST_DOCS),
+    retrieve=extend_schema(extensions=_BROADCAST_DOCS),
+    update=extend_schema(extensions=_BROADCAST_DOCS),
+    partial_update=extend_schema(extensions=_BROADCAST_DOCS),
+    destroy=extend_schema(extensions=_BROADCAST_DOCS),
     metrics_totals=extend_schema(
         parameters=[AppMetricsRequestSerializer], responses=AppMetricsTotalsResponseSerializer
     ),
@@ -5960,7 +5973,8 @@ class HogFlowVersionMetricsRequestSerializer(AppMetricsRequestSerializer):
                 OpenApiTypes.BOOL,
                 description="Pass `true` to order by when each workflow's newest completed or partially_failed run finished, newest first. Workflows that never finished such a run come last.",
             ),
-        ]
+        ],
+        extensions=_BROADCAST_DOCS,
     ),
     # The mixin action's default schema documents integer ids; workflows are keyed by UUID.
     bulk_update_tags=extend_schema(
@@ -5979,6 +5993,7 @@ class HogFlowViewSet(
     permission_classes = [CDPPropertyAccessPermission]
 
     scope_object = "hog_flow"
+    request_dependent_scope_actions = frozenset({"user_blast_radius"})
     scope_object_read_actions = [
         "list",
         "retrieve",
@@ -6083,20 +6098,26 @@ class HogFlowViewSet(
             return ["hog_flow_proposal:write"]
         if self.action in ("batch_jobs", "schedules"):
             # Dispatching (or scheduling) fans out to persons and renders person properties into
-            # outbound messages, so it's person-data access on top of the workflow write - same
-            # rationale as user_blast_radius. Listing jobs/schedules stays workflow-read.
+            # outbound messages, so it's person-data access on top of the workflow write.
+            # Listing jobs/schedules stays workflow-read.
             if request.method in ("GET", "HEAD", "OPTIONS"):
                 return ["hog_flow:read"]
             return ["hog_flow:write", "person:read"]
-        # Sizing an audience runs a person/group count over caller-supplied filters — that's person-data
-        # access, so require person:read on top of workflow read. Without it a hog_flow:read-only token
-        # could use this as a person-existence oracle (e.g. "does email X exist?"). The web builder uses
-        # session auth, so live sizing while editing is unaffected.
+        # Sizing an audience reads person or group data through caller-supplied filters, so the scopes depend
+        # on the request. The web builder uses session auth, so live sizing while editing is unaffected.
         if self.action == "user_blast_radius":
-            return ["hog_flow:read", "person:read"]
+            # A body that fails validation gets the strictest scopes, and the handler then rejects it.
+            serializer = BlastRadiusRequestSerializer(data=request.data)
+            if not serializer.is_valid():
+                return ["hog_flow:read", "person:read", "group:read", "query:read"]
+            params = serializer.validated_data
+            return [
+                "hog_flow:read",
+                *audience_sizing_data_scopes(params["filters"], is_group=params.get("group_type_index") is not None),
+            ]
         # Invocation inspection returns distinct_id / person_id and the raw triggering payload
         # (invocation_globals: event/person/groups), so it's person-data access — require person:read
-        # on top of workflow read, same as user_blast_radius. A hog_flow:read-only token must not be
+        # on top of workflow read. A hog_flow:read-only token must not be
         # able to enumerate who a workflow ran for. The count endpoint returns no person data but
         # accepts a distinct_id filter, so without person:read it would be a person-existence oracle.
         if self.action in ("invocation_results", "invocation_result", "invocation_results_count"):
@@ -7027,7 +7048,11 @@ class HogFlowViewSet(
             position_unknown=counts.get("position_unknown") if counts else None,
         )
 
-    @extend_schema(request=HogFlowPublishRequestSerializer, responses={200: HogFlowPublishResponseSerializer})
+    @extend_schema(
+        request=HogFlowPublishRequestSerializer,
+        responses={200: HogFlowPublishResponseSerializer},
+        extensions=_BROADCAST_DOCS,
+    )
     @action(detail=True, methods=["POST"])
     def publish(self, request: Request, *args, **kwargs):
         # Promote the staged draft to the live config. Two-step by design: a call without confirm only
@@ -7958,7 +7983,7 @@ class HogFlowViewSet(
                 "Failed to capture workflow usage event", event="workflow utm defaults applied", error=str(e)
             )
 
-    @extend_schema(request=BlastRadiusRequestSerializer, responses=BlastRadiusSerializer)
+    @extend_schema(request=BlastRadiusRequestSerializer, responses=BlastRadiusSerializer, extensions=_BROADCAST_DOCS)
     @action(methods=["POST"], detail=False)
     def user_blast_radius(self, request: Request, **kwargs):
         # detail=False, so there's no workflow object for AccessControlPermission to check — it falls back to
@@ -8011,6 +8036,7 @@ class HogFlowViewSet(
             sends_email=params["sends_email"],
             email_rate_limit=params.get("email_sending_rate_limit"),
             use_cached_counts=not params["refresh"],
+            user=cast(Optional[User], request.user),
         )
         # The cohort API denies a scoped token without cohort:read, so this response withholds the
         # cohort's name and build state from it too.
@@ -8560,8 +8586,13 @@ class HogFlowViewSet(
             ).data
         )
 
-    @extend_schema(methods=["GET"], responses=HogFlowBatchJobSerializer(many=True))
-    @extend_schema(methods=["POST"], request=HogFlowBatchJobSerializer, responses=HogFlowBatchJobSerializer)
+    @extend_schema(methods=["GET"], responses=HogFlowBatchJobSerializer(many=True), extensions=_BROADCAST_DOCS)
+    @extend_schema(
+        methods=["POST"],
+        request=HogFlowBatchJobSerializer,
+        responses=HogFlowBatchJobSerializer,
+        extensions=_BROADCAST_DOCS,
+    )
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
@@ -8587,6 +8618,9 @@ class HogFlowViewSet(
             # two-step would be ceremony with no human to read the count - they stay token-free.
             if get_event_source(request) in AGENT_EVENT_SOURCES:
                 self._require_audience_confirm_token(request, hog_flow)
+            reject_launch_reading_restricted_properties(
+                self.team_id, hog_flow.trigger_filters, cast(User, request.user)
+            )
 
             serializer = HogFlowBatchJobSerializer(data={**request.data, "hog_flow": hog_flow.id})
             if not serializer.is_valid():
@@ -8647,6 +8681,7 @@ class HogFlowViewSet(
             ),
         ],
         responses={200: HogFlowBatchJobCancelResponseSerializer},
+        extensions=_BROADCAST_DOCS,
     )
     @action(detail=True, methods=["POST"], url_path="batch_jobs/(?P<batch_job_id>[^/.]+)/cancel")
     def cancel_batch_job(self, request: Request, *args, **kwargs) -> Response:
@@ -8720,8 +8755,13 @@ class HogFlowViewSet(
         )
         return Response({"status": batch_job.status, **data})
 
-    @extend_schema(methods=["GET"], responses=HogFlowScheduleSerializer(many=True))
-    @extend_schema(methods=["POST"], request=HogFlowScheduleSerializer, responses=HogFlowScheduleSerializer)
+    @extend_schema(methods=["GET"], responses=HogFlowScheduleSerializer(many=True), extensions=_BROADCAST_DOCS)
+    @extend_schema(
+        methods=["POST"],
+        request=HogFlowScheduleSerializer,
+        responses=HogFlowScheduleSerializer,
+        extensions=_BROADCAST_DOCS,
+    )
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
@@ -8746,6 +8786,10 @@ class HogFlowViewSet(
                         "schedule."
                     )
                 self._require_audience_confirm_token(request, hog_flow)
+            if trigger_has_audience({"type": hog_flow.trigger_type}):
+                reject_launch_reading_restricted_properties(
+                    self.team_id, hog_flow.trigger_filters, cast(User, request.user)
+                )
 
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)
@@ -8764,11 +8808,13 @@ class HogFlowViewSet(
         request=HogFlowScheduleSerializer,
         responses=HogFlowScheduleSerializer,
         parameters=[OpenApiParameter("schedule_id", str, OpenApiParameter.PATH)],
+        extensions=_BROADCAST_DOCS,
     )
     @extend_schema(
         methods=["DELETE"],
         responses={204: None},
         parameters=[OpenApiParameter("schedule_id", str, OpenApiParameter.PATH)],
+        extensions=_BROADCAST_DOCS,
     )
     @action(detail=True, methods=["PATCH", "DELETE"], url_path="schedules/(?P<schedule_id>[^/.]+)")
     def schedule_detail(self, request: Request, schedule_id=None, *args, **kwargs):

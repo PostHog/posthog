@@ -102,6 +102,24 @@ export function validateDashboard(
     const sizeOf = sizeOfPanels(panels)
     const seenIds = new Set<string>()
 
+    // A known kind whose config fits, or null with the problem recorded.
+    const checkFilterKind = (filter: { type: string; config?: unknown }, path: string): FilterSpec | null => {
+        const spec = findFilterType(filters, filter.type)
+        if (!spec) {
+            problems.push({
+                path: `${path}.type`,
+                message: `Unknown filter type "${filter.type}". Known types: ${filters.map((known) => known.type).join(', ')}`,
+            })
+            return null
+        }
+        const config = spec.configSchema.safeParse(filter.config)
+        if (!config.success) {
+            problems.push(...issuesAt(`${path}.config`, config.error))
+            return null
+        }
+        return spec
+    }
+
     // Parsing drops fields it doesn't know, so a field that belongs elsewhere in the document is checked by hand.
     const checkContent = (
         panel: PanelHead,
@@ -129,6 +147,18 @@ export function validateDashboard(
         const configError = spec.configError(panel.config)
         if (configError) {
             problems.push(...issuesAt(`${path}.config`, configError))
+        }
+        if (!configError) {
+            spec.savedFilters(panel.config).forEach((filter) => {
+                const filterPath = `${path}.config.${filter.path}`
+                const kind = checkFilterKind(filter, filterPath)
+                if (kind) {
+                    const value = kind.valueSchema.safeParse(filter.value)
+                    if (!value.success) {
+                        problems.push(...issuesAt(`${filterPath}.value`, value.error))
+                    }
+                }
+            })
         }
         return fields.success && !configError ? fields.data : null
     }
@@ -217,17 +247,7 @@ export function validateDashboard(
             problems.push({ path: `${path}.id`, message: `The id "${filter.id}" is used by another filter` })
         }
         filterIds.add(filter.id)
-        const spec = findFilterType(filters, filter.type)
-        if (!spec) {
-            problems.push({
-                path: `${path}.type`,
-                message: `Unknown filter type "${filter.type}". Known types: ${filters.map((known) => known.type).join(', ')}`,
-            })
-            return
-        }
-        const config = spec.configSchema.safeParse(filter.config)
-        if (!config.success) {
-            problems.push(...issuesAt(`${path}.config`, config.error))
+        if (!checkFilterKind(filter, path)) {
             return
         }
         if (hasFilterOn(validFilters, filter, filters)) {
