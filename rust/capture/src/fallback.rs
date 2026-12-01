@@ -27,29 +27,6 @@ enum CheckMode {
     Strict,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FallbackSettings {
-    check: CheckMode,
-}
-
-impl FallbackSettings {
-    fn from_config(config: &Config) -> anyhow::Result<Option<Self>> {
-        let check = config.kafka_emergency_fallback_check.as_deref();
-        if config.capture_mode != CaptureMode::Events {
-            if check.is_some_and(|v| !v.is_empty()) {
-                warn!(
-                    capture_mode = config.capture_mode.as_tag(),
-                    "{CHECK_VAR} applies only to CAPTURE_MODE=events; ignored"
-                );
-            }
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            check: parse_check(check)?,
-        }))
-    }
-}
-
 fn parse_check(raw: Option<&str>) -> anyhow::Result<CheckMode> {
     match raw {
         None | Some("") | Some("warn") => Ok(CheckMode::Warn),
@@ -87,8 +64,8 @@ fn fallback_table(topics: &FallbackOutputsConfig, has_ai_overflow_lane: bool) ->
 enum Fallback {
     NotApplicable,
     NotConfigured,
-    Configured {
-        settings: FallbackSettings,
+    Standby {
+        check: CheckMode,
         table: Box<OutputTable>,
     },
 }
@@ -98,12 +75,20 @@ impl Fallback {
         config: &Config,
         producer_configs: &HashMap<ProducerName, ProducerConfig>,
     ) -> anyhow::Result<Self> {
-        let Some(settings) = FallbackSettings::from_config(config)? else {
+        let check = config.kafka_emergency_fallback_check.as_deref();
+        if config.capture_mode != CaptureMode::Events {
+            if check.is_some_and(|v| !v.is_empty()) {
+                warn!(
+                    capture_mode = config.capture_mode.as_tag(),
+                    "{CHECK_VAR} applies only to CAPTURE_MODE=events; ignored"
+                );
+            }
             return Ok(Self::NotApplicable);
-        };
+        }
+        let check = parse_check(check)?;
         let Some(producer) = producer_configs.get(&ProducerName::Fallback) else {
             anyhow::ensure!(
-                settings.check == CheckMode::Warn,
+                check == CheckMode::Warn,
                 "{CHECK_VAR}=strict but {FALLBACK_BROKERS_VAR} is not set"
             );
             return Ok(Self::NotConfigured);
@@ -115,30 +100,24 @@ impl Fallback {
             "the fallback topic checks could create missing topics; set \
              KAFKA_FALLBACK_PRODUCER_ALLOW_AUTO_CREATE_TOPICS=false"
         );
-        let table = fallback_table(
+        let table = Box::new(fallback_table(
             &config.fallback_outputs,
             config.capture_mode.has_ai_overflow_lane(),
-        );
-        table.check_complete().context("fallback outputs")?;
-        Ok(Self::Configured {
-            settings,
-            table: Box::new(table),
-        })
+        ));
+        Ok(Self::Standby { check, table })
     }
 
-    fn producers(&self) -> HashSet<ProducerName> {
+    fn table(&self) -> Option<&OutputTable> {
         match self {
-            Self::Configured { table, .. } => table.producers(),
-            Self::NotApplicable | Self::NotConfigured => HashSet::new(),
+            Self::Standby { table, .. } => Some(table),
+            Self::NotApplicable | Self::NotConfigured => None,
         }
     }
 
-    async fn check_at_boot(&self, producers: &ProducerRegistry) -> anyhow::Result<()> {
-        let Self::Configured { settings, table } = self else {
-            return Ok(());
-        };
-        let table = table.map_producers(|name| producers.get(*name));
-        run_boot_checks(&table, *settings).await
+    fn active_target(&self) -> Target {
+        match self {
+            Self::NotApplicable | Self::NotConfigured | Self::Standby { .. } => Target::Primary,
+        }
     }
 }
 
@@ -157,10 +136,10 @@ pub async fn build_kafka_output(
     }
 
     let fallback = Fallback::resolve(config, producer_configs)?;
-    let used: HashSet<ProducerName> = primary
-        .producers()
-        .union(&fallback.producers())
-        .copied()
+
+    let used: HashSet<ProducerName> = std::iter::once(&primary)
+        .chain(fallback.table())
+        .flat_map(OutputTable::producers)
         .collect();
     for name in &used {
         anyhow::ensure!(
@@ -175,10 +154,10 @@ pub async fn build_kafka_output(
         .map(|(name, config)| (*name, config.clone()))
         .collect();
 
-    let live_producers = primary.producers();
+    let active_producers = primary.producers();
     let liveness = liveness
         .map(|handle| {
-            live_producers
+            active_producers
                 .iter()
                 .map(|&name| (name, handle.clone()))
                 .collect()
@@ -187,12 +166,19 @@ pub async fn build_kafka_output(
     let producers = ProducerRegistry::build(&producer_configs, liveness)
         .context("failed to start Kafka producers")?;
 
-    fallback.check_at_boot(&producers).await?;
-    let output = Output::single(KafkaSink::new(
-        primary.map_producers(|name| producers.get(*name)),
-        config.replay_envelope_compression,
-    ));
-    record_active_target(Target::Primary);
+    run_boot_checks(&fallback, |name| producers.get(*name)).await?;
+    let sink = |table: &OutputTable| {
+        Output::single(KafkaSink::new(
+            table.map_producers(|name| producers.get(*name)),
+            config.replay_envelope_compression,
+        ))
+    };
+    let active = fallback.active_target();
+    let output = match fallback.table() {
+        None => sink(&primary),
+        Some(table) => Output::select(sink(&primary), sink(table), active),
+    };
+    record_active_target(active);
     Ok((output, producers))
 }
 
@@ -202,28 +188,30 @@ enum OnCheckFailure {
     RefuseBoot,
 }
 
-fn on_check_failure(target: Target, settings: FallbackSettings) -> OnCheckFailure {
-    match (target, settings.check) {
-        (Target::Fallback, CheckMode::Strict) => OnCheckFailure::RefuseBoot,
-        (Target::Fallback, CheckMode::Warn) | (Target::Primary, _) => OnCheckFailure::Warn,
-    }
-}
-
 const OUTPUT_TOPIC_READY: &str = "capture_kafka_output_topic_ready";
 
 const TOPIC_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn run_boot_checks<P: KafkaProducer + 'static>(
-    fallback: &OutputTable<Arc<P>>,
-    settings: FallbackSettings,
+    fallback: &Fallback,
+    producer: impl Fn(&ProducerName) -> Arc<P>,
 ) -> anyhow::Result<()> {
-    check_target(fallback, Target::Fallback, settings).await
+    match fallback {
+        Fallback::NotApplicable | Fallback::NotConfigured => Ok(()),
+        Fallback::Standby { check, table } => {
+            let on_failure = match check {
+                CheckMode::Warn => OnCheckFailure::Warn,
+                CheckMode::Strict => OnCheckFailure::RefuseBoot,
+            };
+            check_target(&table.map_producers(producer), Target::Fallback, on_failure).await
+        }
+    }
 }
 
 async fn check_target<P: KafkaProducer + 'static>(
     table: &OutputTable<Arc<P>>,
     target: Target,
-    settings: FallbackSettings,
+    on_failure: OnCheckFailure,
 ) -> anyhow::Result<()> {
     let failures = table
         .check_analytics_family_topics(TOPIC_CHECK_TIMEOUT)
@@ -246,7 +234,7 @@ async fn check_target<P: KafkaProducer + 'static>(
             .collect::<Vec<_>>()
             .join("; ")
     );
-    match on_check_failure(target, settings) {
+    match on_failure {
         OnCheckFailure::Warn => error!("{message}"),
         OnCheckFailure::RefuseBoot => anyhow::bail!(message),
     }
@@ -296,27 +284,6 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn settings_read_the_check_variable_on_events_pods() {
-        let settings = FallbackSettings::from_config(&config("events", "strict"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(settings.check, CheckMode::Strict);
-
-        assert!(FallbackSettings::from_config(&config("events", "bogus")).is_err());
-    }
-
-    #[rstest]
-    #[case("recordings")]
-    #[case("ai")]
-    #[case("import")]
-    fn other_modes_never_parse_the_fallback_settings(#[case] mode: &str) {
-        assert_eq!(
-            FallbackSettings::from_config(&config(mode, "bogus")).unwrap(),
-            None
-        );
-    }
-
     #[rstest]
     #[case::strict_without_a_cluster(
         &[(CHECK_VAR, "strict")],
@@ -332,11 +299,6 @@ mod tests {
         &[],
         &[(FALLBACK_BROKERS_VAR, MOCK_CLUSTER), ("KAFKA_FALLBACK_PRODUCER_ALLOW_AUTO_CREATE_TOPICS", "true")],
         "ALLOW_AUTO_CREATE_TOPICS=false"
-    )]
-    #[case::a_blank_fallback_topic(
-        &[("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC", "")],
-        &[(FALLBACK_BROKERS_VAR, MOCK_CLUSTER)],
-        "fallback outputs"
     )]
     #[tokio::test]
     async fn build_kafka_output_refuses_boot(
@@ -398,26 +360,14 @@ mod tests {
         );
     }
 
-    #[rstest]
-    #[case::warn(Target::Fallback, CheckMode::Warn, OnCheckFailure::Warn)]
-    #[case::strict(Target::Fallback, CheckMode::Strict, OnCheckFailure::RefuseBoot)]
-    fn check_failure_matrix(
-        #[case] target: Target,
-        #[case] check: CheckMode,
-        #[case] expected: OnCheckFailure,
-    ) {
-        assert_eq!(
-            on_check_failure(target, FallbackSettings { check }),
-            expected
-        );
-    }
-
     async fn check(missing_topics: &[&str], check: CheckMode) -> anyhow::Result<()> {
         let producer =
             Arc::new(MockKafkaProducer::new().with_missing_topics(missing_topics.iter().copied()));
-        let fallback =
-            fallback_table(&fallback_config(&[]), true).map_producers(|_| Arc::clone(&producer));
-        run_boot_checks(&fallback, FallbackSettings { check }).await
+        let fallback = Fallback::Standby {
+            check,
+            table: Box::new(fallback_table(&fallback_config(&[]), true)),
+        };
+        run_boot_checks(&fallback, |_| Arc::clone(&producer)).await
     }
 
     #[rstest]

@@ -256,10 +256,10 @@ impl<P: KafkaProducer + 'static> OutputTable<Arc<P>> {
         let checks: Vec<_> = self
             .analytics_family_targets()
             .into_iter()
-            .filter(|target| !target.topic.is_empty())
             .map(|target| {
                 let (producer, topic) = (Arc::clone(&target.producer), Arc::clone(&target.topic));
                 let check = tokio::task::spawn_blocking(move || {
+                    anyhow::ensure!(!topic.is_empty(), "the topic is blank");
                     producer.check_topic_exists(&topic, timeout)
                 });
                 (target, check)
@@ -426,7 +426,7 @@ mod tests {
             .collect();
         failed.sort();
 
-        assert_eq!(failed, vec!["ai_events", "heatmaps"]);
+        assert_eq!(failed, vec!["", "ai_events", "heatmaps"]);
     }
 
     #[test]
