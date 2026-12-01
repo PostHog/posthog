@@ -91,6 +91,24 @@ def _observe_lag(committed_at: str | None) -> None:
     MIRROR_LAG.observe(max(0.0, (dt.datetime.now(dt.UTC) - committed).total_seconds()))
 
 
+def _retry_reason(result: MirrorResult, ids: dict[str, object]) -> tuple[str, str | None] | None:
+    """The retry reason and code for a service result, or None when the task is done with the row."""
+    if result.retryable:
+        return CONCURRENT_WRITE, result.code
+    if result.outcome == MirrorOutcome.CONFLICT and result.conflicting_legacy_id is not None:
+        return KEY_CONFLICT, None
+    # An oversized row is counted and logged by the client. A retry sends the same row, so it does not retry.
+    if result.outcome in (MirrorOutcome.CONFLICT, MirrorOutcome.OWNER_MISMATCH, MirrorOutcome.REJECTED):
+        logger.warning(
+            "integration_mirror_refused",
+            **ids,
+            outcome=result.outcome.value,
+            code=result.code,
+            conflicting_legacy_id=result.conflicting_legacy_id,
+        )
+    return None
+
+
 @shared_task(bind=True, ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value, max_retries=MAX_RETRIES)
 @skip_team_scope_audit
 def mirror_integration_row(
@@ -110,7 +128,13 @@ def mirror_integration_row(
     # Only a write becomes `retry` on a retry. A retried repair or backfill keeps its origin.
     sent_origin = MirrorOrigin.RETRY if attempt and requested == MirrorOrigin.WRITE else requested
     code: str | None
-    ids = {"team_id": team_id, "kind": kind, "legacy_id": legacy_id, "deleted": deleted, "attempt": attempt}
+    ids: dict[str, object] = {
+        "team_id": team_id,
+        "kind": kind,
+        "legacy_id": legacy_id,
+        "deleted": deleted,
+        "attempt": attempt,
+    }
     try:
         result = mirror_row(
             team_id=team_id,
@@ -142,21 +166,10 @@ def mirror_integration_row(
         return
     else:
         _observe_lag(committed_at)
-        if result.retryable:
-            reason, code = CONCURRENT_WRITE, result.code
-        elif result.outcome == MirrorOutcome.CONFLICT and result.conflicting_legacy_id is not None:
-            reason, code = KEY_CONFLICT, None
-        else:
-            # An oversized row is counted and logged by the client. A retry sends the same row, so it does not retry.
-            if result.outcome in (MirrorOutcome.CONFLICT, MirrorOutcome.OWNER_MISMATCH, MirrorOutcome.REJECTED):
-                logger.warning(
-                    "integration_mirror_refused",
-                    **ids,
-                    outcome=result.outcome.value,
-                    code=result.code,
-                    conflicting_legacy_id=result.conflicting_legacy_id,
-                )
+        retry = _retry_reason(result, ids)
+        if retry is None:
             return
+        reason, code = retry
 
     if attempt >= self.max_retries:
         # A lost delete does not come back with a later write, so an alert watches `operation="delete"`.
