@@ -81,6 +81,7 @@ class EmitSignalInputs:
     source_match_signal_id: str | None = None
     source_match_report_id: str | None = None
     buffered_at: str | None = None
+    observed_at: str | None = None
 
 
 @dataclass
@@ -172,6 +173,8 @@ class BufferSignalsInput:
     # but must be carried over to avoid dropping them.
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
     provider_usage_limited: bool = False
+
+    github_backlog: bool = False
 
 
 @dataclass(frozen=False)
@@ -269,6 +272,7 @@ class SignalData:
     metadata: dict[str, Any] = field(default_factory=dict)
     # Optional fix guidance (separate from `extra`); see EmitSignalInputs.remediation.
     remediation: Optional[dict] = None
+    observed_at: datetime | None = None
 
 
 def _render_extra_to_text(extra: dict) -> list[str]:
