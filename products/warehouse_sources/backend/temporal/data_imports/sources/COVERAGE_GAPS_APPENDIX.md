@@ -10736,14 +10736,14 @@ Note: Onfleet has no bulk list endpoints for recipients or destinations (only ge
 
 ## Open-Meteo — gaps
 
-Today (6): `air_quality_hourly`, `weather_archive_daily`, `weather_archive_hourly`, `weather_current`, `weather_forecast_daily`, `weather_forecast_hourly`
+Today (10): `air_quality_hourly`, `ensemble_hourly`, `historical_forecast_hourly`, `marine_hourly`, `previous_runs_hourly`, `weather_archive_daily`, `weather_archive_hourly`, `weather_current`, `weather_forecast_daily`, `weather_forecast_hourly`
 
 Diffed against: <https://open-meteo.com/en/docs>
 
-- [ ] `Historical Forecast API (GET https://historical-forecast-api.open-meteo.com/v1/forecast)` — compare past forecasts with observed weather for forecast accuracy analysis (medium)
-- [ ] `Ensemble Weather API (GET /v1/ensemble)` — quantify forecast uncertainty from individual ensemble members (medium)
-- [ ] `Previous Runs API (GET https://previous-runs-api.open-meteo.com/v1/forecast)` — measure forecast accuracy at fixed lead times across historical periods (medium)
-- [ ] `Marine Weather API (GET /v1/marine)` — analyze waves, currents, and sea conditions for shipping and coastal operations (medium)
+- [x] `Historical Forecast API (GET https://historical-forecast-api.open-meteo.com/v1/forecast)` — compare past forecasts with observed weather for forecast accuracy analysis (medium). Added as `historical_forecast_hourly`
+- [x] `Ensemble Weather API (GET /v1/ensemble)` — quantify forecast uncertainty from individual ensemble members (medium). Added as `ensemble_hourly` (NOAA GEFS, control run and 30 members)
+- [x] `Previous Runs API (GET https://previous-runs-api.open-meteo.com/v1/forecast)` — measure forecast accuracy at fixed lead times across historical periods (medium). Added as `previous_runs_hourly`
+- [x] `Marine Weather API (GET /v1/marine)` — analyze waves, currents, and sea conditions for shipping and coastal operations (medium). Added as `marine_hourly`
 - [ ] `Flood API (GET /v1/flood)` — track river discharge and flood risk alongside rainfall (medium)
 - [ ] `Climate API (GET /v1/climate)` — compare climate projections across models for long-term planning (medium)
 - [ ] `Seasonal Forecast API (GET /v1/seasonal)` — analyze seasonal weather outlooks for demand and agricultural planning (low)
