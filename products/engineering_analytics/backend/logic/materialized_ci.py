@@ -1,6 +1,6 @@
 from datetime import datetime
 from functools import lru_cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import structlog
 import posthoganalytics
@@ -70,6 +70,18 @@ def materialized_views_enabled(team: "Team") -> bool | None:
         return None
 
 
+def _log_fallback(
+    team: "Team",
+    tables: GitHubTables,
+    view: str,
+    gate: Literal["build_missing_or_stale", "definition_mismatch", "catalog_table_mismatch"],
+) -> None:
+    # A fallback read still returns correct rows, so only this event shows that the stored views stopped serving.
+    logger.warning(
+        "engineering_analytics_stored_ci_fallback", team_id=team.id, source_id=tables.source_id, view=view, gate=gate
+    )
+
+
 @frozen
 class MaterializedCI:
     source_id: str
@@ -132,6 +144,9 @@ class MaterializedCI:
             .distinct("saved_query__name")
             if job.saved_query is not None
         }
+        # A team that never built the views is not enrolled or waits for its first build, which is no fault.
+        if not newest_build:
+            return None
         expected = ci_rows.build_views(sources)
         materialized_at: dict[str, datetime] = {}
         started_at: dict[str, datetime] = {}
@@ -146,12 +161,29 @@ class MaterializedCI:
                 job is None
                 or view is None
                 or view.table is None
-                or view.table.team_id != team.id
+                or not is_materialization_fresh(job.last_run_at, int(MAX_MATERIALIZATION_AGE.total_seconds()))
+            ):
+                _log_fallback(team, tables, name, "build_missing_or_stale")
+                return None
+            incremental = get_incremental_config(view)
+            fingerprint = _definition_fingerprint(sql, incremental) if incremental is not None else None
+            state = get_incremental_state(view)
+            # Data modeling records this instant when the full build completes, after the build
+            # computed its seed floor, so SEED_LOOKBACK before it never reaches past the seed.
+            full_refresh_at = deserialize_watermark(state.last_full_refresh_at, "datetime")
+            if (
+                view.table.team_id != team.id
                 or not fields.keys() <= (view.table.columns or {}).keys()
                 or view.query != {"kind": "HogQLQuery", "query": sql}
                 or view.incremental_config != config
-                or not _readable(catalog, name)
+                or fingerprint is None
+                or fingerprint != state.definition_fingerprint
+                or full_refresh_at is None
             ):
+                _log_fallback(team, tables, name, "definition_mismatch")
+                return None
+            # A caller without access to the view reads the raw tables, which is no fault.
+            if not _readable(catalog, name):
                 return None
             table = catalog.get_table(name)
             if (
@@ -162,21 +194,9 @@ class MaterializedCI:
                 or table.queryable_folder != view.table.queryable_folder
                 or not fields.keys() <= table.fields.keys()
             ):
+                _log_fallback(team, tables, name, "catalog_table_mismatch")
                 return None
-            incremental = get_incremental_config(view)
-            fingerprint = _definition_fingerprint(sql, incremental) if incremental is not None else None
-            state = get_incremental_state(view)
-            if fingerprint is None or fingerprint != state.definition_fingerprint:
-                return None
-            # Data modeling records this instant when the full build completes, after the build
-            # computed its seed floor, so SEED_LOOKBACK before it never reaches past the seed.
-            full_refresh_at = deserialize_watermark(state.last_full_refresh_at, "datetime")
-            if full_refresh_at is None:
-                return None
-            completed_at = job.last_run_at
-            if not is_materialization_fresh(completed_at, int(MAX_MATERIALIZATION_AGE.total_seconds())):
-                return None
-            materialized_at[name] = completed_at
+            materialized_at[name] = job.last_run_at
             started_at[name] = job.created_at
             seeded_at.append(full_refresh_at)
 
