@@ -673,6 +673,7 @@ export type HogFlowInvocationContext = {
         sandboxEmail?: SandboxEmailOutcome
         sandboxEmailRetries?: number
         sandboxEmailUncertainSends?: number
+        frequencyCapHoldLine?: { key: string; member: string }
     }
     // Set by the subscription matcher consumer when an incoming event matched the
     // workflow's event-based conversion goals. shouldExitEarly reads and clears it.
