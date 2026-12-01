@@ -60,10 +60,6 @@ def preview_supported(source_product: str, source_type: str) -> bool:
     return bool(configs) and all(config.preview_record is not None for config in configs)
 
 
-def _not_available() -> FilterValidationError:
-    return FilterValidationError("not_available", "Filters cannot be previewed for this source.")
-
-
 @frozen
 class PreviewRecord:
     id: str
@@ -130,7 +126,7 @@ def preview_source_filter(
         organization_id=str(team.organization_id), source_product=source_product, source_type=source_type
     )
     if not preview_supported(source_product, source_type):
-        raise _not_available()
+        raise FilterValidationError("not_available", "Filters cannot be previewed for this source.")
 
     def outcome(status: SourceFilterPreviewStatus, error: str | None = None) -> SourceFilterPreview:
         return SourceFilterPreview(
@@ -153,19 +149,14 @@ def preview_source_filter(
     if not schemas:
         return outcome(SourceFilterPreviewStatus.NOT_CONNECTED)
     table_keys = warehouse_sources.all_queryable_table_keys(team.pk)
-    tables: list[_PreviewTable] = []
-    for schema in schemas:
-        if schema.table_id is None or schema.table_id not in table_keys:
-            continue
-        if schema.config.preview_record is None:
-            raise _not_available()
-        tables.append(
-            _PreviewTable(
-                name=table_keys[schema.table_id].queryable_key,
-                config=schema.config,
-                record=schema.config.preview_record,
-            )
-        )
+    # `preview_supported` already checked that every emitting table has a display spec.
+    tables = [
+        _PreviewTable(name=table_keys[schema.table_id].queryable_key, config=schema.config, record=record)
+        for schema in schemas
+        if schema.table_id is not None
+        and schema.table_id in table_keys
+        and (record := schema.config.preview_record) is not None
+    ]
     if not tables:
         return outcome(SourceFilterPreviewStatus.NOT_SYNCED)
 
