@@ -131,6 +131,7 @@ from products.messaging.backend.facade.testing import (
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.signals.backend.models import (
     SignalReport,
     SignalReportAction,
@@ -199,6 +200,8 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
     "experiment_to_saved_metrics": "system__experiments.team_id",
     # Same shape, scoped through system.support_tickets instead
     "_ticket_tagged_items": "system__support_tickets.team_id",
+    # The row's own team_id is the project's main environment; isolation flows through system.replay_scanners
+    "_replay_scanner_sweep_states": "system__replay_scanners.team_id",
     "_event_definition_tagged_items": "system___event_definition_tagged_items.team_id",
     "_property_definition_tagged_items": "system___property_definition_tagged_items.team_id",
     "_ticket_assignments": "system__support_tickets.team_id",
@@ -258,6 +261,9 @@ class TestSystemTablesTeamScoping(BaseTest):
             "_ticket_assignments",
             # Hidden table backing the assignee role_name resolution; covered by TestSystemTicketAssignmentLazyJoin.
             "_ticket_assignee_roles",
+            # Hidden table backing the sweep columns of system.replay_scanners; covered by
+            # TestSystemTablesReplayScannersSweepState.
+            "_replay_scanner_sweep_states",
             # information_schema is a namespace of virtual catalog tables (tables/columns/
             # relationships/data_types) computed per-query from the caller's own Database object,
             # so it has no team_id column to isolate; behaviour is covered by TestInformationSchema.
@@ -1751,6 +1757,63 @@ class TestSystemTablesReplayScannersInlineExclusion(NonAtomicBaseTest):
 
         assert str(configured.pk) in ids
         assert str(inline.pk) not in ids
+
+
+class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def setUp(self):
+        super().setUp()
+        self.child_team = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team
+        )
+        other_org = Organization.objects.create(name="other_org")
+        other_project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=other_org)
+        self.other_team = Team.objects.create(id=other_project.id, project=other_project, organization=other_org)
+
+    def _scanner_with_sweep_state(self, team: Team, label: str, estimate: int, swept_at: datetime) -> ReplayScanner:
+        scanner = _create_replay_scanner(team, label)
+        # Written past the scanner row, so a column read from the scanner table would not return these values.
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            estimated_monthly_observations=estimate, last_swept_at=swept_at
+        )
+        return scanner
+
+    @parameterized.expand(
+        [
+            (
+                "named",
+                "SELECT id, estimated_monthly_observations, last_swept_at FROM system.replay_scanners",
+                (0, 1, 2),
+            ),
+            ("star", "SELECT * FROM system.replay_scanners", (0, 12, 13)),
+        ]
+    )
+    def test_sweep_columns_read_the_sweep_state_row_of_the_queried_team(self, _name, query, positions):
+        main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
+        child = self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
+        self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
+        assert ReplayScannerSweepState.objects.unscoped().get(pk=child.pk).team_id == self.team.pk
+
+        def rows(team: Team) -> list[tuple]:
+            response = execute_hogql_query(query, team=team, user=self.user)
+            return [tuple(row[position] for position in positions) for row in response.results]
+
+        assert rows(self.team) == [(main.pk, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
+        assert rows(self.child_team) == [(child.pk, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
+
+    def test_sweep_state_table_returns_only_the_queried_team_rows(self):
+        main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
+        self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))
+        self._scanner_with_sweep_state(self.other_team, "other", 33, datetime(2026, 3, 4, 5, 6, 7, tzinfo=UTC))
+
+        response = execute_hogql_query(
+            "SELECT scanner_id, estimated_monthly_observations FROM system._replay_scanner_sweep_states",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert response.results == [(main.pk, 11)]
 
 
 class TestSystemTablesActivityLogsCanvasIdCoercion(NonAtomicBaseTest):
