@@ -105,7 +105,7 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
@@ -354,7 +354,7 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
@@ -442,7 +442,7 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
@@ -640,7 +640,7 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 

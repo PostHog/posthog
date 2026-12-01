@@ -158,6 +158,3 @@ allowBuilds:
 
 # Keep `pnpm run` from starting an install, as the root workspace does.
 verifyDepsBeforeRun: false
-# Installs without a terminal (flox activation, agent hooks, CI) abort when pnpm asks before
-# it rebuilds node_modules after a store or layout change, so rebuild without asking.
-confirmModulesPurge: false
