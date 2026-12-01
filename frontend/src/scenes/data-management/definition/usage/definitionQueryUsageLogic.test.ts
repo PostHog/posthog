@@ -5,7 +5,7 @@ import { initKeaTests } from '~/test/init'
 
 import { definitionQueryUsageLogic } from './definitionQueryUsageLogic'
 
-const QUERY_USAGE = { total: 12, previous_total: 8, daily: [{ date: '2026-03-31', count: 12 }], tracked_since: null }
+const QUERY_USAGE = { total: 12, previous_total: 8, daily: [{ date: '2026-03-31', count: 12 }] }
 
 function retrieveResponse({ request }: { request: Request }): [number, Record<string, unknown>] {
     const withUsage = new URL(request.url).searchParams.get('include') === 'query_usage'

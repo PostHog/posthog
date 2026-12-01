@@ -47,7 +47,6 @@ const MOCK_QUERY_USAGE = {
     total: MOCK_QUERY_USAGE_DAILY.reduce((sum, day) => sum + day.count, 0),
     previous_total: 9870,
     daily: MOCK_QUERY_USAGE_DAILY,
-    tracked_since: null,
 }
 
 type MockHandler = ({ request }: { request: Request }) => [number, Record<string, unknown>]
