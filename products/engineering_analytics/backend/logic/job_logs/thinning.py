@@ -76,7 +76,7 @@ def thin_log_lines(text: str, config: ThinningConfig = FAILURE_THINNING) -> list
         # Keep the end, because the final summary matters more than the first of many failures.
         kept_failed = failed[-(config.max_lines - config.tail_lines) :]
         context_budget = config.max_lines - len(kept_failed)
-        selected = sorted(kept_failed + context[len(context) - context_budget :])
+        selected = sorted(kept_failed + context[max(0, len(context) - context_budget) :])
         omitted_failed = len(failed) - len(kept_failed)
         if omitted_failed:
             out.append(ThinnedLine(f"... {omitted_failed} of the omitted lines are pytest FAILED lines ...", None))
