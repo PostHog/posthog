@@ -45,6 +45,8 @@ class ChatwootEndpointConfig:
     # row records it in. Agent ids repeat across parents, so the column is part of the primary key.
     parent: Optional[str] = None
     parent_id_field: Optional[str] = None
+    # single only: response keys dropped from every row before it is stored.
+    excluded_fields: tuple[str, ...] = ()
 
 
 # Only reporting_events and audit_logs declare incremental sync: they are the endpoints with a
@@ -203,6 +205,39 @@ CHATWOOT_ENDPOINTS: dict[str, ChatwootEndpointConfig] = {
             "Requires an administrator token, and the endpoint is absent on Chatwoot "
             "community-edition builds."
         ),
+    ),
+    "campaigns": ChatwootEndpointConfig(
+        name="campaigns",
+        path="/campaigns",
+        kind="single",
+        description=(
+            "Website and one-off message campaigns, with their inbox, sender, status, and audience. "
+            "The id column is Chatwoot's per-account display id. Requires an administrator token."
+        ),
+    ),
+    "canned_responses": ChatwootEndpointConfig(
+        name="canned_responses",
+        path="/canned_responses",
+        kind="single",
+        description="Saved reply templates that agents insert with a short code.",
+    ),
+    "automation_rules": ChatwootEndpointConfig(
+        name="automation_rules",
+        path="/automation_rules",
+        kind="single",
+        data_path=("payload",),
+        description=(
+            "Rules that run actions (add a label, assign an agent, send a message) when a conversation "
+            "or message event matches their conditions. Requires an administrator token."
+        ),
+    ),
+    "agent_bots": ChatwootEndpointConfig(
+        name="agent_bots",
+        path="/agent_bots",
+        kind="single",
+        # Administrator tokens also receive each bot's API token and webhook signing secret.
+        excluded_fields=("access_token", "secret"),
+        description="Bots that can handle inbox conversations, including the system bots every account can use.",
     ),
 }
 

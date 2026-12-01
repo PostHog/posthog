@@ -10,6 +10,7 @@ import { LemonSelectOption } from 'lib/lemon-ui/LemonSelect'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
+import { parseTagsFilter } from 'lib/utils/url'
 import {
     PropertyDefinitionsPaginatedResponse,
     normalizePropertyDefinitionEndpointUrl,
@@ -22,6 +23,8 @@ import { groupsModel } from '../../../models/groupsModel'
 import type { Noun } from '../../../models/groupsModel'
 import type { GroupType, GroupTypeIndex } from '../../../types'
 
+const LIST_INCLUDES = 'query_usage,example_values'
+
 export interface Filters {
     property: string
     type: string
@@ -29,6 +32,7 @@ export interface Filters {
     verified?: boolean
     /** `-query_usage` or `query_usage`. The list has no other server-side sort. */
     ordering?: string
+    tags?: string[]
 }
 
 function cleanFilters(filter: Partial<Filters>): Filters {
@@ -38,6 +42,7 @@ function cleanFilters(filter: Partial<Filters>): Filters {
         group_type_index: null,
         verified: undefined,
         ordering: undefined,
+        tags: undefined,
         ...filter,
     }
 }
@@ -49,6 +54,7 @@ function removeDefaults(filter: Filters): Partial<Filters> {
         group_type_index: filter.group_type_index !== null ? filter.group_type_index : undefined,
         verified: filter.verified,
         ordering: filter.ordering,
+        tags: filter.tags?.length ? filter.tags : undefined,
     }
 }
 
@@ -233,7 +239,7 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
 
                     if (!url) {
                         url = api.propertyDefinitions.determineListEndpoint(
-                            values.showQueryUsage ? { include: 'query_usage' } : {}
+                            values.showQueryUsage ? { include: LIST_INCLUDES } : {}
                         )
                     }
                     cache.propertiesStartTime = performance.now()
@@ -306,7 +312,8 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                 group_type_index: values.filters.group_type_index,
                 verified: values.filters.verified,
                 ordering: values.showQueryUsage ? values.filters.ordering : undefined,
-                include: values.showQueryUsage ? 'query_usage' : undefined,
+                include: values.showQueryUsage ? LIST_INCLUDES : undefined,
+                tags: values.filters.tags?.length ? JSON.stringify(values.filters.tags) : undefined,
             }
             actions.loadPropertyDefinitions(
                 normalizePropertyDefinitionEndpointUrl(values.propertyDefinitions.current, params, true)
@@ -358,6 +365,7 @@ export const propertyDefinitionsTableLogic = kea<propertyDefinitionsTableLogicTy
                     searchParams.verified !== undefined
                         ? searchParams.verified === 'true' || searchParams.verified === true
                         : undefined,
+                tags: parseTagsFilter(searchParams.tags),
             }
             if (!objectsEqual(cleanFilters(values.filters), cleanFilters(parsedParams))) {
                 // setFilters merges, so a filter missing from the URL must be reset to its default explicitly.

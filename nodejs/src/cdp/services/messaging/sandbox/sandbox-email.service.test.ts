@@ -200,7 +200,7 @@ describe('SandboxEmailService', () => {
     })
 
     const capped = (): Promise<FrequencyCapCheck> =>
-        Promise.resolve({ capped: true, nextSlotAt: Date.now() + 3_600_000, holdHours: null })
+        Promise.resolve({ capped: true, nextSlotAt: Date.now() + 3_600_000, hold: null })
 
     const oneMarketingSlot = () => {
         let slots = 1
