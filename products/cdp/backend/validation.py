@@ -1411,6 +1411,9 @@ def require_viewer_access_to_added_actions(context: dict[str, Any], submitted: A
         )
 
 
+_EMPTY_LOG_FILTER_GROUP = {"type": "AND", "values": [{"type": "AND", "values": []}]}
+
+
 class HogFunctionFiltersSerializer(serializers.Serializer):
     source = serializers.ChoiceField(
         choices=["events", "internal-events", "person-updates", *DATA_WAREHOUSE_SOURCES],
@@ -1475,7 +1478,12 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             if error:
                 raise serializers.ValidationError({"filter_group": error})
             if not filter_group_has_leaf(filter_group):
-                return {}
+                # Only the editor's empty value clears filters; any other leafless tree is likely a mistake.
+                if filter_group == _EMPTY_LOG_FILTER_GROUP:
+                    return {}
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group has no filters. Add a filter or remove filter_group."}
+                )
             if filter_group_has_empty_group(filter_group):
                 raise serializers.ValidationError(
                     {"filter_group": "filter_group contains an empty group, which would never match any record."}

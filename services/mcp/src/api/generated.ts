@@ -62607,32 +62607,30 @@ export namespace Schemas {
       DataWarehouseView: 'data-warehouse-view',
     } as const;
 
-    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+    export type HogFlowFiltersActionsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+    export type HogFlowFiltersEventsItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+    export type HogFlowFiltersDataWarehouseItem = { [key: string]: unknown };
 
-    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+    export type HogFlowFiltersPropertiesItem = { [key: string]: unknown };
 
-    export interface HogFunctionFilters {
+    export interface HogFlowFilters {
       source?: HogFunctionFiltersSourceEnum;
-      actions?: HogFunctionFiltersActionsItem[];
-      events?: HogFunctionFiltersEventsItem[];
-      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
-      properties?: HogFunctionFiltersPropertiesItem[];
+      actions?: HogFlowFiltersActionsItem[];
+      events?: HogFlowFiltersEventsItem[];
+      data_warehouse?: HogFlowFiltersDataWarehouseItem[];
+      properties?: HogFlowFiltersPropertiesItem[];
       bytecode?: unknown;
       transpiled?: unknown;
       filter_test_accounts?: boolean;
-      /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
-      filter_group?: unknown;
       bytecode_error?: string;
       bytecode_contract?: string;
     }
 
     export interface HogFlowConversionEvent {
       /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-      filters: HogFunctionFilters;
+      filters: HogFlowFilters;
     }
 
     export type HogFlowConversionFiltersItem = { [key: string]: unknown };
@@ -62730,14 +62728,14 @@ export namespace Schemas {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
       condition?: {
       /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     };
       /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
       events?: ({
       /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** Optional display name. */
       name?: string;
     })[];
@@ -62768,7 +62766,7 @@ export namespace Schemas {
       /** Updated at (epoch ms). Frontend-managed. */
       updated_at?: number;
       /** Property filters gating this action. */
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63563,7 +63561,7 @@ export namespace Schemas {
       on_error?: OnErrorEnum | null;
       created_at?: number;
       updated_at?: number;
-      filters?: HogFunctionFilters | null;
+      filters?: HogFlowFilters | null;
       /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
        *
        * * `trigger` - trigger
@@ -63884,6 +63882,29 @@ export namespace Schemas {
       integration_field?: string;
       requiredScopes?: string;
       templating?: boolean | 'hog' | 'liquid';
+    }
+
+    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+
+    export interface HogFunctionFilters {
+      source?: HogFunctionFiltersSourceEnum;
+      actions?: HogFunctionFiltersActionsItem[];
+      events?: HogFunctionFiltersEventsItem[];
+      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
+      properties?: HogFunctionFiltersPropertiesItem[];
+      bytecode?: unknown;
+      transpiled?: unknown;
+      filter_test_accounts?: boolean;
+      /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
+      filter_group?: unknown;
+      bytecode_error?: string;
+      bytecode_contract?: string;
     }
 
     export interface HogFunctionMasking {

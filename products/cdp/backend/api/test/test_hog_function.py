@@ -4505,6 +4505,18 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
             ),
             ("empty", {}, status.HTTP_201_CREATED, None),
             (
+                "empty_or_group_rejected",
+                {"filter_group": {"type": "AND", "values": [{"type": "OR", "values": []}]}},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "unwrapped_empty_group_rejected",
+                {"filter_group": {"type": "AND", "values": []}},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
                 "event_filters_rejected",
                 {"events": [{"id": "$pageview", "type": "events", "order": 0}]},
                 status.HTTP_400_BAD_REQUEST,
