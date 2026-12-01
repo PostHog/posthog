@@ -190,6 +190,10 @@ describe('judge', () => {
         edge.addFault({ name: 'ses.drop', answer: { kind: 'drop-connection' }, dose: { count: 1 } })
     }
 
+    const dropNextSendUnanswered = (): void => {
+        edge.addFault({ name: 'ses.ambiguous', answer: { kind: 'ambiguous', accepted: false }, dose: { count: 1 } })
+    }
+
     const offered = (answer: JournalEntry['answer'] = { accepted: true }): JournalEntry => ({
         unitId: UNIT,
         kind: 'event',
@@ -286,19 +290,13 @@ describe('judge', () => {
             },
         ],
         [
-            'whose only attempt lost its connection',
+            'whose only attempt lost its connection after the edge read it, which the email service never resends',
             offered(),
             async () => {
                 dropNextSend()
                 await deliver(UNIT)
             },
-            {
-                passed: false,
-                observed: 1,
-                violation: `${UNIT} email: the last of 1 attempts was answered 0`,
-                unitIds: [UNIT],
-                crossedBy: UNIT,
-            },
+            { passed: true, observed: 0, unitIds: [] },
         ],
     ])('at_least_once for a unit %s', async (_story, entry, act, expected) => {
         judge.record(entry)
@@ -439,6 +437,61 @@ describe('judge', () => {
         )
 
         expect(result).toMatchObject({ name: 'duplicate_sends', ...expected })
+    })
+
+    it.each<[string, () => Promise<unknown>, number, object]>([
+        ['sent once', () => deliver(UNIT), 0, { passed: true, observed: 0, unitIds: [] }],
+        [
+            'throttled, then accepted',
+            async () => {
+                answerNextSendWith(429, 'TooManyRequestsException')
+                await deliver(UNIT)
+                await deliver(UNIT)
+            },
+            0,
+            { passed: true, observed: 0 },
+        ],
+        [
+            'dropped unanswered, then sent again',
+            async () => {
+                dropNextSendUnanswered()
+                await deliver(UNIT)
+                await deliver(UNIT)
+            },
+            0,
+            {
+                passed: false,
+                observed: 1,
+                violation: `${UNIT} email: sent to SES 1 more time after a request that may have sent it; 1 resend against 0 jobs the janitor reset`,
+                unitIds: [UNIT],
+                crossedBy: UNIT,
+            },
+        ],
+        [
+            'answered 500, then sent twice more',
+            async () => {
+                answerNextSendWith(500, 'InternalFailure')
+                await deliver(UNIT)
+                await deliverTwice(UNIT)
+            },
+            0,
+            { passed: false, observed: 2, unitIds: [UNIT] },
+        ],
+        ['accepted, then sent again after one job reset', () => deliverTwice(UNIT), 1, { passed: true, observed: 1 }],
+    ])('resent_after_possible_send for a unit %s', async (_story, act, janitorResets, expected) => {
+        judge.record(offered())
+        await act()
+
+        const [result] = await judge.check(
+            [{ name: 'resent_after_possible_send', params: {} }],
+            {},
+            {
+                ...NO_RESETS,
+                janitorResets,
+            }
+        )
+
+        expect(result).toMatchObject({ name: 'resent_after_possible_send', ...expected })
     })
 
     it('crosses the duplicate_sends gate at the step whose unit counted every extra acceptance', async () => {
@@ -672,6 +725,16 @@ describe('judge', () => {
             () => deliver(UNIT),
             {},
             { passed: false, observed: 1, extra: [UNIT] },
+        ],
+        [
+            'whose SES request was read and dropped unanswered, so it may have been sent',
+            offered(),
+            async () => {
+                dropNextSendUnanswered()
+                await deliver(UNIT)
+            },
+            {},
+            { passed: true, observed: 0 },
         ],
         [
             'ended by a fault the caller never retries',
