@@ -431,7 +431,6 @@ export const mcpAnalyticsFiltersLogic = kea<mcpAnalyticsFiltersLogicType>([
                 JSON.stringify(facetFilters) !== JSON.stringify(DEFAULT_FACET_FILTERS),
         ],
     }),
-    // From the URL or a toggle, each 90-day list loads the first time its filter turns on.
     subscriptions(({ actions, values }) => ({
         facetFilters: (facetFilters: McpFacetFilters) => {
             if (facetFilters.isNew && values.toolFirstSeen === null && !values.toolFirstSeenLoading) {
