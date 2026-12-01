@@ -24,7 +24,7 @@ nodejs/src/cdp/cdp-api.ts 162
 nodejs/src/cdp/cdp-dlq-replay-e2e.serial.test.ts 61
 nodejs/src/cdp/cdp-e2e.serial.test.ts 86
 nodejs/src/cdp/cdp-services.ts 46
-nodejs/src/cdp/config.ts 185
+nodejs/src/cdp/config.ts 177
 nodejs/src/cdp/consumers/cdp-base.consumer.ts 8
 nodejs/src/cdp/consumers/cdp-cohort-membership-trigger.consumer.test.ts 1
 nodejs/src/cdp/consumers/cdp-cohort-membership-trigger.consumer.ts 12
@@ -47,8 +47,8 @@ nodejs/src/cdp/consumers/cdp-dlq-replay.consumer.ts 44
 nodejs/src/cdp/consumers/cdp-dwh-source-webhooks.consumer.test.ts 3
 nodejs/src/cdp/consumers/cdp-events-consumer.test.ts 65
 nodejs/src/cdp/consumers/cdp-events.consumer.ts 52
-nodejs/src/cdp/consumers/cdp-hogflow-subscription-matcher.consumer.test.ts 209
-nodejs/src/cdp/consumers/cdp-hogflow-subscription-matcher.consumer.ts 328
+nodejs/src/cdp/consumers/cdp-hogflow-subscription-matcher.consumer.test.ts 206
+nodejs/src/cdp/consumers/cdp-hogflow-subscription-matcher.consumer.ts 305
 nodejs/src/cdp/consumers/cdp-intake.consumer.ts 12
 nodejs/src/cdp/consumers/cdp-internal-event.consumer.ts 5
 nodejs/src/cdp/consumers/cdp-internal-events-consumer.test.ts 14
