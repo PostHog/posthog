@@ -129,6 +129,11 @@ class EventDefinitionsTimedOut(DefinitionListTimedOut):
 
 
 @functools.cache
+def _without_nul(value: str) -> str:
+    # Postgres refuses a NUL byte in a text parameter, and no event, property or tag name holds one.
+    return value.replace("\x00", "")
+
+
 def event_definition_model(is_enterprise: bool) -> type[EventDefinition]:
     """The model the list query runs through, which the enterprise extension replaces."""
     if is_enterprise:
@@ -575,10 +580,14 @@ class EventDefinitionViewSet(
         fuzzy_search = self.request.GET.get("fuzzy_search", "false").lower() == "true"
         exclude_stale = self.request.GET.get("exclude_stale", "false").lower() == "true"
         verified_param = self.request.GET.get("verified") if EE_AVAILABLE else None
-        names = [name for value in self.request.query_params.getlist("names") for name in value.split(",") if name]
+        names = [
+            name
+            for value in self.request.query_params.getlist("names")
+            for name in _without_nul(value).split(",")
+            if name
+        ]
         tags_list = self._tags_filter_from_request()
-        # Postgres refuses a NUL byte in a parameter, and no property name holds one.
-        with_property = (self.request.GET.get("with_property") or "").replace("\x00", "") or None
+        with_property = _without_nul(self.request.GET.get("with_property") or "") or None
 
         # A filter that matches few rows makes `ORDER BY name LIMIT` walk most of the project in name order,
         # probing each row, before it fills a page or reaches the count cap. The recency sort and the exact
@@ -645,7 +654,9 @@ class EventDefinitionViewSet(
         excluded_properties = self.request.GET.get("excluded_properties")
 
         if excluded_properties:
-            excluded_list = list(set(orjson.loads(excluded_properties)))
+            excluded_list = list(
+                {_without_nul(name) for name in orjson.loads(excluded_properties) if isinstance(name, str)}
+            )
             filter_query += " AND NOT name = ANY(%(excluded_list)s)"
             params["excluded_list"] = excluded_list
 
@@ -750,7 +761,7 @@ class EventDefinitionViewSet(
         # is not iterable and would break the downstream `__in` filter, so ignore it.
         if not isinstance(decoded, list):
             return []
-        return [tag for tag in decoded if isinstance(tag, str)]
+        return [_without_nul(tag) for tag in decoded if isinstance(tag, str)]
 
     def _requested_event_type(self) -> EventDefinitionType:
         """The `?event_type=` filter. An unknown value raises out of the enum, which reads as a 500."""

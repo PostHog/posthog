@@ -450,15 +450,36 @@ class TestEventDefinitionAPI(APIBaseTest):
             assert len(response.json()["results"]) == 1, response.json()
             assert response.json()["next"] is not None
 
-    def test_with_property_ignores_nul_bytes(self) -> None:
+    @parameterized.expand(
+        [
+            ("with_property", {"with_property": "pl\x00an"}, ["purchase"]),
+            ("names", {"names": "purch\x00ase"}, ["purchase"]),
+            ("tags", {"tags": '["pre\\u0000mium"]'}, ["purchase"]),
+        ]
+    )
+    def test_filters_ignore_nul_bytes(self, _name: str, params: dict[str, str], expected: list[str]) -> None:
+        purchase = EventDefinition.objects.get(team=self.demo_team, name="purchase")
         EventProperty.objects.create(
             team=self.demo_team, project_id=self.demo_team.project_id, event="purchase", property="plan"
         )
+        self.client.post(
+            "/api/projects/@current/event_definitions/bulk_update_tags/",
+            {"ids": [str(purchase.id)], "action": "add", "tags": ["premium"]},
+        )
 
-        response = self.client.get("/api/projects/@current/event_definitions/", data={"with_property": "pl\x00an"})
+        response = self.client.get("/api/projects/@current/event_definitions/", data=params)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert [row["name"] for row in response.json()["results"]] == ["purchase"]
+        assert [row["name"] for row in response.json()["results"]] == expected
+
+    def test_excluded_properties_ignore_nul_bytes(self) -> None:
+        response = self.client.get(
+            "/api/projects/@current/event_definitions/", data={"excluded_properties": '["purch\\u0000ase"]'}
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        names = [row["name"] for row in response.json()["results"]]
+        assert names and "purchase" not in names
 
     def test_uncapped_count_reports_the_flag_as_false(self):
         cache.clear()
