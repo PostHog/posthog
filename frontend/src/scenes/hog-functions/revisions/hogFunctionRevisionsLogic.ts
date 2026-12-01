@@ -180,6 +180,7 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
                 return
             }
             actions.setRestoringVersion(version)
+            const { pathname } = router.values.location
             try {
                 // Overwrite only a draft the dialog warned about, so one staged while it was open returns 409.
                 const hogFunction = await hogFunctionsRevisionsRestoreCreate(
@@ -192,7 +193,10 @@ export const hogFunctionRevisionsLogic = kea<hogFunctionRevisionsLogicType>([
                 // pinned: analytics event name
                 posthog.capture('hog function revision restored', { type: hogFunction.type })
                 actions.loadHogFunctionSuccess(hogFunction as unknown as HogFunctionType)
-                router.actions.push(urls.hogFunction(props.id, 'configuration'))
+                // Switching tabs keeps the pathname; leaving the destination changes it, so stay where the user went.
+                if (router.values.location.pathname === pathname) {
+                    router.actions.push(urls.hogFunction(props.id, 'configuration'))
+                }
             } catch (error) {
                 if (error instanceof ApiError && error.status === 409) {
                     lemonToast.error('A draft was staged while you were confirming. Review it and try again.')
