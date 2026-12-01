@@ -195,8 +195,8 @@
       matchFileNames: ['products/mobile/**'],
       additionalReviewers: ['team:team-mobile-app'],
     },
-    // The desktop app links the agent workspace by path, so the two update in one PR,
-    // which their teams open from the dashboard
+    // The desktop app has its own release. It links the agent workspace by path,
+    // so the two update in one PR
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
@@ -226,6 +226,10 @@
       matchFileNames: ['cli/**', 'hog/worker/**'],
       groupName: 'cli non-major',
       dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['cli/**', 'hog/worker/**'],
+      additionalReviewers: ['team:team-growth'],
     },
     {
       matchManagers: ['gomod'],
