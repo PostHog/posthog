@@ -1,4 +1,5 @@
 import { waitFor } from '@testing-library/react'
+import Papa from 'papaparse'
 
 import { ApiRequest } from 'lib/api'
 import { teamLogic } from 'scenes/teamLogic'
@@ -23,6 +24,7 @@ import { insightsRetrieve } from 'products/product_analytics/frontend/generated/
 import { PosthogCommands } from './posthogCommands'
 import { PosthogFilesystem } from './posthogFilesystem'
 import { MAX_TERMINAL_FILE_BYTES } from './terminalFilesystem'
+import { terminalQueryTable } from './terminalSql'
 
 jest.mock('scenes/teamLogic', () => ({ teamLogic: { values: { currentTeamId: 42 } } }))
 jest.mock('~/queries/query', () => ({ performQuery: jest.fn() }))
@@ -605,5 +607,17 @@ describe('PostHog terminal commands', () => {
         await request.save!(new TextEncoder().encode(JSON.stringify({ argv: ['notebook-get', './Notes.md'], cwd })))
         expect((await response.open!()).bytes.length).toBeLessThan(MAX_TERMINAL_FILE_BYTES)
         expect(await read()).toEqual({ ok: false, error: expect.stringContaining('exceeds 4 MiB') })
+    })
+})
+
+describe('terminalQueryTable', () => {
+    it.each(['csv', 'tsv'] as const)('neutralizes a %s formula cell that contains a line break', (format) => {
+        const output = terminalQueryTable(
+            { columns: ['value'], results: [['=1+1\n=HYPERLINK("http://example.com","x")']] },
+            format
+        )
+        const [, [cell]] = Papa.parse<string[]>(output, { delimiter: format === 'csv' ? ',' : '\t' }).data
+
+        expect(cell).toBe('\'=1+1\n=HYPERLINK("http://example.com","x")')
     })
 })

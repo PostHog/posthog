@@ -26,7 +26,7 @@ export interface ExportAdapter {
 }
 
 export function csvFromTableData(tableData: string[][]): string {
-    return Papa.unparse(tableData, { escapeFormulae: true })
+    return Papa.unparse(tableData, { escapeFormulae: /^[=+\-@\t\r]/ })
 }
 
 export function copyTableData(tableData: string[][], format: ExporterFormat): void {
@@ -56,7 +56,7 @@ export function copyTableData(tableData: string[][], format: ExporterFormat): vo
                 break
             }
             case ExporterFormat.XLSX: {
-                const tsv = Papa.unparse(tableData, { delimiter: '\t', escapeFormulae: true })
+                const tsv = Papa.unparse(tableData, { delimiter: '\t', escapeFormulae: /^[=+\-@\t\r]/ })
                 void copyToClipboard(tsv, 'table')
                 break
             }

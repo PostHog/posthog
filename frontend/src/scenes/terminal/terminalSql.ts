@@ -23,7 +23,7 @@ export function terminalQueryTable(
                     value === null || value === undefined ? '' : typeof value === 'number' ? value : queryCell(value)
                 )
             ),
-            { delimiter: format === 'csv' ? ',' : '\t', newline: '\n', escapeFormulae: true }
+            { delimiter: format === 'csv' ? ',' : '\t', newline: '\n', escapeFormulae: /^[=+\-@\t\r]/ }
         )
     }
     if (!columns.length) {

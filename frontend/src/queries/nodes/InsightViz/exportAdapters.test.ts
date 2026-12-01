@@ -1,3 +1,5 @@
+import Papa from 'papaparse'
+
 import {
     AnyEntityNode,
     EventsHeatMapDataResult,
@@ -32,6 +34,13 @@ describe('insight export adapters', () => {
                 expect(csv).not.toContain(`\n${prefix}cmd(1)`)
             }
         )
+
+        it('neutralizes a formula cell that contains a line break', () => {
+            const csv = csvFromTableData([['header'], ['=1+1\n=HYPERLINK("http://example.com","x")']])
+            const [, [cell]] = Papa.parse<string[]>(csv).data
+
+            expect(cell).toBe('\'=1+1\n=HYPERLINK("http://example.com","x")')
+        })
     })
 
     describe('getInsightExportAdapter', () => {
