@@ -36,13 +36,20 @@ describe('mcpAnalyticsOnboardingLogic', () => {
         return logic
     }
 
-    it('forces a fresh calculation so an ingestion-gap cached [0,0] never sticks', async () => {
-        const logic = mountWith([[1, 1, 1, '2026-07-01T00:00:00Z']])
-        await expectLogic(logic).toFinishAllListeners()
-        // The onboarding poll must bypass the cache (force_blocking). Otherwise a
-        // pre-ingestion [0,0] cached during the capture->queryable gap keeps the page
-        // on "not onboarded" for a full cache cycle after events actually land.
-        expect(mockApi.query).toHaveBeenCalledWith(expect.anything(), { refresh: 'force_blocking' })
+    // A [0,0] cached before the first events are queryable must not stick, but a large project need not rescan its
+    // full history on every visit.
+    it.each([
+        ['keeps forcing below the lifetime gate', 1, [{ refresh: 'force_blocking' }, { refresh: 'force_blocking' }]],
+        ['reads the cache on the next visit past the lifetime gate', 300, [{ refresh: 'force_blocking' }, undefined]],
+    ])('%s', async (_, total, refreshOptions) => {
+        const firstVisit = mountWith([[1, total, 1, '2026-07-01T00:00:00Z']])
+        await expectLogic(firstVisit).toFinishAllListeners()
+        firstVisit.unmount()
+        const nextVisit = mcpAnalyticsOnboardingLogic()
+        nextVisit.mount()
+        await expectLogic(nextVisit).toFinishAllListeners()
+
+        expect(mockApi.query.mock.calls.map(([, options]) => options)).toEqual(refreshOptions)
     })
 
     it.each([
