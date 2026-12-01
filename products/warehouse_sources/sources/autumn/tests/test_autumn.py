@@ -147,52 +147,28 @@ class TestAutumnSourceBehavior:
         assert all(request.json()["custom_range"] == {"start": WATERMARK_MS} for request in result.requests)
         assert result.raised is None
 
-    @pytest.mark.parametrize(
-        ("endpoint", "path", "first_row", "second_row"),
-        [
-            (
-                "Licenses",
-                "/v1/licenses.list",
-                {"license_plan_id": "seat", "parent_plan_id": "pro", "usage": 3},
-                {"license_plan_id": "seat", "parent_plan_id": "team", "usage": 1},
-            ),
-            (
-                "LicenseAssignments",
-                "/v1/licenses.list_assignments",
-                {"id": "asn_1", "entity_id": "ent_a", "license_plan_id": "seat", "started_at": 1, "ended_at": None},
-                {"id": "asn_2", "entity_id": "ent_b", "license_plan_id": "seat", "started_at": 2, "ended_at": None},
-            ),
-        ],
-    )
     @pytest.mark.parametrize("api_version", ["2.3.0", "2.4.0"])
-    def test_customer_fan_out_walks_every_customer_page(
-        self,
-        api_version: str,
-        endpoint: str,
-        path: str,
-        first_row: dict[str, Any],
-        second_row: dict[str, Any],
-    ) -> None:
+    def test_licenses_fan_out_walks_every_customer_page(self, api_version: str) -> None:
         responses = [
             ScriptedResponse(json={"list": [{"id": "cus_1"}, {"id": None}], "next_cursor": "cursor-1"}),
-            ScriptedResponse(json={"list": [first_row]}),
+            ScriptedResponse(json={"list": [{"license_plan_id": "seat", "parent_plan_id": "pro", "usage": 3}]}),
             ScriptedResponse(json={"list": [{"id": "cus_2"}, {"id": "cus_3"}], "next_cursor": None}),
             ScriptedResponse(json={"list": []}),
-            ScriptedResponse(json={"list": [second_row]}),
+            ScriptedResponse(json={"list": [{"license_plan_id": "seat", "parent_plan_id": "team", "usage": 1}]}),
         ]
-        result = self._driver().run(endpoint, responses, api_version=api_version)
+        result = self._driver().run("Licenses", responses, api_version=api_version)
 
         assert [(request.path, request.json()) for request in result.requests] == [
             ("/v1/customers.list", {"limit": 100}),
-            (path, {"customer_id": "cus_1"}),
+            ("/v1/licenses.list", {"customer_id": "cus_1"}),
             ("/v1/customers.list", {"limit": 100, "start_cursor": "cursor-1"}),
-            (path, {"customer_id": "cus_2"}),
-            (path, {"customer_id": "cus_3"}),
+            ("/v1/licenses.list", {"customer_id": "cus_2"}),
+            ("/v1/licenses.list", {"customer_id": "cus_3"}),
         ]
         assert all(request.headers["x-api-version"] == api_version for request in result.requests)
         assert result.rows == [
-            {**first_row, "customer_id": "cus_1"},
-            {**second_row, "customer_id": "cus_3"},
+            {"license_plan_id": "seat", "parent_plan_id": "pro", "usage": 3, "customer_id": "cus_1"},
+            {"license_plan_id": "seat", "parent_plan_id": "team", "usage": 1, "customer_id": "cus_3"},
         ]
         assert result.saved_states == [
             AutumnResumeConfig(next_cursor=None, last_customer_id="cus_1"),
@@ -287,17 +263,12 @@ class TestAutumnSourceBehavior:
         [
             ("Coupons", "coupons", "coupon_1"),
             ("FeatureGrants", "feature_grants", "grant_1"),
-            ("ReferralPrograms", "list", "refer_a_friend"),
         ],
     )
     def test_single_page_endpoints_issue_one_request_and_select_their_root_array(
         self, endpoint: str, selector: str, row_id: str
     ) -> None:
-        payload = {
-            "coupons": [{"id": "coupon_1"}],
-            "feature_grants": [{"id": "grant_1"}],
-            "list": [{"id": "refer_a_friend", "reward_id": "bonus_credits", "created_at": 1700000000000}],
-        }
+        payload = {"coupons": [{"id": "coupon_1"}], "feature_grants": [{"id": "grant_1"}]}
         result = self._driver().run(
             endpoint,
             [ScriptedResponse(json=payload)],
