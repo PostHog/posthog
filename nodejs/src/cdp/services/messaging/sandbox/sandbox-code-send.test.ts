@@ -818,6 +818,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         ['a custom from name', (integrationId) => ({ from: { integrationId, name: 'Support' } })],
         ['a reply thread', () => ({ thread: { inReplyTo: '<parent@example.com>', references: [] } })],
         ['custom headers', () => ({ headers: { 'X-Entity-Ref-ID': 'order-1' } })],
+        ['tags', () => ({ tags: { plan: 'pro' } })],
         [
             'a file attachment',
             () => ({

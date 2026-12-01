@@ -1,5 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import posthog from 'posthog-js'
 import { useMemo } from 'react'
 
 import { IconBadge, IconEye, IconHide, IconInfo } from '@posthog/icons'
@@ -38,7 +39,6 @@ import { LinkedHogFunctions } from 'scenes/hog-functions/list/LinkedHogFunctions
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
-import type { EnterprisePropertyDefinitionApi } from '~/generated/core/api.schemas'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneDivider } from '~/layout/scenes/components/SceneDivider'
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
@@ -55,9 +55,8 @@ import {
 } from '~/types'
 
 import { getEventDefinitionIcon, getPropertyDefinitionIcon } from '../events/DefinitionHeader'
-import { DefinitionUsageSection } from './usage/DefinitionUsageSection'
-import { PropertyDefinitionUsage } from './usage/PropertyDefinitionUsage'
-import { propertyUsageEntry } from './usage/propertyUsageEntry'
+import { DefinitionEventsStat } from './usage/DefinitionEventsStat'
+import { DefinitionQueriesStat } from './usage/DefinitionQueriesStat'
 
 const DEFINITIONS_DOCS_URL = 'https://posthog.com/docs/data/events#managing-event-definitions'
 
@@ -138,21 +137,17 @@ function PrimaryPropertyDetail({ definition }: { definition: EventDefinition }):
     )
 }
 
+// pinned: analytics event name, renaming it breaks the usage dashboards
+function reportUsageInsightOpened(): void {
+    posthog.capture('definition usage insight opened', { definition_type: 'event' })
+}
+
 export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
     // The app renders scene components with raw route params, so decode the id like paramsToProps does
     const props = { ...rawProps, id: decodeDefinitionId(rawProps.id) }
     const logic = definitionLogic(props)
-    const {
-        definition,
-        definitionLoading,
-        definitionMissing,
-        singular,
-        isEvent,
-        isProperty,
-        metrics,
-        metricsLoading,
-        metricsFailed,
-    } = useValues(logic)
+    const { definition, definitionLoading, definitionMissing, singular, isEvent, isProperty, metrics, metricsLoading } =
+        useValues(logic)
     const { deleteDefinition, stopIngestingEvent } = useActions(logic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const showUsageSection = useFeatureFlag('DEFINITION_USAGE_SECTION')
@@ -194,12 +189,6 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
     const statusProps = getStatusProps(isProperty)
 
     const isVirtual = 'virtual' in definition && !!definition.virtual
-    const usageEntry =
-        showUsageSection && isProperty
-            ? propertyUsageEntry(
-                  definition as PropertyDefinition & Pick<EnterprisePropertyDefinitionApi, 'group_type_index'>
-              )
-            : null
     // Resolve label and description from the same taxonomy group the definition came from, so they can't disagree
     const virtualProperty = isVirtual ? getVirtualPropertyDefinition(definition.id) : null
     const propertyLabelGroup = virtualProperty?.group ?? TaxonomicFilterGroupType.EventProperties
@@ -418,6 +407,9 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
             <SceneDivider />
 
             <div className="flex flex-wrap gap-4">
+                {isProperty && showUsageSection && !isVirtual && definition.id !== 'new' && (
+                    <DefinitionQueriesStat logicProps={{ definitionType: 'property', id: definition.id }} />
+                )}
                 {isEvent && (
                     <div className="flex flex-col flex-1 basis-48 min-w-48">
                         <h5>
@@ -456,6 +448,12 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                             )}
                         </b>
                     </div>
+                )}
+                {isEvent && showUsageSection && definition.id !== 'new' && (
+                    <>
+                        <DefinitionQueriesStat logicProps={{ definitionType: 'event', id: definition.id }} />
+                        <DefinitionEventsStat eventName={definition.name} />
+                    </>
                 )}
                 {'owner' in definition && (
                     <div className="flex flex-col flex-1 basis-48 min-w-48" data-attr="definition-owner-view">
@@ -510,8 +508,6 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
 
             <SceneDivider />
 
-            {usageEntry && <PropertyDefinitionUsage entry={usageEntry} />}
-
             {isEvent && definition.id !== 'new' && (
                 <>
                     <FlaggedFeature flag={FEATURE_FLAGS.SCHEMA_MANAGEMENT}>
@@ -520,16 +516,10 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                     </FlaggedFeature>
                     <EventDefinitionProperties definition={definition} />
                     <SceneDivider />
-                    {showUsageSection ? (
-                        <DefinitionUsageSection
-                            queryCount={metrics?.query_usage_30_day ?? null}
-                            queryCountLoading={metricsLoading}
-                            queryCountFailed={metricsFailed}
-                            insightsLogicProps={{ definitionType: 'event', name: definition.name }}
-                        />
-                    ) : (
-                        <EventDefinitionInsights definition={definition} />
-                    )}
+                    <EventDefinitionInsights
+                        definition={definition}
+                        onInsightOpened={showUsageSection ? reportUsageInsightOpened : undefined}
+                    />
                     <SceneDivider />
                     <EventDefinitionExperiments definition={definition} />
                     <SceneDivider />

@@ -3653,6 +3653,7 @@ describe('CDP API', () => {
                 ['a header PostHog sets itself', { ...codeSend, headers: { 'X-PostHog-Tracking-Code': 'forged' } }],
                 ['a header outside the list', { ...codeSend, headers: { Sender: 'someone@example.com' } }],
                 ['a header too long for SES once encoded', { ...codeSend, headers: { 'X-Note': 'é'.repeat(101) } }],
+                ['a tag SES would refuse', { ...codeSend, tags: { plan: 'pro plan' } }],
                 ['a List-Id with non-ASCII text', { ...codeSend, headers: { 'List-Id': 'Café <news.example.com>' } }],
                 ['a header value with a line break', { ...codeSend, headers: { 'X-Note': 'a\r\nBcc: b@example.com' } }],
             ])('refuses a code send with %s', async (_desc, acceptedSend) => {
@@ -3666,24 +3667,27 @@ describe('CDP API', () => {
             })
 
             it.each([
-                ['off the caller fields allowlist', '', 400, []],
-                ['on the caller fields allowlist', '*', 202, [{ 'X-Entity-Ref-ID': 'order-1' }]],
-            ])('answers a code send with headers from a team %s', async (_desc, teams, status, queuedHeaders) => {
+                ['headers', 'off the caller fields allowlist', '', 400, []],
+                ['headers', 'on the caller fields allowlist', '*', 202, [{ 'X-Entity-Ref-ID': 'order-1' }]],
+                ['tags', 'off the caller fields allowlist', '', 400, []],
+                ['tags', 'on the caller fields allowlist', '*', 202, [{ plan: 'pro' }]],
+            ])('answers a code send with %s from a team %s', async (field, _desc, teams, status, queued) => {
                 const allowlist = api['callerEmailFieldsTeams']
                 api['callerEmailFieldsTeams'] = buildIntegerMatcher(teams, true)
                 try {
-                    const send = { ...codeSend, headers: { 'X-Entity-Ref-ID': 'order-1' } }
+                    const value = field === 'headers' ? { 'X-Entity-Ref-ID': 'order-1' } : { plan: 'pro' }
+                    const send = { ...codeSend, [field]: value }
 
                     const res = await sendAccepted(hogFlow.id, { ...body, send })
 
                     expect(res.status).toEqual(status)
                     if (status === 400) {
                         expect(parseJSON(res.body.error)).toEqual([
-                            { code: 'unrecognized_keys', path: ['send'], keys: ['headers'] },
+                            { code: 'unrecognized_keys', path: ['send'], keys: [field] },
                         ])
                     }
-                    const queued = (await queuedSends(hogFlow.id)) as { headers?: unknown }[]
-                    expect(queued.map((queuedSend) => queuedSend.headers)).toEqual(queuedHeaders)
+                    const sends = (await queuedSends(hogFlow.id)) as Record<string, unknown>[]
+                    expect(sends.map((queuedSend) => queuedSend[field])).toEqual(queued)
                 } finally {
                     api['callerEmailFieldsTeams'] = allowlist
                 }
