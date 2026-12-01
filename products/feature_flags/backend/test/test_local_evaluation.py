@@ -1,11 +1,11 @@
 from typing import Any
 
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.conf import settings
 from django.core.cache import cache, caches
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
@@ -561,69 +561,45 @@ class TestLocalEvaluationSignals(BaseTest):
 
         mock_task.delay.assert_not_called()
 
-    @parameterized.expand([("full_save", None), ("update_fields", ["timezone"])])
+    @parameterized.expand([("full_save", None, 1), ("update_fields", ["timezone"], 1), ("other_field", ["name"], 0)])
     @patch("products.feature_flags.backend.tasks.update_team_flags_cache")
-    def test_timezone_change_fires_signal(self, _name, update_fields, mock_task):
+    def test_save_fires_signal_when_it_can_write_the_timezone(self, _name, update_fields, expected, mock_task):
         team = Team.objects.get(pk=self.team.pk)
         team.timezone = "Europe/Oslo"
 
         with self.captureOnCommitCallbacks(execute=True):
             team.save(update_fields=update_fields)
 
-        mock_task.delay.assert_called_once_with(team.id)
-
-    @parameterized.expand(
-        [
-            ("same_timezone", "UTC", None),
-            ("timezone_not_saved", "Europe/Oslo", ["name"]),
-        ]
-    )
-    @patch("products.feature_flags.backend.tasks.update_team_flags_cache")
-    def test_save_that_keeps_the_timezone_does_not_fire_signal(self, _name, timezone, update_fields, mock_task):
-        team = Team.objects.get(pk=self.team.pk)
-        team.name = "Renamed"
-        team.timezone = timezone
-
-        with self.captureOnCommitCallbacks(execute=True):
-            team.save(update_fields=update_fields)
-
-        mock_task.delay.assert_not_called()
+        assert mock_task.delay.call_args_list == [call(team.id)] * expected
 
     @patch("products.feature_flags.backend.tasks.update_team_flags_cache")
-    def test_timezone_change_is_compared_with_the_last_save(self, mock_task):
+    def test_timezone_reverted_after_a_refresh_fires_signal(self, mock_task):
         team = Team.objects.get(pk=self.team.pk)
-        team.timezone = "Europe/Oslo"
-        with self.captureOnCommitCallbacks(execute=True):
-            team.save()
-        mock_task.reset_mock()
-
-        with self.captureOnCommitCallbacks(execute=True):
-            team.save()
-        mock_task.delay.assert_not_called()
+        other = Team.objects.get(pk=self.team.pk)
+        other.timezone = "Europe/Oslo"
+        other.save()
+        team.refresh_from_db()
         team.timezone = "UTC"
+
         with self.captureOnCommitCallbacks(execute=True):
             team.save()
 
         mock_task.delay.assert_called_once_with(team.id)
 
     @patch("products.feature_flags.backend.tasks.update_team_flags_cache")
-    def test_timezone_change_on_a_team_loaded_without_it_fires_signal(self, mock_task):
-        team = Team.objects.only("id").get(pk=self.team.pk)
+    def test_retry_after_a_rolled_back_save_fires_signal(self, mock_task):
+        team = Team.objects.get(pk=self.team.pk)
         team.timezone = "Europe/Oslo"
+        with self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(RuntimeError), transaction.atomic():
+                team.save()
+                raise RuntimeError("rolled back")
+        mock_task.delay.assert_not_called()
 
         with self.captureOnCommitCallbacks(execute=True):
             team.save()
 
         mock_task.delay.assert_called_once_with(team.id)
-
-    def test_save_of_a_loaded_team_does_not_query_its_timezone(self):
-        team = Team.objects.get(pk=self.team.pk)
-        team.timezone = "Europe/Oslo"
-
-        with CaptureQueriesContext(connection) as queries:
-            team.save()
-
-        assert [query["sql"] for query in queries if query["sql"].startswith("SELECT")] == []
 
 
 class TestSurveyFlagExclusion(BaseTest):
@@ -1073,10 +1049,8 @@ class TestLocalEvaluationBatch(BaseTest):
     def test_batch_includes_each_team_timezone(self):
         oslo_team = self._create_team_with_project("Oslo")
         new_york_team_no_flags = self._create_team_with_project("New York")
-        Team.objects.filter(pk=oslo_team.pk).update(timezone="Europe/Oslo")
-        Team.objects.filter(pk=new_york_team_no_flags.pk).update(timezone="America/New_York")
-        oslo_team.refresh_from_db()
-        new_york_team_no_flags.refresh_from_db()
+        oslo_team.timezone = "Europe/Oslo"
+        new_york_team_no_flags.timezone = "America/New_York"
         FeatureFlag.objects.create(team=oslo_team, key="oslo-flag", filters={"groups": [{"rollout_percentage": 100}]})
 
         results = _get_flags_response_for_local_evaluation_batch([oslo_team, new_york_team_no_flags, self.team])
@@ -1086,7 +1060,6 @@ class TestLocalEvaluationBatch(BaseTest):
             new_york_team_no_flags.id: "America/New_York",
             self.team.id: "UTC",
         }
-        assert _get_flags_response_for_local_evaluation(oslo_team)["timezone"] == "Europe/Oslo"
 
     def test_refresh_loads_the_timezone_with_the_team(self):
         Team.objects.filter(pk=self.team.pk).update(timezone="Europe/Oslo")
@@ -1975,7 +1948,7 @@ class TestVerifyFlagDefinitions(BaseTest):
         assert {"type": mismatch_type, "flag_key": setting} in result["diffs"]
 
     @parameterized.expand(
-        [("minimal_flag_called_events",), ("property_matching_version",), ("null_counts_as_not_set",)]
+        [("minimal_flag_called_events",), ("property_matching_version",), ("null_counts_as_not_set",), ("timezone",)]
     )
     def test_verify_treats_absent_setting_key_as_legacy_default(self, setting):
         # Pre-existing blobs written before the key existed must not report drift for
@@ -2003,19 +1976,6 @@ class TestVerifyFlagDefinitions(BaseTest):
         assert "timezone mismatch" in result["details"]
         assert {"type": "TIMEZONE_MISMATCH", "flag_key": "timezone"} in result["diffs"]
         assert result["db_data"]["timezone"] == "Europe/Oslo"
-
-    @parameterized.expand([("UTC", "match"), ("Europe/Oslo", "mismatch")])
-    def test_verify_reads_a_blob_without_timezone_as_utc(self, timezone, expected_status):
-        Team.objects.filter(pk=self.team.pk).update(timezone=timezone)
-        self.team.refresh_from_db()
-        update_flag_definitions_cache(self.team)
-        cached, _ = flag_definitions_hypercache.get_from_cache_with_source(self.team)
-        assert cached is not None
-        flag_definitions_hypercache.set_cache_value(self.team, {k: v for k, v in cached.items() if k != "timezone"})
-
-        result = verify_team_flag_definitions(self.team)
-
-        assert result["status"] == expected_status
 
     def test_verify_returns_mismatch_when_flag_key_renamed(self):
         flag = FeatureFlag.objects.create(

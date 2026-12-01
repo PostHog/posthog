@@ -197,7 +197,7 @@ It includes full cohort definitions and group type mappings, since all current S
 
 The body also carries the team settings that local evaluation reads: `minimal_flag_called_events`, `property_matching_version`, `null_counts_as_not_set` and `timezone`.
 `timezone` is `Team.timezone`, the IANA name in which the flags service reads a date without a UTC offset and a relative date.
-A save that changes a team's timezone rebuilds the team's entries.
+A team save that can write the timezone rebuilds the team's entries.
 Verification reads a cached body without `timezone` as `UTC`, so a body written before the field existed is rewritten only for a team on another timezone.
 
 The builder classifies stored filters before reading cohort references, transforming dependencies, or serializing flags.

@@ -24,7 +24,7 @@ from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.db import transaction
 from django.db.models import Q
-from django.db.models.signals import post_delete, post_init, post_save, pre_save
+from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
 import structlog
@@ -837,7 +837,6 @@ _TOP_LEVEL_FIELDS_TO_COMPARE: list[tuple[str, str, Any]] = [
     ("cohorts", "COHORTS_MISMATCH", None),
     ("group_type_mapping", "GROUP_TYPE_MAPPING_MISMATCH", None),
     *((field, f"{field.upper()}_MISMATCH", default) for field, default in CACHED_SETTING_DEFAULTS.items()),
-    # Team.timezone defaults to UTC, so a blob that predates the field is rewritten only for other timezones.
     ("timezone", "TIMEZONE_MISMATCH", "UTC"),
 ]
 
@@ -1007,38 +1006,11 @@ def team_deleted(sender, instance: Team, **kwargs) -> None:
     transaction.on_commit(enqueue_clear)
 
 
-_SAVED_TIMEZONE_ATTR = "_flag_definitions_saved_timezone"
-
-
-@receiver(post_init, sender=Team)
-def team_timezone_loaded(sender, instance: Team, **kwargs) -> None:
-    # Reads __dict__, so a deferred timezone is skipped rather than loaded.
-    if "timezone" in instance.__dict__:
-        instance.__dict__[_SAVED_TIMEZONE_ATTR] = instance.__dict__["timezone"]
-
-
-@receiver(pre_save, sender=Team)
-def team_timezone_before_save(sender, instance: Team, **kwargs) -> None:
-    update_fields = kwargs.get("update_fields")
-    if _SAVED_TIMEZONE_ATTR in instance.__dict__ or instance._state.adding:
-        return
-    if update_fields is not None and "timezone" not in update_fields:
-        return
-    saved = Team.objects.filter(pk=instance.pk).values_list("timezone", flat=True).first()
-    if saved is not None:
-        instance.__dict__[_SAVED_TIMEZONE_ATTR] = saved
-
-
 @receiver(post_save, sender=Team)
-def team_timezone_changed(sender, instance: Team, created: bool, **kwargs) -> None:
+def team_timezone_saved(sender, instance: Team, created: bool, **kwargs) -> None:
+    # Verification repairs what this misses: QuerySet.update, bulk writes and a failed enqueue.
     update_fields = kwargs.get("update_fields")
-    if update_fields is not None and "timezone" not in update_fields:
-        return
-    saved = instance.__dict__.get(_SAVED_TIMEZONE_ATTR)
-    current = instance.__dict__.get("timezone")
-    if current is not None:
-        instance.__dict__[_SAVED_TIMEZONE_ATTR] = current
-    if created or saved is None or current is None or saved == current:
+    if created or (update_fields is not None and "timezone" not in update_fields):
         return
 
     from products.feature_flags.backend.tasks import update_team_flags_cache
@@ -1049,8 +1021,7 @@ def team_timezone_changed(sender, instance: Team, created: bool, **kwargs) -> No
         try:
             update_team_flags_cache.delay(team_id)
         except Exception:
-            # A broker failure must not fail the save. Verification rewrites the stale entries later.
-            logger.exception("Failed to enqueue definitions rebuild after a timezone change", team_id=team_id)
+            logger.exception("Failed to enqueue definitions rebuild after a team save", team_id=team_id)
 
     transaction.on_commit(enqueue_rebuild)
 
