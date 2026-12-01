@@ -30,7 +30,14 @@ describe('workflowStepCatalog', () => {
             AI: ['Create AI task', 'Run scout', 'Replay Vision'],
             Delays: ['Delay', 'Time window', 'Wait until'],
             'Audience split': ['Conditional branch', 'Cohort branch'],
-            'PostHog actions': ['Set variable', 'Capture event', 'Update person property', 'Set group property'],
+            'PostHog actions': [
+                'Set variable',
+                'Capture event',
+                'Update person property',
+                'Set group property',
+                'Add to static cohort',
+                'Opt out of messages',
+            ],
             Support: ['Get ticket', 'Update ticket', 'Send message'],
         })
     })
