@@ -500,7 +500,6 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
     @parameterized.expand(
         [
             ("failed_gate_run", "failure", "cancelled", 0.5),
-            # The queue removes the PR on the first failed required job and cancels the rest of the gate run.
             ("cancelled_gate_run_with_failed_job", "cancelled", "failure", 0.5),
             ("cancelled_gate_run_without_failed_job", "cancelled", "cancelled", 0.0),
         ]
@@ -515,7 +514,6 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             [
                 _job_row(1, 9700, "Frontend Tests Pass", failed_attempt_job_conclusion, **gate_80),
                 _job_row(2, 9700, "Backend Tests Pass", "cancelled", **gate_80),
-                # A job that continues on error can fail while its gate run succeeds, so PR 81 has no failed attempt.
                 _job_row(
                     3,
                     9703,

@@ -65,9 +65,8 @@ FIELDS: dict[str, FieldOrTable] = {
     "pushes_after_approval": IntegerDatabaseField(name="pushes_after_approval", nullable=True),
     # Both queue columns are NULL when the pull request never entered the merge queue.
     "queue_seconds": FloatDatabaseField(name="queue_seconds", nullable=True),
-    # Gate attempts with a failed gate run (``merge_queue.gate_run_failed_expr``). The GitHub source does not
-    # say which checks the queue requires, so a failed optional check also counts, and the figure is an upper
-    # bound on queue removals.
+    # Gate attempts with any failed workflow run. The GitHub source does not say which checks the queue
+    # requires, so a failed optional check also counts, and the figure is an upper bound on queue removals.
     # Saved queries over the view select the column by this name.
     "kickout_count": IntegerDatabaseField(name="kickout_count", nullable=True),
     # The view unions every source and a member can be denied some, so a read must filter on its own source.
