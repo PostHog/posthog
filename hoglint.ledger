@@ -3763,7 +3763,6 @@ thin-commands	products.tasks.backend.management.commands.probe_agent_egress	prod
 thin-commands	products.tasks.backend.management.commands.rebuild_task_search_index	products.tasks.backend.models	1
 thin-commands	products.tasks.backend.management.commands.reconcile_sandbox_compute_settlement	products.tasks.backend.logic.services.compute_settlement	1
 thin-commands	products.tasks.backend.management.commands.reconcile_sandbox_compute_settlement	products.tasks.backend.models	1
-thin-commands	products.tasks.backend.management.commands.reopen_done_tasks	products.tasks.backend.models	1
 thin-commands	products.tasks.backend.management.commands.run_task_workflow_dispatcher	products.tasks.backend.logic.services.code_usage_gate	1
 thin-commands	products.tasks.backend.management.commands.run_task_workflow_dispatcher	products.tasks.backend.logic.services.workflow_dispatch	1
 thin-commands	products.tasks.backend.management.commands.run_task_workflow_dispatcher	products.tasks.backend.models	1
