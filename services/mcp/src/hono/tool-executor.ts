@@ -244,7 +244,7 @@ export class ToolExecutor {
     }
 
     private buildAdvertisedTools(state: ResolvedState): ListToolsResult['tools'] {
-        const getStartedEntries = listsGetStarted(state) ? [buildGetStartedToolEntry()] : []
+        const getStartedEntries = listsGetStarted(state) ? [buildGetStartedToolEntry(state)] : []
         if (state.useSingleExec) {
             const renderUiEntry = state.renderUiEnabled
                 ? this.instructionsBuilder.buildRenderUiToolEntry(this.catalog.getPreBuiltEntries())
@@ -278,7 +278,7 @@ export class ToolExecutor {
 
     private findOriginalTool(toolName: string, state: ResolvedState): ListToolsResult['tools'][number] | undefined {
         if (toolName === GET_STARTED_TOOL_NAME) {
-            return servesGetStarted(state) ? buildGetStartedToolEntry() : undefined
+            return servesGetStarted(state) ? buildGetStartedToolEntry(state) : undefined
         }
         if (state.useSingleExec) {
             if (toolName === EXEC_TOOL_NAME) {

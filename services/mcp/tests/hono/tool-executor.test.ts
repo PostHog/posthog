@@ -34,6 +34,7 @@ import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
 import { getToolDefinition } from '@/tools/toolDefinitions'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type State } from '@/tools/types'
+import { readHasEvents } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { makeToolExecutorState, mockApi } from '../shared/test-utils'
@@ -1081,6 +1082,41 @@ describe('ToolExecutor', () => {
         const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
         const hogSteps = 'Run `hog setup` in the folder'
 
+        function getStartedState(options: {
+            vendorClient: string
+            variant: 'control' | 'text' | 'card'
+            sessionVendorClient?: string
+            tools?: { name: string }[]
+            apiHost?: string
+            projectName?: string
+            ingestedEvent?: boolean
+        }): ResolvedState {
+            const base = makeToolExecutorState([])
+            return makeToolExecutorState(options.tools ?? [{ name: 'wizard-install-start' }], {
+                useSingleExec: true,
+                getStarted: { variant: options.variant, awaitingFirstEvent: !options.ingestedEvent },
+                requestContext: { ...base.requestContext, mcpVendorClient: options.vendorClient },
+                sessionContext: options.sessionVendorClient ? { mcpVendorClient: options.sessionVendorClient } : null,
+                context: {
+                    ...base.context,
+                    api: mockApi({
+                        publicBaseUrl: 'https://us.posthog.com',
+                        getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
+                    }),
+                    stateManager: {
+                        getCachedOrFetchProject: async () => ({
+                            id: 7,
+                            name: options.projectName ?? 'Example',
+                            api_token: 'phc_example',
+                            api_host: options.apiHost ?? 'https://us.i.posthog.com',
+                            ingested_event: options.ingestedEvent ?? false,
+                        }),
+                        getOrFetchIntegrationKinds: async () => [],
+                    },
+                } as any,
+            })
+        }
+
         it.each([
             {
                 caller: 'Claude Code',
@@ -1153,29 +1189,14 @@ describe('ToolExecutor', () => {
                 includes,
                 excludes,
             }) => {
-                const base = makeToolExecutorState([])
-                const state = makeToolExecutorState(tools ?? [{ name: 'wizard-install-start' }], {
-                    useSingleExec: true,
-                    getStarted: { variant: variant ?? 'text', awaitingFirstEvent: !ingestedEvent },
-                    requestContext: { ...base.requestContext, mcpVendorClient: vendorClient },
-                    sessionContext: sessionVendorClient ? { mcpVendorClient: sessionVendorClient } : null,
-                    context: {
-                        ...base.context,
-                        api: mockApi({
-                            publicBaseUrl: 'https://us.posthog.com',
-                            getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
-                        }),
-                        stateManager: {
-                            getCachedOrFetchProject: async () => ({
-                                id: 7,
-                                name: projectName ?? 'Example',
-                                api_token: 'phc_example',
-                                api_host: apiHost ?? 'https://us.i.posthog.com',
-                                ingested_event: ingestedEvent ?? false,
-                            }),
-                            getOrFetchIntegrationKinds: async () => [],
-                        },
-                    } as any,
+                const state = getStartedState({
+                    vendorClient,
+                    sessionVendorClient,
+                    tools,
+                    apiHost,
+                    projectName,
+                    ingestedEvent,
+                    variant: variant ?? 'text',
                 })
 
                 const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, state)) as any
@@ -1185,6 +1206,37 @@ describe('ToolExecutor', () => {
                     includes: includes.filter((fact) => !text.includes(fact)),
                     excludes: excludes.filter((fact) => text.includes(fact)),
                 }).toEqual({ includes: [], excludes: [] })
+            }
+        )
+
+        it.each([
+            { project: 'a project with no events', ingestedEvent: false },
+            { project: 'a project that received its first event', ingestedEvent: true },
+        ])(
+            'answers the card arm on $project with the text steps and the data the card reads',
+            async ({ ingestedEvent }) => {
+                const state = getStartedState({ vendorClient: 'ClaudeAI', variant: 'card', ingestedEvent })
+
+                const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, state)) as any
+                const card = result._meta?.[APP_DATA_META_KEY] ?? result.structuredContent
+
+                expect({
+                    textMatchesTextArm: result.content[0].text.includes(
+                        ingestedEvent ? 'received its first event' : githubConnectUrl
+                    ),
+                    hasEvents: readHasEvents(result),
+                    shellAccess: card.shell_access,
+                    githubConnectUrl: card.github_connect_url,
+                    snippetHasToken: card.snippet.includes("posthog.init('phc_example', {"),
+                    snippetHasHost: card.snippet.includes("api_host: 'https://us.i.posthog.com'"),
+                }).toEqual({
+                    textMatchesTextArm: true,
+                    hasEvents: ingestedEvent,
+                    shellAccess: 'no',
+                    githubConnectUrl,
+                    snippetHasToken: true,
+                    snippetHasHost: true,
+                })
             }
         )
     })
