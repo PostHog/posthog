@@ -291,13 +291,13 @@ fn redact_param(param: &str) -> String {
     let mut nested = false;
     while let Some((name_part, value)) = rest.split_once('=') {
         let name = match name_part.rfind('?') {
-            Some(question) => &name_part[question + 1..],
-            None if nested => break,
-            None => name_part,
+            Some(question) => Some(&name_part[question + 1..]),
+            None if nested => None,
+            None => Some(name_part),
         };
         kept.push_str(name_part);
         kept.push('=');
-        if is_credential_name(name) {
+        if name.is_some_and(is_credential_name) {
             kept.push_str(REDACTED);
             return kept;
         }
@@ -417,6 +417,8 @@ mod tests {
             ("rust_extra_more_slack_prefixes", "https://example.com/xoxs-fake-1/x?v=xoxe-fake-2".into(), "https://example.com/[REDACTED]/x?v=[REDACTED]".into()),
             ("rust_extra_nested_url_then_password_with_at", "https://example.com/cb?next=https://example.org&password=pa@ss".into(), "https://example.com/cb?next=https://example.org&password=[REDACTED]".into()),
             ("rust_extra_nested_url_in_path", "https://proxy.example.com/https://u:pw@example.org/a".into(), "https://proxy.example.com/https://example.org/a".into()),
+            ("rust_extra_equals_in_redirect_path", "https://example.com/cb?next=https://example.org/a=b?token=fake&page=2".into(), "https://example.com/cb?next=https://example.org/a=b?token=[REDACTED]&page=2".into()),
+            ("rust_extra_credential_word_in_plain_value_kept", "https://example.com/?q=token=abc".into(), "https://example.com/?q=token=abc".into()),
             ("rust_extra_empty", "".into(), "".into()),
             (
                 "rust_extra_fallback_at_in_credential_query_value",
