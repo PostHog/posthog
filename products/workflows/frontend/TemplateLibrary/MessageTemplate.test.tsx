@@ -145,9 +145,7 @@ describe('MessageTemplate', () => {
         } as AppContext
         initKeaTests(true, TAGGING_OFF_TEAM)
         featureFlagLogic.mount()
-        const flags = {
-            ...extraFlags,
-        }
+        const flags = extraFlags
         featureFlagLogic.actions.setFeatureFlags(
             Object.entries(flags)
                 .filter(([, on]) => on)

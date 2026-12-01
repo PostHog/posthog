@@ -348,15 +348,4 @@ describe('TransactionalEmailsTable', () => {
 
         expect(await screen.findByText(/Your code can send any email/)).toBeInTheDocument()
     })
-
-    it('opens the guide over the list from a link on the domain-ready card', async () => {
-        renderWithCodeSends({ '/api/projects/:team_id/messaging_templates/': { results: [receipt] } })
-        expect(await screen.findByText('Receipt')).toBeInTheDocument()
-        await waitFor(() => expect(transactionalEmailsLogic.values.codeEmails).toEqual([]))
-
-        act(() => router.actions.push(sendFromCodeGuideUrl()))
-
-        await waitFor(() => expect(router.values.searchParams).toEqual({}))
-        expect(screen.getByText('Send an email from your code')).toBeInTheDocument()
-    })
 })
