@@ -16,6 +16,7 @@ import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_FLOW_MASK_EXAMPLES, HOG_INPUTS_EXAMPLES } from '../_tests/examples'
 import { createIncomingEvent, createKafkaMessage, insertHogFunction } from '../_tests/fixtures'
 import { insertHogFlow } from '../_tests/fixtures-hogflows'
+import { ENQUEUE_REPLY_GRACE_MS } from '../services/cyclotron-v2/manager'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
 import { CdpEventsConsumer } from './cdp-events.consumer'
 
@@ -35,18 +36,11 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
     let edge: PgProxy
     let plan: EdgePlan
     let enqueuesSeen: number
-    let enqueuesRefused: number
     let processor: CdpEventsConsumer | undefined
     let onRefusalAnswered: () => void
 
     const faults: PgFaults = {
-        refusePg: () => {
-            if (!plan.refuses(enqueuesSeen++)) {
-                return undefined
-            }
-            enqueuesRefused++
-            return randomUUID().replace(/-/g, '')
-        },
+        refusePg: () => (plan.refuses(enqueuesSeen++) ? randomUUID().replace(/-/g, '') : undefined),
         pgRefusalAnswered: () => onRefusalAnswered(),
         losePgCommitReply: () => plan.lostCommitReplies-- > 0,
     }
@@ -74,7 +68,6 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
 
         plan = { refuses: () => false, lostCommitReplies: 0 }
         enqueuesSeen = 0
-        enqueuesRefused = 0
         onRefusalAnswered = () => {}
         edge = await startPgProxy(schemaUrl(), faults)
     })
@@ -180,17 +173,16 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
     })
 
     it.each([
-        { name: 'at once with the retry off', retryBudgetMs: 0, refusals: (refused: number) => refused === 1 },
-        { name: 'once the retry budget runs out', retryBudgetMs: 300, refusals: () => true },
-    ])('fails the batch $name while Cyclotron keeps refusing', async ({ retryBudgetMs, refusals }) => {
+        { name: 'at once with the retry off', retryBudgetMs: 0, refuses: (enqueue: number) => enqueue === 0 },
+        { name: 'once the retry budget runs out', retryBudgetMs: 300, refuses: () => true },
+    ])('fails the batch $name and queues nothing', async ({ retryBudgetMs, refuses }) => {
         await insertEventFlow()
         const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs })
-        plan = { refuses: () => true, lostCommitReplies: 0 }
+        plan = { refuses, lostCommitReplies: 0 }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
 
         expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
-        expect(refusals(enqueuesRefused)).toBe(true)
         expect(await queuedJobIds()).toEqual([])
     })
 
@@ -214,12 +206,11 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
             throw new Error('hog queue down')
         })
         const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 5_000, hogQueue })
-        plan = { refuses: () => true, lostCommitReplies: 0 }
+        plan = { refuses: (enqueue) => enqueue === 0, lostCommitReplies: 0 }
 
         const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
 
         expect(batch.failure).toBeInstanceOf(Error)
-        expect(enqueuesRefused).toBe(1)
         expect(await queuedJobIds()).toEqual([])
     })
 
@@ -284,7 +275,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         expect(
             () =>
                 new CdpEventsConsumer(
-                    { ...hub, ...limits, CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 10_000 },
+                    { ...hub, ...limits, CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 10_000 - ENQUEUE_REPLY_GRACE_MS },
                     createCdpConsumerDeps(hub),
                     { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
                 )

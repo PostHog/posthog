@@ -25,7 +25,7 @@ import {
 } from '../monitoring/hog-invocation-results.service'
 import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
-import { CyclotronEnqueueRefusedError, CyclotronV2Manager } from './manager'
+import { CyclotronEnqueueRefusedError, CyclotronV2Manager, isDefiniteDatabaseAnswer } from './manager'
 import { createCyclotronPool } from './pg-pool'
 import {
     CYCLOTRON_COUNTER_MAX,
@@ -460,13 +460,16 @@ describe('Cyclotron V2', () => {
                 expect(await totalJobCount()).toBe(0)
             })
 
-            it('refuses an insert whose depth check cannot finish before its deadline', async () => {
+            it.each([
+                { step: 'depth check', table: 'cyclotron_jobs', queueName: QUEUE },
+                { step: 'email sequence', table: 'cyclotron_email_team_seq', queueName: FAIR_DEQUEUE_QUEUES[0] },
+            ])('refuses an insert whose $step cannot finish before its deadline', async ({ table, queueName }) => {
                 const blocker = await assertPool.connect()
                 await blocker.query('BEGIN')
-                await blocker.query('LOCK TABLE cyclotron_jobs IN ACCESS EXCLUSIVE MODE')
+                await blocker.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`)
                 try {
                     await expect(
-                        manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], { deadline: Date.now() + 200 })
+                        manager.bulkCreateJobs([{ teamId: 1, queueName }], { deadline: Date.now() + 200 })
                     ).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
                 } finally {
                     await blocker.query('ROLLBACK')
@@ -505,6 +508,41 @@ describe('Cyclotron V2', () => {
 
                 expect(await totalJobCount()).toBe(0)
             })
+
+            it.each([
+                { statement: 'COMMIT', jobIdTaken: false, definite: false },
+                { statement: 'ROLLBACK', jobIdTaken: true, definite: true },
+            ])(
+                'gives up on a $statement that gets no reply by its deadline and drops the connection',
+                async ({ statement, jobIdTaken, definite }) => {
+                    const id = uuidv7()
+                    if (jobIdTaken) {
+                        await manager.bulkCreateJobs([{ id, teamId: 1, queueName: QUEUE }])
+                    }
+                    const stalled = createManager()
+                    const pool: Pool = stalled['pool']
+                    pool.on('connect', (client) => {
+                        const query = client.query.bind(client)
+                        jest.spyOn(client, 'query').mockImplementation(((text: unknown, ...rest: unknown[]) =>
+                            text === statement
+                                ? new Promise(() => undefined)
+                                : query(text as string, ...(rest as []))) as typeof client.query)
+                    })
+
+                    try {
+                        const error = await stalled
+                            .bulkCreateJobs([{ id, teamId: 1, queueName: QUEUE }], { deadline: Date.now() + 200 })
+                            .catch((rejection: unknown) => rejection)
+
+                        expect(error).toBeInstanceOf(Error)
+                        expect(isDefiniteDatabaseAnswer(error)).toBe(definite)
+                        expect(pool.totalCount).toBe(0)
+                    } finally {
+                        await stalled.disconnect()
+                    }
+                    expect(await totalJobCount()).toBe(jobIdTaken ? 1 : 0)
+                }
+            )
 
             it('refuses an insert that cannot reach Postgres', async () => {
                 const unreachable = createManager({

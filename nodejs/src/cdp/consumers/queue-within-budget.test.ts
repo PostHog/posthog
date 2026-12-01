@@ -21,16 +21,22 @@ const queueFull = (): Error => new CyclotronEnqueueRefusedError('Cyclotron V2 qu
 const invocationsOf = (count: number): CyclotronJobInvocation[] =>
     Array.from({ length: count }, (_, index) => ({ id: `run-${index}` }) as CyclotronJobInvocation)
 
-type Answer = (attempt: number) => Error | undefined
+type Answer = (attempt: number, ids: string[]) => Error | undefined
 
 const enqueueAnswering = (answer: Answer) => {
-    const attempts: { ids: string[]; at: number; deadline: number }[] = []
+    const attempts: { at: number; deadline: number }[] = []
+    const stored: string[] = []
     const queue = (invocations: CyclotronJobInvocation[], deadline: number): Promise<void> => {
-        attempts.push({ ids: invocations.map((invocation) => invocation.id), at: Date.now(), deadline })
-        const error = answer(attempts.length - 1)
-        return error ? Promise.reject(error) : Promise.resolve()
+        const ids = invocations.map((invocation) => invocation.id)
+        attempts.push({ at: Date.now(), deadline })
+        const error = answer(attempts.length - 1, ids)
+        if (error) {
+            return Promise.reject(error)
+        }
+        stored.push(...ids)
+        return Promise.resolve()
     }
-    return { queue, attempts }
+    return { queue, attempts, stored }
 }
 
 const run = async (
@@ -38,13 +44,13 @@ const run = async (
     answer: Answer,
     { parallel = true, chunkSize = 100, fence = new AbortController().signal } = {}
 ) => {
-    const { queue, attempts } = enqueueAnswering(answer)
+    const { queue, attempts, stored } = enqueueAnswering(answer)
     const started = Date.now()
     const result = queueWithinBudget(invocations, { queue, chunkSize, parallel, budgetMs: BUDGET_MS, fence }).then(
         (outcome) => ({ ...outcome, settledAfterMs: Date.now() - started })
     )
     await jest.runAllTimersAsync()
-    return { ...(await result), attempts, deadline: started + BUDGET_MS }
+    return { ...(await result), attempts, stored, deadline: started + BUDGET_MS }
 }
 
 describe('queueWithinBudget', () => {
@@ -64,7 +70,7 @@ describe('queueWithinBudget', () => {
         const result = await run(invocationsOf(2), (attempt) => (attempt === 0 ? first() : undefined))
 
         expect(result.failure).toBeUndefined()
-        expect(result.attempts).toHaveLength(2)
+        expect(result.stored).toEqual(['run-0', 'run-1'])
     })
 
     it('counts a chunk as queued when its retry finds the job id taken after a lost reply', async () => {
@@ -88,9 +94,9 @@ describe('queueWithinBudget', () => {
 
         expect(result.failure).toBeInstanceOf(Error)
         expect(result.attempts.length).toBeGreaterThan(2)
-        expect(result.attempts.every(({ at, deadline }) => at < result.deadline && deadline === result.deadline)).toBe(
-            true
-        )
+        expect(result.attempts.every(({ deadline }) => deadline === result.deadline)).toBe(true)
+        expect(result.settledAfterMs).toBeLessThanOrEqual(BUDGET_MS)
+        expect(result.stored).toEqual([])
         expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0', 'run-1'])
     })
 
@@ -112,14 +118,17 @@ describe('queueWithinBudget', () => {
         const fence = new AbortController()
         const result = await run(
             invocationsOf(1),
-            () => {
+            (attempt) => {
+                if (attempt > 0) {
+                    return undefined
+                }
                 close(fence)
                 return refusedTable()
             },
             { fence: fence.signal }
         )
 
-        expect(result.attempts).toHaveLength(1)
+        expect(result.stored).toEqual([])
         expect(result.settledAfterMs).toBe(closeAfterMs)
         expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0'])
     })
@@ -136,17 +145,17 @@ describe('queueWithinBudget', () => {
         )
 
         expect(result.failure).toBeDefined()
-        expect(result.attempts.map(({ ids }) => ids[0])).toEqual(['run-0'])
+        expect(result.stored).toEqual(['run-0'])
         expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-1', 'run-2'])
     })
 
     it('queues chunks in order and never attempts the chunks after one that failed', async () => {
-        const result = await run(invocationsOf(3), (attempt) => (attempt === 0 ? undefined : refusedTable()), {
+        const result = await run(invocationsOf(3), (_, ids) => (ids[0] === 'run-1' ? refusedTable() : undefined), {
             parallel: false,
             chunkSize: 1,
         })
 
-        expect(new Set(result.attempts.map(({ ids }) => ids[0]))).toEqual(new Set(['run-0', 'run-1']))
+        expect(result.stored).toEqual(['run-0'])
         expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-1', 'run-2'])
     })
 })

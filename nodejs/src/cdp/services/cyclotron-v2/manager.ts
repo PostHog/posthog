@@ -292,6 +292,11 @@ export class CyclotronEnqueueRefusedError extends Error {
 const notCommittedBeforeDeadline = (cause?: unknown): CyclotronEnqueueRefusedError =>
     new CyclotronEnqueueRefusedError('Cyclotron V2 enqueue did not commit before its deadline', { cause })
 
+export const ENQUEUE_REPLY_GRACE_MS = 1_000
+
+const noReplyBeforeDeadline = (): Error =>
+    new Error('Cyclotron V2 enqueue got no reply from Postgres before its deadline')
+
 export const isDefiniteDatabaseAnswer = (error: unknown): boolean =>
     error instanceof CyclotronEnqueueRefusedError ||
     (error instanceof DatabaseError && !/^(08|57P)/.test(error.code ?? '08'))
@@ -483,7 +488,9 @@ export class CyclotronV2Manager {
         // Fair-dequeue sort key for email-queue jobs. NULL for everything else.
         // Atomically bumps the per-team counter (one UPSERT for the whole batch
         // regardless of size) and then derives a unique dequeue_seq per job.
-        const dequeueSeqs = await this.computeEmailDequeueSeqs(jobs)
+        const dequeueSeqs = await (deadline === undefined
+            ? this.computeEmailDequeueSeqs(jobs)
+            : beforeDeadline(this.computeEmailDequeueSeqs(jobs), deadline, () => {}, notCommittedBeforeDeadline))
 
         const upsertClause = overwriteExisting
             ? `ON CONFLICT (id) DO UPDATE SET
@@ -757,6 +764,8 @@ export class CyclotronV2Manager {
         ).catch((error: unknown) => {
             throw error instanceof CyclotronEnqueueRefusedError ? error : notCommitted(error)
         })
+        const answered = <T>(reply: Promise<T>): Promise<T> =>
+            beforeDeadline(reply, deadline + ENQUEUE_REPLY_GRACE_MS, () => {}, noReplyBeforeDeadline)
         let commitSent = false
         let finished = false
         try {
@@ -764,20 +773,20 @@ export class CyclotronV2Manager {
             if (remainingMs <= 0) {
                 throw notCommitted()
             }
-            await client.query(`BEGIN; SET LOCAL statement_timeout = ${remainingMs}`)
-            const result = await this.insertJobRows(client, jobs, ids, dequeueSeqs, conflictClause)
+            await answered(client.query(`BEGIN; SET LOCAL statement_timeout = ${remainingMs}`))
+            const result = await answered(this.insertJobRows(client, jobs, ids, dequeueSeqs, conflictClause))
             if (Date.now() >= deadline) {
                 throw notCommitted()
             }
             commitSent = true
-            await client.query('COMMIT')
+            await answered(client.query('COMMIT'))
             finished = true
             return result
         } catch (error) {
             if (commitSent) {
                 throw error
             }
-            finished = await client.query('ROLLBACK').then(
+            finished = await answered(client.query('ROLLBACK')).then(
                 () => true,
                 () => false
             )

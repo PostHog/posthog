@@ -462,21 +462,19 @@ describe('HogMasker', () => {
                 })
 
                 it('release() after the mask expired lets the replay through once', async () => {
-                    const claim = await masker.filterByMasking([createExampleHogFlowInvocation(hogFlowEvery)])
-                    const keysOf = async (store: RedisV2): Promise<string[]> =>
-                        (await store.useClient({ name: 'read-mask-keys' }, (client) =>
-                            client.keys(`*${hogFlowEvery.id}*`)
-                        )) ?? []
-                    for (const store of [redis, valkey]) {
-                        const keys = await keysOf(store)
-                        await store.useClient({ name: 'expire-mask' }, (client) => client.del(...keys))
-                    }
+                    const shortLived = {
+                        ...hogFlowEvery,
+                        id: `hf_short_lived-${testRunId}`,
+                        trigger_masking: { ...hogFlowEvery.trigger_masking!, ttl: 1 },
+                    } as HogFlow
+                    const claim = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
+                    await reallyAdvanceTime(1000)
 
                     await claim.release()
 
-                    const replay = await masker.filterByMasking([createExampleHogFlowInvocation(hogFlowEvery)])
+                    const replay = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
                     expect(replay.notMasked).toHaveLength(1)
-                    const extra = await masker.filterByMasking([createExampleHogFlowInvocation(hogFlowEvery)])
+                    const extra = await masker.filterByMasking([createExampleHogFlowInvocation(shortLived)])
                     expect(extra.masked).toHaveLength(1)
                 })
 
