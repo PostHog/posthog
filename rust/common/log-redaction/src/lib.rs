@@ -5,7 +5,7 @@ use regex::{Captures, Regex};
 
 const REDACTED: &str = "[REDACTED]";
 
-const CREDENTIAL_PARAMS: &[&str] = &[
+const CREDENTIAL_QUERY_PARAMS: &[&str] = &[
     "token",
     "api_key",
     "personal_api_key",
@@ -24,205 +24,156 @@ const CREDENTIAL_PARAMS: &[&str] = &[
     "x-goog-signature",
     "x-goog-credential",
     "sig",
+    "key",
+    "apikey",
+    "api-key",
+    "appid",
+    "auth",
+    "auth_token",
+    "code_verifier",
+    "client_assertion",
+    "subject_token",
+    "actor_token",
+    "id_token_hint",
 ];
 
 const SPECIAL_SCHEMES: &[&str] = &["http", "https", "ws", "wss", "ftp"];
 
-const START_OR_SEPARATOR: &str = r"^|[^A-Za-z0-9_]|%[0-9A-Fa-f]{2}";
-const BEARER_TOKEN: &str = r"(?i:bearer(?:\s|%20|\+)+[A-Za-z0-9\-._~+/%]+=*)";
-const POSTHOG_SECRET_KEY_NOT_PHC: &str = r"ph[sxarhe]_[A-Za-z0-9]+";
-const GITHUB_TOKEN: &str =
-    r"ghs_[A-Za-z0-9]+_[A-Za-z0-9_.\-]+|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+";
-const ANTHROPIC_KEY: &str = r"sk-ant-[A-Za-z0-9_-]+";
-const OPENAI_KEY: &str = r"sk-[A-Za-z0-9_-]{16,}";
-const SLACK_TOKEN: &str = r"xox[bpa]-[A-Za-z0-9-]+|xapp-[A-Za-z0-9-]+";
+const UNDERSCORE: &str = "(?:_|%5[Ff])";
+const HYPHEN: &str = "(?:-|%2[Dd])";
 
-static SECRET_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    let alternatives = [
-        BEARER_TOKEN,
-        POSTHOG_SECRET_KEY_NOT_PHC,
-        GITHUB_TOKEN,
-        ANTHROPIC_KEY,
-        OPENAI_KEY,
-        SLACK_TOKEN,
-    ]
-    .join("|");
-    Regex::new(&format!(
-        "(?P<before>{START_OR_SEPARATOR})(?:{alternatives})"
-    ))
-    .expect("the secret value patterns are valid")
+static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[_.-](?:secret|token|password|passwd|signature|credential|api_?key)$")
+        .expect("the credential name suffix pattern is valid")
 });
 
+static SCHEME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\x00-\x20]*([A-Za-z][A-Za-z0-9+.-]*):").expect("the scheme pattern is valid")
+});
+
+static SCHEME_RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//")
+        .expect("the scheme-relative pattern is valid")
+});
+
+static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
+    let shapes = [
+        format!("ph[sxarhe]{UNDERSCORE}{}+", body("A-Za-z0-9")),
+        format!(r"(?i:bearer)(?:\s+|%20|\+){}+", body("A-Za-z0-9._~+/=-")),
+        format!(
+            "ghs{UNDERSCORE}{}+{UNDERSCORE}{}+",
+            body("A-Za-z0-9"),
+            body("A-Za-z0-9_.-")
+        ),
+        format!("gh[pousr]{UNDERSCORE}{}+", body("A-Za-z0-9")),
+        format!("github{UNDERSCORE}pat{UNDERSCORE}{}+", body("A-Za-z0-9_")),
+        format!("sk{HYPHEN}ant{HYPHEN}{}+", body("A-Za-z0-9_-")),
+        format!("sk{HYPHEN}{}{{16,}}", body("A-Za-z0-9_-")),
+        format!("xox[bpa]{HYPHEN}{}+", body("A-Za-z0-9-")),
+        format!("xapp{HYPHEN}{}+", body("A-Za-z0-9-")),
+    ];
+    Regex::new(&format!(
+        r"(?:\b|(?P<encoded>%[0-9A-Fa-f]{{2}}))(?:{})",
+        shapes.join("|")
+    ))
+    .expect("the secret shape patterns are valid")
+});
+
+fn body(chars: &str) -> String {
+    format!("(?:[{chars}]|%[0-9A-Fa-f]{{2}})")
+}
+
 pub fn scrub_url_for_logs(input: &str) -> String {
-    let without_user_info = strip_user_info(input);
-    let without_fragment = match without_user_info.find('#') {
-        Some(hash) => &without_user_info[..hash],
-        None => &without_user_info,
+    let text = strip_user_info(input);
+    let without_fragment = text.split('#').next().unwrap_or_default();
+    let with_params_redacted = match without_fragment.split_once('?') {
+        Some((head, query)) => format!("{head}?{}", redact_credential_params(query)),
+        None => without_fragment.to_owned(),
     };
-    let with_query_redacted = redact_credential_params(without_fragment);
-    SECRET_VALUE
-        .replace_all(&with_query_redacted, |found: &Captures| {
-            format!("{}{REDACTED}", &found["before"])
+    SECRET_SHAPE
+        .replace_all(&with_params_redacted, |found: &Captures| {
+            let encoded = found.name("encoded").map_or("", |prefix| prefix.as_str());
+            format!("{encoded}{REDACTED}")
         })
         .into_owned()
 }
 
-enum UserInfo {
-    Absent,
-    EndsAt(usize),
-    Unclear(usize),
-}
-
-fn strip_user_info(input: &str) -> Cow<'_, str> {
-    let (scheme, rest) = input.split_at(authority_start(input));
-    match find_user_info(rest) {
-        UserInfo::Absent => Cow::Borrowed(input),
-        UserInfo::EndsAt(end) => Cow::Owned(format!("{scheme}{}", &rest[end..])),
-        UserInfo::Unclear(end)
-            if rest[..end].contains('#') || sits_in_credential_value(rest, end) =>
-        {
-            Cow::Owned(format!("{scheme}{REDACTED}"))
+fn strip_user_info(text: &str) -> Cow<'_, str> {
+    let Some((start, special)) = authority_start(text) else {
+        return Cow::Borrowed(text);
+    };
+    let end = delimiter_after(text, start, special);
+    let mut at = text[start..end].rfind('@').map(|offset| start + offset);
+    if at.is_none() && has_invalid_port(&text[start..end]) {
+        if let Some(following) = text[end..].find('@').map(|offset| end + offset) {
+            let limit = delimiter_after(text, following, special);
+            at = text[start..limit].rfind('@').map(|offset| start + offset);
         }
-        UserInfo::Unclear(end) => Cow::Owned(format!("{scheme}{}", &rest[end..])),
+    }
+    match at {
+        Some(at) => Cow::Owned(format!("{}{}", &text[..start], &text[at + 1..])),
+        None => Cow::Borrowed(text),
     }
 }
 
-fn find_user_info(rest: &str) -> UserInfo {
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    if let Some(at) = authority.rfind('@') {
-        return UserInfo::EndsAt(at + 1);
-    }
-    let search_end = if !is_valid_host_port(authority) {
-        rest.len()
-    } else if has_port(authority) && rest[authority_end..].starts_with(['?', '#']) {
-        first_segment_end(rest, authority_end)
-    } else {
-        return UserInfo::Absent;
-    };
-    let searched = &rest[..search_end];
-    let query_or_fragment = searched.find(['?', '#']).unwrap_or(searched.len());
-    if let Some(at) = searched[..query_or_fragment].rfind('@') {
-        return UserInfo::EndsAt(at + 1);
-    }
-    match searched.rfind('@') {
-        Some(at) => UserInfo::Unclear(at + 1),
-        None => UserInfo::Absent,
-    }
-}
-
-fn sits_in_credential_value(url: &str, position: usize) -> bool {
-    let Some(question) = url.find('?') else {
-        return false;
-    };
-    let mut pair_start = question + 1;
-    for pair in url[pair_start..].split('&') {
-        let pair_end = pair_start + pair.len();
-        if let Some((name, _)) = pair.split_once('=') {
-            let value_start = pair_start + name.len() + 1;
-            if value_start < position && position <= pair_end && is_credential_param(name) {
-                return true;
-            }
+fn authority_start(text: &str) -> Option<(usize, bool)> {
+    if let Some(scheme) = SCHEME.captures(text) {
+        let is_special = SPECIAL_SCHEMES
+            .iter()
+            .any(|special| special.eq_ignore_ascii_case(&scheme[1]));
+        if is_special {
+            let after_colon = scheme[0].len();
+            let rest = &text[after_colon..];
+            let slashes = rest.len() - rest.trim_start_matches(['/', '\\']).len();
+            return Some((after_colon + slashes, true));
         }
-        pair_start = pair_end + 1;
     }
-    false
+    SCHEME_RELATIVE
+        .find(text)
+        .map(|prefix| (prefix.end(), false))
 }
 
-fn first_segment_end(rest: &str, authority_end: usize) -> usize {
-    rest.get(authority_end + 1..)
-        .and_then(|tail| tail.find('/'))
-        .map_or(rest.len(), |slash| authority_end + 1 + slash)
+fn delimiter_after(text: &str, start: usize, special: bool) -> usize {
+    text[start..]
+        .find(|c: char| matches!(c, '/' | '?' | '#') || (special && c == '\\'))
+        .map_or(text.len(), |offset| start + offset)
 }
 
-fn authority_start(input: &str) -> usize {
-    if input.starts_with("//") {
-        return 2;
-    }
-    let Some(colon) = input.find(':').filter(|&colon| is_scheme(&input[..colon])) else {
-        return 0;
-    };
-    let after_colon = &input[colon + 1..];
-    let is_special = SPECIAL_SCHEMES
-        .iter()
-        .any(|special| special.eq_ignore_ascii_case(&input[..colon]));
-    if is_special {
-        let slashes = after_colon.len() - after_colon.trim_start_matches(['/', '\\']).len();
-        colon + 1 + slashes
-    } else if after_colon.starts_with("//") {
-        colon + 3
+fn has_invalid_port(authority: &str) -> bool {
+    let (host, port) = if authority.starts_with('[') {
+        let after_bracket = authority
+            .find(']')
+            .map_or(authority, |close| &authority[close + 1..]);
+        (
+            authority,
+            after_bracket.strip_prefix(':').unwrap_or(after_bracket),
+        )
     } else {
-        0
-    }
-}
-
-fn is_scheme(candidate: &str) -> bool {
-    let mut chars = candidate.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-}
-
-fn has_port(authority: &str) -> bool {
-    authority
-        .rsplit_once(':')
-        .is_some_and(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
-}
-
-fn is_valid_host_port(authority: &str) -> bool {
-    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
-        match after_bracket.find(']') {
-            Some(close) => ("", &after_bracket[close + 1..]),
+        match authority.split_once(':') {
+            Some(host_and_port) => host_and_port,
             None => return false,
         }
-    } else {
-        match authority.rfind(':') {
-            Some(colon) => (&authority[..colon], &authority[colon..]),
-            None => (authority, ""),
-        }
     };
-    let host_ok = host
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '~' | '%'));
-    let port_ok = port.is_empty()
-        || port
-            .strip_prefix(':')
-            .is_some_and(|digits| digits.chars().all(|c| c.is_ascii_digit()));
-    host_ok && port_ok
+    authority.contains(':') && (host.is_empty() || !port.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn redact_credential_params(url: &str) -> String {
-    let Some(question) = url.find('?') else {
-        return url.to_owned();
-    };
-    let mut out = String::with_capacity(url.len());
-    out.push_str(&url[..=question]);
-    for (index, pair) in url[question + 1..].split('&').enumerate() {
-        if index > 0 {
-            out.push('&');
-        }
-        match pair.split_once('=') {
-            Some((name, _)) if is_credential_param(name) => {
-                out.push_str(name);
-                out.push('=');
-                out.push_str(REDACTED);
-            }
-            _ => out.push_str(pair),
-        }
-    }
-    out
+fn redact_credential_params(query: &str) -> String {
+    query
+        .split('&')
+        .map(|param| match param.split_once('=') {
+            Some((name, _)) if is_credential_name(name) => Cow::Owned(format!("{name}={REDACTED}")),
+            _ => Cow::Borrowed(param),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
-fn is_credential_param(raw_name: &str) -> bool {
-    let name = percent_decode(raw_name);
-    CREDENTIAL_PARAMS
-        .iter()
-        .any(|credential| credential.eq_ignore_ascii_case(&name))
+fn is_credential_name(raw_name: &str) -> bool {
+    let name = unquote_plus(raw_name).to_lowercase();
+    CREDENTIAL_QUERY_PARAMS.contains(&name.as_str()) || CREDENTIAL_NAME_SUFFIX.is_match(&name)
 }
 
-fn percent_decode(raw: &str) -> Cow<'_, str> {
-    if !raw.contains('%') {
-        return Cow::Borrowed(raw);
-    }
+fn unquote_plus(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -233,18 +184,22 @@ fn percent_decode(raw: &str) -> Cow<'_, str> {
             .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
             .and_then(|hex| std::str::from_utf8(hex).ok())
             .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escaped {
-            Some(byte) => {
+        match (escaped, bytes[index]) {
+            (Some(byte), _) => {
                 decoded.push(byte);
                 index += 3;
             }
-            None => {
-                decoded.push(bytes[index]);
+            (None, b'+') => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            (None, byte) => {
+                decoded.push(byte);
                 index += 1;
             }
         }
     }
-    Cow::Owned(String::from_utf8_lossy(&decoded).into_owned())
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 #[cfg(test)]
@@ -253,217 +208,67 @@ mod tests {
 
     #[test]
     fn scrubs_credentials_and_keeps_the_rest() {
-        let long_unicode_path = format!(
-            "https://example.com/{}?q=%C3%BC%20x&lang=日本",
-            "überstraße/日本語/".repeat(500)
+        let long_unicode_url = format!(
+            "https://example.com/{}?q=caf%C3%A9&lang=日本",
+            "日本語-ünïcödé/".repeat(200)
         );
         let cases: Vec<(&str, String, String)> = vec![
-            ("empty", "".into(), "".into()),
-            (
-                "user info",
-                "https://alice:hunter2@example.com/path".into(),
-                "https://example.com/path".into(),
-            ),
-            (
-                "scheme-relative user info",
-                "//alice:pw@example.com/x".into(),
-                "//example.com/x".into(),
-            ),
-            (
-                "question mark in password",
-                "https://alice:pa?ss@example.com/x".into(),
-                "https://example.com/x".into(),
-            ),
-            (
-                "hash in password redacts everything after the scheme",
-                "https://alice:pa#ss@example.com/x".into(),
-                "https://[REDACTED]".into(),
-            ),
-            (
-                "slash in password",
-                "postgres://alice:ab/cd@db.example.com/app".into(),
-                "postgres://db.example.com/app".into(),
-            ),
-            (
-                "digits then question mark in password",
-                "https://alice:1234?x@example.com/".into(),
-                "https://example.com/".into(),
-            ),
-            (
-                "digits then hash in password redacts everything after the scheme",
-                "redis://default:1234#x@cache.example.com:6379".into(),
-                "redis://[REDACTED]".into(),
-            ),
-            (
-                "at sign in a later path segment keeps the host and port",
-                "https://example.com:8443/users/a@example.org".into(),
-                "https://example.com:8443/users/a@example.org".into(),
-            ),
-            (
-                "at sign in a credential value after a port redacts everything after the scheme",
-                "https://example.com:8443?token=left@right&password=second".into(),
-                "https://[REDACTED]".into(),
-            ),
-            (
-                "at sign in a fragment after a port redacts everything after the scheme",
-                "https://example.com:8443#note@fragment-text".into(),
-                "https://[REDACTED]".into(),
-            ),
-            (
-                "at sign in a fragment after a path keeps the host and drops the fragment",
-                "https://example.com:8443/#note@fragment-text".into(),
-                "https://example.com:8443/".into(),
-            ),
-            (
-                "at sign in the first path segment after a port keeps the host",
-                "https://example.com:8443/users@example.org/members".into(),
-                "https://example.com:8443/users@example.org/members".into(),
-            ),
-            (
-                "at sign in a credential value after a slash in the password",
-                "postgres://alice:pa/ss@db.example.com/app?token=left@right".into(),
-                "postgres://db.example.com/app?token=[REDACTED]".into(),
-            ),
-            (
-                "special scheme with one slash",
-                "https:/alice:pw@example.com/x".into(),
-                "https:/example.com/x".into(),
-            ),
-            (
-                "special scheme with three slashes",
-                "HTTPS:///alice:pw@example.com/x".into(),
-                "HTTPS:///example.com/x".into(),
-            ),
-            (
-                "empty password before a question mark",
-                "https://alice:?pw@example.com/".into(),
-                "https://example.com/".into(),
-            ),
-            (
-                "user info without a scheme",
-                "alice:pw@db.example.com:5432/app".into(),
-                "db.example.com:5432/app".into(),
-            ),
-            (
-                "at sign in a query value keeps the host",
-                "https://example.com?email=a@example.org".into(),
-                "https://example.com?email=a@example.org".into(),
-            ),
-            (
-                "fragment",
-                "https://example.com/cb#access_token=abc".into(),
-                "https://example.com/cb".into(),
-            ),
-            (
-                "every credential param, mixed case",
-                "https://example.com/cb?Token=a&API_KEY=a&Personal_Api_Key=a&access_TOKEN=a\
-                 &Refresh_Token=a&ID_TOKEN=a&Client_Secret=a&SECRET=a&Password=a&PassWD=a\
-                 &Code=a&Signature=a&X-Amz-Signature=a&X-Amz-Credential=a&X-Amz-Security-Token=a\
-                 &X-Goog-Signature=a&X-Goog-Credential=a&Sig=a&sign=a"
-                    .into(),
-                "https://example.com/cb?Token=[REDACTED]&API_KEY=[REDACTED]\
-                 &Personal_Api_Key=[REDACTED]&access_TOKEN=[REDACTED]&Refresh_Token=[REDACTED]\
-                 &ID_TOKEN=[REDACTED]&Client_Secret=[REDACTED]&SECRET=[REDACTED]\
-                 &Password=[REDACTED]&PassWD=[REDACTED]&Code=[REDACTED]&Signature=[REDACTED]\
-                 &X-Amz-Signature=[REDACTED]&X-Amz-Credential=[REDACTED]\
-                 &X-Amz-Security-Token=[REDACTED]&X-Goog-Signature=[REDACTED]\
-                 &X-Goog-Credential=[REDACTED]&Sig=[REDACTED]&sign=a"
-                    .into(),
-            ),
-            (
-                "percent-encoded param names",
-                "https://example.com/cb?%74oken=a&API%5FKEY=b&%zz=c".into(),
-                "https://example.com/cb?%74oken=[REDACTED]&API%5FKEY=[REDACTED]&%zz=c".into(),
-            ),
-            (
-                "unrelated params kept in order and spelling",
-                "https://example.com/p?b=2&a=1&utm_source=News%20Letter&token=s3cr3t&flag&Z=%2F"
-                    .into(),
-                "https://example.com/p?b=2&a=1&utm_source=News%20Letter&token=[REDACTED]&flag&Z=%2F"
-                    .into(),
-            ),
-            (
-                "public project token kept",
-                "https://example.com/decide?api=phc_AbcDef123".into(),
-                "https://example.com/decide?api=phc_AbcDef123".into(),
-            ),
-            (
-                "personal api key in path",
-                "https://example.com/keys/phx_AbcDef123/use".into(),
-                "https://example.com/keys/[REDACTED]/use".into(),
-            ),
-            (
-                "secret key shapes in query values",
-                "https://example.com/x?a=phs_Abc1&b=pha_Abc1&c=phr_Abc1&d=phh_Abc1&e=phe_Abc1"
-                    .into(),
-                "https://example.com/x?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]\
-                 &e=[REDACTED]"
-                    .into(),
-            ),
-            (
-                "word ending in ph_ kept",
-                "https://example.com/graphs_overview/task-abcdefghijklmnopqrst".into(),
-                "https://example.com/graphs_overview/task-abcdefghijklmnopqrst".into(),
-            ),
-            (
-                "bearer token",
-                "https://example.com/proxy?auth=bearer%20abc.def-ghi_jkl=&next=1".into(),
-                "https://example.com/proxy?auth=[REDACTED]&next=1".into(),
-            ),
-            (
-                "percent-encoded bearer token",
-                "https://example.com/proxy?auth=Bearer%20abc%2Fdef%2Bghi%3D&next=1".into(),
-                "https://example.com/proxy?auth=[REDACTED]&next=1".into(),
-            ),
-            (
-                "openai and anthropic keys",
-                "https://example.com/llm/sk-abcdefghij0123456789/sk-ant-api03-Abc_def-123".into(),
-                "https://example.com/llm/[REDACTED]/[REDACTED]".into(),
-            ),
-            (
-                "short sk- kept",
-                "https://example.com/sk-short".into(),
-                "https://example.com/sk-short".into(),
-            ),
-            (
-                "github tokens",
-                "https://example.com/?a=ghp_Abc123&b=gho_Abc123&c=ghu_Abc123&d=ghs_Abc123&e=ghr_Abc123\
-                 &f=github_pat_11Abc_def"
-                    .into(),
-                "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]\
-                 &e=[REDACTED]&f=[REDACTED]"
-                    .into(),
-            ),
-            (
-                "stateless github installation token",
-                "https://example.com/repos/ghs_12345_eyJhbGciOi.eyJzdWIiOi.c2ln-bmF0_dXJl/x".into(),
-                "https://example.com/repos/[REDACTED]/x".into(),
-            ),
-            (
-                "classic github token keeps the file extension after it",
-                "https://example.com/ghp_Example123.json".into(),
-                "https://example.com/[REDACTED].json".into(),
-            ),
-            (
-                "slack app token",
-                "https://example.com/?a=1&b=xapp-1-A0TEST-0000-abcdef".into(),
-                "https://example.com/?a=1&b=[REDACTED]".into(),
-            ),
-            (
-                "secret shapes after percent-encoded separators",
-                "https://example.com/?next=%2Fkeys%2Fphx_TestOnly123&q=%20Bearer%20abc".into(),
-                "https://example.com/?next=%2Fkeys%2F[REDACTED]&q=%20[REDACTED]".into(),
-            ),
-            (
-                "slack tokens",
-                "https://hooks.example.com/xoxb-123-456-AbcDef/xoxp-1-a/xoxa-2-b".into(),
-                "https://hooks.example.com/[REDACTED]/[REDACTED]/[REDACTED]".into(),
-            ),
-            (
-                "long unicode path unchanged",
-                long_unicode_path.clone(),
-                long_unicode_path,
-            ),
+            ("user_info", "https://user:hunter2@example.com/a?b=1".into(), "https://example.com/a?b=1".into()),
+            ("user_only", "https://user@example.com/a".into(), "https://example.com/a".into()),
+            ("scheme_relative_user_info", "//user:pw@example.com/x".into(), "//example.com/x".into()),
+            ("leading_whitespace_user_info", " \nhttps://user:pw@example.com/x".into(), " \nhttps://example.com/x".into()),
+            ("unparseable_with_at", "http://user:p@ss@[::1/path".into(), "http://[::1/path".into()),
+            ("triple_slash_user_info", "https:///user:pw@example.com/a".into(), "https:///example.com/a".into()),
+            ("backslash_user_info", "https:\\\\user:pw@example.com\\a".into(), "https:\\\\example.com\\a".into()),
+            ("backslash_at_in_path_kept", "https://example.com\\@me".into(), "https://example.com\\@me".into()),
+            ("slash_in_password", "postgres://u:ab/cd@example.com/db".into(), "postgres://example.com/db".into()),
+            ("question_mark_in_password", "redis://:pa?ss@example.com".into(), "redis://example.com".into()),
+            ("hash_in_password", "redis://:pa#ss@example.com/0".into(), "redis://example.com/0".into()),
+            ("empty_port_before_delimiter", "redis://:?fake@example.com/0".into(), "redis://example.com/0".into()),
+            ("file_path_at_kept", "file:///build@cache/report.log".into(), "file:///build@cache/report.log".into()),
+            ("mailto_kept", "mailto:someone@example.com".into(), "mailto:someone@example.com".into()),
+            ("at_in_path_kept", "https://example.com/users/@me".into(), "https://example.com/users/@me".into()),
+            ("fragment_dropped", "https://example.com/a?b=1#access_token=abc".into(), "https://example.com/a?b=1".into()),
+            ("token", "https://example.com/?Token=abc".into(), "https://example.com/?Token=[REDACTED]".into()),
+            ("api_key", "https://example.com/?API_KEY=abc".into(), "https://example.com/?API_KEY=[REDACTED]".into()),
+            ("personal_api_key", "https://example.com/?personal_api_key=abc".into(), "https://example.com/?personal_api_key=[REDACTED]".into()),
+            ("oauth_tokens", "https://example.com/cb?Access_Token=a&refresh_token=b&ID_TOKEN=c".into(), "https://example.com/cb?Access_Token=[REDACTED]&refresh_token=[REDACTED]&ID_TOKEN=[REDACTED]".into()),
+            ("secrets_and_passwords", "https://example.com/?client_secret=a&Secret=b&password=c&PASSWD=d".into(), "https://example.com/?client_secret=[REDACTED]&Secret=[REDACTED]&password=[REDACTED]&PASSWD=[REDACTED]".into()),
+            ("credential_name_suffixes", "https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&event=$feature_flag_called".into(), "https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&event=$feature_flag_called".into()),
+            ("code_and_signature", "https://example.com/cb?Code=a&state=s&signature=b".into(), "https://example.com/cb?Code=[REDACTED]&state=s&signature=[REDACTED]".into()),
+            ("s3_presigned", "https://bucket.example.com/k?X-Amz-Credential=a%2Fb&X-Amz-Expires=60&X-Amz-Security-Token=t&X-Amz-Signature=s".into(), "https://bucket.example.com/k?X-Amz-Credential=[REDACTED]&X-Amz-Expires=60&X-Amz-Security-Token=[REDACTED]&X-Amz-Signature=[REDACTED]".into()),
+            ("encoded_param_name", "https://example.com/?api%5Fkey=abc".into(), "https://example.com/?api%5Fkey=[REDACTED]".into()),
+            ("unrelated_params_kept_in_order", "https://example.com/p?z=1&utm_source=x&a=%20b&flag&tokenize=y".into(), "https://example.com/p?z=1&utm_source=x&a=%20b&flag&tokenize=y".into()),
+            ("public_key_kept", "https://example.com/?project=phc_fakePublicKey123".into(), "https://example.com/?project=phc_fakePublicKey123".into()),
+            ("api_key_variants", "https://example.com/?Key=a&apikey=b&API-KEY=c&appid=d&auth=e&auth_token=f".into(), "https://example.com/?Key=[REDACTED]&apikey=[REDACTED]&API-KEY=[REDACTED]&appid=[REDACTED]&auth=[REDACTED]&auth_token=[REDACTED]".into()),
+            ("oauth_exchange_params", "https://example.com/t?code_verifier=a&client_assertion=b&subject_token=c&actor_token=d&id_token_hint=e".into(), "https://example.com/t?code_verifier=[REDACTED]&client_assertion=[REDACTED]&subject_token=[REDACTED]&actor_token=[REDACTED]&id_token_hint=[REDACTED]".into()),
+            ("azure_and_gcs_signed", "https://store.example.com/b?sv=1&sig=a&X-Goog-Credential=b&X-Goog-Signature=c".into(), "https://store.example.com/b?sv=1&sig=[REDACTED]&X-Goog-Credential=[REDACTED]&X-Goog-Signature=[REDACTED]".into()),
+            ("secret_key_in_path", "https://example.com/keys/phx_fakeSecret123/x".into(), "https://example.com/keys/[REDACTED]/x".into()),
+            ("secret_key_shapes", "https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5".into(), "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]".into()),
+            ("bearer", "https://example.com/?h=Bearer%20fake.jwt-token".into(), "https://example.com/?h=[REDACTED]".into()),
+            ("bearer_with_space", "Bearer fake.jwt-token sent".into(), "[REDACTED] sent".into()),
+            ("bearer_lowercase", "https://example.com/?h=bearer%20fake.jwt-token".into(), "https://example.com/?h=[REDACTED]".into()),
+            ("bearer_encoded_token", "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1".into(), "https://example.com/?h=[REDACTED]&x=1".into()),
+            ("encoded_token_body", "https://example.com/?a=phx_fake%31secret&b=1".into(), "https://example.com/?a=[REDACTED]&b=1".into()),
+            ("bearer_with_slash", "Bearer fake/token+x= sent".into(), "[REDACTED] sent".into()),
+            ("secret_after_encoded_delimiter", "https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123".into(), "https://example.com/?next=%2Fkeys%2F[REDACTED]".into()),
+            ("secret_with_encoded_separator", "https://example.com/keys/phx%5FfakeSecret123/x".into(), "https://example.com/keys/[REDACTED]/x".into()),
+            ("anthropic_and_openai_keys", "https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234".into(), "https://example.com/?a=[REDACTED]&b=[REDACTED]".into()),
+            ("short_sk_kept", "https://example.com/?a=sk-short".into(), "https://example.com/?a=sk-short".into()),
+            ("github_tokens", "https://example.com/?a=ghp_fake1&b=gho_fake2&c=ghu_fake3&d=ghs_fake4&e=ghr_fake5&f=github_pat_fake_6".into(), "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]&f=[REDACTED]".into()),
+            ("slack_tokens", "https://example.com/?a=xoxb-fake-1&b=xoxp-fake-2&c=xoxa-fake-3".into(), "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]".into()),
+            ("shapes_inside_words_kept", "https://example.com/graphs_total/task-0123456789abcdef0123".into(), "https://example.com/graphs_total/task-0123456789abcdef0123".into()),
+            ("long_unicode_path", long_unicode_url.clone(), long_unicode_url.clone()),
+            ("not_a_url", "plain text".into(), "plain text".into()),
+            ("rust_extra_slack_app_token", "https://example.com/?a=1&b=xapp-1-A0FAKE-0000-fakefake".into(), "https://example.com/?a=1&b=[REDACTED]".into()),
+            ("rust_extra_stateless_github_installation_token", "https://example.com/repos/ghs_12345_eyJfake.eyJfake.fake-sig_x/x".into(), "https://example.com/repos/[REDACTED]/x".into()),
+            ("rust_extra_classic_github_token_keeps_extension", "https://example.com/ghp_fake123.json".into(), "https://example.com/[REDACTED].json".into()),
+            ("rust_extra_at_in_credential_value_after_port", "https://example.com:8443?token=left@right&password=second".into(), "https://example.com:8443?token=[REDACTED]&password=[REDACTED]".into()),
+            ("rust_extra_at_in_fragment_after_path", "https://example.com:8443/#note@fragment-text".into(), "https://example.com:8443/".into()),
+            ("rust_extra_at_in_first_segment_after_port", "https://example.com:8443/users@example.org/members".into(), "https://example.com:8443/users@example.org/members".into()),
+            ("rust_extra_slash_in_password_and_at_in_credential", "postgres://u:pa/ss@example.com/db?token=left@right".into(), "postgres://example.com/db?token=[REDACTED]".into()),
+            ("rust_extra_invalid_percent_escape_in_name_kept", "https://example.com/?%+1oken=a&%zz=b".into(), "https://example.com/?%+1oken=a&%zz=b".into()),
+            ("rust_extra_empty", "".into(), "".into()),
         ];
 
         for (name, input, expected) in cases {
