@@ -18,6 +18,8 @@ if TYPE_CHECKING:
     from posthog.models import Team
 
 EXAMPLE_VALUES_PER_PROPERTY = 3
+# More than three, so that duplicate rows from unmerged parts cannot take the places of distinct values.
+EXAMPLE_VALUE_CANDIDATES = 30
 EXAMPLE_VALUES_CONTEXT_KEY = "example_values_by_name"
 
 PROPERTY_INCLUDE_PARAMETER = OpenApiParameter(
@@ -34,18 +36,19 @@ PROPERTY_INCLUDE_PARAMETER = OpenApiParameter(
     ),
 )
 
-# property_values_distributed routes to the aggregated table on the aux cluster. Grouping drops the duplicate rows
-# that unmerged parts still hold, and the order makes the three values stable between requests.
+# property_values_distributed routes to the aggregated table on the aux cluster. Grouping by value would hold every
+# distinct value of each key in memory, which a URL property on a large project does not fit in. `groupArraySorted`
+# keeps only the smallest values of each key, so memory stays flat and the examples stay stable between requests.
 SELECT_EXAMPLE_VALUES_SQL = """
-SELECT property_key, property_value
+SELECT
+    property_key,
+    arraySlice(arrayDistinct(groupArraySorted(%(candidates)s)(property_value)), 1, %(per_key)s)
 FROM property_values_distributed
 WHERE team_id = %(team_id)s
   AND property_type = 'event'
   AND property_key IN %(keys)s
   AND last_seen >= now() - INTERVAL 7 DAY
-GROUP BY property_key, property_value
-ORDER BY property_key, property_value
-LIMIT %(per_key)s BY property_key
+GROUP BY property_key
 """
 
 
@@ -60,7 +63,12 @@ def fetch_example_values(team: "Team", keys: Sequence[str]) -> dict[str, list[st
     try:
         rows = sync_execute(
             SELECT_EXAMPLE_VALUES_SQL,
-            {"team_id": team.pk, "keys": unique_keys, "per_key": EXAMPLE_VALUES_PER_PROPERTY},
+            {
+                "team_id": team.pk,
+                "keys": unique_keys,
+                "candidates": EXAMPLE_VALUE_CANDIDATES,
+                "per_key": EXAMPLE_VALUES_PER_PROPERTY,
+            },
             settings={"max_execution_time": QUERY_USAGE_MAX_EXECUTION_SECONDS},
             team_id=team.pk,
             workload=Workload.ONLINE,
@@ -69,9 +77,9 @@ def fetch_example_values(team: "Team", keys: Sequence[str]) -> dict[str, list[st
     except QUERY_USAGE_UNAVAILABLE_ERRORS:
         return None
     examples: dict[str, list[str]] = {key: [] for key in unique_keys}
-    for key, value in rows or []:
+    for key, values in rows or []:
         if key in examples:
-            examples[key].append(value)
+            examples[key] = list(values)
     return examples
 
 
