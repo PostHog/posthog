@@ -31,7 +31,9 @@ import { getJSHeapMemory } from 'lib/utils/dom'
 
 import { FilterBar } from '../../filters/bar/FilterBar'
 import { type ActiveFilters, FilterControlsContext, FiltersContext, appliedFilters } from '../../filters/filtersContext'
-import { TimeRangePicker } from '../../filters/time/TimeRangePicker'
+import { TimeRangePicker, type TimeRangePickerProps } from '../../filters/time/TimeRangePicker'
+import type { TimeRange } from '../../filters/time/timeRangeSchema'
+import type { TimeRangeController } from '../../filters/time/useTimeRangeController'
 import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
 import { stackTiles } from '../../grid/layout/gridTiles'
@@ -126,6 +128,19 @@ function EmptyTab({ gridId, canAdd }: { gridId: string; canAdd: boolean }): JSX.
             )}
         </Empty>
     )
+}
+
+function getTimeRangeReset(
+    controller: TimeRangeController,
+    savedTime: TimeRange | undefined
+): TimeRangePickerProps['reset'] {
+    if (!controller.value) {
+        return undefined
+    }
+    return {
+        label: savedTime ? 'Reset to dashboard range' : 'Clear date override',
+        onReset: () => controller.onChange(undefined),
+    }
 }
 
 function DashboardViewContent({ header, surface, ...props }: DashboardViewProps): JSX.Element {
@@ -287,6 +302,10 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
                                                     <TimeRangePicker
                                                         value={time}
                                                         onChange={controller.timeRange.onChange}
+                                                        reset={getTimeRangeReset(
+                                                            controller.timeRange,
+                                                            controller.dashboard.time
+                                                        )}
                                                         ranges={controller.timeRange.ranges}
                                                         timezone={controller.timeRange.timezone}
                                                     />
