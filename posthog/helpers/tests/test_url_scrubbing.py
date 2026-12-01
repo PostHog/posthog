@@ -23,6 +23,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("hash_in_password", "redis://:pa#ss@example.com/0", "redis://example.com/0"),
             ("empty_port_before_delimiter", "redis://:?fake@example.com/0", "redis://example.com/0"),
             ("file_path_at_kept", "file:///build@cache/report.log", "file:///build@cache/report.log"),
+            (
+                "at_in_fragment_after_bad_port",
+                "https://example.com:bad/a#note@fragment.example.com/raw",
+                "https://example.com:bad/a",
+            ),
             ("mailto_kept", "mailto:someone@example.com", "mailto:someone@example.com"),
             ("at_in_path_kept", "https://example.com/users/@me", "https://example.com/users/@me"),
             ("fragment_dropped", "https://example.com/a?b=1#access_token=abc", "https://example.com/a?b=1"),
@@ -45,8 +50,8 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             (
                 "credential_name_suffixes",
-                "https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&event=$feature_flag_called",
-                "https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&event=$feature_flag_called",
+                "https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&x-api-key=d&event=$feature_flag_called",
+                "https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&x-api-key=[REDACTED]&event=$feature_flag_called",
             ),
             (
                 "code_and_signature",
@@ -59,6 +64,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://bucket.example.com/k?X-Amz-Credential=[REDACTED]&X-Amz-Expires=60&X-Amz-Security-Token=[REDACTED]&X-Amz-Signature=[REDACTED]",
             ),
             ("encoded_param_name", "https://example.com/?api%5Fkey=abc", "https://example.com/?api%5Fkey=[REDACTED]"),
+            (
+                "control_chars_in_param_name",
+                "https://example.com/?to\tken=a&b=1",
+                "https://example.com/?to\tken=[REDACTED]&b=1",
+            ),
             (
                 "unrelated_params_kept_in_order",
                 "https://example.com/p?z=1&utm_source=x&a=%20b&flag&tokenize=y",

@@ -81,6 +81,7 @@ products/warehouse_sources/sources/appfigures/appfigures.py 2
 products/warehouse_sources/sources/appfollow/appfollow.py 1
 products/warehouse_sources/sources/apple_search_ads/apple_search_ads.py 2
 products/warehouse_sources/sources/appsflyer/appsflyer.py 1
+products/warehouse_sources/sources/appsignal/appsignal.py 1
 products/warehouse_sources/sources/argocd/argocd.py 1
 products/warehouse_sources/sources/auth0/auth0.py 1
 products/warehouse_sources/sources/automox/automox.py 1

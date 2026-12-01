@@ -69,8 +69,10 @@ def not_urls(url, urls, url_count, curl, response, requests, seen, url_scrubbing
     logger.info("fetched", is_root=url != "/", known=url in seen)
     # ok: log-url-not-scrubbed-python
     logger.info("fetched", url=url_scrubbing.scrub_url_for_logs(url))
-    # ok: log-url-not-scrubbed-python
-    logger.info("fetched", url=scrub_url(url), safe=safe_url(url))
+    # ruleid: log-url-not-scrubbed-python
+    logger.info("fetched", url=scrub_url(url))
+    # ruleid: log-url-not-scrubbed-python
+    logger.info("fetched", safe=safe_url(url))
     # ruleid: log-url-not-scrubbed-python
     logging.getLogger(__name__).info("calling %s", url)
     # ok: log-url-not-scrubbed-python

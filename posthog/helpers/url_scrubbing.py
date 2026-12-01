@@ -37,7 +37,7 @@ CREDENTIAL_QUERY_PARAMS = frozenset(
     }
 )
 
-CREDENTIAL_NAME_SUFFIX = re.compile(r"[_.-](?:secret|token|password|passwd|signature|credential|api_?key)\Z")
+CREDENTIAL_NAME_SUFFIX = re.compile(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)\Z")
 
 _SCHEME = re.compile(r"[\x00-\x20]*([A-Za-z][A-Za-z0-9+.-]*):")
 _SCHEME_RELATIVE = re.compile(r"[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//")
@@ -45,6 +45,7 @@ _SPECIAL_SCHEMES = frozenset({"http", "https", "ws", "wss", "ftp"})
 _SPECIAL_DELIMITER = re.compile(r"[/\\?#]")
 _DELIMITER = re.compile(r"[/?#]")
 _DIGITS = re.compile(r"[0-9]*")
+_DROPPED_BY_PARSERS = str.maketrans("", "", "\t\r\n")
 
 _START = r"(?:(?<=%[0-9A-Fa-f]{2})|\b)"
 _UNDERSCORE = r"(?:_|%5[Ff])"
@@ -120,7 +121,9 @@ def _strip_user_info(text: str) -> str:
     at = text.rfind("@", start, end)
     if at < 0 and _has_invalid_port(text[start:end]):
         following = text.find("@", end)
-        at = -1 if following < 0 else text.rfind("@", start, _delimiter_after(text, following, special))
+        fragment = text.find("#", end + 1)
+        if following >= 0 and (fragment < 0 or following < fragment):
+            at = text.rfind("@", start, _delimiter_after(text, following, special))
     return text if at < 0 else text[:start] + text[at + 1 :]
 
 
@@ -132,7 +135,7 @@ def _redact_param(param: str) -> str:
     name, equals, _ = param.partition("=")
     if not equals:
         return param
-    decoded = unquote_plus(name).lower()
+    decoded = unquote_plus(name.translate(_DROPPED_BY_PARSERS)).lower()
     if decoded in CREDENTIAL_QUERY_PARAMS or CREDENTIAL_NAME_SUFFIX.search(decoded):
         return f"{name}={REDACTED}"
     return param

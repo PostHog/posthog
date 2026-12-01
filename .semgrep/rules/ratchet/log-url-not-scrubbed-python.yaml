@@ -55,9 +55,6 @@ rules:
                           - pattern: $PROPERTIES.get("$current_url", ...)
                     - pattern-not-inside: scrub_url_for_logs(...)
                     - pattern-not-inside: $MODULE.scrub_url_for_logs(...)
-                    - pattern-not-inside: scrub_url(...)
-                    - pattern-not-inside: safe_url(...)
-                    - pattern-not-inside: sanitize_report_url(...)
                     - pattern-not-inside: $LEFT == $RIGHT
                     - pattern-not-inside: $LEFT != $RIGHT
                     - pattern-not-inside: $LEFT is $RIGHT
