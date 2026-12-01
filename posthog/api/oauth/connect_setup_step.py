@@ -3,15 +3,13 @@ from uuid import UUID
 
 from django.utils import timezone
 
-import posthoganalytics
-
 from posthog.api.oauth.mcp_resource_scopes import is_trusted_posthog_mcp_resource
-from posthog.exceptions_capture import capture_exception
 from posthog.models.team.team import Team
 from posthog.models.user import OnboardingSkippedReason, User
+from posthog.ph_client import get_feature_flag_or_none
+from posthog.utils import flag_identity
 
 OAUTH_CONNECT_SETUP_STEP_FLAG = "oauth-connect-setup-step"
-OAUTH_CONNECT_SETUP_STEP_VARIANTS = frozenset({"control", "test"})
 
 # Long enough for an email verification that takes the rest of the day. A person who signed up
 # through a connector before that, and now connects another client, is not a new signup.
@@ -36,7 +34,7 @@ def is_setup_step_candidate(
     )
 
 
-def _connect_setup_step_variant(user: User, *, resource: str | None, client_name: str) -> str | None:
+def _shows_connect_setup_step(user: User, resource: str | None) -> bool:
     if not is_setup_step_candidate(
         connects_posthog_mcp=resource is not None and is_trusted_posthog_mcp_resource(resource),
         onboarding_skipped_reason=user.onboarding_skipped_reason,
@@ -45,25 +43,26 @@ def _connect_setup_step_variant(user: User, *, resource: str | None, client_name
         date_joined=user.date_joined,
         now=timezone.now(),
     ):
-        return None
+        return False
     # A person invited into an organization that already sends events has nothing to set up.
     if Team.objects.filter(organization_id=user.current_organization_id, ingested_event=True).exists():
-        return None
+        return False
 
-    organization_id = str(user.current_organization_id)
-    try:
-        variant = posthoganalytics.get_feature_flag(
-            OAUTH_CONNECT_SETUP_STEP_FLAG,
-            str(user.distinct_id),
-            groups={"organization": organization_id},
-            group_properties={"organization": {"id": organization_id, "oauth_client_name": client_name}},
-        )
-    except Exception as error:
-        capture_exception(error)
-        return None
-    return variant if variant in OAUTH_CONNECT_SETUP_STEP_VARIANTS else None
+    identity = flag_identity(user, user.team, user.organization)
+    if identity is None:
+        return False
+    # Evaluating the flag sends the experiment exposure, so it runs only for people in the experiment.
+    # Local evaluation keeps the consent page off the network, and a flag it cannot decide shows no step.
+    variant = get_feature_flag_or_none(
+        OAUTH_CONNECT_SETUP_STEP_FLAG,
+        identity.distinct_id,
+        groups=identity.groups,
+        person_properties=identity.person_properties,
+        group_properties=identity.group_properties,
+        only_evaluate_locally=True,
+    )
+    return variant == "test"
 
 
-def connect_setup_step_context(user: User, *, resource: str | None, client_name: str) -> dict[str, dict[str, str]]:
-    variant = _connect_setup_step_variant(user, resource=resource, client_name=client_name)
-    return {} if variant is None else {"oauth_connect_setup_step": {"variant": variant}}
+def connect_setup_step_context(user: User, *, resource: str | None) -> dict[str, bool]:
+    return {"oauth_connect_setup_step": True} if _shows_connect_setup_step(user, resource) else {}

@@ -8,42 +8,34 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel/LemonLabel'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 
-import { setupStepGitHubLogic } from './setupStepGitHubLogic'
+import { CONNECT_GITHUB_URL, setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 export function GitHubPullRequestPanel(): JSX.Element {
     const {
-        integrations,
-        integrationsLoading,
+        panelState,
         githubIntegration,
-        connectGitHubUrl,
-        gitHubConnectStarted,
+        integrationsLoading,
+        waitingForGitHub,
         repository,
-        pullRequestRun,
         pullRequestRunLoading,
         pullRequestError,
     } = useValues(setupStepGitHubLogic)
     const { loadIntegrations, gitHubConnectOpened, setRepository, startPullRequest } = useActions(setupStepGitHubLogic)
 
     return (
-        <div className="flex flex-col gap-3" data-attr="oauth-setup-step-panel-github">
-            <div className="flex flex-col gap-1">
-                <h3 className="text-base font-semibold m-0">Open a pull request</h3>
-                <p className="text-sm text-secondary m-0">
-                    The setup agent runs in the cloud and opens a pull request that adds PostHog to your code. Review
-                    and merge it when you are ready.
-                </p>
-            </div>
-            {integrations === null && integrationsLoading ? (
-                <Spinner />
-            ) : integrations === null ? (
+        <>
+            {panelState === 'loading' && <Spinner />}
+            {panelState === 'error' && (
                 <LemonBanner type="error" action={{ children: 'Retry', onClick: () => loadIntegrations() }}>
                     Could not check your GitHub connection. Retry, or choose another way to set up PostHog.
                 </LemonBanner>
-            ) : pullRequestRun ? (
+            )}
+            {panelState === 'started' && (
                 <LemonBanner type="success">
                     {`The setup agent started on ${repository}. It opens a pull request there when it finishes.`}
                 </LemonBanner>
-            ) : githubIntegration ? (
+            )}
+            {panelState === 'pick_repository' && githubIntegration && (
                 <>
                     <div className="flex flex-col gap-2">
                         <LemonLabel>Repository</LemonLabel>
@@ -67,12 +59,13 @@ export function GitHubPullRequestPanel(): JSX.Element {
                         Open a pull request
                     </LemonButton>
                 </>
-            ) : (
+            )}
+            {panelState === 'connect' && (
                 <div className="flex flex-col gap-2 items-start">
                     <LemonButton
                         type="secondary"
                         icon={<IconGithub />}
-                        to={connectGitHubUrl}
+                        to={CONNECT_GITHUB_URL}
                         targetBlank
                         disableClientSideRouting
                         onClick={() => gitHubConnectOpened()}
@@ -80,7 +73,7 @@ export function GitHubPullRequestPanel(): JSX.Element {
                     >
                         Connect GitHub
                     </LemonButton>
-                    {gitHubConnectStarted ? (
+                    {waitingForGitHub ? (
                         <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs text-secondary">
                                 Waiting for GitHub. Finish connecting it in the other tab, then come back here.
@@ -100,6 +93,6 @@ export function GitHubPullRequestPanel(): JSX.Element {
                     )}
                 </div>
             )}
-        </div>
+        </>
     )
 }

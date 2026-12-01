@@ -509,20 +509,21 @@ class TestOAuthAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("test_arm", OnboardingSkippedReason.CONNECTOR, False, "test", {"variant": "test"}),
-            ("control_arm", OnboardingSkippedReason.CONNECTOR, False, "control", {"variant": "control"}),
-            ("web_signup", None, False, "test", None),
-            ("organization_already_sends_events", OnboardingSkippedReason.CONNECTOR, True, "test", None),
+            ("test_arm", OnboardingSkippedReason.CONNECTOR, False, "test", True, True),
+            ("control_arm", OnboardingSkippedReason.CONNECTOR, False, "control", None, True),
+            ("web_signup", None, False, "test", None, False),
+            ("organization_already_sends_events", OnboardingSkippedReason.CONNECTOR, True, "test", None, False),
         ]
     )
-    @patch("posthog.api.oauth.connect_setup_step.posthoganalytics.get_feature_flag")
+    @patch("posthoganalytics.get_feature_flag")
     def test_authorize_offers_the_setup_step_only_to_new_connector_signups(
         self,
         _name: str,
         skipped_reason: OnboardingSkippedReason | None,
         ingested_event: bool,
         flag_variant: str,
-        expected_step: dict[str, str] | None,
+        expected_step: bool | None,
+        expect_exposure: bool,
         mock_get_feature_flag: MagicMock,
     ) -> None:
         mock_get_feature_flag.return_value = flag_variant
@@ -537,12 +538,12 @@ class TestOAuthAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.context["posthog_app_context"].get("oauth_connect_setup_step"), expected_step)
-        if expected_step is None:
-            mock_get_feature_flag.assert_not_called()
-        else:
-            self.assertEqual(
-                mock_get_feature_flag.call_args.kwargs["groups"], {"organization": str(self.organization.id)}
-            )
+        flag_calls = [
+            call for call in mock_get_feature_flag.call_args_list if call.args[0] == "oauth-connect-setup-step"
+        ]
+        self.assertEqual(len(flag_calls), 1 if expect_exposure else 0)
+        if expect_exposure:
+            self.assertEqual(flag_calls[0].kwargs["groups"]["organization"], str(self.organization.id))
 
     def test_authorize_reports_whether_access_controls_apply(self):
         def applies() -> bool:

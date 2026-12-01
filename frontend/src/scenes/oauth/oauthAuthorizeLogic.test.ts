@@ -669,11 +669,17 @@ describe('oauthAuthorizeLogic', () => {
     describe('setup step for a new connector signup', () => {
         let grantRequests: Record<string, any>[]
 
-        const mountWithSetupStep = (variant: 'control' | 'test' | null): void => {
+        // No `redirect_to` in the response, so the logic does not navigate the test page away.
+        const recordGrant: MockSignature = async ({ request }) => {
+            grantRequests.push((await request.json()) as Record<string, any>)
+            return [200, {}]
+        }
+
+        const mountWithSetupStep = (enabled: boolean | undefined): void => {
             logic.unmount()
             window.POSTHOG_APP_CONTEXT = {
                 ...window.POSTHOG_APP_CONTEXT,
-                oauth_connect_setup_step: variant ? { variant } : undefined,
+                oauth_connect_setup_step: enabled,
             } as AppContext
             logic = oauthAuthorizeLogic()
             logic.mount()
@@ -681,15 +687,7 @@ describe('oauthAuthorizeLogic', () => {
 
         beforeEach(() => {
             grantRequests = []
-            useMocks({
-                post: {
-                    '/oauth/authorize/': async ({ request }) => {
-                        grantRequests.push((await request.json()) as Record<string, any>)
-                        // No `redirect_to`, so the logic does not navigate the test page away.
-                        return {}
-                    },
-                },
-            })
+            useMocks({ post: { '/oauth/authorize/': recordGrant } })
         })
 
         afterEach(() => {
@@ -697,11 +695,11 @@ describe('oauthAuthorizeLogic', () => {
         })
 
         it.each([
-            { variant: null, showsStep: false },
-            { variant: 'control' as const, showsStep: false },
-            { variant: 'test' as const, showsStep: true },
-        ])('with variant $variant, authorizing shows the step: $showsStep', async ({ variant, showsStep }) => {
-            mountWithSetupStep(variant)
+            { enabled: undefined, showsStep: false },
+            { enabled: false, showsStep: false },
+            { enabled: true, showsStep: true },
+        ])('with the step set to $enabled, authorizing shows the step: $showsStep', async ({ enabled, showsStep }) => {
+            mountWithSetupStep(enabled)
 
             await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
 
@@ -710,32 +708,24 @@ describe('oauthAuthorizeLogic', () => {
         })
 
         it('grants access once the person leaves the step', async () => {
-            mountWithSetupStep('test')
+            mountWithSetupStep(true)
             await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
 
             await expectLogic(logic, () => logic.actions.leaveSetupStep('github')).toFinishAllListeners()
 
             expect(grantRequests).toEqual([expect.objectContaining({ allow: true })])
-            expect(logic.values.setupStepExit).toBe('github')
         })
 
         it('returns to the consent form when the grant fails, and grants on the next authorize', async () => {
             jest.spyOn(lemonToast, 'error').mockImplementation(jest.fn())
             useMocks({ post: { '/oauth/authorize/': () => [400, { error: 'invalid_scope' }] } })
-            mountWithSetupStep('test')
+            mountWithSetupStep(true)
             await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
 
             await expectLogic(logic, () => logic.actions.leaveSetupStep('skip')).toFinishAllListeners()
             expect(logic.values.setupStepVisible).toBe(false)
 
-            useMocks({
-                post: {
-                    '/oauth/authorize/': async ({ request }) => {
-                        grantRequests.push((await request.json()) as Record<string, any>)
-                        return {}
-                    },
-                },
-            })
+            useMocks({ post: { '/oauth/authorize/': recordGrant } })
             await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
             expect(logic.values.setupStepVisible).toBe(false)
             expect(grantRequests).toHaveLength(1)

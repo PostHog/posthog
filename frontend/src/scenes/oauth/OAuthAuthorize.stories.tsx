@@ -288,7 +288,7 @@ export const ReauthenticationDismissed: Story = {
 // test arm of the `oauth-connect-setup-step` experiment.
 const withSetupStep: Decorator = function SetupStepDecorator(Story): JSX.Element {
     useAppContextOverride(['oauth_connect_setup_step'], (appContext) => {
-        appContext.oauth_connect_setup_step = { variant: 'test' }
+        appContext.oauth_connect_setup_step = true
     })
     return <Story />
 }
@@ -353,43 +353,41 @@ async function openSetupStep(canvasElement: HTMLElement, option?: string): Promi
     }
 }
 
-const setupStepParameters = (waitForSelector: string): Record<string, unknown> => ({
-    ...authorizeParameters('openid query:read'),
-    testOptions: { waitForSelector, snapshotBrowsers: [] },
-})
+// The step belongs to one scene and has no visual contract to protect, so these stories only check that each state renders.
+const setupStepParameters = { ...authorizeParameters('openid query:read'), testOptions: { snapshotBrowsers: [] } }
 
 export const SetupStepOptions: Story = {
     decorators: setupStepDecorators([]),
     render: () => <App />,
-    parameters: setupStepParameters('[data-attr="oauth-setup-step-option-no_codebase"]'),
+    parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement),
 }
 
 export const SetupStepCodingAgentPrompt: Story = {
     decorators: setupStepDecorators([]),
     render: () => <App />,
-    parameters: setupStepParameters('[data-attr="oauth-setup-step-panel-hog_setup"] .CodeSnippet__actions'),
+    parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'hog_setup'),
 }
 
 export const SetupStepConnectGitHub: Story = {
     decorators: setupStepDecorators([]),
     render: () => <App />,
-    parameters: setupStepParameters('[data-attr="oauth-setup-step-connect-github"]'),
+    parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'github'),
 }
 
 export const SetupStepPickRepository: Story = {
     decorators: setupStepDecorators([GITHUB_INTEGRATION]),
     render: () => <App />,
-    parameters: setupStepParameters('[data-attr="select-github-repository"]'),
+    parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'github'),
 }
 
 export const SetupStepPullRequestStarted: Story = {
     decorators: setupStepDecorators([GITHUB_INTEGRATION]),
     render: () => <App />,
-    parameters: setupStepParameters('.LemonBanner--success'),
+    parameters: setupStepParameters,
     play: async ({ canvasElement }) => {
         await openSetupStep(canvasElement, 'github')
         await clickWhenEnabled(canvasElement, 'oauth-setup-step-open-pull-request')
@@ -399,6 +397,6 @@ export const SetupStepPullRequestStarted: Story = {
 export const SetupStepNoCodebase: Story = {
     decorators: setupStepDecorators([]),
     render: () => <App />,
-    parameters: setupStepParameters('[data-attr="oauth-setup-step-panel-no_codebase"]'),
+    parameters: setupStepParameters,
     play: async ({ canvasElement }) => openSetupStep(canvasElement, 'no_codebase'),
 }

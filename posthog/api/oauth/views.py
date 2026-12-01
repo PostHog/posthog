@@ -1933,11 +1933,7 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
             if oauth_mcp_consent is not None:
                 template_context["oauth_mcp_consent"] = oauth_mcp_consent
 
-        template_context.update(
-            connect_setup_step_context(
-                request.user, resource=request.query_params.get("resource"), client_name=application.name
-            )
-        )
+        template_context.update(connect_setup_step_context(request.user, resource=resource))
 
         return render_template("index.html", request, context=template_context)
 

@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
-import { useMemo } from 'react'
+import { Suspense, useMemo } from 'react'
 
 import { IconCheckCircle, IconLock, IconPlus, IconWarning } from '@posthog/icons'
 
@@ -26,7 +26,7 @@ import { OAuthAuthorizeEmaIssuer } from './OAuthAuthorizeEmaIssuer'
 import { OAuthAuthorizeLayout } from './OAuthAuthorizeLayout'
 import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 import { OAuthAuthorizeReauthentication } from './OAuthAuthorizeReauthentication'
-import { OAuthConnectSetupStep } from './setupStep/OAuthConnectSetupStep'
+import { LazyOAuthConnectSetupStep } from './setupStep/LazyOAuthConnectSetupStep'
 
 export const OAuthAuthorizeError = ({
     title,
@@ -228,7 +228,15 @@ export const OAuthAuthorize = (): JSX.Element => {
     if (setupStepVisible) {
         return (
             <OAuthAuthorizeLayout>
-                <OAuthConnectSetupStep />
+                <Suspense
+                    fallback={
+                        <div className="flex items-center justify-center py-12">
+                            <Spinner />
+                        </div>
+                    }
+                >
+                    <LazyOAuthConnectSetupStep.Component />
+                </Suspense>
             </OAuthAuthorizeLayout>
         )
     }

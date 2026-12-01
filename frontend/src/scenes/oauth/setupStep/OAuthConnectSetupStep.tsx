@@ -15,44 +15,49 @@ type SetupOption = {
     icon: JSX.Element
     title: string
     description: string
+    heading: string
+    intro: string
+    Panel: () => JSX.Element
 }
 
-const CODING_AGENT_OPTION: SetupOption = {
-    key: 'hog_setup',
-    icon: <IconTerminal />,
-    title: 'Set up with your coding agent',
-    description: 'Copy a prompt to paste into the coding agent you use in your project.',
-}
-
-const PULL_REQUEST_OPTION: SetupOption = {
-    key: 'github',
-    icon: <IconGithub />,
-    title: 'Open a pull request',
-    description: 'Connect GitHub and pick a repository. The setup agent opens a pull request that adds PostHog.',
-}
-
-const NO_CODEBASE_OPTION: SetupOption = {
-    key: 'no_codebase',
-    icon: <IconGlobe />,
-    title: "I don't have a codebase",
-    description: 'Add PostHog to a site built with Webflow, WordPress, Framer, or another website builder.',
-}
-
-const PANELS: Record<OAuthSetupStepOption, () => JSX.Element> = {
-    hog_setup: HogSetupPromptPanel,
-    github: GitHubPullRequestPanel,
-    no_codebase: NoCodebasePanel,
-}
+const SETUP_OPTIONS: SetupOption[] = [
+    {
+        key: 'hog_setup',
+        icon: <IconTerminal />,
+        title: 'Set up with your coding agent',
+        description: 'Copy a prompt to paste into the coding agent you use in your project.',
+        heading: 'Set up with your coding agent',
+        intro: "Paste this prompt into your coding agent, in your project's folder. The agent runs the PostHog command line tool, which adds PostHog to your code and checks that events arrive.",
+        Panel: HogSetupPromptPanel,
+    },
+    {
+        key: 'github',
+        icon: <IconGithub />,
+        title: 'Open a pull request',
+        description: 'Connect GitHub and pick a repository. The setup agent opens a pull request that adds PostHog.',
+        heading: 'Open a pull request',
+        intro: 'The setup agent runs in the cloud and opens a pull request that adds PostHog to your code. Review and merge it when you are ready.',
+        Panel: GitHubPullRequestPanel,
+    },
+    {
+        key: 'no_codebase',
+        icon: <IconGlobe />,
+        title: "I don't have a codebase",
+        description: 'Add PostHog to a site built with Webflow, WordPress, Framer, or another website builder.',
+        heading: 'Add PostHog to your website builder',
+        intro: 'PostHog has guides for Webflow, WordPress, Framer, Shopify, Bubble, and other website builders. Follow the guide for yours to add PostHog to your site.',
+        Panel: NoCodebasePanel,
+    },
+]
 
 export function OAuthConnectSetupStep(): JSX.Element {
     const { appName, selectedOption, pullRequestOptionAvailable, isOauthAuthorizationSubmitting } =
         useValues(oauthConnectSetupStepLogic)
     const { selectOption, showAllOptions, continueToClient, skip } = useActions(oauthConnectSetupStepLogic)
 
-    const options = pullRequestOptionAvailable
-        ? [CODING_AGENT_OPTION, PULL_REQUEST_OPTION, NO_CODEBASE_OPTION]
-        : [CODING_AGENT_OPTION, NO_CODEBASE_OPTION]
-    const Panel = selectedOption ? PANELS[selectedOption] : null
+    const options = SETUP_OPTIONS.filter((option) => option.key !== 'github' || pullRequestOptionAvailable)
+    const selected = SETUP_OPTIONS.find((option) => option.key === selectedOption)
+    const processingReason = isOauthAuthorizationSubmitting ? 'Processing...' : undefined
 
     return (
         <>
@@ -65,8 +70,14 @@ export function OAuthConnectSetupStep(): JSX.Element {
             </div>
             <div className="AuthScene__card flex flex-col min-h-0 overflow-hidden" data-attr="oauth-setup-step">
                 <div className="flex flex-col gap-4 p-4 sm:p-6 min-h-0 overflow-y-auto">
-                    {Panel ? (
-                        <Panel />
+                    {selected ? (
+                        <div className="flex flex-col gap-3" data-attr={`oauth-setup-step-panel-${selected.key}`}>
+                            <div className="flex flex-col gap-1">
+                                <h3 className="text-base font-semibold m-0">{selected.heading}</h3>
+                                <p className="text-sm text-secondary m-0">{selected.intro}</p>
+                            </div>
+                            <selected.Panel />
+                        </div>
                     ) : (
                         <div className="flex flex-col gap-1">
                             {options.map((option) => (
@@ -76,7 +87,7 @@ export function OAuthConnectSetupStep(): JSX.Element {
                                     icon={option.icon}
                                     sideIcon={<IconChevronRight className="size-3" />}
                                     onClick={() => selectOption(option.key)}
-                                    disabledReason={isOauthAuthorizationSubmitting ? 'Processing...' : undefined}
+                                    disabledReason={processingReason}
                                     data-attr={`oauth-setup-step-option-${option.key}`}
                                 >
                                     <span className="flex min-w-0 flex-col py-0.5 text-left">
@@ -91,13 +102,13 @@ export function OAuthConnectSetupStep(): JSX.Element {
                     )}
                 </div>
                 <div className="shrink-0 flex flex-wrap justify-end gap-2 px-4 sm:px-6 py-4 border-t border-border">
-                    {Panel ? (
+                    {selected ? (
                         <>
                             <LemonButton
                                 type="tertiary"
                                 status="alt"
                                 onClick={showAllOptions}
-                                disabledReason={isOauthAuthorizationSubmitting ? 'Processing...' : undefined}
+                                disabledReason={processingReason}
                                 data-attr="oauth-setup-step-back"
                             >
                                 Back

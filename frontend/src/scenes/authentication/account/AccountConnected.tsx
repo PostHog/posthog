@@ -82,24 +82,38 @@ function headline(kind: Exclude<AccountConnectedKind, 'invalid'>, label: string,
     return isError ? `${label} linking failed` : `${label} linked to account`
 }
 
-function chatReturnMessage(errorCode: string, errorMessage: string | null): string {
-    if (errorCode === 'github_install_pending') {
-        return `${GITHUB_INSTALL_PENDING_MESSAGE} After it's approved, go back to your chat and tell the assistant to continue.`
-    }
-    if (errorCode) {
-        return `${describeGithubSetupError(errorCode, errorMessage)} Go back to your chat and ask the assistant for a new link.`
-    }
-    return 'Go back to your chat and tell the assistant to continue.'
-}
+/** What to do next, for a surface the person goes back to by hand. */
+type ManualReturnCopy = { connected: string; pending: string; failed: string }
 
-function setupStepReturnMessage(errorCode: string, errorMessage: string | null): string {
+// pinned: `connect_from` values. `mcp` is in the GitHub connect URL the PostHog MCP hands out, and
+// `oauth_setup` is in the one the setup step after OAuth consent opens in a new tab.
+const MANUAL_RETURN_COPY = new Map<string, ManualReturnCopy>([
+    [
+        'mcp',
+        {
+            connected: 'Go back to your chat and tell the assistant to continue.',
+            pending: "After it's approved, go back to your chat and tell the assistant to continue.",
+            failed: 'Go back to your chat and ask the assistant for a new link.',
+        },
+    ],
+    [
+        'oauth_setup',
+        {
+            connected: 'Close this tab and pick a repository in the PostHog tab you came from.',
+            pending: "After it's approved, select Connect GitHub again in the PostHog tab you came from.",
+            failed: 'Close this tab and try again from the PostHog tab you came from.',
+        },
+    ],
+])
+
+function manualReturnMessage(copy: ManualReturnCopy, errorCode: string, errorMessage: string | null): string {
     if (errorCode === 'github_install_pending') {
-        return `${GITHUB_INSTALL_PENDING_MESSAGE} After it's approved, pick a repository in the PostHog tab you came from.`
+        return `${GITHUB_INSTALL_PENDING_MESSAGE} ${copy.pending}`
     }
     if (errorCode) {
-        return `${describeGithubSetupError(errorCode, errorMessage)} Close this tab and try again from the PostHog tab you came from.`
+        return `${describeGithubSetupError(errorCode, errorMessage)} ${copy.failed}`
     }
-    return 'Close this tab and pick a repository in the PostHog tab you came from.'
+    return copy.connected
 }
 
 const VALID_KINDS: ReadonlyArray<Exclude<AccountConnectedKind, 'invalid'>> = [
@@ -139,13 +153,11 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
     // The Slack flow has no deep link back — the user just returns to Slack themselves, so we only
     // show the success state. PostHog Desktop refreshes its integrations via a desktop deep link.
     const startedFromSlack = searchParams.connect_from === 'slack'
-    // pinned: `mcp` is the `connect_from` value in the GitHub connect URL the PostHog MCP hands out.
-    const startedFromChat = searchParams.connect_from === 'mcp'
-    // pinned: `oauth_setup` is the `connect_from` value setupStepGitHubLogic puts in its GitHub connect URL.
-    const startedFromSetupStep = searchParams.connect_from === 'oauth_setup'
-    const opensDesktopApp = !startedFromSlack && !startedFromChat && !startedFromSetupStep
+    const manualReturnCopy =
+        typeof searchParams.connect_from === 'string' ? MANUAL_RETURN_COPY.get(searchParams.connect_from) : undefined
+    const opensDesktopApp = !startedFromSlack && !manualReturnCopy
     const isPending = errorCode === 'github_install_pending'
-    const showsPendingState = (startedFromChat || startedFromSetupStep) && isPending
+    const showsPendingState = !!manualReturnCopy && isPending
     // Allowlist-style check — `paramsToProps` is expected to map unknown kinds to `'invalid'`,
     // but guarding directly against the valid set means a route mismatch (e.g. project-prefix
     // edge case) can't crash `posthogCodeDeepUrl` with an undefined deep-link host.
@@ -191,9 +203,10 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
                       : AUTH_NOTES.accountConnected.connected
             }
         >
-            {startedFromChat || startedFromSetupStep ? (
+            {manualReturnCopy ? (
                 <AuthBanner variant={isPending ? 'warning' : isError ? 'danger' : 'note'}>
-                    {(startedFromChat ? chatReturnMessage : setupStepReturnMessage)(
+                    {manualReturnMessage(
+                        manualReturnCopy,
                         errorCode,
                         typeof searchParams.error_message === 'string' ? searchParams.error_message : null
                     )}

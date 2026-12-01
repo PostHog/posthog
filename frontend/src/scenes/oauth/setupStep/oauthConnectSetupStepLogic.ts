@@ -5,11 +5,9 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 
 import { PreflightStatus, Region } from '~/types'
 
-import { type OAuthSetupStepExit, oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
+import { type OAuthClientEventProperties, type OAuthSetupStepExit, oauthAuthorizeLogic } from '../oauthAuthorizeLogic'
 
 export type OAuthSetupStepOption = Exclude<OAuthSetupStepExit, 'skip'>
-
-export const SITE_BUILDER_DOCS_URL = 'https://posthog.com/docs/services'
 
 const HOG_INSTALL_COMMAND = 'npm install -g hog'
 const HOG_INSTALL_SCRIPT = 'curl -fsSL https://releases.posthog.com/hog/install.sh | sh'
@@ -37,6 +35,7 @@ export function hogSetupPrompt(region: PreflightStatus['region'] | undefined): s
 export interface oauthConnectSetupStepLogicValues {
     appName: string // oauthAuthorizeLogic
     isOauthAuthorizationSubmitting: boolean // oauthAuthorizeLogic
+    oauthClientEventProperties: OAuthClientEventProperties // oauthAuthorizeLogic
     preflight: PreflightStatus | null // preflightLogic
     hogSetupPrompt: string
     pullRequestOptionAvailable: boolean
@@ -86,7 +85,12 @@ export type oauthConnectSetupStepLogicType = MakeLogicType<
 export const oauthConnectSetupStepLogic = kea<oauthConnectSetupStepLogicType>([
     path(['scenes', 'oauth', 'setupStep', 'oauthConnectSetupStepLogic']),
     connect(() => ({
-        values: [oauthAuthorizeLogic, ['appName', 'isOauthAuthorizationSubmitting'], preflightLogic, ['preflight']],
+        values: [
+            oauthAuthorizeLogic,
+            ['appName', 'isOauthAuthorizationSubmitting', 'oauthClientEventProperties'],
+            preflightLogic,
+            ['preflight'],
+        ],
         actions: [oauthAuthorizeLogic, ['leaveSetupStep']],
     })),
     actions({
@@ -120,25 +124,25 @@ export const oauthConnectSetupStepLogic = kea<oauthConnectSetupStepLogicType>([
     listeners(({ actions, values }) => ({
         // pinned: the `oauth_setup_step_*` event names and properties feed the oauth-connect-setup-step experiment
         selectOption: ({ option }) => {
-            posthog.capture('oauth_setup_step_option_clicked', { client_name: values.appName, option })
+            posthog.capture('oauth_setup_step_option_clicked', { ...values.oauthClientEventProperties, option })
         },
         promptCopied: () => {
-            posthog.capture('oauth_setup_step_prompt_copied', { client_name: values.appName })
+            posthog.capture('oauth_setup_step_prompt_copied', values.oauthClientEventProperties)
         },
         siteBuilderDocsOpened: () => {
-            posthog.capture('oauth_setup_step_docs_opened', { client_name: values.appName })
+            posthog.capture('oauth_setup_step_docs_opened', values.oauthClientEventProperties)
         },
         continueToClient: () => {
             actions.leaveSetupStep(values.selectedOption ?? 'skip')
         },
         skip: () => {
-            posthog.capture('oauth_setup_step_skipped', { client_name: values.appName })
+            posthog.capture('oauth_setup_step_skipped', values.oauthClientEventProperties)
             actions.leaveSetupStep('skip')
         },
     })),
     afterMount(({ values }) => {
         posthog.capture('oauth_setup_step_shown', {
-            client_name: values.appName,
+            ...values.oauthClientEventProperties,
             pull_request_option_available: values.pullRequestOptionAvailable,
         })
     }),
