@@ -2,7 +2,7 @@ import os
 import sys
 import tempfile
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
 import time_machine
@@ -610,6 +610,42 @@ class TestQuotaMigration(SimpleTestCase):
                 }
             )
         assert logs == expected_logs
+
+    def test_snapshot_retries_secondary_rows_synced_cutoff(self) -> None:
+        cutoff = quota_redis.rows_synced_snapshot_cutoff
+        secondary_calls = 0
+
+        def flaky_cutoff(client: Redis, keys: Mapping[str, object]) -> int | None:
+            nonlocal secondary_calls
+            if client is self.secondary:
+                secondary_calls += 1
+                if secondary_calls == 1:
+                    raise RedisTimeoutError("member=private-token")
+            return cutoff(client, keys)
+
+        with (
+            capture_logs() as logs,
+            patch("posthog.quota_migration.sleep") as delay,
+            patch(
+                "posthog.quota_migration.get_secondary_quota_redis_client",
+                return_value=self.secondary,
+            ),
+            patch("posthog.quota_migration.rows_synced_snapshot_cutoff", side_effect=flaky_cutoff),
+        ):
+            snapshots = snapshot_quota_stores({quota_redis.ROWS_SYNCED_LIMIT_KEY: []})
+        assert secondary_calls == 2
+        assert delay.call_count == 1
+        assert snapshots.secondary == {quota_redis.ROWS_SYNCED_LIMIT_KEY: []}
+        assert isinstance(snapshots.secondary_rows_synced_cutoff, int)
+        assert logs == [
+            {
+                "event": "quota_secondary_read_retry",
+                "key": quota_redis.ROWS_SYNCED_LIMIT_KEY,
+                "attempt": 1,
+                "error_type": "TimeoutError",
+                "log_level": "warning",
+            }
+        ]
 
     @override_settings(QUOTA_LIMITING_REDIS_URL=None)
     def test_unconfigured_secondary_preserves_shared_writes(self) -> None:

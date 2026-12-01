@@ -190,10 +190,15 @@ def _check_quota_write_budget(deadline: float) -> None:
         raise RedisTimeoutError("Quota Redis write budget exceeded")
 
 
+def _eval(client: QuotaRedisClient, script: str, numkeys: int, *args: object) -> Any:
+    # RedisCluster supports EVAL at runtime (scripts here keep every key in one hash slot), but its stubs omit it.
+    return cast(Redis, client).eval(script, numkeys, *cast(tuple[str], args))
+
+
 def rows_synced_snapshot_cutoff(client: QuotaRedisClient, keys: Mapping[str, object]) -> int | None:
     if ROWS_SYNCED_LIMIT_KEY not in keys:
         return None
-    return cast(int, client.eval(_QUOTA_REDIS_TIME + "return now", 1, ROWS_SYNCED_LIMIT_KEY))
+    return cast(int, _eval(client, _QUOTA_REDIS_TIME + "return now", 1, ROWS_SYNCED_LIMIT_KEY))
 
 
 def _rows_synced_clear_key(token: str) -> str:
@@ -205,7 +210,8 @@ def remove_quota_tokens(client: QuotaRedisClient, key: str, tokens: list[str]) -
         client.zrem(key, *tokens)
         return
     for token_batch in batched(tokens, ROWS_SYNCED_WRITE_BATCH_SIZE, strict=False):
-        client.eval(
+        _eval(
+            client,
             _CLEAR_ROWS_SYNCED_LIMITS,
             1 + len(token_batch),
             key,
@@ -217,7 +223,8 @@ def remove_quota_tokens(client: QuotaRedisClient, key: str, tokens: list[str]) -
 
 def add_rows_synced_quota_batch(client: QuotaRedisClient, tokens: tuple[tuple[str, int], ...], cutoff: int) -> None:
     """Check for explicit clears and write limits atomically, even if the token was absent at snapshot time."""
-    client.eval(
+    _eval(
+        client,
         _ADD_ROWS_SYNCED_LIMITS,
         1 + len(tokens),
         ROWS_SYNCED_LIMIT_KEY,

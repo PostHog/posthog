@@ -96,19 +96,15 @@ def _read_retries() -> Iterator[tuple[int, float]]:
     return enumerate(QUOTA_READ_RETRY_DELAYS_SECONDS, start=1)
 
 
-@frozen
-class _QuotaReadPage:
-    client: QuotaRedisClient
-    next_cursor: int
-    members: list[tuple[bytes, float]]
-
-
-def _read_quota_page(
-    client: QuotaRedisClient, key: str, cursor: int, deadline: float, retries: Iterator[tuple[int, float]]
-) -> _QuotaReadPage:
+def _retry_secondary_read[T](
+    client: QuotaRedisClient,
+    key: str,
+    deadline: float,
+    retries: Iterator[tuple[int, float]],
+    read: Callable[[QuotaRedisClient], T],
+) -> tuple[QuotaRedisClient, T]:
     try:
-        next_cursor, page = client.zscan(key, cursor, count=QUOTA_READ_PAGE_SIZE)
-        return _QuotaReadPage(client=client, next_cursor=next_cursor, members=page)
+        return client, read(client)
     except _QUOTA_READ_RETRY_ERRORS as error:
         failure = error
     for attempt, delay in retries:
@@ -120,11 +116,14 @@ def _read_quota_page(
             retry_client = get_secondary_quota_redis_client(maintenance=True)
             if retry_client is None:
                 break
-            next_cursor, page = retry_client.zscan(key, cursor, count=QUOTA_READ_PAGE_SIZE)
-            return _QuotaReadPage(client=retry_client, next_cursor=next_cursor, members=page)
+            return retry_client, read(retry_client)
         except _QUOTA_READ_RETRY_ERRORS as error:
             failure = error
     raise failure
+
+
+def _scan_page(client: QuotaRedisClient, key: str, cursor: int) -> tuple[int, list[tuple[bytes, float]]]:
+    return client.zscan(key, cursor, count=QUOTA_READ_PAGE_SIZE)
 
 
 def _read_quota_set(
@@ -137,10 +136,10 @@ def _read_quota_set(
     while True:
         if monotonic() >= deadline:
             raise TimeoutError("Quota Redis run budget exceeded")
-        page = _read_quota_page(client, key, cursor, deadline, retries)
-        client = page.client
-        cursor = page.next_cursor
-        scores.update(page.members)
+        client, (cursor, page) = _retry_secondary_read(
+            client, key, deadline, retries, partial(_scan_page, key=key, cursor=cursor)
+        )
+        scores.update(page)
         if cursor == 0:
             return client, scores
 
@@ -174,7 +173,9 @@ def snapshot_quota_stores(selected: Mapping[str, Sequence[str]]) -> QuotaReconci
     retries = _read_retries()
 
     def read(client: QuotaRedisClient) -> tuple[dict[str, list[str]], int | None]:
-        cutoff = rows_synced_snapshot_cutoff(client, selected)
+        client, cutoff = _retry_secondary_read(
+            client, ROWS_SYNCED_LIMIT_KEY, deadline, retries, lambda c: rows_synced_snapshot_cutoff(c, selected)
+        )
         snapshot: dict[str, list[str]] = {}
         for key in selected:
             client, scores = _read_quota_set(client, key, retries, deadline)

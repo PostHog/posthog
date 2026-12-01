@@ -85,12 +85,12 @@ class TestRowsSyncedQuotaRedis(SimpleTestCase):
         original_ttl = self.redis.pttl(original_key)
         assert isinstance(original_ttl, int) and 0 < original_ttl <= retention
         assert self.redis.pexpire(original_key, 60_000)
-        original_expiry = self.redis.pexpiretime(original_key)
+        original_expiry = self.redis.execute_command("PEXPIRETIME", original_key)
 
         with patch.object(quota_redis, "ROWS_SYNCED_WRITE_BATCH_SIZE", 2):
             quota_redis.remove_quota_tokens(self.redis, self.key, new_tokens)
 
-        assert self.redis.pexpiretime(original_key) == original_expiry
+        assert self.redis.execute_command("PEXPIRETIME", original_key) == original_expiry
         for key in new_keys:
             ttl = self.redis.pttl(key)
             assert isinstance(ttl, int) and 60_000 < ttl <= retention
