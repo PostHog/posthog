@@ -12,12 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
+import click
 from click.testing import CliRunner
 from hogli_commands.doctor import (
     _GIT_HOUSEKEEPING_PGREP_PATTERN,
     FLOX_LOG_MAX_AGE_DAYS,
     FLOX_LOG_MAX_TOTAL_BYTES,
     CleanupEstimate,
+    DevProcess,
     GitHealth,
     _binary_arches,
     _check_git_health,
@@ -36,7 +38,6 @@ from hogli_commands.doctor import (
     _find_volume_mount,
     _format_kv_block,
     _generated_config_path,
-    _git_common_dir,
     _git_health,
     _git_housekeeping_running,
     _git_main_worktree,
@@ -57,9 +58,11 @@ from hogli_commands.doctor import (
     _select_flox_logs_to_remove,
     _sweepable_cargo_targets,
     _tail,
+    doctor_disk,
     doctor_git,
     doctor_migrate_volumes,
     doctor_ports,
+    doctor_zombies,
 )
 from hogli_commands.processes import process_cwds
 
@@ -561,6 +564,37 @@ def test_confirm_stack_teardown_accepts_yes(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("hogli_commands.doctor.select.select", lambda *a, **_k: (a[0], [], []))
     monkeypatch.setattr("hogli_commands.doctor.sys.stdin.readline", lambda: "y\n")
     assert _confirm_stack_teardown("some-stack", timeout=0.01) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "expected_flag"),
+    [
+        pytest.param(doctor_disk, ["--area", "flox-logs"], "--dry-run", id="disk"),
+        pytest.param(doctor_zombies, [], "--yes", id="zombies"),
+    ],
+)
+def test_cleanup_without_terminal_or_flags_names_the_flag(
+    monkeypatch: pytest.MonkeyPatch, command: click.Command, args: list[str], expected_flag: str
+) -> None:
+    orphan = DevProcess(
+        pid=4321,
+        ppid=1,
+        name="python",
+        cmdline="python manage.py runserver",
+        cpu_percent=0.0,
+        memory_rss_kb=1024,
+        start_time="10:00",
+        is_orphan=True,
+        category="django",
+    )
+    monkeypatch.setattr("hogli_commands.doctor._scan_posthog_processes", lambda _root: [orphan])
+    monkeypatch.setattr("hogli_commands.doctor._kill_processes", lambda _p: pytest.fail("killed without consent"))
+
+    # CliRunner's stdin is never a terminal, like an agent's shell.
+    result = CliRunner().invoke(command, args)
+
+    assert result.exit_code == 2, result.output
+    assert expected_flag in result.output
 
 
 def test_doctor_ports_silent_when_nothing_foreign(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1228,29 +1262,6 @@ def test_git_health_reports_exact_count_below_the_cap(tmp_path: Path) -> None:
     assert health.packs_capped is False
 
 
-def test_git_common_dir_resolves_a_worktree_to_the_shared_object_store(tmp_path: Path) -> None:
-    # Packs, the commit-graph and the maintenance lock live in the shared .git, not
-    # in the worktree's private directory. A wrong result makes every check pass on
-    # a broken repo.
-    common = tmp_path / "main" / ".git"
-    (common / "worktrees" / "feature").mkdir(parents=True)
-    worktree = tmp_path / "feature"
-    worktree.mkdir()
-    (worktree / ".git").write_text(f"gitdir: {common / 'worktrees' / 'feature'}\n")
-
-    assert _git_common_dir(worktree) == common
-
-
-def test_git_common_dir_handles_a_plain_checkout_and_a_non_repo(tmp_path: Path) -> None:
-    plain = tmp_path / "plain"
-    (plain / ".git").mkdir(parents=True)
-    assert _git_common_dir(plain) == plain / ".git"
-
-    not_a_repo = tmp_path / "nope"
-    not_a_repo.mkdir()
-    assert _git_common_dir(not_a_repo) is None
-
-
 def test_git_maintenance_registered_matches_the_main_worktree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # A fresh clone has no registration, so none of git's scheduled tasks run.
     # Without this the check warns but never repairs the cause.
@@ -1372,26 +1383,6 @@ def test_housekeeping_scan_reports_a_pgrep_error_instead_of_assuming_idle(
     )
 
     assert _git_housekeeping_running(Path("/home/x/posthog"), Path("/home/x/posthog/.git")) is True
-
-
-def test_git_common_dir_resolves_a_relative_worktree_pointer(tmp_path: Path) -> None:
-    # Git writes this pointer relative to the worktree in some layouts. Resolving it
-    # against the process working directory finds the wrong object store, or none.
-    common = tmp_path / "main" / ".git"
-    (common / "worktrees" / "feature").mkdir(parents=True)
-    worktree = tmp_path / "feature"
-    worktree.mkdir()
-    (worktree / ".git").write_text("gitdir: ../main/.git/worktrees/feature\n")
-
-    assert _git_common_dir(worktree) == common.resolve()
-
-
-def test_git_common_dir_rejects_a_dangling_worktree_pointer(tmp_path: Path) -> None:
-    worktree = tmp_path / "feature"
-    worktree.mkdir()
-    (worktree / ".git").write_text(f"gitdir: {tmp_path / 'gone' / '.git' / 'worktrees' / 'feature'}\n")
-
-    assert _git_common_dir(worktree) is None
 
 
 def test_doctor_git_fix_writes_the_commit_graph_below_the_pack_threshold(

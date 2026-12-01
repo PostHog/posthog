@@ -178,8 +178,9 @@ def _post(session: requests.Session, method: str, data: dict[str, Any], logger: 
         error = payload.get("error") or {}
         message = error.get("message") or str(error)
         # Invalid/missing keys surface as {"type": "invalid_parameter", "parameter_name": "api_key"}
-        # (verified against the live API); monitor-scoped keys hitting non-monitor endpoints report
-        # api_key errors too.
+        # (verified against the live API). A monitor-scoped key calling an account-wide method
+        # (getAlertContacts/getMWindows/getPSPs) surfaces as {"type": "not_authorized", ...} instead,
+        # with no "api_key" mention, so it falls through to the non-retryable entry in source.py.
         if "api_key" in str(error.get("parameter_name") or "") or "api_key" in str(message):
             raise UptimeRobotAuthError(f"{AUTH_ERROR_PREFIX}: {message}")
         raise UptimeRobotAPIError(f"UptimeRobot API error ({error.get('type')}): {message}")

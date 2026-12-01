@@ -1,6 +1,8 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
+from django.test import override_settings
+
 from parameterized import parameterized
 
 from posthog.models.integration import Integration
@@ -55,6 +57,16 @@ class TestCaptureSlackEvent:
         assert properties["team_id"] == self.team.id
         assert properties["extra_prop"] == "value"
         assert ("$set" in properties) is with_posthog_user
+
+    @parameterized.expand([("listed_org", True), ("other_org", False)])
+    @patch("products.slack_app.backend.analytics.ph_background_capture")
+    def test_is_internal_follows_the_internal_org_allowlist(self, _name, listed, mock_background):
+        allowlist = [str(self.organization.id)] if listed else ["00000000-0000-0000-0000-000000000000"]
+
+        with override_settings(POSTHOG_INTERNAL_ORG_IDS=allowlist):
+            capture_slack_event(self.integration, "slack app test event")
+
+        assert mock_background.return_value.call_args.kwargs["properties"]["is_internal"] is listed
 
     @patch("products.slack_app.backend.analytics.ph_background_capture", side_effect=RuntimeError("boom"))
     def test_capture_failure_is_swallowed(self, _mock_background):
