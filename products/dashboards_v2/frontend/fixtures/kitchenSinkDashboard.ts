@@ -211,7 +211,6 @@ export const kitchenSinkDashboard: Dashboard = {
     version: 2,
     title: 'Dashboards v2',
     description: 'Every panel, section and chart option on one dashboard.',
-    time: { from: 'now-14d', to: 'now' },
     allowFilters: true,
     filters: [
         { id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } },

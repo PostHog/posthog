@@ -10,7 +10,10 @@ from posthog.hogql import ast
 
 from products.engineering_analytics.backend.facade.contracts import WorkflowRunActivity, WorkflowRunActivityPoint
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
-from products.engineering_analytics.backend.logic.queries._workflow_filters import DECISIVE_FAILURE_CONCLUSIONS_SQL
+from products.engineering_analytics.backend.logic.queries._workflow_filters import (
+    DECISIVE_FAILURE_CONCLUSIONS_SQL,
+    branch_filter_clause,
+)
 
 # The cap counts commits, not runs. The newest commits are kept when it is hit.
 _LIMIT = 2000
@@ -39,7 +42,7 @@ _SELECT = f"""
             any(r.head_branch) AS head_branch,
             r.head_sha AS head_sha
         FROM __RUNS_SOURCE__ AS r
-        WHERE r.run_started_at >= {{date_from}} AND r.head_branch = {{branch}} __DATE_TO__
+        WHERE r.run_started_at >= {{date_from}} __BRANCH__ __DATE_TO__
         GROUP BY r.head_sha, r.workflow_name
     ) AS w
     GROUP BY w.head_sha
@@ -58,13 +61,15 @@ def query_repo_run_activity(
     date_to_clause = ""
     placeholders: dict[str, ast.Expr] = {
         "date_from": ast.Constant(value=date_from),
-        "branch": ast.Constant(value=branch),
     }
     if date_to is not None:
         date_to_clause = "AND r.run_started_at <= {date_to}"
         placeholders["date_to"] = ast.Constant(value=date_to)
+    branch_clause = branch_filter_clause(branch, placeholders)
     response = curated.run(
-        _SELECT.replace("__RUNS_SOURCE__", curated.run_source(since=date_from)).replace("__DATE_TO__", date_to_clause),
+        _SELECT.replace("__RUNS_SOURCE__", curated.run_source(since=date_from))
+        .replace("__DATE_TO__", date_to_clause)
+        .replace("__BRANCH__", branch_clause),
         query_type="engineering_analytics.repo_run_activity",
         placeholders=placeholders,
     )

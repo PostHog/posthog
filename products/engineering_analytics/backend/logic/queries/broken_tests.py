@@ -21,12 +21,13 @@ from products.engineering_analytics.backend.facade.contracts import (
 from products.engineering_analytics.backend.logic.merge_queue import looks_like_merge_queue_branch_expr
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
+    DEFAULT_BRANCH_NAMES,
     UNPAGED_SCAN_LIMIT,
+    default_branch_predicate,
     job_created_floor_constant,
+    run_started_floor_constant,
 )
 from products.engineering_analytics.backend.logic.views import ci_failures
-
-_DEFAULT_BRANCHES = ["master", "main"]
 
 _RED_MASTER_SET = frozenset({"failure", "timed_out"})
 
@@ -95,17 +96,21 @@ _HOURLY_SELECT = f"""
 # Keyed by engine and workflow as well as job name, because unrelated workflows reuse job names and
 # one workflow's green job would mask another's red one. Recency keys on completed_at, because a
 # job that started before a failure but finished green after it is a real recovery.
+# The run row gives the trigger event. A job whose run row is outside the scan reads no event and
+# counts by its own branch.
 _MASTER_JOBS_SELECT = f"""
     SELECT
-        workflow_name,
-        name AS job_name,
-        argMaxIf(conclusion, completed_at, status = 'completed') AS latest_conclusion,
-        dateDiff('second', maxIf(completed_at, status = 'completed'), now()) AS latest_completed_age,
-        ci_engine
-    FROM __JOBS_SOURCE__
-    WHERE head_branch IN {{default_branches}}
-        AND created_at >= {{date_from}}
-    GROUP BY ci_engine, workflow_name, name
+        j.workflow_name AS workflow_name,
+        j.name AS job_name,
+        argMaxIf(j.conclusion, j.completed_at, j.status = 'completed') AS latest_conclusion,
+        dateDiff('second', maxIf(j.completed_at, j.status = 'completed'), now()) AS latest_completed_age,
+        j.ci_engine AS ci_engine
+    FROM __JOBS_SOURCE__ AS j
+    LEFT JOIN (SELECT ci_engine, id, event FROM __RUNS_SOURCE__ WHERE head_branch IN {{default_branches}}) AS r
+        ON r.id = j.run_id AND r.ci_engine = j.ci_engine
+    WHERE {default_branch_predicate(branch_column="j.head_branch")}
+        AND j.created_at >= {{date_from}}
+    GROUP BY j.ci_engine, j.workflow_name, j.name
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
 
@@ -179,7 +184,7 @@ def query_broken_tests(
 
     failures_source = f"({ci_failures.build_query()})"
     logs_placeholders: dict[str, ast.Expr] = {
-        "default_branches": ast.Constant(value=_DEFAULT_BRANCHES),
+        "default_branches": ast.Constant(value=list(DEFAULT_BRANCH_NAMES)),
         "repository": ast.Constant(value=repository),
         "date_from": ast.Constant(value=date_from),
         "limit_plus_one": ast.Constant(value=limit + 1),
@@ -233,10 +238,13 @@ def query_broken_tests(
     if jobs_source is not None:
         master_rows = (
             curated.run(
-                _MASTER_JOBS_SELECT.replace("__JOBS_SOURCE__", jobs_source),
+                _MASTER_JOBS_SELECT.replace("__JOBS_SOURCE__", jobs_source).replace(
+                    "__RUNS_SOURCE__", curated.run_source(started_floor=True, since=date_from)
+                ),
                 query_type="engineering_analytics.broken_tests_master_jobs",
                 placeholders={
-                    "default_branches": ast.Constant(value=_DEFAULT_BRANCHES),
+                    "default_branches": ast.Constant(value=list(DEFAULT_BRANCH_NAMES)),
+                    "run_started_floor": run_started_floor_constant(date_from),
                     "job_created_floor": job_created_floor_constant(date_from),
                     "date_from": ast.Constant(value=date_from),
                 },

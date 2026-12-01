@@ -289,7 +289,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_EMAIL_ATTACHMENTS_MAX_IN_FLIGHT: number
     CDP_EMAIL_ATTACHMENTS_MEMORY_BUDGET_FRACTION: number
     CDP_EMAIL_ATTACHMENTS_TEAMS: string
-    // Comma-separated team ids, or "*", whose code sends may set headers. Every other team's send with them answers
+    // Comma-separated team ids, or "*", whose code sends may set headers and tags. Every other team's send with them answers
     // as an older pipeline would, so Django refuses the field instead of an old worker dropping it mid-deploy.
     CDP_EMAIL_CALLER_FIELDS_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY: number
