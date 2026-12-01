@@ -69,7 +69,7 @@ describe('served skills', () => {
     it.each([
         { label: 'a customer skill', header: { audience: 'customer' }, expected: true },
         { label: 'a scout skill', header: { audience: 'scout' }, expected: true },
-        { label: 'a flagged customer skill', header: { audience: 'customer', featureFlag: 'gate' }, expected: true },
+        { label: 'a flagged customer skill', header: { audience: 'customer', featureFlag: 'gate' }, expected: false },
         {
             label: 'a skill limited to one consumer',
             header: { audience: 'customer', consumers: ['slack'] },
