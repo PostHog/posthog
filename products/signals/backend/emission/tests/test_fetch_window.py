@@ -11,6 +11,7 @@ from parameterized import parameterized
 from posthog.models.team.team import Team
 
 from products.signals.backend.emission.fetch_window import complete_fetch, fetch_records, replay_window_start
+from products.signals.backend.emission.fetchers.data_warehouse import DRAIN_WINDOW_KEY
 from products.signals.backend.emission.registry import SignalEmitterOutput, SignalSourceTableConfig
 from products.signals.backend.filter_expression import FilterValidationError
 from products.signals.backend.models import SignalSourceFilterState
@@ -54,9 +55,11 @@ class TestFetchRecords(BaseTest):
         self.resume_ids: list[str | None] = []
         self.outcomes: list[Exception | int | datetime] = []
         self.configs: list[SignalSourceTableConfig] = []
+        self.drains: list[bool] = []
 
     def fetcher(self, team: Any, config: SignalSourceTableConfig, context: dict[str, Any]) -> list[dict[str, Any]]:
         self.configs.append(config)
+        self.drains.append(bool(context.get(DRAIN_WINDOW_KEY)))
         self.windows.append(context["last_synced_at"])
         self.resume_ids.append(context["resume_after_id"])
         outcome = self.outcomes.pop(0)
@@ -138,7 +141,9 @@ class TestFetchRecords(BaseTest):
             state.filter_fingerprint,
         ) == (None, "", 2, fingerprint)
 
-    @parameterized.expand([("first_sync", None, 3, "created_at DESC", None), ("later_sync", EARLY, 1000, None, MIDDLE)])
+    @parameterized.expand(
+        [("first_sync", None, 3, "created_at DESC", None, False), ("later_sync", EARLY, 1000, None, MIDDLE, True)]
+    )
     def test_record_limit_applies_to_the_first_sync_and_skips_the_rest(
         self,
         _name: str,
@@ -146,8 +151,9 @@ class TestFetchRecords(BaseTest):
         max_records: int,
         order_by: str | None,
         resume_from: datetime | None,
+        drains: bool,
     ) -> None:
-        self.outcomes = [MIDDLE]
+        self.outcomes = [MIDDLE if drains else 0]
         context = {
             "table_name": "linear.issues",
             "extra": {},
@@ -155,7 +161,11 @@ class TestFetchRecords(BaseTest):
             "last_synced_at": last_synced_at.isoformat() if last_synced_at else None,
         }
         fetched = fetch_records(self.team, self.config(), context, schema_id=uuid4(), first_sync_record_limit=3)
-        assert (self.configs[0].max_records, self.configs[0].order_by) == (max_records, order_by)
+        assert (self.configs[0].max_records, self.configs[0].order_by, self.drains[0]) == (
+            max_records,
+            order_by,
+            drains,
+        )
         assert fetched.resume_from == resume_from
 
     def test_capped_batch_resumes_where_it_stopped(self) -> None:

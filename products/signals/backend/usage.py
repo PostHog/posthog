@@ -3,9 +3,9 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from django.db.models import Count, DateTimeField, F, Q, Sum, Value
+from django.db.models import Count, DateTimeField, DecimalField, F, Q, Sum, Value
 from django.db.models.fields.json import KeyTextTransform
-from django.db.models.functions import Cast, Coalesce, TruncDate
+from django.db.models.functions import Cast, Coalesce, Greatest, TruncDate
 from django.db.models.lookups import GreaterThan, LessThanOrEqual
 
 from posthog.dataclasses import frozen
@@ -16,6 +16,9 @@ from products.signals.backend.models import SignalReport, SignalSpend
 from products.signals.backend.trial.limits import TRIAL_OPEN_SIGNAL_LIMIT, TRIAL_RESEARCH_RESERVE_MICROUSD
 from products.signals.backend.trial.models import SignalTrialGrant
 
+# Receipts store spend in cents.
+RESERVE_CENTS = Decimal(TRIAL_RESEARCH_RESERVE_MICROUSD) / 10_000
+
 
 @frozen
 class TrialUsage:
@@ -25,6 +28,8 @@ class TrialUsage:
     running_reports: int
     researching_reports: int = 0
     researching_microusd: int = 0
+    research_runs: int = 0
+    research_reserved_microusd: int = 0
     open_signals: int = 0
 
     @property
@@ -33,8 +38,10 @@ class TrialUsage:
 
     @property
     def committed_microusd(self) -> int:
-        reserved = self.researching_reports * TRIAL_RESEARCH_RESERVE_MICROUSD
-        return self.spend_microusd - self.researching_microusd + max(self.researching_microusd, reserved)
+        # Each research run holds the larger of its booked cost and the reserve, so one costly run cannot use the
+        # reserve of another. A report that has not booked its run yet holds a full reserve.
+        unbooked = max(self.researching_reports - self.research_runs, 0) * TRIAL_RESEARCH_RESERVE_MICROUSD
+        return self.spend_microusd - self.researching_microusd + self.research_reserved_microusd + unbooked
 
     def exhaustion_reason(self, grant: SignalTrialGrant) -> str:
         if self.spend_microusd >= grant.allowance_microusd:
@@ -48,8 +55,15 @@ class TrialUsage:
         return self.spend_microusd >= grant.allowance_microusd or self.reports >= grant.report_limit
 
     def research_refusal(self, grant: SignalTrialGrant) -> str:
-        """Why one more research run cannot start on the grant. Empty when it can."""
-        if self.committed_microusd + TRIAL_RESEARCH_RESERVE_MICROUSD > grant.allowance_microusd:
+        """Why one more research run cannot start on the grant. Empty when it can.
+
+        With no research in flight, a run can start on any allowance that is left. Otherwise a small remainder
+        would hold the trial open forever, and paid funding could never take over.
+        """
+        if self.spend_microusd >= grant.allowance_microusd:
+            return "cost_limit"
+        in_flight = self.researching_reports > 0 or self.research_runs > 0
+        if in_flight and self.committed_microusd + TRIAL_RESEARCH_RESERVE_MICROUSD > grant.allowance_microusd:
             return "cost_limit"
         if self.reports + self.running_reports >= grant.report_limit:
             return "report_limit"
@@ -64,15 +78,20 @@ def trial_usage(grant: SignalTrialGrant, *, exclude_report_id: UUID | None = Non
     """Usage of the grant. `exclude_report_id` leaves out the report that asks to start research, so it does not
     compete with itself for a report slot or a research reserve."""
     # The grant belongs to the canonical project, including its child environments.
+    open_research = Q(finalized_at__isnull=True, kind=SignalSpend.Kind.RESEARCH)
     spend = (
         SignalSpend.objects.unscoped()
         .filter(trial_grant=grant)
         .aggregate(
             settled=Sum("spend", filter=Q(finalized_at__isnull=False), default=Decimal(0)),
             running=Sum("spend", filter=Q(finalized_at__isnull=True), default=Decimal(0)),
-            researching=Sum(
-                "spend", filter=Q(finalized_at__isnull=True, kind=SignalSpend.Kind.RESEARCH), default=Decimal(0)
+            researching=Sum("spend", filter=open_research, default=Decimal(0)),
+            research_reserved=Sum(
+                Greatest(F("spend"), Value(RESERVE_CENTS, output_field=DecimalField(max_digits=20, decimal_places=4))),
+                filter=open_research,
+                default=Decimal(0),
             ),
+            research_runs=Count("id", filter=open_research),
             open_signals=Count("id", filter=Q(kind=SignalSpend.Kind.AD_HOC, finalization_requested_at__isnull=True)),
         )
     )
@@ -85,7 +104,7 @@ def trial_usage(grant: SignalTrialGrant, *, exclude_report_id: UUID | None = Non
         first_visible_at__isnull=True,
         self_driving_funding__grant_id=str(grant.id),
         status__in=[SignalReport.Status.POTENTIAL, SignalReport.Status.CANDIDATE, SignalReport.Status.IN_PROGRESS],
-    )
+    ) & ~Q(status=SignalReport.Status.POTENTIAL, latest_actionability=ActionabilityChoice.NOT_ACTIONABLE.value)
     researching = Q(self_driving_funding__grant_id=str(grant.id), status=SignalReport.Status.IN_PROGRESS)
     project_teams = Team.objects.filter(Q(id=grant.team_id) | Q(parent_team_id=grant.team_id)).values("id")
     project_reports = SignalReport.objects.filter(team_id__in=project_teams)
@@ -107,6 +126,8 @@ def trial_usage(grant: SignalTrialGrant, *, exclude_report_id: UUID | None = Non
         running_reports=reports["running"],
         researching_reports=reports["researching"],
         researching_microusd=int(spend["researching"] * 10_000),
+        research_runs=spend["research_runs"],
+        research_reserved_microusd=int(spend["research_reserved"] * 10_000),
         open_signals=spend["open_signals"],
     )
 

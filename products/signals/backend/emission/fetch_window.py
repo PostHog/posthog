@@ -113,7 +113,8 @@ def fetch_records(
     context = {
         **context,
         "last_synced_at": window_start.isoformat() if window_start is not None else None,
-        DRAIN_WINDOW_KEY: tracked,
+        # A capped first sync keeps its newest records and stores no resume point, so it must not read oldest first.
+        DRAIN_WINDOW_KEY: tracked and not limited,
         # Resume after the exact row a capped batch stopped at, when this fetch starts at that position.
         RESUME_AFTER_ID_KEY: (stored.after_id or None) if stored is not None and window_start == stored.start else None,
     }

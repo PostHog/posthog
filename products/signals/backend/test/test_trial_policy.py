@@ -31,7 +31,7 @@ from products.signals.backend.trial.policy import TrialPolicy, TrialRefused, Tri
 from products.signals.backend.trial.reports import prepare_report_pass
 from products.signals.backend.trial.scouts import trial_scout_runtime
 from products.signals.backend.trial.signals import admit_signal, trial_first_sync_record_limit
-from products.signals.backend.usage import trial_usage
+from products.signals.backend.usage import TrialUsage, trial_usage
 from products.skills.backend.models.skills import LLMSkill
 
 _INBOX_VALIDATION = "signals-scout-inbox-validation"
@@ -359,19 +359,28 @@ class TestTrialPolicy(BaseTest):
         assert trial_usage(grant).reports == 1
 
     @parameterized.expand(
-        [("not_actionable", 0), ("immediately_actionable", 1), ("requires_human_input", 1), (None, 1)]
+        [
+            ("delivered_not_actionable", True, "not_actionable", 0),
+            ("delivered_immediately_actionable", True, "immediately_actionable", 1),
+            ("delivered_requires_human_input", True, "requires_human_input", 1),
+            ("delivered_unjudged", True, None, 1),
+            ("reset_after_research_not_actionable", False, "not_actionable", 0),
+            ("reset_after_research_immediately_actionable", False, "immediately_actionable", 1),
+        ]
     )
     def test_only_a_report_the_customer_can_act_on_uses_a_report_slot(
-        self, actionability: str | None, expected: int
+        self, _name: str, delivered: bool, actionability: str | None, expected: int
     ) -> None:
         grant = self.claim()
         SignalReport.objects.create(
             team=self.team,
-            status=SignalReport.Status.READY,
-            first_visible_at=timezone.now(),
+            status=SignalReport.Status.READY if delivered else SignalReport.Status.POTENTIAL,
+            first_visible_at=timezone.now() if delivered else None,
             latest_actionability=actionability,
+            self_driving_funding=TrialFunding(funding="trial", grant_id=grant.id).as_dict(),
         )
-        assert trial_usage(grant).reports == expected
+        usage = trial_usage(grant)
+        assert usage.reports + usage.running_reports == expected
 
     def test_signal_batch_starts_only_the_research_the_allowance_can_fund(self) -> None:
         grant = self.claim()
@@ -443,6 +452,38 @@ class TestTrialPolicy(BaseTest):
             if state == "exhausted":
                 self.exhaust(grant, "cost_limit")
         assert trial_first_sync_record_limit(self.team) == expected
+
+    @parameterized.expand(
+        [
+            # One booked run at $2 and three runs that have not booked yet: a costly run cannot use their reserves.
+            ("costly_run_in_flight", 1_400_000, 2_000_000, 4, 1, 2_000_000, "cost_limit"),
+            # With nothing in flight, a remainder below the reserve still funds a run, so the trial can end.
+            ("remainder_below_reserve", 9_000_000, 0, 0, 0, 0, ""),
+            ("allowance_spent", 10_000_000, 0, 0, 0, 0, "cost_limit"),
+        ]
+    )
+    def test_research_refusal_holds_a_reserve_for_each_run_in_flight(
+        self,
+        _name: str,
+        settled_microusd: int,
+        booked_research_microusd: int,
+        researching_reports: int,
+        research_runs: int,
+        research_reserved_microusd: int,
+        expected: str,
+    ) -> None:
+        grant = SignalTrialGrant(allowance_microusd=10_000_000, report_limit=10)
+        usage = TrialUsage(
+            settled_microusd=settled_microusd,
+            running_microusd=booked_research_microusd,
+            reports=0,
+            running_reports=researching_reports,
+            researching_reports=researching_reports,
+            researching_microusd=booked_research_microusd,
+            research_runs=research_runs,
+            research_reserved_microusd=research_reserved_microusd,
+        )
+        assert usage.research_refusal(grant) == expected
 
     def test_trial_report_count_uses_first_visibility_not_later_funding(self) -> None:
         grant = self.claim()
