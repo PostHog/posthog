@@ -14,7 +14,7 @@ import structlog
 from pydantic import TypeAdapter
 
 from posthog.dataclasses import frozen
-from posthog.llm.gateway_client import build_async_openai_client, team_distinct_id
+from posthog.llm.gateway_client import build_async_anthropic_client, team_distinct_id
 from posthog.models import Team
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.sync import database_sync_to_async
@@ -186,7 +186,7 @@ async def suggest_metrics_for_team(
     async def may_continue() -> bool:
         return await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id)
 
-    async with build_async_openai_client(
+    async with build_async_anthropic_client(
         ai_product="data_catalog_proposed_metrics_drafts",
         trace_id=f"data-catalog-proposed-metrics-{team_id}-{window.end.isoformat()}",
         properties={"team_id": str(team_id)},

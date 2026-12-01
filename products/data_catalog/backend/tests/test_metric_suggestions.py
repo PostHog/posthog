@@ -54,7 +54,7 @@ class _Drafter:
         self.prompts: list[str] = []
         self.failing = failing
         self.on_call = on_call
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+        self.messages = SimpleNamespace(create=self._create)
 
     async def _create(self, **kwargs: Any) -> SimpleNamespace:
         prompt = kwargs["messages"][-1]["content"]
@@ -66,7 +66,7 @@ class _Drafter:
             raise RuntimeError("The gateway serves no model.")
         reply = next(reply for marker, reply in _DRAFTS.items() if marker in prompt)
         content = json.dumps({"description": "d", **reply})
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=content)])
 
 
 def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
@@ -114,7 +114,7 @@ class TestSuggestMetricsForTeam(BaseTest):
             patch.object(usage_uncovered, "fetch_human_shape_pages", read("human_shapes", iter([shapes]))),
             patch.object(usage_uncovered, "fetch_shape_sources", read("shape_sources", [])),
             patch.object(metric_suggestions, "fetch_agent_runs", read("agent_runs", agent_runs)),
-            patch.object(metric_suggestions, "build_async_openai_client", opened),
+            patch.object(metric_suggestions, "build_async_anthropic_client", opened),
         ):
             yield
 
