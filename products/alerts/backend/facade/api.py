@@ -30,7 +30,7 @@ from posthog.user_permissions import UserPermissions
 from posthog.utils import relative_date_parse
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.alerts.backend import platform_subscribers
+from products.alerts.backend import investigation_row_detach, platform_subscribers
 from products.alerts.backend.facade import contracts
 from products.alerts.backend.forecast.access import forecast_detector_access_error
 from products.alerts.backend.forecast.rules import forecast_rule
@@ -731,17 +731,20 @@ def _platform_enabled_alerts(
     team_id: int,
     limit: int,
     created_by_id: int | None = None,
+    subscribed_by_id: int | None = None,
     firing_at: datetime | None = None,
     errored_at: datetime | None = None,
 ) -> list[tuple[EnabledNativeConfiguration, Insight]]:
     """The team's newest `limit` enabled insight alerts the platform owns, with or without an insight
-    row, newest first, each with its insight. With `firing_at`, only the ones firing then, and with
+    row, newest first, each with its insight. With `subscribed_by_id`, only the ones that user subscribes
+    to. With `firing_at`, only the ones firing then, and with
     `errored_at` only the ones errored then. An alert whose insight is gone or deleted is left out, as a
     row's is."""
     configurations = enabled_native_configurations(
         team_ids=[team_id],
         source_kind=SourceKind.INSIGHT,
         created_by_id=created_by_id,
+        subscribed_by_id=subscribed_by_id,
         limit=limit,
         firing_at=firing_at,
         errored_at=errored_at,
@@ -769,42 +772,20 @@ WATCHED_ROWS_PER_INSIGHT = 4
 
 def insight_short_ids_watched_by(*, team_id: int, user_id: int, limit: int) -> list[str]:
     """Short ids of insights with an enabled alert that the user created or subscribes to, newest alert first."""
-    follows = AlertSubscription.objects.filter(alert_configuration=OuterRef("pk"), user_id=user_id, subscribed=True)
     candidates = limit * WATCHED_ROWS_PER_INSIGHT
-    # A moved alert's row still holds its subscriptions, which the database can filter on, while the
-    # platform holds whether it is on.
-    matched = list(
-        AlertConfiguration.objects.filter(team_id=team_id, insight__deleted=False)
-        .filter(
-            Q(enabled=True, created_by_id=user_id) & ~Q(owner=PlatformAlertOwner.PLATFORM)
-            | Q(Exists(follows)) & (Q(enabled=True) | Q(owner=PlatformAlertOwner.PLATFORM))
-        )
+    # An alert the insight stack owns may have no platform copy, so its subscriptions name who follows it.
+    follows = AlertSubscription.objects.filter(alert_configuration=OuterRef("pk"), user_id=user_id, subscribed=True)
+    rows = list(
+        _insight_owned_rows()
+        .filter(team_id=team_id, insight__deleted=False, enabled=True)
+        .filter(Q(created_by_id=user_id) | Q(Exists(follows)))
         .order_by("-created_at")
-        .values_list("id", "owner", "created_at", "insight__short_id")[:candidates]
+        .values_list("created_at", "insight__short_id")[:candidates]
     )
-    moved_ids = [alert_id for alert_id, owner, _, _ in matched if owner == PlatformAlertOwner.PLATFORM]
-    enabled_copies = {
-        legacy_id
-        for legacy_id, copy in owned_copies_by_legacy_id(
-            team_id=team_id, source_kind=SourceKind.INSIGHT, legacy_configuration_ids=moved_ids
-        ).items()
-        if copy.enabled
-    }
-    rows = [
-        (created_at, short_id)
-        for alert_id, owner, created_at, short_id in matched
-        if owner != PlatformAlertOwner.PLATFORM or alert_id in enabled_copies
-    ]
     created = _platform_enabled_alerts(team_id=team_id, created_by_id=user_id, limit=candidates)
-    # The platform keeps an alert's subscribers in encrypted destination configs, which the database
-    # cannot filter on, so only the newest alerts are checked for them.
-    newest = _platform_enabled_alerts(team_id=team_id, limit=candidates)
-    subscribers = platform_subscribers.platform_subscriber_ids(
-        team_id=team_id, alert_ids=[configuration.public_id for configuration, _ in newest]
-    )
-    subscribed = [pair for pair in newest if user_id in subscribers.get(pair[0].public_id, ())]
-    native = [(configuration.created_at, insight.short_id) for configuration, insight in [*created, *subscribed]]
-    newest_first = sorted([*rows, *native], key=lambda row: row[0], reverse=True)
+    subscribed = _platform_enabled_alerts(team_id=team_id, subscribed_by_id=user_id, limit=candidates)
+    platform = [(configuration.created_at, insight.short_id) for configuration, insight in [*created, *subscribed]]
+    newest_first = sorted([*rows, *platform], key=lambda row: row[0], reverse=True)
     return list(dict.fromkeys(short_id for _, short_id in newest_first))[:limit]
 
 
@@ -865,6 +846,17 @@ def _native_alert(*, team_id: int, alert_id: uuid.UUID) -> AlertConfiguration:
     if alert is None:
         raise AlertConfiguration.DoesNotExist(f"No insight alert {alert_id} in team {team_id}")
     return alert
+
+
+def teams_with_row_linked_investigations() -> list[int]:
+    """The teams with an insight alert investigation that still links a legacy row."""
+    return investigation_row_detach.teams_with_row_linked_investigations()
+
+
+def detach_investigations_from_rows(team_id: int, *, batch_size: int, apply: bool) -> int:
+    """Clears the legacy row link on the team's investigations of alerts the platform owns, in batches,
+    and returns how many it cleared, or would clear without `apply`."""
+    return investigation_row_detach.detach_investigations_from_rows(team_id, batch_size=batch_size, apply=apply)
 
 
 __all__ = [

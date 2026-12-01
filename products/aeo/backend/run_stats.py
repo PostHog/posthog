@@ -13,17 +13,22 @@ from __future__ import annotations
 
 import uuid
 import datetime as dt
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 from django.db import connection, transaction
-from django.db.models import F, Q
+from django.db.models import F, Q, QuerySet, Sum
+from django.db.models.functions import Lower
 from django.utils import timezone
 
+from posthog.exceptions_capture import capture_exception
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
-from products.aeo.backend.facade.contracts import BrandKind, BrandStatus
-from products.aeo.backend.models import AEOCitationCheck, AEORun
+from products.aeo.backend.facade.contracts import BrandedSegment, BrandKind, BrandStatus
+from products.aeo.backend.models import AEOCitationCheck, AEORun, AEORunStat
+from products.aeo.backend.scope import CheckScope
+from products.aeo.backend.stored_results import bump_data_version, bump_data_version_on_commit
 
 # `own_mentioned` counts what the ranking counts for the project: a citation of an own domain, or a
 # brand row of an own brand.
@@ -116,6 +121,13 @@ def _request(team_id: int, run_ids: list[str], *, ended: bool) -> None:
 
 def request_all_run_stats(team_id: int) -> None:
     """Ask for the stats of every run of the team, in the transaction of a change to its whole history."""
+    mark_all_run_stats_pending(team_id)
+    start_stats_pass_on_commit(team_id)
+
+
+def mark_all_run_stats_pending(team_id: int) -> None:
+    """Make every run's stats wait for a rewrite, so reads count the fact rows, without starting a pass.
+    For a change whose own delayed task starts the pass when it finishes."""
     team_id = resolve_effective_team_id(team_id)
     if _undiscovered(team_id):
         _discover(team_id)
@@ -129,9 +141,9 @@ def rollup_run(team_id: int, run_id: str) -> None:
     write_run_stats(team_id, run_id)
 
 
-def write_run_stats(team_id: int, run_id: str) -> bool:
+def write_run_stats(team_id: int, run_id: str, *, invalidate: bool = True) -> bool:
     """Replace the run's stats with ones counted from its checks and brand rows now. Returns False when
-    the run is not in the queue."""
+    the run is not in the queue. Without `invalidate`, the caller drops the stored results itself."""
     team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
     with transaction.atomic():
         # Two writes of one run wait for each other here, so neither inserts beside the other's rows.
@@ -156,6 +168,8 @@ def write_run_stats(team_id: int, run_id: str) -> bool:
         AEORun.objects.for_team(team.id, canonical=True).filter(run_id=run_id).update(
             stats_written_at=started, stats_timezone=team.timezone
         )
+        if invalidate:
+            bump_data_version_on_commit(team.id)
     return True
 
 
@@ -185,6 +199,17 @@ def _undiscovered(team_id: int) -> bool:
     return bool(oldest) and not AEORun.objects.for_team(team_id, canonical=True).filter(run_id=oldest[0]).exists()
 
 
+def latest_run_ended_at(team_id: int) -> dt.datetime | None:
+    """When the team's latest finished run ended, read from `aeo_run_team_ended_idx`."""
+    return (
+        AEORun.objects.for_team(resolve_effective_team_id(team_id), canonical=True)
+        .filter(ended_at__isnull=False)
+        .order_by("-ended_at")
+        .values_list("ended_at", flat=True)
+        .first()
+    )
+
+
 def request_open_run_stats(team_id: int, *, run_live: bool) -> None:
     """Ask again for the stats of the runs that have not ended, so a long run shows its checks before it
     ends. Without a live run, such a run was stopped before its last step, and it is marked ended."""
@@ -203,10 +228,16 @@ def write_pending_run_stats(team_id: int, *, deadline: dt.datetime | None = None
         _discover(team.id)
     written = 0
     pending = AEORun.objects.for_team(team.id, canonical=True).filter(_pending(team)).order_by("stats_requested_at")
-    for run_id in list(pending.values_list("run_id", flat=True)):
-        if deadline is not None and timezone.now() >= deadline:
-            break
-        written += write_run_stats(team.id, str(run_id))
+    try:
+        for run_id in list(pending.values_list("run_id", flat=True)):
+            if deadline is not None and timezone.now() >= deadline:
+                break
+            written += write_run_stats(team.id, str(run_id), invalidate=False)
+    finally:
+        # Once, not per run: reads count the fact rows until the last run is written, and a drop after each
+        # run would throw away those results while they are still right.
+        if written:
+            bump_data_version(team.id)
     return written
 
 
@@ -222,3 +253,83 @@ def _discover(team_id: int) -> None:
             """,
             [team_id],
         )
+
+
+def ready(team_id: int, *, timezone_name: str) -> bool:
+    """Whether every run's stats are current, so a read can sum them. While a run is open, or any run's
+    stats wait for a rewrite, the read counts the fact rows instead: part of every response comes from the
+    fact rows, and stats that leave a run out or count it as it was would not add up with them."""
+    team = Team.objects.only("id", "timezone").get(id=resolve_effective_team_id(team_id))
+    # The stats count days in the timezone of the team that owns them. A child environment can read in its own.
+    if timezone_name != team.timezone:
+        return False
+    if _undiscovered(team.id):
+        return False
+    return not (
+        AEORun.objects.for_team(team.id, canonical=True).filter(Q(ended_at__isnull=True) | _pending(team)).exists()
+    )
+
+
+def start_stats_pass_on_commit(team_id: int) -> None:
+    """Start the stats pass once the transaction commits, so stats a change made stale are rewritten at
+    once rather than at the next sweep."""
+
+    def enqueue() -> None:
+        # The tasks module imports this one.
+        from products.aeo.backend.tasks.tasks import write_aeo_run_stats_task  # noqa: PLC0415
+
+        try:
+            write_aeo_run_stats_task.delay(team_id)
+        except Exception as error:
+            # The pending-pass sweep finds the runs and starts the pass.
+            capture_exception(error, {"team_id": team_id})
+
+    transaction.on_commit(enqueue)
+
+
+def _in_scope(team_id: int, scope: CheckScope, since: dt.date, until: dt.date) -> QuerySet[AEORunStat]:
+    rows = AEORunStat.objects.for_team(team_id).filter(day__gte=since, day__lte=until)
+    if scope.segment != BrandedSegment.ALL:
+        rows = rows.filter(branded=scope.segment == BrandedSegment.BRANDED)
+    if scope.engine is not None:
+        rows = rows.filter(engine=scope.engine)
+    if scope.topic is not None:
+        rows = rows.filter(topic__iexact=scope.topic)
+    return rows
+
+
+def check_slices(team_id: int, *, scope: CheckScope, since: dt.date, until: dt.date) -> list[Mapping[str, Any]]:
+    """The checks' counts from `since` to `until`, both days included, summed over the runs, per day,
+    engine, topic and branded side. `scope.current_prompts` cannot be read here."""
+    return list(
+        _in_scope(team_id, scope, since, until)
+        .filter(brand_id__isnull=True)
+        # The key comes from the database, so it matches the keys the other reads group by.
+        .values("day", "engine", "topic", "branded", topic_key=Lower("topic"))
+        .annotate(
+            checks=Sum("checks"),
+            failed=Sum("failed"),
+            cited=Sum("cited"),
+            mentioned=Sum("mentioned"),
+            own_mentioned=Sum("own_mentioned"),
+            position_sum=Sum("position_sum"),
+            position_count=Sum("position_count"),
+        )
+        .order_by()
+    )
+
+
+def brand_days(
+    team_id: int, *, brand_ids: list[uuid.UUID], scope: CheckScope, since: dt.date, until: dt.date
+) -> dict[tuple[uuid.UUID | None, dt.date], int]:
+    """Per brand and day, the answers that name or cite the brand."""
+    if not brand_ids:
+        return {}
+    rows = (
+        _in_scope(team_id, scope, since, until)
+        .filter(brand_id__in=brand_ids)
+        .values("brand_id", "day")
+        .annotate(mentioned=Sum("mentioned"))
+        .order_by()
+    )
+    return {(row["brand_id"], row["day"]): row["mentioned"] for row in rows}

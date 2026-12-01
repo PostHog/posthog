@@ -185,6 +185,13 @@ AI_GATEWAY_API_KEY=phs_fake
 - **Browsers are refused.** Every mode answers 403 to a request that carries `Origin` or `Sec-Fetch-Mode`, and 413 to a body over 2 MB, so a web page cannot drive the fake. The stack's server-side calls send neither header.
 - **Tests.** `products/aeo/backend/test/test_fake_gateway.py` runs the builders through the real parsers in `engines.py`, `suggestions.py` and `keyword_suggestions.py`, so a parser change breaks the fake loudly.
 
+## Evals
+
+Two sets check that answers are read correctly and that an agent answers AI visibility questions correctly.
+
+- **Answer parsing.** Each file in `backend/test/answer_fixtures/` holds one engine's response body and what it must produce: the cited and retrieved URLs in order, the searches, the stored check fields, and each brand's mentions and citation position. `backend/test/test_answer_parsing.py` runs every file through the engine, `build_check_fields` and the brand matcher. It is an ordinary test, so it runs in CI. The bodies are synthetic. Add a file to cover a new response shape.
+- **MCP questions.** `evals/eval_mcp_aeo_questions.py` asks questions such as "which competitors show up more often than us" through the PostHog MCP. Each case's seeder writes a designed check history into the case team and computes the answer key from it with the reads the tools use. `backend/test/test_eval_seeders.py` pins every answer key. The suite calls real models, so it runs by hand only: `hogli evals eval_mcp_aeo_questions`.
+
 ## The table
 
 `system.aeo_citation_checks` — one row per prompt × engine × run, read-only in HogQL:
