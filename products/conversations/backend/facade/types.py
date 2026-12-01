@@ -122,6 +122,7 @@ class AccountEmailThreadSummary:
     last_message: ConversationMessageSummary | None
     message_count: int
     participants: list[EmailThreadParticipantSummary]
+    senders: list[EmailThreadParticipantSummary]
 
 
 @dataclass(frozen=True)
