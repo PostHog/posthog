@@ -1,5 +1,6 @@
 import { LRUCache } from 'lru-cache'
 
+import { copyToOwnMemory } from '~/ingestion/pipelines/sessionreplay/shared/buffers'
 import { DeleteKeyResult, KeyStore, SessionKey } from '~/ingestion/pipelines/sessionreplay/shared/types'
 
 const MEMORY_CACHE_MAX_SIZE = 1_000_000
@@ -68,11 +69,4 @@ export class MemoryCachedKeyStore implements KeyStore {
     stop(): void {
         this.delegate.stop()
     }
-}
-
-// A small Buffer is a view into a shared pool slab, so a cached view keeps the whole slab alive.
-function copyToOwnMemory(buffer: Buffer): Buffer {
-    const copy = Buffer.allocUnsafeSlow(buffer.length)
-    buffer.copy(copy)
-    return copy
 }
