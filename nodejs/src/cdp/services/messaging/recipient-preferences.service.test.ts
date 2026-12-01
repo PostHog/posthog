@@ -882,7 +882,7 @@ describe('RecipientPreferencesService', () => {
 
             it.each([
                 ['is released', 48, start + day + 1, true],
-                ['passes its deadline', 30, start + 1 + 30 * 60 * 60 * 1000, false],
+                ['passes its deadline', 49, start + 1 + 49 * 60 * 60 * 1000, false],
             ])('lets the next held send take the slot when the send ahead %s', async (_, holdHours, at, release) => {
                 frequencyCap = { max_messages: 1, window_days: 1, hold_hours: holdHours }
                 const [first, second] = [1, 2].map(() => createFunctionStepInvocation(action))
