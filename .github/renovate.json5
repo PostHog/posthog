@@ -195,6 +195,19 @@
       matchFileNames: ['products/mobile/**'],
       additionalReviewers: ['team:team-mobile-app'],
     },
+    // The desktop app links the agent workspace by path, so the two update in one PR,
+    // which their teams open from the dashboard
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['products/desktop/**', 'packages/agent/**'],
+      groupName: 'desktop non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['products/desktop/**', 'packages/agent/**'],
+      additionalReviewers: ['team:team-surfaces', 'team:team-agent-infrastructure'],
+    },
     {
       matchManagers: ['pep621'],
       matchUpdateTypes: ['minor', 'patch'],
@@ -204,6 +217,15 @@
       matchManagers: ['cargo'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'cargo non-major',
+    },
+    // The CLI has its own release. The hog worker pins its crates to the versions in `cli/Cargo.lock`,
+    // so the two update in one PR
+    {
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['cli/**', 'hog/worker/**'],
+      groupName: 'cli non-major',
+      dependencyDashboardApproval: true,
     },
     {
       matchManagers: ['gomod'],
