@@ -515,7 +515,7 @@ class _Rewriter(CloningVisitor):
             if self.request.build_on_miss:
                 raise
             capture_exception(err)
-            return None
+            return Blocker.NOT_READY
         finally:
             hogql_select_rewrite.reset(hook)
         if not result.ready and result.capacity_rejected:

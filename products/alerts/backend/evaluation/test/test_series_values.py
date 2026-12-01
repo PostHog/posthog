@@ -10,6 +10,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import MagicMock, patch
 
+from django.db import OperationalError
 from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
@@ -331,6 +332,19 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert not raw.breaches
         assert raw.value == 3
         assert comparison["outcome"] == "mismatch"
+
+    def test_serving_reads_the_live_value_when_the_readiness_lookup_fails(self) -> None:
+        alert = self._alert(detector=None)
+        with (
+            self._enrolled(SERIES_VALUES_SERVE_FLAG),
+            patch(
+                "products.product_analytics.backend.hogql_queries.trends.series_values_rewrite.ensure_precomputed"
+            ) as ensure,
+        ):
+            ensure.side_effect = OperationalError("connection lost")
+            checked = _platform_check(alert)
+        assert checked.value == 3
+        assert self._jobs() == 0
 
     @parameterized.expand(
         [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "precomputed_series_values")]
