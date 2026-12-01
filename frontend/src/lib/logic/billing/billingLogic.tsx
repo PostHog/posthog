@@ -334,7 +334,6 @@ export interface billingLogicValues {
     billingPlan: BillingPlan | null
     canAccessBilling: boolean
     canDowngradeToFree: boolean
-    canUnsubscribePerProduct: boolean
     canOnlyViewUsageAndSpend: boolean
     canViewUsageAndSpend: boolean
     computedDiscount: number | null
@@ -792,7 +791,6 @@ export interface billingLogicMeta {
         billingManagedByPartnerNotice: (billingManagedByPartnerDisabledReason: string | null) => string | null
         isBillingManagedByVercel: (billing: BillingType | null) => boolean
         canDowngradeToFree: (billing: BillingType | null) => boolean
-        canUnsubscribePerProduct: (billing: BillingType | null, canDowngradeToFree: boolean) => boolean
         billingManagedByVercelDisabledReason: (
             billing: BillingType | null,
             isBillingManagedByVercel: boolean
@@ -1500,11 +1498,6 @@ export const billingLogic = kea<billingLogicType>([
                 (billing?.subscription_level === 'custom' &&
                     !!billing.billing_plan &&
                     SELF_SERVE_PAID_PLANS.includes(billing.billing_plan)),
-        ],
-        canUnsubscribePerProduct: [
-            (s) => [s.billing, s.canDowngradeToFree],
-            (billing: BillingType | null, canDowngradeToFree: boolean): boolean =>
-                billing?.subscription_level === 'custom' && !canDowngradeToFree,
         ],
         billingManagedByVercelDisabledReason: [
             (s) => [s.billing, s.isBillingManagedByVercel],

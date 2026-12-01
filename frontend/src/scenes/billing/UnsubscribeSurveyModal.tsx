@@ -52,6 +52,7 @@ export const UnsubscribeSurveyModal = ({
         unsubscribeModalStep,
         unsubscribeReasonQuestions,
         productsToDeactivate,
+        downgradesWholeOrg,
         eventsRetentionPlansAfterUnsubscribe,
     } = useValues(billingProductLogic({ product, hogfettiTrigger: trigger }))
     const {
@@ -64,8 +65,7 @@ export const UnsubscribeSurveyModal = ({
         triggerMoreHedgehogs,
     } = useActions(billingProductLogic({ product }))
     const { deactivateProduct, resetUnsubscribeError } = useActions(billingLogic)
-    const { unsubscribeError, billingLoading, billing, isExternallyBilled, canDowngradeToFree } =
-        useValues(billingLogic)
+    const { unsubscribeError, billingLoading, billing, isExternallyBilled } = useValues(billingLogic)
     const { openSupportForm } = useActions(supportLogic)
     const [randomizedReasons] = useState(() =>
         inStorybook() ? UNSUBSCRIBE_REASONS : randomizeReasons(UNSUBSCRIBE_REASONS)
@@ -79,7 +79,7 @@ export const UnsubscribeSurveyModal = ({
 
     let action = 'Unsubscribe'
     let actionVerb = 'unsubscribing'
-    if (canDowngradeToFree) {
+    if (downgradesWholeOrg) {
         action = isAddonProduct ? 'Remove addon' : 'Downgrade'
         actionVerb = isAddonProduct ? 'removing this addon' : 'downgrading'
     }
@@ -224,7 +224,7 @@ export const UnsubscribeSurveyModal = ({
                         )}
 
                         <LemonLabel>
-                            {canDowngradeToFree
+                            {downgradesWholeOrg
                                 ? `Why are you ${actionVerb}?`
                                 : `Why are you ${actionVerb} from ${billingProductDisplayName(product)}?`}{' '}
                             <i className="text-secondary">(you can select multiple)</i>
