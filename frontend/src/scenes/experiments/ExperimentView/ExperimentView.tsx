@@ -4,13 +4,14 @@ import { LemonBadge, LemonBanner, LemonTab, LemonTabs } from '@posthog/lemon-ui'
 
 import { ActivityLog } from 'lib/components/ActivityLog/ActivityLog'
 import { PendingChangeRequestBanner } from 'scenes/approvals/PendingChangeRequestBanner'
-import { WebExperimentImplementationDetails } from 'scenes/experiments/WebExperimentImplementationDetails'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { ActivityScope } from '~/types'
 
+import { ExperimentImplementationDetails } from 'products/experiments/frontend/components/ExperimentImplementationDetails'
 import { ExperimentMetaBar } from 'products/experiments/frontend/components/ExperimentMetaBar'
 import { FeatureFlagCalledMetricsBanner } from 'products/experiments/frontend/components/FeatureFlagCalledMetricsBanner'
+import { WebExperimentImplementationDetails } from 'products/experiments/frontend/components/WebExperimentImplementationDetails'
 import { experimentLogic } from 'products/experiments/frontend/experimentLogic'
 import { ExperimentExposuresWindowSync } from 'products/experiments/frontend/exposures/ExperimentExposuresWindowSync'
 import { ExperimentHealthTab } from 'products/experiments/frontend/health/ExperimentHealthTab'
@@ -26,7 +27,6 @@ import { sharedMetricModalLogic } from 'products/experiments/frontend/modals/Sha
 import { isLegacyExperiment, isSavedExperiment } from 'products/experiments/frontend/utils'
 
 import { EmptyMetricsPanel } from '../ExperimentForm/MetricsPanel/EmptyMetricsPanel'
-import { ExperimentImplementationDetails } from '../ExperimentImplementationDetails'
 import { DEFAULT_EXPERIMENT_TAB, type ExperimentTab, experimentSceneLogic } from '../experimentSceneLogic'
 import { Metrics } from '../MetricsView/new/Metrics'
 import { RecalculationStatus } from '../MetricsView/shared/RecalculationStatus'

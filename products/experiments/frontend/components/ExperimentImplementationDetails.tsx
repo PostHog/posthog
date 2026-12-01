@@ -1,31 +1,18 @@
 import posthog from 'posthog-js'
 import { useState } from 'react'
 
-import { IconServer } from '@posthog/icons'
-import { IconFlutter, IconGo, IconJavascript, IconPHP, IconPython, IconRuby } from '@posthog/icons'
 import { LemonSelect, LemonTabs, Link } from '@posthog/lemon-ui'
-
-import { IconAndroidOS, IconAppleIOS, IconNodeJS } from 'lib/lemon-ui/icons'
 
 import { Experiment, MultivariateFlagVariant, SDKKey } from '~/types'
 
-import { AndroidSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/AndroidSnippet'
-import { FlutterSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/FlutterSnippet'
-import { GolangSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/GolangSnippet'
-import { IOSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/IOSSnippet'
-import { JavaSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/JavaSnippet'
-import { JSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/JSSnippet'
-import { NodeJSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/NodeJSSnippet'
-import { PHPSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PHPSnippet'
 import { PromptExperimentAgentPromptSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PromptExperimentAgentPromptSnippet'
 import { PromptExperimentJSSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PromptExperimentJSSnippet'
 import { PromptExperimentPythonSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PromptExperimentPythonSnippet'
-import { PythonSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/PythonSnippet'
-import { ReactSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/ReactSnippet'
-import { RNSnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/RNSnippet'
-import { RubySnippet } from 'products/experiments/frontend/components/ExperimentCodeSnippets/RubySnippet'
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
+
+import { OPTIONS } from './codeLanguageOptions'
+import { CodeLanguageSelect } from './CodeLanguageSelect'
 
 /** Where the snippet is shown: above the tabs while the experiment is a draft, or in the Code tab. */
 export type ImplementationSnippetPlacement = 'draft_header' | 'code_tab'
@@ -71,159 +58,6 @@ function reportAgentPromptCopied(
         prompt_kind: 'prompt_experiment',
         source: 'prompt_text',
     })
-}
-
-const UTM_TAGS = '?utm_medium=in-product&utm_campaign=experiment'
-const DOC_BASE_URL = 'https://posthog.com/docs/'
-const FF_ANCHOR = '#feature-flags'
-
-export enum LibraryType {
-    Client = 'Client',
-    Server = 'Server',
-}
-
-export const OPTIONS = [
-    {
-        value: 'JavaScript',
-        key: SDKKey.JS_WEB,
-        documentationLink: `${DOC_BASE_URL}libraries/js${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconJavascript,
-        Snippet: JSSnippet,
-        type: LibraryType.Client,
-    },
-    {
-        value: 'Android',
-        key: SDKKey.ANDROID,
-        documentationLink: `${DOC_BASE_URL}libraries/android${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconAndroidOS,
-        Snippet: AndroidSnippet,
-        type: LibraryType.Client,
-    },
-    {
-        value: 'Go',
-        key: SDKKey.GO,
-        documentationLink: `${DOC_BASE_URL}libraries/go${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconGo,
-        Snippet: GolangSnippet,
-        type: LibraryType.Server,
-    },
-    {
-        value: 'Flutter',
-        key: SDKKey.FLUTTER,
-        documentationLink: `${DOC_BASE_URL}libraries/flutter${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconFlutter,
-        Snippet: FlutterSnippet,
-        type: LibraryType.Client,
-    },
-    {
-        value: 'iOS',
-        key: SDKKey.IOS,
-        documentationLink: `${DOC_BASE_URL}libraries/ios${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconAppleIOS,
-        Snippet: IOSSnippet,
-        type: LibraryType.Client,
-    },
-    {
-        value: 'Node.js',
-        key: SDKKey.NODE_JS,
-        documentationLink: `${DOC_BASE_URL}libraries/node${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconNodeJS,
-        Snippet: NodeJSSnippet,
-        type: LibraryType.Server,
-    },
-    {
-        value: 'PHP',
-        key: SDKKey.PHP,
-        documentationLink: `${DOC_BASE_URL}libraries/php${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconPHP,
-        Snippet: PHPSnippet,
-        type: LibraryType.Server,
-    },
-    {
-        value: 'Python',
-        key: SDKKey.PYTHON,
-        documentationLink: `${DOC_BASE_URL}libraries/python${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconPython,
-        Snippet: PythonSnippet,
-        type: LibraryType.Server,
-    },
-    {
-        value: 'React',
-        key: SDKKey.REACT,
-        documentationLink: `${DOC_BASE_URL}libraries/react${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconJavascript,
-        Snippet: ReactSnippet,
-        type: LibraryType.Client,
-    },
-    {
-        value: 'ReactNative',
-        key: SDKKey.REACT_NATIVE,
-        documentationLink: `${DOC_BASE_URL}libraries/react-native${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconJavascript,
-        Snippet: RNSnippet,
-        type: LibraryType.Client,
-    },
-    {
-        value: 'Ruby',
-        key: SDKKey.RUBY,
-        documentationLink: `${DOC_BASE_URL}libraries/ruby${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconRuby,
-        Snippet: RubySnippet,
-        type: LibraryType.Server,
-    },
-    {
-        value: 'Java',
-        key: SDKKey.JAVA,
-        documentationLink: `${DOC_BASE_URL}libraries/java${UTM_TAGS}${FF_ANCHOR}`,
-        Icon: IconServer,
-        Snippet: JavaSnippet,
-        type: LibraryType.Server,
-    },
-]
-
-export function CodeLanguageSelect({
-    selectedOptionValue,
-    selectOption,
-}: {
-    selectedOptionValue: string
-    selectOption: (selectedValue: string) => void
-}): JSX.Element {
-    return (
-        <LemonSelect
-            size="small"
-            className="min-w-[7.5rem]"
-            onSelect={selectOption}
-            value={selectedOptionValue}
-            options={[
-                {
-                    title: 'Client libraries',
-                    options: OPTIONS.filter((option) => option.type == LibraryType.Client).map(({ Icon, value }) => ({
-                        value,
-                        label: value,
-                        labelInMenu: (
-                            <div className="flex items-center gap-2">
-                                <Icon />
-                                <span>{value}</span>
-                            </div>
-                        ),
-                    })),
-                },
-                {
-                    title: 'Server libraries',
-                    options: OPTIONS.filter((option) => option.type == LibraryType.Server).map(({ Icon, value }) => ({
-                        value,
-                        label: value,
-                        labelInMenu: (
-                            <div className="flex items-center gap-2">
-                                <Icon />
-                                <span>{value}</span>
-                            </div>
-                        ),
-                    })),
-                },
-            ]}
-        />
-    )
 }
 
 type PromptImplementationTab = 'agent' | 'python' | 'javascript'
