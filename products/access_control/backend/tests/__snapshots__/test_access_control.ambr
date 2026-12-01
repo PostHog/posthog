@@ -5,6 +5,7 @@
     'ai_observability_clusters',
     'canvas',
     'dashboard',
+    'dashboard_v2_board',
     'dataset',
     'early_access_feature',
     'endpoint',
