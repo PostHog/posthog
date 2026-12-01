@@ -81,6 +81,7 @@ from posthog.hogql_queries.utils.breakdowns import (
     BREAKDOWN_OTHER_DISPLAY,
     BREAKDOWN_OTHER_STRING_LABEL,
 )
+from posthog.models.event.util import bulk_create_events
 from posthog.models.group.util import create_group
 from posthog.models.team.team import Team, WeekStartDay
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
@@ -519,6 +520,19 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
     def test_series_over_the_same_rows_share_one_scan(self) -> None:
         self._create_test_events()
+        # Make the event scan large enough that CTE reads don't dominate ClickHouse's read_rows statistic.
+        bulk_create_events(
+            [
+                {
+                    "event": "$pageview",
+                    "distinct_id": "p1",
+                    "team": self.team,
+                    "timestamp": datetime(2020, 1, 12, 12),
+                    "properties": {"$browser": "Chrome", "prop": 10},
+                }
+                for _ in range(600)
+            ]
+        )
         browser = EventPropertyFilter(key="$browser", value="Firefox", operator=PropertyOperator.EXACT)
         runner = self._create_query_runner(
             self.default_date_from,

@@ -62,6 +62,7 @@ class TestBaseScanFusionRule(SimpleTestCase):
 
     def test_aggregate_filter_runs_separately(self) -> None:
         query = parse_select(DAILY)
+        assert isinstance(query, ast.SelectQuery)
         assert query.select_from is not None
         base = query.select_from.table
         assert isinstance(base, ast.SelectQuery)
