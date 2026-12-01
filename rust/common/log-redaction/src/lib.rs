@@ -35,6 +35,7 @@ const CREDENTIAL_QUERY_PARAMS: &[&str] = &[
     "appid",
     "auth",
     "auth_token",
+    "authorization",
     "code_verifier",
     "client_assertion",
     "subject_token",
@@ -73,7 +74,7 @@ static SECRET_SHAPE: LazyLock<Regex> = LazyLock::new(|| {
         format!("github{UNDERSCORE}pat{UNDERSCORE}{}+", body("A-Za-z0-9_")),
         format!("sk{HYPHEN}ant{HYPHEN}{}+", body("A-Za-z0-9_-")),
         format!("sk{HYPHEN}{}{{16,}}", body("A-Za-z0-9_-")),
-        format!("xox[bpa]{HYPHEN}{}+", body("A-Za-z0-9-")),
+        format!("xox[abeoprs]{HYPHEN}{}+", body("A-Za-z0-9-")),
         format!("xapp{HYPHEN}{}+", body("A-Za-z0-9-")),
     ];
     Regex::new(&format!(
@@ -181,7 +182,8 @@ fn strip_user_info(text: &str) -> Cow<'_, str> {
     };
     let end = delimiter_after(text, start, special);
     let mut at = text[start..end].rfind('@').map(|offset| start + offset);
-    if at.is_none() && has_invalid_port(&text[start..end]) {
+    let host_start = at.map_or(start, |at| at + 1);
+    if has_invalid_port(&text[host_start..end]) {
         if let Some(following) = text[end..].find('@').map(|offset| end + offset) {
             let limit = delimiter_after(text, following, special);
             at = text[start..limit].rfind('@').map(|offset| start + offset);
@@ -402,6 +404,9 @@ mod tests {
             ("rust_extra_invalid_percent_escape_in_name_kept", "https://example.com/?%+1oken=a&%zz=b".into(), "https://example.com/?%+1oken=a&%zz=b".into()),
             ("rust_extra_fallback_question_mark_in_credential_value", "https://example.com:bad/path?token=a?b@c".into(), "https://[REDACTED]".into()),
             ("rust_extra_redirect_url_in_query_value", "https://example.com/auth?next=https://u:pw@example.org/cb?token=fake&page=2".into(), "https://example.com/auth?next=https://example.org/cb?token=[REDACTED]&page=2".into()),
+            ("rust_extra_at_colon_and_slash_in_password", "postgres://alice:pa@ss:word/rest@db.example.com/app".into(), "postgres://db.example.com/app".into()),
+            ("rust_extra_authorization_param", "https://example.com/?Authorization=opaque&page=2".into(), "https://example.com/?Authorization=[REDACTED]&page=2".into()),
+            ("rust_extra_more_slack_prefixes", "https://example.com/xoxs-fake-1/x?v=xoxe-fake-2".into(), "https://example.com/[REDACTED]/x?v=[REDACTED]".into()),
             ("rust_extra_empty", "".into(), "".into()),
             (
                 "rust_extra_fallback_at_in_credential_query_value",
