@@ -46160,7 +46160,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46207,7 +46208,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at: string | null;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly last_seen_at: string | null;
@@ -46275,7 +46277,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical: boolean;
-      readonly updated_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
       readonly updated_by: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events: boolean | null;
@@ -95625,7 +95628,8 @@ export namespace Schemas {
       tags?: unknown[];
       /** @nullable */
       readonly created_at?: string | null;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly last_seen_at?: string | null;
@@ -95665,7 +95669,8 @@ export namespace Schemas {
       description?: string | null;
       tags?: unknown[];
       readonly is_numerical?: boolean;
-      readonly updated_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
       readonly updated_by?: UserBasic;
       /** @nullable */
       readonly is_seen_on_filtered_events?: boolean | null;
