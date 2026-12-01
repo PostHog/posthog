@@ -1526,6 +1526,10 @@ export type MembersListParams = {
      */
     email_domain?: string
     /**
+     * Include active service accounts in the member list. Does not enable member detail or write actions for service accounts.
+     */
+    include_service_accounts?: boolean
+    /**
      * Comma-separated membership levels to return, e.g. `1,8`. Levels are 1 member, 8 admin, 15 owner.
      */
     levels?: string

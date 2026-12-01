@@ -37,6 +37,7 @@ from posthog.helpers.trigram_search import (
 from posthog.helpers.verified_domain_enforcement import domain_enforcement_admitted_q
 from posthog.models import OrganizationMembership
 from posthog.models.user import User, UserType
+from posthog.models.utils import strict_fetch
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.organization_offboarding import OrganizationOffboarding
 from posthog.permissions import TimeSensitiveActionPermission, extract_organization
@@ -61,18 +62,20 @@ ALLOWED_ORDERINGS: dict[str, tuple[str, str]] = {
 DEFAULT_ORDERING = "-joined_at"
 
 
-def organization_members_base_queryset() -> QuerySet:
-    """Active human organization memberships with their user prefetched.
+def organization_members_base_queryset(*, include_service_accounts: bool = False) -> QuerySet:
+    """Active organization memberships with their user prefetched.
 
     Shared base for organization-member listings (core admin view and the
     customer-analytics account view) so the exclusion and active-user filter
     stay in one place.
     """
-    return (
+    queryset = (
         OrganizationMembership.objects.exclude(user__email__endswith=INTERNAL_BOT_EMAIL_SUFFIX)
-        .filter(user__is_active=True, user__type=UserType.HUMAN)
+        .filter(user__is_active=True)
         .select_related("user")
     )
+
+    return queryset if include_service_accounts else queryset.filter(user__type=UserType.HUMAN)
 
 
 class OrganizationMemberObjectPermissions(BasePermission):
@@ -190,6 +193,12 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
     list=extend_schema(
         parameters=[
             OpenApiParameter(
+                name="include_service_accounts",
+                type=OpenApiTypes.BOOL,
+                default=False,
+                description="Include active service accounts in the member list. Does not enable member detail or write actions for service accounts.",
+            ),
+            OpenApiParameter(
                 name="order",
                 type=OpenApiTypes.STR,
                 location=OpenApiParameter.QUERY,
@@ -232,7 +241,7 @@ class OrganizationMemberViewSet(
     serializer_class = OrganizationMemberSerializer
     permission_classes = [OrganizationMemberObjectPermissions, TimeSensitiveActionPermission]
     queryset = (
-        organization_members_base_queryset()
+        organization_members_base_queryset(include_service_accounts=True)
         .prefetch_related(
             Prefetch(
                 "user__totpdevice_set",
@@ -281,8 +290,11 @@ class OrganizationMemberViewSet(
             tiebreakers=("user__first_name", "id"),
         )
 
-    def safely_get_queryset(self, queryset) -> QuerySet:
+    def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         organization = self.organization
+        if self.action != "list" or self.request.query_params.get("include_service_accounts") != "true":
+            queryset = queryset.filter(user__type=UserType.HUMAN)
+
         if not organization.members_can_see_org_members:
             requesting_membership = OrganizationMembership.objects.filter(
                 organization=organization, user_id=cast(User, self.request.user).id
@@ -331,7 +343,7 @@ class OrganizationMemberViewSet(
                 order = self.request.GET.get("order") or DEFAULT_ORDERING
                 queryset = queryset.order_by(*ALLOWED_ORDERINGS.get(order, ALLOWED_ORDERINGS[DEFAULT_ORDERING]))
 
-        return queryset
+        return strict_fetch(queryset) if self.action == "list" else queryset
 
     def filter_queryset(self, queryset: QuerySet) -> QuerySet:
         return drop_similar_when_exact_exists(super().filter_queryset(queryset))

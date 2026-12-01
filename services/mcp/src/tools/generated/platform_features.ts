@@ -684,6 +684,7 @@ const orgMembersList = (): ToolBase<
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/members/`,
             query: {
                 email_domain: params.email_domain,
+                include_service_accounts: params.include_service_accounts,
                 levels: params.levels,
                 limit: params.limit,
                 offset: params.offset,
