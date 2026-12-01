@@ -930,7 +930,7 @@ def materialized_view_read_scopes(
     )
 
     gated_tables = access_controlled_posthog_tables()
-    gated = frozenset(gated_tables.values())
+    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
     # A backing table read under its own name carries the view's id but not its definition.
     definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
     if definition is None:
@@ -948,7 +948,11 @@ def materialized_view_read_scopes(
         return gated
     if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
         return gated
-    return frozenset(scopes & gated)
+    # The root `logs` tables carry no access scope of their own, so the walk can't map them to a resource.
+    read_products = {
+        resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not catalog.read_names.isdisjoint(names)
+    }
+    return frozenset((scopes & gated) | read_products)
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
@@ -1396,8 +1400,14 @@ class Database(BaseModel):
         return False
 
     def denied_posthog_table_scopes(self) -> set[str]:
-        """The resources whose `posthog.*` tables access control removed from this database."""
-        return {scope for name, scope in access_controlled_posthog_tables().items() if name in self._denied_tables}
+        """The resources whose product tables access control removed from this database."""
+        scopes: set[str] = {
+            scope for name, scope in access_controlled_posthog_tables().items() if name in self._denied_tables
+        }
+        scopes |= {
+            resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not self._denied_tables.isdisjoint(names)
+        }
+        return scopes
 
     def is_table_access_denied(self, table_name: str | list[str]) -> bool:
         """True if access control denied this table when the HogQL database was built.

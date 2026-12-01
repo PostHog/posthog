@@ -669,6 +669,15 @@ class TestDeniedTableError(BaseTest):
             param("edited_after_build", "none", "SELECT '' AS name", edited_after_build=True, denied=True),
             param("unedited_without_trace_read", "none", "SELECT '' AS name", denied=False),
             param("trace_read_in_a_query_tag", "none", _TAG_TRACE_READ, denied=True),
+            param("root_logs_table_read", "none", "SELECT * FROM logs", resource="logs", denied=True),
+            param(
+                "root_logs_table_read_by_a_logs_viewer",
+                "viewer",
+                "SELECT * FROM logs",
+                resource="logs",
+                denied=False,
+                recorded={"logs"},
+            ),
             param(
                 "trace_read_through_a_warehouse_join",
                 "none",
@@ -718,6 +727,7 @@ class TestDeniedTableError(BaseTest):
         view_sql: str,
         *,
         denied: bool,
+        resource: str = "tracing",
         recorded: set[str] | None = None,
         edited_after_build: bool = False,
         join_events_to_spans: bool = False,
@@ -737,7 +747,7 @@ class TestDeniedTableError(BaseTest):
         )
         from products.data_tools.backend.facade.models import DataWarehouseJoin
 
-        self._restrict_tracing(access_level)
+        self._restrict_resource(resource, access_level)
         if join_events_to_spans:
             DataWarehouseJoin.objects.create(
                 team=self.team,
@@ -797,7 +807,7 @@ class TestDeniedTableError(BaseTest):
 
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
-        self._restrict_tracing("viewer")
+        self._restrict_resource("tracing", "viewer")
         built_at = datetime.now(UTC)
         upstream_view = DataWarehouseSavedQuery.objects.create(
             team=self.team, name="edited_src", query={"query": "SELECT '' AS name"}, columns={"name": "String"}
@@ -816,7 +826,7 @@ class TestDeniedTableError(BaseTest):
 
         assert read_scopes == set()
 
-    def _restrict_tracing(self, access_level: str) -> None:
+    def _restrict_resource(self, resource: str, access_level: str) -> None:
         from posthog.constants import AvailableFeature
 
         from products.access_control.backend.models.access_control import AccessControl
@@ -828,7 +838,7 @@ class TestDeniedTableError(BaseTest):
         OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
             level=OrganizationMembership.Level.MEMBER
         )
-        AccessControl.objects.create(team=self.team, resource="tracing", access_level=access_level)
+        AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
 
     def _materialized_view(
         self, name: str, sql: str, *, built_at: datetime, query_updated_at: datetime | None = None
