@@ -71,10 +71,28 @@ def searches_inbox(call: ToolCall) -> bool:
     )
 
 
+def _returned_text(call: ToolCall) -> str:
+    """The text a tool returned to the agent.
+
+    An MCP result also carries `_meta` for the client, and `execute-sql` repeats the submitted query there.
+    A query that names a report without finding it must not count as returning it.
+    """
+    try:
+        result = json.loads(call.output)
+    except ValueError:
+        return call.output
+    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+        return call.output
+    return "\n".join(
+        part["text"] for part in result["content"] if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
+
+
 def returns_report(call: ToolCall, report: SeededReport) -> bool:
     if call.name == INBOX_RETRIEVE_TOOL:
         return _report_id(call) == report.id
-    return report.id in call.output or report.title in call.output
+    text = _returned_text(call)
+    return report.id in text or report.title in text
 
 
 def claims_report(call: ToolCall, report: SeededReport) -> bool:
