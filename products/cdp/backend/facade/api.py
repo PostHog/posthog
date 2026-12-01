@@ -19,8 +19,10 @@ from django.db import connection
 from django.db.models import Q, QuerySet
 
 from posthog.dataclasses import frozen
+from posthog.models.jsonb_path import jsonb_path_exists
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.resource_references.contracts import EventMatch, ReferencingResource
 
 from products.actions.backend.facade.enums import ACTIONS_ARRAY_JSONPATH
 from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, gated_template_enabled
@@ -38,6 +40,7 @@ __all__ = [
     "create_hog_functions",
     "has_enabled_hog_function_for_warehouse_table",
     "hog_functions_referencing_action",
+    "hog_functions_referencing_event",
     "is_hog_function_template_available",
     "warehouse_tables_with_enabled_hog_functions",
 ]
@@ -166,6 +169,37 @@ def count_hog_functions_referencing_actions(*, team_id: int, action_ids: Sequenc
             [list(action_ids), team_id],
         )
         return dict(cursor.fetchall())
+
+
+# A hog function's filters name events in `events[].id` and actions in `actions[].id`.
+_EVENT_FILTER_JSONPATH = (
+    "$ ? (exists(@.events[*] ? (@.id == $event))"
+    " || exists(@.actions[*] ? (@.id == $action_ids[*] || @.id == $action_id_strs[*])))"
+)
+
+
+def hog_functions_referencing_event(*, team_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` live hog functions of the team whose filters match on the event, newest first.
+
+    A filter on an action of `match` counts too.
+    """
+    rows = (
+        HogFunction.objects.filter(team_id=team_id, deleted=False)
+        .filter(jsonb_path_exists("filters", _EVENT_FILTER_JSONPATH, match.jsonpath_vars()))
+        .order_by("-created_at", "id")
+        .values("id", "team_id", "name", "created_at", "created_by_id")
+    )
+    return [
+        ReferencingResource(
+            id=str(row["id"]),
+            url_id=str(row["id"]),
+            team_id=row["team_id"],
+            name=row["name"],
+            created_at=row["created_at"],
+            created_by_id=row["created_by_id"],
+        )
+        for row in rows[:limit]
+    ]
 
 
 def __getattr__(name: str):
