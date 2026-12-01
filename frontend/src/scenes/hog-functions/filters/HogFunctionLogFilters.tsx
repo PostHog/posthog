@@ -35,7 +35,11 @@ export function HogFunctionLogFilters(): JSX.Element {
                                 onChange={(group) =>
                                     onChange({
                                         ...filters,
-                                        filter_group: { type: FilterLogicalOperator.And, values: [group] as never },
+                                        filter_group: {
+                                            type: FilterLogicalOperator.And,
+                                            // The API only accepts this exact shape as "no filters".
+                                            values: [group.values.length ? group : EMPTY_FILTER_GROUP] as never,
+                                        },
                                     })
                                 }
                             />
