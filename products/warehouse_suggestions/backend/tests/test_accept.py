@@ -1032,12 +1032,12 @@ class TestAcceptRowLevelIncremental(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("member_who_cannot_read_the_filtered_property", "restricted", status.HTTP_200_OK),
-            ("admin_who_reads_every_property", "admin", status.HTTP_409_CONFLICT),
+            ("member_with_a_hidden_property", "restricted", status.HTTP_400_BAD_REQUEST, "refresh_mode"),
+            ("admin_who_reads_every_property", "admin", status.HTTP_409_CONFLICT, None),
         ]
     )
-    def test_the_accept_count_reads_only_what_the_caller_can_read(
-        self, _name: str, access: PropertyAccess, expected_status: int
+    def test_only_a_caller_who_reads_every_property_gets_a_row_count(
+        self, _name: str, access: PropertyAccess, expected_status: int, expected_attr: str | None
     ) -> None:
         set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
         DataWarehouseSavedQuery.objects.filter(id=self.view.id).update(
@@ -1051,7 +1051,7 @@ class TestAcceptRowLevelIncremental(ClickhouseTestMixin, APIBaseTest):
         with patch(ROW_BUDGET, 1):
             accepted = self._accept(suggestion.id)
 
-        assert accepted["http_status"] == expected_status, accepted
+        assert (accepted["http_status"], accepted.get("attr")) == (expected_status, expected_attr), accepted
 
     def test_a_count_that_did_not_finish_blocks_accepts_only_for_the_retry_window(self) -> None:
         suggestion = self._suggest_event_rows()

@@ -9,6 +9,7 @@ from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.models.activity_logging.activity_log import Trigger
 
+from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
 from products.data_catalog.backend.facade.api import certifications_for_team, certify, deprecate, propose_certification
 from products.data_catalog.backend.facade.enums import CertificationStatus
 from products.data_modeling.backend.facade.api import (
@@ -339,6 +340,10 @@ TOO_MANY_ROWS_FOR_INCREMENTAL = (
 ROW_COUNT_NOT_FINISHED = (
     "Couldn't check how many rows this view returns. Try again later, or accept the suggestion with a full refresh."
 )
+HIDDEN_DATA_BLOCKS_ROW_COUNT = (
+    "Some data in this view is hidden from you, so its size can't be checked for an incremental refresh. "
+    "Accept the suggestion with a full refresh, or ask an admin to accept it."
+)
 OPTION_NOT_APPLICABLE = "This option does not apply to a {kind} suggestion."
 KEYS_NEED_INCREMENTAL = (
     "incremental_key, unique_key and lookback_seconds only apply to an incremental refresh. "
@@ -427,6 +432,8 @@ def _check_the_suggested_keys(suggestion: WarehouseSuggestion, config: Increment
         raise SuggestionOutdatedError(VIEW_CHANGED_SINCE_SUGGESTED)
     if not repeated_keys_are_event_duplicates(sql, config.unique_key):
         return
+    if get_restricted_properties_with_group_type_index_for_team(user=user, team_id=suggestion.team_id):
+        raise AcceptOptionRefusedError(REFRESH_MODE_FIELD, HIDDEN_DATA_BLOCKS_ROW_COUNT)
     outcome = _current_row_count(suggestion, sql, user)
     if outcome == RowCountOutcome.TOO_MANY_ROWS:
         raise SuggestionOutdatedError(TOO_MANY_ROWS_FOR_INCREMENTAL)
