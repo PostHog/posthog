@@ -16421,15 +16421,15 @@ Note: Read the Yotpo reference pages served as .md, which embed OpenAPI paths. O
 
 ## YouSign — gaps
 
-Today (12): `approvers`, `contacts`, `documents`, `followers`, `labels`, `signature_requests`, `signers`, `templates`, `users`, `workflow_session_applicants`, `workflow_sessions`, `workspaces`
+Today (22): `approvers`, `bank_account_lookup_verifications`, `company_verifications`, `contacts`, `custom_properties`, `documents`, `electronic_seal_consumption_records`, `followers`, `identification_consumption_records`, `identity_document_verifications`, `identity_video_verifications`, `invited_signer_consumption_records`, `labels`, `proof_of_address_verifications`, `signature_requests`, `signers`, `templates`, `users`, `watchlist_verifications`, `workflow_session_applicants`, `workflow_sessions`, `workspaces`
 
 Diffed against: <https://developers.yousign.com/reference/get-contacts-1>
 
 - [x] `templates (GET /templates)` — lookup resolving the template a signature request was created from (high)
-- [ ] `consumptions (GET /consumptions, GET /consumptions/detail)` — the vendor's usage metering per period, the natural volume metric for a signing workload (medium)
-- [ ] `consumption records (GET /consumptions/records/invited_signers, /identifications, /electronic_seals)` — line-item detail behind each consumption period (medium)
-- [ ] `custom properties (GET /custom_properties)` — lookup naming the custom property ids attached to signature requests (medium)
-- [ ] `identity verifications (GET /verifications/identity_documents, /companies, /bank_accounts, /proofs_of_address, /identity_videos, /watchlists)` — KYC verification outcomes per signer, an entire product surface with no coverage (medium)
+- [ ] `consumptions (GET /consumptions, GET /consumptions/detail)` — the vendor's usage metering per period, the natural volume metric for a signing workload (medium) Skipped: /consumptions is deprecated and /consumptions/detail is a period aggregate that needs a from/to range and has no row key; the consumption records tables hold the same usage per line item.
+- [x] `consumption records (GET /consumptions/records/invited_signers, /identifications, /electronic_seals)` — line-item detail behind each consumption period (medium)
+- [x] `custom properties (GET /custom_properties)` — lookup naming the custom property ids attached to signature requests (medium)
+- [x] `identity verifications (GET /verifications/identity_documents, /companies, /bank_accounts, /proofs_of_address, /identity_videos, /watchlists)` — KYC verification outcomes per signer, an entire product surface with no coverage (medium) Note: /bank_accounts is deprecated and not built; /verifications/bank_account_lookups, its replacement, is built instead.
 - [x] `workflow sessions (GET /workflow_sessions)` — identity/onboarding workflow runs and their state (medium)
 - [x] `workflow session applicants (GET /workflow_sessions/{id}/applicants)` — per-applicant outcome inside a workflow session (medium)
 - [x] `approvers (GET /signature_requests/{signatureRequestId}/approvers)` — full approver details and approval status per signature request, alongside the signers we already sync (medium)
