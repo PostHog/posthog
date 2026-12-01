@@ -13,9 +13,11 @@ TABLE = "sourcebatchstatus"
 # a BRIN scan reads all of them. Insert-only autovacuum waits for 20% growth of the partition,
 # so without it a tail poll can read up to a fifth of the day's partition.
 _INDEX_DEFINITION = "USING brin (created_at) WITH (autosummarize = on)"
-# ATTACH holds ACCESS EXCLUSIVE on the partition's new index, which blocks inserts into that
-# partition. It is metadata-only, but it must not queue inserts behind a long transaction.
-_ATTACH_LOCK_TIMEOUT = "5s"
+# ATTACH holds ACCESS EXCLUSIVE on the partition's new index, and the reverse DROP of the parent
+# index holds it on every partition. Both are metadata-only, but a lock request that waits behind a
+# long transaction queues every later status write behind it. A timeout fails the migration instead,
+# and the bin/migrate retry continues from the state the failed run left.
+_METADATA_LOCK_TIMEOUT = "5s"
 
 # Same build as 0013: an invalid ON ONLY parent, then one CONCURRENTLY index per partition,
 # attached one by one, so status writes are never locked out for the length of a build.
@@ -93,11 +95,16 @@ def _disable_timeouts(schema_editor) -> None:
     schema_editor.execute("SET statement_timeout = 0")
 
 
-def _attach(schema_editor, index_name: str) -> None:
-    # A timeout fails the migration, and the bin/migrate retry attaches the valid index it left.
-    schema_editor.execute(f"SET lock_timeout = '{_ATTACH_LOCK_TIMEOUT}'")
+def _restore_timeouts(schema_editor) -> None:
+    # The migrate command applies later migrations on the same connection.
+    schema_editor.execute("RESET lock_timeout")
+    schema_editor.execute("RESET statement_timeout")
+
+
+def _execute_metadata_ddl(schema_editor, sql: str) -> None:
+    schema_editor.execute(f"SET lock_timeout = '{_METADATA_LOCK_TIMEOUT}'")
     try:
-        schema_editor.execute(f'ALTER INDEX {INDEX_NAME} ATTACH PARTITION "{index_name}"')
+        schema_editor.execute(sql)
     finally:
         schema_editor.execute("SET lock_timeout = 0")
 
@@ -108,6 +115,13 @@ def _forward(apps, schema_editor):
         return
 
     _disable_timeouts(schema_editor)
+    try:
+        _build_and_attach_partition_indexes(schema_editor)
+    finally:
+        _restore_timeouts(schema_editor)
+
+
+def _build_and_attach_partition_indexes(schema_editor) -> None:
     for partition in _partitions(schema_editor):
         if _partition_attached(schema_editor, partition):
             continue
@@ -120,18 +134,21 @@ def _forward(apps, schema_editor):
                 f'CREATE INDEX CONCURRENTLY IF NOT EXISTS "{index_name}" ON "{partition}" {_INDEX_DEFINITION}'
             )
         # Attaching the last partition is what flips the parent index to valid.
-        _attach(schema_editor, index_name)
+        _execute_metadata_ddl(schema_editor, f'ALTER INDEX {INDEX_NAME} ATTACH PARTITION "{index_name}"')
 
 
 def _reverse(apps, schema_editor):
     if not _table_exists(schema_editor):
         return
     _disable_timeouts(schema_editor)
-    # Dropping the parent takes every attached child with it; the loop then
-    # clears children a partial forward run created but never attached.
-    schema_editor.execute(f"DROP INDEX IF EXISTS {INDEX_NAME}")
-    for partition in _partitions(schema_editor):
-        schema_editor.execute(f'DROP INDEX CONCURRENTLY IF EXISTS "{partition}_{INDEX_NAME}"')
+    try:
+        # Dropping the parent takes every attached child with it; the loop then
+        # clears children a partial forward run created but never attached.
+        _execute_metadata_ddl(schema_editor, f"DROP INDEX IF EXISTS {INDEX_NAME}")
+        for partition in _partitions(schema_editor):
+            schema_editor.execute(f'DROP INDEX CONCURRENTLY IF EXISTS "{partition}_{INDEX_NAME}"')
+    finally:
+        _restore_timeouts(schema_editor)
 
 
 class Migration(migrations.Migration):

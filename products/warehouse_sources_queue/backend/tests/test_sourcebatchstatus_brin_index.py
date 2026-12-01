@@ -30,9 +30,12 @@ UNBOUNDED_TAIL_SQL = (
 )
 CURSOR_TAIL_SQL = (
     f"SELECT {TAIL_COLUMNS} FROM sourcebatchstatus "
-    "WHERE created_at > %(cursor)s::timestamptz - %(overlap)s::interval AND created_at <= %(upper)s::timestamptz "
+    "WHERE created_at > %(cursor)s::timestamptz - interval '30 seconds' AND created_at <= now() "
     "ORDER BY created_at"
 )
+# The same query as a poll at poll_time would run it. The fixture's now() is hours past the partition
+# boundary, so only this form can show a poller that keeps up as the overlap crosses midnight.
+POLL_AT_TAIL_SQL = CURSOR_TAIL_SQL.replace("now()", "%(poll_time)s::timestamptz")
 
 
 class _SchemaEditor:
@@ -176,19 +179,36 @@ class TestSourceBatchStatusBrinMigration:
         finally:
             conn.execute("DROP TABLE sourcebatchstatus_later")
 
-    def test_rerun_after_a_partial_build_attaches_the_leftover_and_is_idempotent(self, layout):
+    @pytest.mark.parametrize("leftover", ["valid_unattached", "invalid_from_failed_concurrent_build"])
+    def test_rerun_after_a_partial_build_repairs_the_leftover_and_is_idempotent(self, layout, leftover):
         conn = layout["conn"]
         editor = _SchemaEditor(conn)
+        leftover_name = f"sourcebatchstatus_next_{INDEX_NAME}"
+        next_day = layout["boundary"] + timedelta(days=1, seconds=1)
 
-        # A run that built one partition's index and stopped before it attached it.
         _migration._reverse(None, editor)
-        conn.execute(
-            f'CREATE INDEX "sourcebatchstatus_next_{INDEX_NAME}" ON sourcebatchstatus_next {_migration._INDEX_DEFINITION}'
-        )
-        _migration._forward(None, editor)
-        _migration._forward(None, editor)
+        if leftover == "valid_unattached":
+            conn.execute(f'CREATE INDEX "{leftover_name}" ON sourcebatchstatus_next {_migration._INDEX_DEFINITION}')
+        else:
+            # A CONCURRENTLY build that fails leaves its index behind as invalid, under the same name.
+            conn.execute(
+                "INSERT INTO sourcebatchstatus (batch_id, job_state, created_at) "
+                "VALUES (gen_random_uuid(), 'executing', %(at)s), (gen_random_uuid(), 'executing', %(at)s)",
+                {"at": next_day},
+            )
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                conn.execute(
+                    f'CREATE UNIQUE INDEX CONCURRENTLY "{leftover_name}" ON sourcebatchstatus_next (job_state)'
+                )
+            assert not _migration._index_valid(editor, leftover_name)
+        try:
+            _migration._forward(None, editor)
+            _migration._forward(None, editor)
+        finally:
+            conn.execute("DELETE FROM sourcebatchstatus_next")
 
         assert set(_attached_children(conn)) == _partitions(conn)
+        assert _migration._index_valid(editor, leftover_name)
         assert _parent_index_valid(conn)
 
 
@@ -197,7 +217,6 @@ class TestTailQueryPlan:
     @pytest.mark.parametrize(
         "cursor_offset, expected",
         [
-            pytest.param(None, {"sourcebatchstatus_current"}, id="bounded_by_now"),
             pytest.param(timedelta(hours=3), {"sourcebatchstatus_current"}, id="cursor_mid_partition"),
             pytest.param(
                 timedelta(seconds=10),
@@ -207,17 +226,41 @@ class TestTailQueryPlan:
             pytest.param(timedelta(seconds=30), {"sourcebatchstatus_current"}, id="overlap_ends_exactly_at_boundary"),
         ],
     )
-    def test_tail_prunes_to_the_cursor_partitions_and_reads_them_through_brin(self, layout, cursor_offset, expected):
-        conn, boundary = layout["conn"], layout["boundary"]
-        if cursor_offset is None:
-            scans = _scanned_partitions(conn, BOUNDED_TAIL_SQL)
-        else:
-            cursor = boundary + cursor_offset
-            params = {"cursor": cursor, "overlap": "30 seconds", "upper": cursor + timedelta(seconds=5)}
-            scans = _scanned_partitions(conn, CURSOR_TAIL_SQL, params)
+    def test_steady_tail_prunes_to_the_cursor_partitions_and_reads_them_through_brin(
+        self, layout, cursor_offset, expected
+    ):
+        cursor = layout["boundary"] + cursor_offset
+        params = {"cursor": cursor, "poll_time": cursor + timedelta(seconds=5)}
+        scans = _scanned_partitions(layout["conn"], POLL_AT_TAIL_SQL, params)
 
         assert set(scans) == expected
         assert all(_uses_brin(scan) for scan in scans.values())
+
+    def test_tail_bounded_by_now_reads_only_the_current_partition_through_brin(self, layout):
+        scans = _scanned_partitions(layout["conn"], BOUNDED_TAIL_SQL)
+
+        assert set(scans) == {"sourcebatchstatus_current"}
+        assert _uses_brin(scans["sourcebatchstatus_current"])
+
+    @pytest.mark.parametrize(
+        "cursor_offset, expected",
+        [
+            pytest.param(
+                -timedelta(hours=3),
+                {"sourcebatchstatus_previous", "sourcebatchstatus_current"},
+                id="cursor_in_previous_partition",
+            ),
+            pytest.param(
+                -timedelta(days=1, hours=1),
+                {"sourcebatchstatus_default", "sourcebatchstatus_previous", "sourcebatchstatus_current"},
+                id="cursor_before_the_oldest_partition",
+            ),
+        ],
+    )
+    def test_stale_cursor_keeps_every_partition_up_to_now(self, layout, cursor_offset, expected):
+        scans = _scanned_partitions(layout["conn"], CURSOR_TAIL_SQL, {"cursor": layout["boundary"] + cursor_offset})
+
+        assert set(scans) == expected
 
     def test_without_an_upper_bound_the_default_and_future_partitions_stay_in_the_plan(self, layout):
         scans = _scanned_partitions(layout["conn"], UNBOUNDED_TAIL_SQL)

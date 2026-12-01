@@ -123,7 +123,9 @@ New partitions need no extra step: when the partition-management workflow create
 ### Tailing `sourcebatchstatus`
 
 Migration `0015_sourcebatchstatus_created_at_brin_idx` adds the BRIN index `sbs_created_at_brin_idx` on `sourcebatchstatus (created_at)`, so a reader can tail new status rows (the warehouse sources admin app's live view).
-Status rows arrive in about `created_at` order, so each block range covers a narrow time span. The index is a few pages per daily partition, and an insert changes it only when a block range is summarized.
+Status rows arrive in about `created_at` order, so each block range covers a narrow time span, and the index is a few pages per daily partition.
+Most inserts go to the last block range, which is not summarized yet, so they do not change the index.
+An insert into a summarized range changes the index only when its `created_at` falls outside the summary of that range.
 The index uses the default `pages_per_range` (128) and `autosummarize = on`.
 Without `autosummarize`, block ranges written after the last vacuum stay unsummarized, and a BRIN scan reads all of them.
 A tail query must bound `created_at` on both sides:
@@ -137,9 +139,15 @@ ORDER BY created_at
 ```
 
 Without the upper bound, the plan also keeps the DEFAULT partition and every pre-created future partition, because those hold the range above the last daily partition.
-With it, Postgres prunes to the partition of the cursor, or to two partitions when the overlap crosses midnight UTC.
+With it, a poller that keeps up reads one partition, or two partitions when the overlap crosses midnight UTC.
+The plan keeps every partition from the cursor to `now()`, so a stale cursor reads more partitions. A cursor older than the oldest daily partition also keeps the DEFAULT partition.
 Take the next cursor from the last row that the query returns, not from `now()`, so a row that commits late is read again inside the overlap.
 `TestTailQueryPlan` in `tests/test_sourcebatchstatus_brin_index.py` pins this plan shape.
+
+The tail is best effort, because not every status row is dated at its insert time.
+A shutdown marker (`MARK_SHUTDOWN_INTERRUPTIONS_SQL` in `core/jobs_db.py`) gets the start time of its attempt as `created_at`, which can be minutes before the insert.
+A poller whose cursor is already past that time does not see the marker.
+A reader that must show the current state of a batch reads `latest_state` on `sourcebatch`, and uses the tail only to find which batches changed.
 
 ### What we left out
 
