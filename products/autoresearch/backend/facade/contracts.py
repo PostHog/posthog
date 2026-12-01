@@ -325,6 +325,9 @@ class TrainingRun:
     reader_summary: str | None
     headline: str | None
     next_steps: list[str] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
     error: str
     started_at: datetime | None
@@ -538,6 +541,9 @@ class TrainingRunHistoryEntry:
     iteration_count: int
     completed_at: datetime | None
     summary: dict[str, Any] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
 
 

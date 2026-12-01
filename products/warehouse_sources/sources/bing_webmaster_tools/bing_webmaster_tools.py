@@ -32,6 +32,14 @@ MAX_SUGGESTED_SITES = 3
 # table cannot use up the per-key quota that every other table of the source shares.
 MAX_PAGE_QUERY_STATS_PAGES = 100
 
+# `url_links` sends GetUrlLinks once per page of results for each linked page, so it is capped the
+# same way: only the site's pages with the most inbound links, and a bounded number of result pages
+# for each one. The GetLinkCounts walk that ranks the pages is bounded too, so one sync cannot spend
+# the per-key quota on ranking alone.
+MAX_URL_LINKS_PAGES = 100
+MAX_URL_LINKS_RESULT_PAGES = 10
+MAX_URL_LINKS_RANKING_PAGES = 100
+
 # ThrottleUser counts requests per API key and ThrottleIP per caller address. Neither fault says
 # when its window resets, and an immediate retry only spends more of the same quota. Wait this long
 # before the next activity attempt instead (the activity clamps it to its own maximum).
@@ -348,6 +356,21 @@ def _top_pages(page_stats: list[dict[str, Any]], limit: int) -> list[str]:
     return sorted(totals, key=lambda page: totals[page], reverse=True)[:limit]
 
 
+def _is_rejected_page(exc: BingWebmasterToolsError, method: str) -> bool:
+    """Whether Bing refused a per-page call for a page that another call just listed.
+
+    GetPageStats and GetPageQueryStats can disagree about which of a site's pages are valid: Bing
+    rejects some pages GetPageStats itself just listed, either with an ApiFault or with a non-JSON
+    (often empty) body for that one page. Callers skip that one page rather than losing every other
+    page's rows to a page Bing won't serve. `_request_payload` appends the fault message verbatim
+    (observed as the API's own "ERROR!!! InvalidUrl" wording), so anchor on the suffix rather than a
+    bare substring match that could also catch an unrelated fault mentioning a URL. The non-JSON
+    message names the method literally, so an exact match is just as safe.
+    """
+    message = str(exc)
+    return message.endswith("InvalidUrl") or message == f"Bing Webmaster Tools {method} returned a non-JSON response"
+
+
 def _page_query_stats_batches(
     session: requests.Session, api_key: str, site_url: str, logger: FilteringBoundLogger
 ) -> Iterator[list[dict[str, Any]]]:
@@ -358,21 +381,9 @@ def _page_query_stats_batches(
         try:
             items = _request(session, api_key, "GetPageQueryStats", {"siteUrl": site_url, "page": json.dumps(page)})
         except BingWebmasterToolsError as exc:
-            # GetPageStats and GetPageQueryStats can disagree about which of a site's pages are
-            # valid: Bing rejects some pages GetPageStats itself just listed, either with an
-            # ApiFault or with a non-JSON (often empty) body for that one page. Skip that one page
-            # rather than losing every other page's stats to a page Bing won't serve.
-            # `_request_payload` appends the fault message verbatim (observed as the API's own
-            # "ERROR!!! InvalidUrl" wording), so anchor on the suffix rather than a bare substring
-            # match that could also catch an unrelated fault mentioning a URL. The non-JSON message
-            # names the method literally, so an exact match is just as safe.
-            message = str(exc)
-            if not (
-                message.endswith("InvalidUrl")
-                or message == "Bing Webmaster Tools GetPageQueryStats returned a non-JSON response"
-            ):
+            if not _is_rejected_page(exc, "GetPageQueryStats"):
                 raise
-            logger.warning("Bing Webmaster Tools rejected a page", site_url=site_url, page=page, reason=message)
+            logger.warning("Bing Webmaster Tools rejected a page", site_url=site_url, page=page, reason=str(exc))
             continue
         rows = _stats_rows(items, site_url, "page_query_stats", logger)
         for row in rows:
@@ -381,21 +392,119 @@ def _page_query_stats_batches(
             yield rows
 
 
-def _link_count_batches(session: requests.Session, api_key: str, site_url: str) -> Iterator[list[dict[str, Any]]]:
-    """Walk GetLinkCounts, which pages through `{"Links": [...], "TotalPages": n}` with a zero-based `page`."""
+def _paged_items(
+    session: requests.Session,
+    api_key: str,
+    method: str,
+    items_key: str,
+    params: dict[str, str],
+    max_pages: int | None = None,
+    logger: FilteringBoundLogger | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    """Walk a method that pages through `{items_key: [...], "TotalPages": n}` with a zero-based `page`."""
     page = 0
     while True:
-        data = _request_payload(session, api_key, "GetLinkCounts", {"siteUrl": site_url, "page": str(page)})
-        links = data.get("Links") if isinstance(data, dict) else None
-        if not isinstance(links, list):
-            raise BingWebmasterToolsError("Bing Webmaster Tools GetLinkCounts returned an unexpected response shape")
-        rows = _url_rows([link for link in links if isinstance(link, dict)], site_url)
-        if rows:
-            yield rows
+        data = _request_payload(session, api_key, method, {**params, "page": str(page)})
+        items = data.get(items_key) if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise BingWebmasterToolsError(f"Bing Webmaster Tools {method} returned an unexpected response shape")
+        yield [item for item in items if isinstance(item, dict)]
         page += 1
         total_pages = data.get("TotalPages")
-        if not links or not isinstance(total_pages, int) or page >= total_pages:
+        if not items or not isinstance(total_pages, int) or page >= total_pages:
             return
+        if max_pages is not None and page >= max_pages:
+            if logger is not None:
+                logger.warning(
+                    "Bing Webmaster Tools page cap reached", method=method, max_pages=max_pages, total_pages=total_pages
+                )
+            return
+
+
+def _link_count_batches(session: requests.Session, api_key: str, site_url: str) -> Iterator[list[dict[str, Any]]]:
+    for links in _paged_items(session, api_key, "GetLinkCounts", "Links", {"siteUrl": site_url}):
+        rows = _url_rows(links, site_url)
+        if rows:
+            yield rows
+
+
+def _top_linked_pages(
+    session: requests.Session, api_key: str, site_url: str, limit: int, logger: FilteringBoundLogger
+) -> list[str]:
+    """The `limit` pages with the most inbound links, as GetLinkCounts counts them. Ties keep Bing's order."""
+    counts: dict[str, int] = {}
+    for links in _paged_items(
+        session,
+        api_key,
+        "GetLinkCounts",
+        "Links",
+        {"siteUrl": site_url},
+        max_pages=MAX_URL_LINKS_RANKING_PAGES,
+        logger=logger.bind(site_url=site_url),
+    ):
+        for link in links:
+            url = link.get("Url")
+            if isinstance(url, str) and url and url not in counts:
+                counts[url] = _count(link.get("Count"))
+    if len(counts) > limit:
+        logger.info(
+            "Bing Webmaster Tools url_links keeps only the most linked pages",
+            site_url=site_url,
+            linked_pages=len(counts),
+            kept=limit,
+        )
+    return sorted(counts, key=lambda url: counts[url], reverse=True)[:limit]
+
+
+def _url_link_rows(
+    details: list[dict[str, Any]], page: str, site_url: str, seen: set[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    rows = []
+    for detail in details:
+        url = detail.get("Url")
+        if not isinstance(url, str) or not url:
+            continue
+        # `anchor_text` is part of the primary key, so a missing one becomes "" rather than null.
+        anchor_text = detail.get("AnchorText")
+        anchor_text = anchor_text if isinstance(anchor_text, str) else ""
+        # The same referring link can show up on more than one page of results.
+        if (url, anchor_text) in seen:
+            continue
+        seen.add((url, anchor_text))
+        rows.append({"page": page, "url": url, "anchor_text": anchor_text, "site_url": site_url})
+    return rows
+
+
+def _url_link_batches(
+    session: requests.Session, api_key: str, site_url: str, logger: FilteringBoundLogger
+) -> Iterator[list[dict[str, Any]]]:
+    """Fan out GetUrlLinks over the site's top linked pages, as listed by GetLinkCounts."""
+    for page in _top_linked_pages(session, api_key, site_url, MAX_URL_LINKS_PAGES, logger):
+        seen: set[tuple[str, str]] = set()
+        # Like `page` on GetPageQueryStats, the JSON endpoint documents `link` as a quoted JSON string literal.
+        params = {"siteUrl": site_url, "link": json.dumps(page)}
+        result_pages_read = 0
+        try:
+            for details in _paged_items(
+                session,
+                api_key,
+                "GetUrlLinks",
+                "Details",
+                params,
+                max_pages=MAX_URL_LINKS_RESULT_PAGES,
+                logger=logger.bind(site_url=site_url, page=page),
+            ):
+                result_pages_read += 1
+                rows = _url_link_rows(details, page, site_url, seen)
+                if rows:
+                    yield rows
+        except BingWebmasterToolsError as exc:
+            # Only an explicit InvalidUrl fault on the first result page marks the page as one Bing
+            # won't serve. Anything else fails the sync: this table is a full refresh, so a skipped
+            # page would drop its links from the warehouse.
+            if result_pages_read > 0 or not str(exc).endswith("InvalidUrl"):
+                raise
+            logger.warning("Bing Webmaster Tools rejected a page", site_url=site_url, page=page, reason=str(exc))
 
 
 def get_rows(
@@ -422,6 +531,9 @@ def get_rows(
             continue
         if config.method == "GetLinkCounts":
             yield from _link_count_batches(session, api_key, site_url)
+            continue
+        if config.method == "GetUrlLinks":
+            yield from _url_link_batches(session, api_key, site_url, logger)
             continue
 
         items = _request(session, api_key, config.method, {"siteUrl": site_url})
