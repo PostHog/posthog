@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     SourceDriver,
     UnexpectedRequest,
     always,
+    error_message_matches,
     scripted_network,
 )
 from products.warehouse_sources.sources.tally._config import TallySourceConfig
@@ -189,9 +190,6 @@ class TestFanOut:
         assert result.requests[1].param("page") == "3"
 
 
-NULL_BODY = ScriptedResponse(body=b"null", headers={"Content-Type": "application/json"})
-
-
 def _analytics_responses(path: str, body: ScriptedResponse) -> dict[str, list[ScriptedResponse]]:
     # Every analytics endpoint requires `period`; without it Tally rejects the request.
     return {
@@ -221,10 +219,10 @@ class TestFormAnalytics:
                 [],
             ),
             (
-                "dimensions_one_row_per_value_and_null_breakdown_skipped",
+                "dimensions_one_row_per_value_and_null_or_scalar_keys_skipped",
                 "form_analytics_dimensions",
                 "dimensions",
-                _resp({"browser": {"Chrome": 5, "Firefox": 2}, "country": {"BE": 7}, "language": None}),
+                _resp({"browser": {"Chrome": 5, "Firefox": 2}, "country": {"BE": 7}, "language": None, "total": 14}),
                 [
                     {"formId": "F1", "dimension": "browser", "value": "Chrome", "visits": 5},
                     {"formId": "F1", "dimension": "browser", "value": "Firefox", "visits": 2},
@@ -255,7 +253,13 @@ class TestFormAnalytics:
                     }
                 ],
             ),
-            ("drop_off_null_body_yields_nothing", "form_analytics_drop_off", "drop-off", NULL_BODY, []),
+            (
+                "drop_off_null_data_yields_nothing",
+                "form_analytics_drop_off",
+                "drop-off",
+                _resp({"data": None, "dataAvailableSince": None}),
+                [],
+            ),
         ]
     )
     def test_rows_per_form(
@@ -283,6 +287,8 @@ class TestFormAnalytics:
         assert isinstance(result.raised, ValueError)
         assert endpoint in str(result.raised)
         assert result.rows == []
+        # Every retry gets the same body, so the error must be classified as non-retryable.
+        assert error_message_matches(str(result.raised), TallySource().get_non_retryable_errors())
 
 
 class TestWebhookSecrets:

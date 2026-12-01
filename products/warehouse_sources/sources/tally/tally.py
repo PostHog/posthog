@@ -25,6 +25,8 @@ from products.warehouse_sources.sources.sdk import (
     validate_via_probe,
 )
 from products.warehouse_sources.sources.tally.settings import (
+    FORM_ANALYTICS_DIMENSIONS,
+    SHAPE_ERROR_MARKER,
     SUBMISSION_FILTER_COMPLETED,
     TALLY_API_VERSION_2026_08_04,
     TALLY_BASE_URL,
@@ -104,8 +106,7 @@ def _redact_row_fields(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], di
 def _shape_error(endpoint: str, row: dict[str, Any]) -> ValueError:
     keys = sorted(key for key in row if key != "formId")[:20]
     return ValueError(
-        f"Tally {endpoint} response did not have the expected shape (body keys: {keys}). "
-        "The API response shape may have changed."
+        f"Tally {endpoint} {SHAPE_ERROR_MARKER} (body keys: {keys}). The API response shape may have changed."
     )
 
 
@@ -124,9 +125,9 @@ def _time_series_rows(endpoint: str, row: dict[str, Any]) -> list[dict[str, Any]
 
 def _dimension_rows(endpoint: str, row: dict[str, Any]) -> list[dict[str, Any]]:
     """Turn `{"browser": {"Chrome": 12}, ...}` into one row per (dimension, value) pair."""
-    breakdowns = {key: value for key, value in row.items() if key != "formId" and value is not None}
-    if not all(isinstance(breakdown, dict) for breakdown in breakdowns.values()):
+    if any(row.get(key) is not None and not isinstance(row.get(key), dict) for key in FORM_ANALYTICS_DIMENSIONS):
         raise _shape_error(endpoint, row)
+    breakdowns = {key: value for key, value in row.items() if key != "formId" and isinstance(value, dict)}
     return [
         {"formId": row["formId"], "dimension": dimension, "value": value, "visits": visits}
         for dimension, breakdown in breakdowns.items()

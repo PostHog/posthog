@@ -24,6 +24,8 @@ from products.warehouse_sources.sources.tally._config import TallySourceConfig
 from products.warehouse_sources.sources.tally.settings import (
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    OFF_BY_DEFAULT,
+    SHAPE_ERROR_MARKER,
     SUBMISSION_FILTER_ALL,
     SUBMISSION_FILTER_COMPLETED,
     TALLY_API_VERSION_2025_02_01,
@@ -114,6 +116,7 @@ Submissions are fetched one form at a time and Tally allows 100 requests per min
         return {
             "401 Client Error: Unauthorized for url: https://api.tally.so": "Your Tally API key is invalid or has been revoked. Create a new key in your Tally settings, then reconnect.",
             "403 Client Error: Forbidden for url: https://api.tally.so": "Your Tally API key does not have access to this data. Reconnect with a key from an account that can see these forms.",
+            SHAPE_ERROR_MARKER: "Tally changed the format of its form analytics data, so this table can't sync. Turn off this table until it supports the new format.",
         }
 
     def get_schemas(
@@ -133,7 +136,13 @@ Submissions are fetched one form at a time and Tally allows 100 requests per min
 
         # `submissions` is merge-only: `startDate` is inclusive, so an append sync would re-write
         # the watermark's own rows as duplicates.
-        return build_endpoint_schemas(ENDPOINTS, incremental_fields, names, merge_only=("submissions",))
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            incremental_fields,
+            names,
+            merge_only=("submissions",),
+            should_sync_default=dict.fromkeys(OFF_BY_DEFAULT, False),
+        )
 
     def validate_credentials(
         self,

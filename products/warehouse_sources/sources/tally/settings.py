@@ -39,6 +39,14 @@ FORM_ANALYTICS_PERIOD = "all"
 # "drop_off": `data` lists the questions, one row per question with the body's data window merged in.
 RowShape = Literal["time_series", "dimensions", "drop_off"]
 
+# The breakdowns Tally documents on /analytics/dimensions. Other dict-valued keys are kept as new
+# breakdowns, and scalar keys are ignored, so an additive field does not break the table.
+FORM_ANALYTICS_DIMENSIONS = ("source", "browser", "os", "device", "country", "city", "language")
+
+# A shape error from the analytics row shapers starts with this text. It is listed as non-retryable,
+# because every retry gets the same body.
+SHAPE_ERROR_MARKER = "response did not have the expected shape"
+
 
 @dataclass(frozen=False)
 class TallyEndpointConfig:
@@ -247,6 +255,15 @@ TALLY_ENDPOINTS: dict[str, TallyEndpointConfig] = {
 }
 
 ENDPOINTS = tuple(TALLY_ENDPOINTS)
+
+# Each of these sends one more request per form, and Tally allows 100 requests per minute per key,
+# so they stay off until a user selects them.
+OFF_BY_DEFAULT = (
+    "form_analytics_visits",
+    "form_analytics_submissions",
+    "form_analytics_dimensions",
+    "form_analytics_drop_off",
+)
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: config.incremental_fields for name, config in TALLY_ENDPOINTS.items()
