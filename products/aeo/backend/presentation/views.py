@@ -27,6 +27,8 @@ from posthog.permissions import (
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOBrandDetailSustainedRateThrottle,
+    AEOLastRunBurstRateThrottle,
+    AEOLastRunSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
     AEOSearchDetailBurstRateThrottle,
@@ -47,6 +49,7 @@ from products.aeo.backend.facade.api import (
     create_visibility_dashboard,
     get_brand,
     get_brand_detail,
+    get_last_run,
     get_prompt,
     get_prompt_check,
     get_prompt_set_movers,
@@ -122,6 +125,7 @@ from products.aeo.backend.facade.contracts import (
     EngineSetting,
     EngineSettingUpdate,
     InvalidDateRangeError,
+    LastRun,
     OutOfAICreditsError,
     PageMover,
     Prompt,
@@ -2505,6 +2509,17 @@ class AEOEngineSettingSerializer(DataclassSerializer):
         }
 
 
+class AEOLastRunSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = LastRun
+        ref_name = "AEOLastRun"
+        extra_kwargs = {
+            "ended_at": {
+                "help_text": "When the project's latest run finished checking prompts and counting the results. Null before any run has finished."
+            },
+        }
+
+
 class AEOEngineSettingUpdateRequestSerializer(serializers.Serializer):
     enabled = serializers.BooleanField(
         required=False, help_text="Whether the daily run checks the project's prompts on this engine."
@@ -2518,7 +2533,7 @@ class AEOEngineSettingUpdateRequestSerializer(serializers.Serializer):
 
 class AEOEngineViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     scope_object = "web_analytics"
-    scope_object_read_actions = ["list"]
+    scope_object_read_actions = ["list", "last_run"]
     scope_object_write_actions = ["partial_update"]
     pagination_class = None
 
@@ -2531,6 +2546,23 @@ class AEOEngineViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     )
     def list(self, request: Request, **kwargs: Any) -> Response:
         return Response(AEOEngineSettingSerializer(list_engine_settings(self.team_id), many=True).data)
+
+    @validated_request(
+        operation_id="aeo_engines_last_run",
+        summary="Get when the AEO engines last ran",
+        description="Gets when the project's latest run finished, so a report can say how fresh its counts are. Read with the engine list, which says how often each engine runs.",
+        responses={200: AEOLastRunSerializer},
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="last_run",
+        pagination_class=None,
+        throttle_classes=[AEOLastRunBurstRateThrottle, AEOLastRunSustainedRateThrottle],
+    )
+    def last_run(self, request: Request, **kwargs: Any) -> Response:
+        return Response(AEOLastRunSerializer(get_last_run(self.team_id)).data)
 
     @validated_request(
         request_serializer=AEOEngineSettingUpdateRequestSerializer,
