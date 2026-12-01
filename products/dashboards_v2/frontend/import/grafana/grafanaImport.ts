@@ -1,9 +1,8 @@
-import { type Dashboard, GRID, type GridTab, type Tile } from '../dashboard/document/dashboardTypes'
-import { timeFilter } from '../filters/time/timeFilterSpec'
-import type { ChartConfig } from '../panels/chart/chartSpec'
-import type { MetricOptions } from '../panels/chart/viz/metric/metricSpec'
-import { MAX_QUERY_TEXT, type PanelQuery, panelQuerySchema } from '../query/querySchema'
-import { fromV2 } from './grafanaV2'
+import { type Dashboard, GRID, type GridTab, type Tile } from '../../dashboard/document/dashboardTypes'
+import { timeFilter } from '../../filters/time/timeFilterSpec'
+import type { ChartConfig } from '../../panels/chart/chartSpec'
+import type { MetricOptions } from '../../panels/chart/viz/metric/metricSpec'
+import { MAX_QUERY_TEXT, type PanelQuery, panelQuerySchema } from '../../query/querySchema'
 import {
     type ImportResult,
     type ImportedVariable,
@@ -14,13 +13,17 @@ import {
     MAX_TARGETS,
     chartPanel,
     idMaker,
+    int,
+    type Json,
+    shownAs,
     importedTile,
     inline,
     isBoardTime,
     notePanel,
+    own,
     reportBuilder,
-} from './importReport'
-import { own } from './nrql'
+} from '../core/importReport'
+import { GRAFANA_COLUMNS, fromV2 } from './grafanaV2'
 import {
     fillVariables,
     fixLogqlWindows,
@@ -39,25 +42,31 @@ import {
  * becomes a note that says why and keeps the original queries, and the report lists every tile.
  */
 
-type Json = any // eslint-disable-line @typescript-eslint/no-explicit-any
-
 const VIZ: Record<string, { type: string; lossy?: string }> = {
     timeseries: { type: 'line' },
     graph: { type: 'line' },
     barchart: { type: 'bar' },
     stat: { type: 'metric' },
     singlestat: { type: 'metric' },
-    gauge: { type: 'metric', lossy: 'There is no gauge chart yet, so it shows as a number.' },
-    bargauge: { type: 'metric', lossy: 'There is no bar gauge yet, so it shows as a number.' },
-    table: { type: 'bar', lossy: 'There is no table chart yet, so it shows as bars.' },
-    'table-old': { type: 'bar', lossy: 'There is no table chart yet, so it shows as bars.' },
-    piechart: { type: 'bar', lossy: 'There is no pie chart yet, so it shows as bars.' },
-    histogram: { type: 'bar', lossy: 'There is no histogram yet, so it shows as bars.' },
-    'state-timeline': { type: 'line', lossy: 'There is no state timeline yet, so it shows as lines.' },
-    'status-history': { type: 'line', lossy: 'There is no status history yet, so it shows as lines.' },
-    trend: { type: 'line', lossy: 'There is no trend chart yet, so it shows as lines.' },
-    xychart: { type: 'line', lossy: 'There is no XY chart yet, so it shows as lines.' },
+    gauge: { type: 'metric', lossy: shownAs('gauge chart', 'a number') },
+    bargauge: { type: 'metric', lossy: shownAs('bar gauge', 'a number') },
+    table: { type: 'bar', lossy: shownAs('table chart', 'bars') },
+    'table-old': { type: 'bar', lossy: shownAs('table chart', 'bars') },
+    piechart: { type: 'bar', lossy: shownAs('pie chart', 'bars') },
+    histogram: { type: 'bar', lossy: shownAs('histogram', 'bars') },
+    'state-timeline': { type: 'line', lossy: shownAs('state timeline', 'lines') },
+    'status-history': { type: 'line', lossy: shownAs('status history', 'lines') },
+    trend: { type: 'line', lossy: shownAs('trend chart', 'lines') },
+    xychart: { type: 'line', lossy: shownAs('XY chart', 'lines') },
 }
+
+// A datasource referenced by name, matched by what the name says it is.
+const DATASOURCE_HINTS: [RegExp, string][] = [
+    [/loki/, 'loki'],
+    [/clickhouse/, 'grafana-clickhouse-datasource'],
+    [/cloudwatch/, 'cloudwatch'],
+    [/prom|victoria|vm|mimir|thanos|cortex/, 'prometheus'],
+]
 
 const PROMETHEUS = new Set([
     'prometheus',
@@ -81,9 +90,6 @@ const DATASOURCE_NAMES: Record<string, string> = {
 const GRAFANA_ROW_PX = 38
 const toRows = (grafanaRows: number): number => Math.round((grafanaRows * GRAFANA_ROW_PX) / (GRID.rowPx + GRID.gapPx))
 
-const int = (value: unknown, fallback: number): number =>
-    Number.isFinite(Number(value)) ? Math.round(Number(value)) : fallback
-
 function metricFormat(unit: unknown): MetricOptions['format'] | undefined {
     if (unit === 'percent' || unit === 'percentunit') {
         return 'percentage'
@@ -105,9 +111,12 @@ const escapeRegex = (value: string): string => escapeString(value.replace(/[$^*{
 /** A variable's saved value, as text a query can hold. `All` becomes the variable's all value, or a match-all regex. */
 function variableValue(variable: Json): string | undefined {
     const current = variable.current?.value
-    const values = (Array.isArray(current) ? current : current === undefined || current === null ? [] : [current]).map(
-        String
-    )
+    let values: string[] = []
+    if (Array.isArray(current)) {
+        values = current.map(String)
+    } else if (current !== undefined && current !== null) {
+        values = [String(current)]
+    }
     if (values.length === 0) {
         return typeof variable.query === 'string' && variable.type !== 'query'
             ? variable.query.split(',')[0]?.trim()
@@ -132,12 +141,12 @@ type ImportedTarget = { refId: string; query: PanelQuery; legend?: string }
 type OriginalQuery = { language: string; text: string }
 
 function tilePlace(gridPos: Json, top: number): Tile['place'] {
-    const x = Math.min(23, Math.max(0, int(gridPos.x, 0)))
+    const x = Math.min(GRAFANA_COLUMNS - 1, Math.max(0, int(gridPos.x, 0)))
     const y = Math.max(0, int(gridPos.y, 0) - top)
     return {
         x,
         y: toRows(y),
-        w: Math.min(24 - x, Math.max(1, int(gridPos.w, 12))),
+        w: Math.min(GRAFANA_COLUMNS - x, Math.max(1, int(gridPos.w, 12))),
         h: Math.max(1, toRows(y + Math.max(1, int(gridPos.h, 8))) - toRows(y)),
     }
 }
@@ -361,10 +370,10 @@ function convertPanel(panel: Json, converter: Converter, top: number): Tile {
             ...targets.map((t) => ({ language: t.query.language, text: String(t.query.query) })),
             ...skipped,
         ]
-        return done(notePanel(title, `**Not supported yet:** ${inline(panel.type)}`, original), 'unsupported')
+        return done(notePanel(title, `**Not supported yet:** \`${inline(panel.type)}\``, original), 'unsupported')
     }
     if (targets.length === 0) {
-        const heading = `**Not supported yet:** this ${inline(panel.type)} panel has no query PostHog can run.`
+        const heading = `**Not supported yet:** this \`${inline(panel.type)}\` panel has no query PostHog can run.`
         return done(notePanel(title, heading, skipped), 'unsupported')
     }
     if (viz.lossy) {
@@ -444,13 +453,18 @@ function legacyRows(rows: Json[]): Json[] {
     return rows.flatMap((row) => {
         const out: Json[] = []
         if (row?.title && row.showTitle) {
-            out.push({ type: 'row', title: row.title, collapsed: row.collapse, gridPos: { x: 0, y: y++, w: 24, h: 1 } })
+            out.push({
+                type: 'row',
+                title: row.title,
+                collapsed: row.collapse,
+                gridPos: { x: 0, y: y++, w: GRAFANA_COLUMNS, h: 1 },
+            })
         }
         const h = Math.max(4, Math.round((parseInt(String(row?.height ?? 250), 10) || 250) / 30))
         let x = 0
         for (const panel of row?.panels ?? []) {
-            const w = Math.max(1, Math.min(24, Math.round((Number(panel.span) || 12) * 2)))
-            if (x + w > 24) {
+            const w = Math.max(1, Math.min(GRAFANA_COLUMNS, Math.round((Number(panel.span) || 12) * 2)))
+            if (x + w > GRAFANA_COLUMNS) {
                 x = 0
                 y += h
             }
@@ -470,8 +484,13 @@ export function grafanaRoot(input: Json): Json {
     return root
 }
 
-export function isGrafanaV2(root: Json): boolean {
+function isGrafanaV2(root: Json): boolean {
     return !!root?.elements && !!root?.layout && !root?.panels
+}
+
+export function isGrafana(input: unknown): boolean {
+    const root = grafanaRoot(input)
+    return !!root && (Array.isArray(root.panels) || Array.isArray(root.rows) || isGrafanaV2(root))
 }
 
 export function importGrafana(input: unknown): ImportResult {
@@ -518,15 +537,7 @@ export function importGrafana(input: unknown): ImportResult {
         if (lowered.startsWith('-- ')) {
             return undefined
         }
-        return lowered.includes('loki')
-            ? 'loki'
-            : lowered.includes('clickhouse')
-              ? 'grafana-clickhouse-datasource'
-              : lowered.includes('cloudwatch')
-                ? 'cloudwatch'
-                : /prom|victoria|vm|mimir|thanos|cortex/.test(lowered)
-                  ? 'prometheus'
-                  : undefined
+        return DATASOURCE_HINTS.find(([pattern]) => pattern.test(lowered))?.[1]
     }
     const datasourceType = (datasource: Json): string | undefined => {
         if (datasource === null || datasource === undefined) {

@@ -30,6 +30,7 @@ import {
     MenuLabel,
 } from '@posthog/quill'
 
+import { TILE_PLACEHOLDER_CLASS } from '../tiles/core/tileParts'
 import type { MenuAction } from './menuAction'
 import { MenuActionList, type MenuParts } from './MenuActionList'
 
@@ -75,9 +76,6 @@ function whileLoading(action: MenuAction): MenuAction {
     }
     return { ...action, disabledReason: action.disabledReason ?? 'Still loading', loading: true }
 }
-
-/** Marks a tile that is not mounted yet. Its menu and an image capture tell it apart from a tile that is loading. */
-export const TILE_PLACEHOLDER_CLASS = 'DashboardTileGrid__placeholder'
 
 /**
  * The tile does not know what its panel is doing, so it reads the busy mark that every loading state sets. An off-screen
