@@ -394,22 +394,22 @@ export class EmailSuppressionService {
     // feedback consumer for at most the budget and one try, also when some writes still land.
     private async retryBeforeDropping<T>(throwOnFailure: boolean, write: () => Promise<T>): Promise<T> {
         let delayMs = this.writeRetry.initialDelayMs
-        // Fixed at the write's first failure, so neither its own slow retries nor a later window can extend it.
+        // Fixed at the write's first failure, so neither its own slow retries nor another write's window can extend it.
         let deadline: number | undefined
         for (;;) {
-            const triedAt = Date.now()
+            const triedAt = performance.now()
             try {
                 return await write()
             } catch (error) {
                 if (throwOnFailure || !(error instanceof DependencyUnavailableError)) {
                     throw error
                 }
-                const now = Date.now()
+                const now = performance.now()
                 if (deadline === undefined) {
                     if (now - this.lastTransientFailureAt >= this.writeRetry.budgetMs) {
                         this.outageEndsAt = triedAt + this.writeRetry.budgetMs
                     }
-                    deadline = this.outageEndsAt
+                    deadline = Math.min(this.outageEndsAt, triedAt + this.writeRetry.budgetMs)
                 }
                 this.lastTransientFailureAt = now
                 const remainingMs = deadline - now

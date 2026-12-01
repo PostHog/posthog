@@ -1138,8 +1138,8 @@ describe('EmailSuppressionService', () => {
             // Each dropped connection moves the clock one second, so the 15-second budget runs out without real time.
             let now = 0
             beforeEach(() => {
-                now = Date.now()
-                jest.spyOn(Date, 'now').mockImplementation(() => now)
+                now = 1_000_000
+                jest.spyOn(performance, 'now').mockImplementation(() => now)
             })
             afterEach(() => {
                 jest.restoreAllMocks()
@@ -1248,6 +1248,31 @@ describe('EmailSuppressionService', () => {
                 await firstWrite
 
                 expect(firstTries).toBe(2)
+            })
+
+            it('keeps a slow first try to its own budget when another write opens a window meanwhile', async () => {
+                let releaseFirst: () => void = () => {}
+                const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+                let firstTries = 0
+                let laterTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if (!(args[2] as unknown[]).includes(email('slow-first'))) {
+                        return laterTries++ === 0 ? dropped() : new Promise<never>(() => {})
+                    }
+                    return ++firstTries === 1 ? firstHeld.then(dropped) : dropped()
+                }) as PostgresRouter['query'])
+                const started = now
+
+                const firstWrite = svc.recordHardBounces(team.id, [email('slow-first')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 7_000
+                void svc.recordHardBounces(team.id, [email('opens-window')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 1_000
+                releaseFirst()
+                await firstWrite
+
+                expect(now - started).toBeLessThanOrEqual(15_000 + 1_000)
             })
 
             it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
