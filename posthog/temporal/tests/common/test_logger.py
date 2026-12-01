@@ -293,7 +293,7 @@ async def test_logger_formats_positional_args(log_capture):
     assert error_dict["msg"] == "Hi! This is an error log with named positional arguments"
 
 
-async def test_logger_scrubs_credential_urls(log_capture):
+async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
     logger = structlog.get_logger("test_logger_scrubs_credential_urls")
     url = "https://user:pw@example.com/a?api_key=abc"
     scrubbed = "https://example.com/a?api_key=[REDACTED]"
@@ -311,10 +311,10 @@ async def test_logger_scrubs_credential_urls(log_capture):
     assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
 
 
-def test_logger_scrubs_before_the_otel_mirror_and_on_the_console():
+def test_logger_scrubs_before_the_otel_mirror_and_on_the_console() -> None:
     mirrored: list[dict] = []
 
-    def mirror(logger, method_name, event_dict):
+    def mirror(logger: object, method_name: str, event_dict: dict) -> dict:
         mirrored.append(dict(event_dict))
         return event_dict
 

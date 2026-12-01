@@ -1,6 +1,8 @@
 import io
 import logging
 import logging.config
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -83,7 +85,7 @@ def test_hypercache_info_logs_route_to_stdout_with_warnings_on_stderr() -> None:
 
 @pytest.mark.parametrize("formatter_name", ["json", "default"])
 @pytest.mark.parametrize("get_logger", [logging.getLogger, structlog.get_logger], ids=["stdlib", "structlog"])
-def test_formatters_scrub_credential_urls(formatter_name, get_logger) -> None:
+def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Callable[[str], Any]) -> None:
     url = "https://user:pw@example.com/a?api_key=abc"
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
