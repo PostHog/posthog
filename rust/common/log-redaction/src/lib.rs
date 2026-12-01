@@ -101,10 +101,11 @@ static BEARER: LazyLock<Regex> = LazyLock::new(|| {
 // backslash, so a JSON line keeps the backslash that escapes the quote after a URL. A password
 // may hold an apostrophe, but one that starts with digits and then an apostrophe is a port before
 // a closing quote, as in `'https://host:8080'someone@example.com`. A URL may also start right after an
-// ANSI colour code, which the scan keeps.
+// ANSI colour code, which the scan keeps. The one-slash form takes only `/`, because in a JSON line
+// a backslash after a scheme starts an escape such as `\n`.
 static URL_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?:(?-u:\b)|(?P<colour>\x1b\[[0-9;]*m))(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):[/\\])(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#,
+        r#"(?:(?-u:\b)|(?P<colour>\x1b\[[0-9;]*m))(?:[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|(?i:https?|wss?|ftp):/)(?:[^\s'"<>`/\\?#@:\x00-\x1f]*:[0-9]*(?:[^\s'"<>`/\\?#@0-9\x00-\x1f][^\s"<>`/\\?#@\x00-\x1f]*)?@)?[^\s'"<>`\\\x00-\x1f]+"#,
     )
     .expect("the url in text pattern is valid")
 });
@@ -251,6 +252,12 @@ fn looks_like_token(token: &str) -> bool {
     token.len() >= 16 && token.bytes().any(|byte| byte.is_ascii_digit())
 }
 
+// Inside a URL a bearer value is more likely a token, so a long word or one with a digit is enough,
+// while a search term such as `q=bearer+bond` stays.
+fn looks_like_token_in_url(token: &str) -> bool {
+    token.len() >= 16 || token.bytes().any(|byte| byte.is_ascii_digit())
+}
+
 fn scrub_url(input: &str, keep_fragment: bool) -> String {
     let text = clear_parsed_user_info(strip_user_info(input));
     let (before_fragment, fragment) = match text.split_once('#') {
@@ -269,7 +276,13 @@ fn scrub_url(input: &str, keep_fragment: bool) -> String {
         scrubbed.push('#');
         scrubbed.push_str(&redact_credential_params(fragment, true));
     }
-    let without_bearer = BEARER.replace_all(&scrubbed, redaction);
+    let without_bearer = BEARER.replace_all(&scrubbed, |found: &Captures| {
+        if looks_like_token_in_url(&found["token"]) {
+            redaction(found)
+        } else {
+            found[0].to_owned()
+        }
+    });
     redact_secret_shapes(&without_bearer).into_owned()
 }
 
@@ -519,12 +532,13 @@ mod tests {
             ("azure_and_gcs_signed", "https://store.example.com/b?sv=1&sig=a&X-Goog-Credential=b&X-Goog-Signature=c".into(), "https://store.example.com/b?sv=1&sig=[REDACTED]&X-Goog-Credential=[REDACTED]&X-Goog-Signature=[REDACTED]".into()),
             ("secret_key_in_path", "https://example.com/keys/phx_fakeSecret123/x".into(), "https://example.com/keys/[REDACTED]/x".into()),
             ("secret_key_shapes", "https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5".into(), "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]".into()),
-            ("bearer", "https://example.com/?h=Bearer%20fake.jwt-token".into(), "https://example.com/?h=[REDACTED]".into()),
-            ("bearer_with_space", "Bearer fake.jwt-token sent".into(), "[REDACTED] sent".into()),
-            ("bearer_lowercase", "https://example.com/?h=bearer%20fake.jwt-token".into(), "https://example.com/?h=[REDACTED]".into()),
+            ("bearer", "https://example.com/?h=Bearer%20fake.jwt-token-1".into(), "https://example.com/?h=[REDACTED]".into()),
+            ("bearer_with_space", "Bearer fake.jwt-token-1 sent".into(), "[REDACTED] sent".into()),
+            ("bearer_lowercase", "https://example.com/?h=bearer%20fake.jwt-token-1".into(), "https://example.com/?h=[REDACTED]".into()),
             ("bearer_encoded_token", "https://example.com/?h=Bearer%20fake%2Ejwt%2Dtoken&x=1".into(), "https://example.com/?h=[REDACTED]&x=1".into()),
             ("encoded_token_body", "https://example.com/?a=phx_fake%31secret&b=1".into(), "https://example.com/?a=[REDACTED]&b=1".into()),
-            ("bearer_with_slash", "Bearer fake/token+x= sent".into(), "[REDACTED] sent".into()),
+            ("bearer_with_slash", "Bearer fake/token+x=1 sent".into(), "[REDACTED] sent".into()),
+            ("bearer_search_term_kept", "GET https://example.com/search?q=bearer+bond done".into(), "GET https://example.com/search?q=bearer+bond done".into()),
             ("secret_after_encoded_delimiter", "https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123".into(), "https://example.com/?next=%2Fkeys%2F[REDACTED]".into()),
             ("secret_with_encoded_separator", "https://example.com/keys/phx%5FfakeSecret123/x".into(), "https://example.com/keys/[REDACTED]/x".into()),
             ("anthropic_and_openai_keys", "https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234".into(), "https://example.com/?a=[REDACTED]&b=[REDACTED]".into()),
@@ -565,7 +579,7 @@ mod tests {
             ),
             (
                 "rust_extra_bearer_with_mixed_separators",
-                "Bearer+ fake-token sent".into(),
+                "Bearer+ fake-token-1 sent".into(),
                 "[REDACTED] sent".into(),
             ),
         ];
@@ -627,6 +641,8 @@ mod tests {
             ("quoted_url_with_safe_last_param", "Event: 'https://example.com/p?token=fake&event=signup' done", "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done"),
             ("invalid_port_before_a_comma_joined_url_kept", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done", "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done"),
             ("invalid_port_then_at_in_fragment_kept", "GET https://example.com:bad/manual#contact=alice@example.com failed", "GET https://example.com:bad/manual#contact=alice@example.com failed"),
+            ("json_newline_after_scheme_kept", r#"{"message":"see https:\ncontact@example.com"}"#, r#"{"message":"see https:\ncontact@example.com"}"#),
+            ("bearer_search_term_in_text_kept", "GET https://example.com/search?q=bearer+bond done", "GET https://example.com/search?q=bearer+bond done"),
             ("json_escaped_quote_in_credential", r#"{"url":"https://example.com/?token=ab\"cd","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]\"cd","status":500}"#),
             ("json_escaped_backslash_before_closing_quote", r#"{"url":"https://example.com/?token=ab\\","status":500}"#, r#"{"url":"https://example.com/?token=[REDACTED]","status":500}"#),
             ("credential_before_a_comma_joined_url", "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done", "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"),
