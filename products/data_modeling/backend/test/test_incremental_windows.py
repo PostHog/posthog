@@ -48,7 +48,7 @@ class TestWindowSpans(SimpleTestCase):
     ) -> None:
         assert initial_span(key_min, key_max) == expected
 
-    def test_a_span_shrinks_to_its_minimum_and_never_grows_back_past_a_size_that_failed(self) -> None:
+    def test_a_span_shrinks_to_its_minimum_and_can_grow_back_to_its_maximum(self) -> None:
         span = WindowSpan(size=timedelta(minutes=4), minimum=timedelta(minutes=1), maximum=timedelta(minutes=8))
 
         assert span.grown().size == timedelta(minutes=8)
@@ -56,7 +56,7 @@ class TestWindowSpans(SimpleTestCase):
 
         halved_once = span.halved()
         assert halved_once is not None and halved_once.size == timedelta(minutes=2)
-        assert halved_once.grown().size == timedelta(minutes=2)
+        assert halved_once.grown().grown().size == timedelta(minutes=8)
         at_minimum = halved_once.halved()
         assert at_minimum is not None and at_minimum.size == timedelta(minutes=1)
         assert at_minimum.halved() is None

@@ -1012,6 +1012,11 @@ def _width(window: IncrementalWindow) -> timedelta:
     return window.until - window.since
 
 
+def _key_width(window: IncrementalWindow) -> int:
+    assert isinstance(window.since, int) and isinstance(window.until, int)
+    return window.until - window.since
+
+
 def _in_window(key: Any, window: IncrementalWindow | None) -> bool:
     if window is None:
         return True
@@ -1094,7 +1099,10 @@ def _fails_when_window_holds(key: Any, error: BaseException, *, wider_than: Any 
     def fail(window: IncrementalWindow) -> BaseException | None:
         if not _in_window(key, window) or (times is not None and len(failures) >= times):
             return None
-        if wider_than is not None and (window.until is None or _width(window) <= wider_than):
+        if wider_than is not None and (
+            window.until is None
+            or (_key_width(window) if isinstance(window.since, int) else _width(window)) <= wider_than
+        ):
             return None
         failures.append(window)
         return error
@@ -1379,6 +1387,36 @@ class TestWindowedMaterialization:
         assert _rows(result.table_uri) == [seeded, *rows]
         holding = [window for window in windows if window.until is not None and _in_window(RECENT_1, window)]
         assert _width(holding[-1]) <= timedelta(days=1)
+
+    async def test_a_build_grows_its_windows_again_after_one_times_out(
+        self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag
+    ):
+        await _configure(asaved_query)
+        # Integer keys keep the window bounds independent of the clock. A row every 4 keys means no
+        # window is empty, so every window after the halve is sized by the grow rule alone.
+        rows = [(key, key) for key in range(0, 256, 4)]
+        windows: list[Any] = []
+        source = _WindowedSource(
+            rows,
+            windows=windows,
+            integer_keys=True,
+            fail=_fails_when_window_holds(
+                20, ClickHouseQueryTimeoutError("Code: 159. Timeout exceeded"), wider_than=16, times=1
+            ),
+        )
+
+        with _settings(bucket_name):
+            result = await _run_windowed(activity_environment, ateam, anode, ajob, adag, source, (0, 255))
+
+        assert _rows(result.table_uri) == rows
+        widths = [_key_width(window) for window in windows if window.until is not None]
+        timed_out = next(
+            index for index, window in enumerate(windows) if _in_window(20, window) and _key_width(window) > 16
+        )
+        retried, after_retry = widths[timed_out + 1], widths[timed_out + 2]
+        assert retried == widths[timed_out] // 2
+        assert after_retry == retried, "a span that just timed out does not grow straight back"
+        assert max(widths[timed_out + 3 :]) > retried
 
     async def test_a_window_retried_smaller_saves_only_the_rows_it_wrote(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag

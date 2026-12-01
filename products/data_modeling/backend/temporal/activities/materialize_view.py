@@ -1915,6 +1915,7 @@ async def _materialize_in_windows(
         elif windows.first_build:
             build_tracker = UniqueKeyTracker(config.unique_key)
 
+    just_halved = False
     try:
         while True:
             until = None if fits_in_one_window(start, windows.end, span) else advance(start, span.size)
@@ -1956,6 +1957,7 @@ async def _materialize_in_windows(
                     ) from error
                 await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
                 span = smaller
+                just_halved = True
                 # Rows a failed window streamed are read again by its retry, so they must not move the
                 # saved watermark past rows the retry has not written yet, nor sit in the key check.
                 written = before
@@ -1985,8 +1987,11 @@ async def _materialize_in_windows(
             start = until
             if written.row_count == before.row_count:
                 start = await skip_empty_ranges(has_rows_between, until, span.size, windows.end)
-            if window_seconds < FAST_WINDOW.total_seconds():
+            # The window after a halve keeps the smaller span, so the next window is not straight
+            # back at the size that just timed out.
+            if window_seconds < FAST_WINDOW.total_seconds() and not just_halved:
                 span = span.grown()
+            just_halved = False
     except (DuplicateUniqueKeyError, UniqueKeyCapError):
         # See _materialize_incrementally: a rebuild would fail on the same keys.
         raise

@@ -43,12 +43,10 @@ class WindowSpan(Generic[Size]):
     maximum: Size
 
     def halved(self) -> Optional["WindowSpan[Size]"]:
-        """None at the minimum. The halved size is also the new maximum, so a window never grows
-        back to a size that already failed."""
+        """None at the minimum. The maximum stays, so later windows can grow again once they finish fast."""
         if self.size <= self.minimum:
             return None
-        smaller = max(self.size // 2, self.minimum)
-        return dataclasses.replace(self, size=smaller, maximum=smaller)
+        return dataclasses.replace(self, size=max(self.size // 2, self.minimum))
 
     def grown(self) -> "WindowSpan[Size]":
         return dataclasses.replace(self, size=min(self.size * 2, self.maximum))
