@@ -53,7 +53,7 @@ import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/ema
 import { plainTextFromHtml } from './helpers/email-text'
 import { escapeHtml } from './helpers/escape-html'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
-import { SES_EMAIL_STATUS_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
+import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
     parseAddressList as parseMailboxList,
     quoteMailbox,
@@ -78,6 +78,7 @@ import {
 } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
+import { messageIdOf } from './message-id'
 import {
     PreferencesTokenSource,
     RecipientTokensService,
@@ -780,6 +781,7 @@ export class EmailService {
             logger.warn('Workflow run link tag lookup failed - sending without the tag', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return untagged
@@ -1127,7 +1129,7 @@ export class EmailService {
             if (this.emailStatusService && isTransactionalEmailSend(invocation)) {
                 this.emailStatusService.queue({
                     teamId: invocation.teamId,
-                    messageId: invocation.id,
+                    messageId: messageIdOf(invocation),
                     status: success ? 'sent' : 'failed',
                     reason: success ? sentStatusReason(invocation, trackingEnabled) : failureReason,
                     sendingDomain,
@@ -1199,6 +1201,7 @@ export class EmailService {
             if (suspensionCause) {
                 logger.warn('Skipping email send for a suspended team', {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     cause: suspensionCause,
                 })
                 return {
@@ -1379,6 +1382,7 @@ export class EmailService {
                 functionId: invocation.functionId,
                 actionId: invocation.state.actionId,
                 invocationId: invocation.id,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             addLog('warn', 'Could not read the engagement setting, so no engagement event was recorded for this email.')
@@ -1467,6 +1471,7 @@ export class EmailService {
                     : 'Team email sending cap would have delayed this send',
                 {
                     teamId: invocation.teamId,
+                    messageId: messageIdOf(invocation),
                     tier,
                     bucket: 'day',
                     cap: bucket.label,
@@ -1531,6 +1536,7 @@ export class EmailService {
             logger.warn('Email tracking consent lookup failed - sending untracked', {
                 teamId: invocation.teamId,
                 functionId: invocation.functionId,
+                messageId: messageIdOf(invocation),
                 error: error instanceof Error ? error.message : String(error),
             })
             return false
@@ -1770,6 +1776,7 @@ export class EmailService {
             // environments where the configuration set isn't yet emitting original headers.
             EmailTags: [
                 { Name: 'ph_id', Value: shortTrackingCode },
+                { Name: SES_MESSAGE_ID_TAG, Value: messageIdOf(result.invocation) },
                 ...(isSensitiveMessage(result.invocation) ? [{ Name: SES_SENSITIVE_TAG, Value: 'true' }] : []),
                 ...(!isTest && isTransactionalEmailSend(result.invocation)
                     ? [
