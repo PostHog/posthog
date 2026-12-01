@@ -15,9 +15,9 @@ The SDK contract follows the feature as it shipped, so read it from the merged b
 
 - List what an SDK must expose: each new endpoint or operation, and each new field or option with its name, shape, default and limits.
 - List each error the server returns and its code. An SDK passes those codes through; it does not repeat the server's rules.
-- Note how the feature is turned on: for everyone at deploy, behind a feature flag, or behind a per-team setting. An SDK can ship before it is on, but its docs and release notes must not promise it to users who can't use it yet. While it is off, the server refuses the new fields (for example with `field_not_accepted`), so a live SDK run waits until it is on.
+- Check that the feature is on for every team. When a feature flag or per-team setting still holds it back, stop and ask a person to confirm before you start: the SDKs would ship an option that the server refuses.
 
-Done when you can list everything an SDK must expose, its errors, and how it is turned on.
+Done when you can list everything an SDK must expose and its errors, and the feature is on for every team or a person confirmed it.
 
 ## 2. sdk-specs
 
@@ -35,6 +35,13 @@ Done when the spec PR is open and ready for review, and its validation passes.
 ## 3. SDK PRs
 
 `compliance/<sdk>.md` in sdk-specs names each SDK's repository and the package that holds the capability. Open one PR per SDK the spec applies to. Some SDKs share a repository, such as posthog-node in the posthog-js monorepo.
+
+Check how each SDK's reference reaches `/docs/libraries/<sdk>` before you start, because it decides where the docs for that SDK live:
+
+- **Generated** (Python, Node, Go, Rust): a "Generate references" workflow builds the reference from the doc comments. The SDK PR's doc comments are its docs.
+- **Hand-written** (Ruby, PHP, .NET, Elixir): no generator exists. The doc comments still matter for the SDK's own users, but the reference is `contents/docs/libraries/<sdk>/index.mdx` on posthog.com, written by hand in step 5.
+
+An SDK that is not in either list: check its repository for a references workflow, and treat it as hand-written when there is none.
 
 Run the SDKs as parallel lanes, one agent per SDK, each in its own clone or worktree branched from the SDK's default branch. Give each lane:
 
@@ -56,19 +63,18 @@ Done when every SDK has a draft PR with green tests.
 
 ## 4. Merge and release
 
-1. Merge the docs PR. Merge the spec PR once client libraries approve it. Merge a stacked spec PR into its base first, so the stack lands on `main` in one merge.
+1. Merge the spec PR once client libraries approve it. Merge a stacked spec PR into its base first, so the stack lands on `main` in one merge.
 2. Mark each SDK PR ready once the spec is merged, and merge it through that repository's own process. StampHog doesn't approve SDK repositories, so a person from client libraries reviews each one. Post one message in #team-client-libraries that links every PR.
-3. Merging releases the SDK when the PR carries a changeset. Note each released version for the docs step.
-4. When the feature is behind a flag or setting that is still off, tell its owner the SDKs are out. Until it is on, a call that uses it gets the server's refusal.
+3. Merging releases the SDK when the PR carries a changeset. Check that each release is published, and note its version for the docs step.
 
 Done when the spec and every SDK PR are merged and released.
 
 ## 5. Docs
 
-Document the feature only once the SDKs that expose it are released, so the docs never name an option users can't install yet. Follow [PostHog/posthog.com](https://github.com/PostHog/posthog.com)'s AGENTS.md.
+Start only once every SDK that exposes the feature has a published release. The docs must never name an option that users can't install yet. Follow [PostHog/posthog.com](https://github.com/PostHog/posthog.com)'s AGENTS.md.
 
 - **Generated SDK references** (Python, Node, Go, Rust): the doc comments from step 3 are the docs. Each repository commits them to `references/` on `main`, either in the PR or with its "Generate references" workflow, run by hand after merge. Strapi pulls `references/` from `main` at 10:00 and 22:00 UTC, and the next posthog.com build serves them at `/docs/libraries/<sdk>`. Check that the generator passes on `main` first: a broken one stops every update.
-- **Hand-written SDK references** (Ruby, PHP, .NET, Elixir): these SDKs have no generator. Add the option to `contents/docs/libraries/<sdk>/index.mdx` in the same shape as a generated reference: a heading per method, its signature, then Parameters, Returns, Raises and Examples tables.
+- **Hand-written SDK references** (Ruby, PHP, .NET, Elixir): add the option to `contents/docs/libraries/<sdk>/index.mdx` yourself, from the SDK's source and changelog. Match a generated reference, such as Python's `references/posthog-python-reference.md`: a heading per method, its signature, then Parameters, Returns, Raises and Examples tables, with each parameter's type, default and the release that added it.
 - **Product docs:** show each option once, on the feature's shared page, with a value a caller would set, its limits and its refusal codes. Add the release that ships it to the SDK version table. Keep per-SDK install pages short, and link to the references for every option.
 
 Done when the docs PR is merged and every SDK reference shows the option.
