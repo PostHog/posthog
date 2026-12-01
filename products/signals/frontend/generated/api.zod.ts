@@ -2598,12 +2598,20 @@ export const SignalsScoutCreateBody = /* @__PURE__ */ zod
     .describe('Create a runnable custom scout and its config in one atomic request.')
 
 /**
- * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt. The response carries the task id to navigate to.
+ * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt, or the Slack channels picked in the Slack channel scout form. The response carries the task id to navigate to.
  * @summary Start a scout chat task
  */
 export const signalsScoutChatTasksCreateBodySuggestionIdMax = 64
 
 export const signalsScoutChatTasksCreateBodyUserPromptMax = 2000
+
+export const signalsScoutChatTasksCreateBodySlackChannelsOneChannelIdsItemMax = 64
+
+export const signalsScoutChatTasksCreateBodySlackChannelsOneChannelIdsMax = 20
+
+export const signalsScoutChatTasksCreateBodySlackChannelsOneSteerMax = 4000
+
+export const signalsScoutChatTasksCreateBodySlackChannelsOneDisplayNameMax = 200
 
 export const SignalsScoutChatTasksCreateBody = /* @__PURE__ */ zod.object({
     chat_type: zod
@@ -2627,6 +2635,31 @@ export const SignalsScoutChatTasksCreateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             "Optional description, in the user's own words, of what the new scout should watch. The chat then opens on this request instead of asking from scratch. `author_scout` only, and not together with `suggestion_id`."
+        ),
+    slack_channels: zod
+        .object({
+            source_id: zod.uuid().describe('Id of the Slack data warehouse source the scout reads.'),
+            channel_ids: zod
+                .array(zod.string().max(signalsScoutChatTasksCreateBodySlackChannelsOneChannelIdsItemMax))
+                .min(1)
+                .max(signalsScoutChatTasksCreateBodySlackChannelsOneChannelIdsMax)
+                .describe(
+                    'Ids of the channels the scout reads, at most 20. Every channel must already have synced its message table.'
+                ),
+            steer: zod
+                .string()
+                .max(signalsScoutChatTasksCreateBodySlackChannelsOneSteerMax)
+                .optional()
+                .describe("What the person typed in the form's 'What to look for' field, if anything."),
+            display_name: zod
+                .string()
+                .max(signalsScoutChatTasksCreateBodySlackChannelsOneDisplayNameMax)
+                .optional()
+                .describe('The scout name the person typed in the form, if any.'),
+        })
+        .optional()
+        .describe(
+            'Optional Slack source and channels from the Slack channel scout form. The chat then samples recent messages in those channels, drafts the scout with the user, and creates it with the Slack source as owner. `author_scout` only, and not together with `suggestion_id` or `user_prompt`.'
         ),
 })
 
@@ -5062,7 +5095,7 @@ export const SignalsScoutScratchpadForgetBody = /* @__PURE__ */ zod
     .describe('Request body for `forget`.')
 
 /**
- * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about the problems and requests people raise there. A scheduled run is skipped when none of the channels has a new message.
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about them. By default it reports the problems and requests people raise there; pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
 export const signalsSlackChannelScoutsCreateBodyDisplayNameMax = 200
@@ -5072,6 +5105,10 @@ export const signalsSlackChannelScoutsCreateBodyChannelIdsItemMax = 64
 export const signalsSlackChannelScoutsCreateBodyChannelIdsMax = 20
 
 export const signalsSlackChannelScoutsCreateBodySteerMax = 4000
+
+export const signalsSlackChannelScoutsCreateBodyInstructionsMax = 20000
+
+export const signalsSlackChannelScoutsCreateBodyDescriptionMax = 1000
 
 export const signalsSlackChannelScoutsCreateBodyRunCronScheduleMax = 100
 
@@ -5091,7 +5128,21 @@ export const SignalsSlackChannelScoutsCreateBody = /* @__PURE__ */ zod.object({
         .max(signalsSlackChannelScoutsCreateBodySteerMax)
         .optional()
         .describe(
-            'What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints.'
+            'What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.'
+        ),
+    instructions: zod
+        .string()
+        .max(signalsSlackChannelScoutsCreateBodyInstructionsMax)
+        .optional()
+        .describe(
+            "Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections."
+        ),
+    description: zod
+        .string()
+        .max(signalsSlackChannelScoutsCreateBodyDescriptionMax)
+        .optional()
+        .describe(
+            'Optional one-sentence summary of what the scout reports, shown in the scout list. Blank uses a default that names the channels.'
         ),
     run_cron_schedule: zod
         .string()

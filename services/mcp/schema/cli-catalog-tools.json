@@ -45984,6 +45984,71 @@
             "validators": []
         }
     },
+    "scout-slack-channel-create": {
+        "name": "scout-slack-channel-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/slack_channel_scouts/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "display_name",
+                    "key": "display_name"
+                },
+                {
+                    "param": "source_id",
+                    "key": "source_id"
+                },
+                {
+                    "param": "channel_ids",
+                    "key": "channel_ids"
+                },
+                {
+                    "param": "steer",
+                    "key": "steer"
+                },
+                {
+                    "param": "instructions",
+                    "key": "instructions"
+                },
+                {
+                    "param": "description",
+                    "key": "description"
+                },
+                {
+                    "param": "run_cron_schedule",
+                    "key": "run_cron_schedule"
+                },
+                {
+                    "param": "emit",
+                    "key": "emit"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "scout-trial-archive": {
         "name": "scout-trial-archive",
         "kind": "http",

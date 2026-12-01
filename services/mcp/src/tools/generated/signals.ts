@@ -3313,6 +3313,53 @@ const scoutSendMessage = (): ToolBase<ReturnType<typeof ScoutSendMessageSchema>,
     },
 })
 
+const ScoutSlackChannelCreateSchema = () => {
+    const SignalsSlackChannelScoutsCreateBody = orvalSchemas.SignalsSlackChannelScoutsCreateBody()
+    return SignalsSlackChannelScoutsCreateBody
+}
+
+const scoutSlackChannelCreate = (): ToolBase<
+    ReturnType<typeof ScoutSlackChannelCreateSchema>,
+    Schemas.SlackChannelScoutCreateResponse
+> => ({
+    name: 'scout-slack-channel-create',
+    schema: ScoutSlackChannelCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSlackChannelCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.display_name !== undefined) {
+            body['display_name'] = params.display_name
+        }
+        if (params.source_id !== undefined) {
+            body['source_id'] = params.source_id
+        }
+        if (params.channel_ids !== undefined) {
+            body['channel_ids'] = params.channel_ids
+        }
+        if (params.steer !== undefined) {
+            body['steer'] = params.steer
+        }
+        if (params.instructions !== undefined) {
+            body['instructions'] = params.instructions
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        if (params.run_cron_schedule !== undefined) {
+            body['run_cron_schedule'] = params.run_cron_schedule
+        }
+        if (params.emit !== undefined) {
+            body['emit'] = params.emit
+        }
+        const result = await context.api.request<Schemas.SlackChannelScoutCreateResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/slack_channel_scouts/`,
+            body,
+        })
+        return result
+    },
+})
+
 const ScoutTrialArchiveSchema = () => {
     const SignalsScoutConfigTrialComparisonArchiveBody = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveBody()
     const SignalsScoutConfigTrialComparisonArchiveParams = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveParams()
@@ -4519,6 +4566,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'scout-scratchpad-remember': scoutScratchpadRemember,
     'scout-scratchpad-search': scoutScratchpadSearch,
     'scout-send-message': scoutSendMessage,
+    'scout-slack-channel-create': scoutSlackChannelCreate,
     'scout-trial-archive': scoutTrialArchive,
     'scout-trial-create': scoutTrialCreate,
     'scout-trial-get': scoutTrialGet,
