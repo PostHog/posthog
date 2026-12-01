@@ -431,6 +431,20 @@ describe('measurements', () => {
             ],
         ],
         [
+            'censors a wait whose accepted send carries an earlier clock than its first throttle',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 2000), record(2, 'run-a-1', 1200)],
+            {},
+            [
+                { key: 'total', value: 1 },
+                { key: 'deliveries', value: 1 },
+                { key: 'max_per_delivery', value: 1 },
+                { key: 'p50', value: 0, censored: true },
+                { key: 'p95', value: 0, censored: true },
+                { key: 'max', value: 0, censored: true },
+            ],
+        ],
+        [
             'counts a throttle after SES accepted the delivery, but times no wait for it',
             [offered('run-a-1', 0)],
             [record(1, 'run-a-1', 0), throttledAt(2, 'run-a-1', 500)],
@@ -446,6 +460,20 @@ describe('measurements', () => {
             [offered('run-a-1', 0)],
             [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
             { converged: false },
+            [
+                { key: 'total', value: 1, incomplete: true },
+                { key: 'deliveries', value: 1, incomplete: true },
+                { key: 'max_per_delivery', value: 1, incomplete: true },
+                { key: 'p50', value: 100, incomplete: true },
+                { key: 'p95', value: 100, incomplete: true },
+                { key: 'max', value: 100, incomplete: true },
+            ],
+        ],
+        [
+            'marks every row incomplete when the run converged but the truth never settled',
+            [offered('run-a-1', 0)],
+            [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
+            { unsettled: 'a send arrived during the last truth read' },
             [
                 { key: 'total', value: 1, incomplete: true },
                 { key: 'deliveries', value: 1, incomplete: true },

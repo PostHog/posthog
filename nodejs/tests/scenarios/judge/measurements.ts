@@ -476,7 +476,9 @@ export const sesThrottleDelayMs: MeasurementDefinition = {
         const delays = throttledFirst
             .map(({ firstThrottledAt, acceptedAt }) => Math.max(0, (acceptedAt ?? lastRecordAt) - firstThrottledAt))
             .sort((a, b) => a - b)
-        const censored = throttledFirst.some(({ acceptedAt }) => acceptedAt === undefined)
+        const censored = throttledFirst.some(
+            ({ firstThrottledAt, acceptedAt }) => acceptedAt === undefined || acceptedAt < firstThrottledAt
+        )
             ? { censored: true as const }
             : {}
         const completeness = feedbackCompleteness(evidence)
