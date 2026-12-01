@@ -1275,6 +1275,27 @@ describe('EmailSuppressionService', () => {
                 expect(now - started).toBeLessThanOrEqual(15_000 + 1_000)
             })
 
+            it('opens a fresh window for writes after a slow first try fails past its budget', async () => {
+                let releaseSlow: () => void = () => {}
+                const slowHeld = new Promise<void>((resolve) => (releaseSlow = resolve))
+                let freshTries = 0
+                const svc = slowRetries(((...args: Parameters<PostgresRouter['query']>) => {
+                    if ((args[2] as unknown[]).includes(email('slow-past-budget'))) {
+                        return slowHeld.then(dropped)
+                    }
+                    return ++freshTries === 1 ? dropped() : landed()
+                }) as PostgresRouter['query'])
+
+                const slowWrite = svc.recordHardBounces(team.id, [email('slow-past-budget')])
+                await new Promise((resolve) => setImmediate(resolve))
+                now += 20_000
+                releaseSlow()
+                await slowWrite
+                await svc.recordHardBounces(team.id, [email('fresh')])
+
+                expect(freshTries).toBe(2)
+            })
+
             it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
                 const fake = dropping()
                 const svc = service(fake)

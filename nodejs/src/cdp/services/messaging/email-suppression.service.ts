@@ -407,7 +407,7 @@ export class EmailSuppressionService {
                 const now = performance.now()
                 if (deadline === undefined) {
                     if (now - this.lastTransientFailureAt >= this.writeRetry.budgetMs) {
-                        this.outageEndsAt = triedAt + this.writeRetry.budgetMs
+                        this.outageEndsAt = now + this.writeRetry.budgetMs
                     }
                     deadline = Math.min(this.outageEndsAt, triedAt + this.writeRetry.budgetMs)
                 }
