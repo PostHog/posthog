@@ -19,10 +19,6 @@ import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedAr
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { SESSION_REPLAY_MINIMUM_DURATION_OPTIONS, TeamMembershipLevel } from 'lib/constants'
 import { LemonField } from 'lib/lemon-ui/LemonField'
-import {
-    TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS,
-    TRIGGER_GROUPS_MIN_SDK_VERSION,
-} from 'scenes/settings/environment/ReplayTriggers'
 import { Since } from 'scenes/settings/environment/SessionRecordingSettings'
 
 import {
@@ -44,8 +40,9 @@ import {
     urlMatchesAnyPattern,
     withAddedEvents,
 } from './triggerGroupHelpers'
+import { TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS, TRIGGER_GROUPS_MIN_SDK_VERSION } from './triggerGroupSdkVersions'
 
-export function TriggerGroupsEditor(): JSX.Element {
+export function TriggerGroupsEditor({ showLegacyMigration = true }: { showLegacyMigration?: boolean }): JSX.Element {
     const {
         triggerGroups,
         isAddingGroup,
@@ -94,7 +91,7 @@ export function TriggerGroupsEditor(): JSX.Element {
                 </div>
                 {!isAddingGroup && !editingGroupId && (
                     <div className="flex gap-2">
-                        {hasLegacyTriggers && (
+                        {showLegacyMigration && hasLegacyTriggers && (
                             <LemonButton
                                 type="secondary"
                                 size="small"
@@ -124,7 +121,7 @@ export function TriggerGroupsEditor(): JSX.Element {
                 any of the recording trigger groups match. Groups apply to web and mobile.
             </p>
 
-            {shouldShowMigrationBanner && (
+            {showLegacyMigration && shouldShowMigrationBanner && (
                 <LemonBanner type="info">
                     <strong>You're using legacy recording triggers</strong>
                     <p className="mt-1">
@@ -314,7 +311,11 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
                     </div>
 
                     <div className="flex-1">
-                        <LemonField name="minDurationMs" label="Minimum duration (seconds)">
+                        <LemonField
+                            name="minDurationMs"
+                            label="Minimum duration (seconds)"
+                            help={`On React Native, this also needs @posthog/react-native-plugin ${TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.reactNativePlugin} or later and a native rebuild. Older plugins ignore it.`}
+                        >
                             <LemonSelect options={SESSION_REPLAY_MINIMUM_DURATION_OPTIONS} fullWidth />
                         </LemonField>
                     </div>
@@ -436,8 +437,8 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
                                                     <span className="text-success">Matches at least one pattern</span>
                                                 ) : (
                                                     <span className="text-danger">
-                                                        Doesn't match any patterns. Patterns match the full URL or
-                                                        screen name, so a path on its own never matches.
+                                                        Doesn't match any patterns. Patterns must match the whole URL
+                                                        (web) or the whole screen name (mobile).
                                                     </span>
                                                 )}
                                             </div>
