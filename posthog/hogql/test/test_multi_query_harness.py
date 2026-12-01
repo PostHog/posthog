@@ -34,6 +34,10 @@ class TestMultiQueryHarness(ClickhouseTestMixin, BaseTest):
                 "table_alias",
                 "trends_series",
                 "trends_same_event",
+                "nested_daily_rows",
+                "trends_breakdown",
+                "trends_total_value",
+                "set_filters",
             )
         ]
     )

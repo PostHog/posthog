@@ -14,6 +14,15 @@ MAX_GROUP_SIZE = 8
 
 _EVENTS_CHAIN = ["events"]
 _FUSABLE_AGGREGATES = frozenset({"count", "sum", "avg", "min", "max", "uniq", "uniqExact"})
+_SET_OPERATORS = frozenset(
+    {
+        ast.CompareOperationOp.In,
+        ast.CompareOperationOp.NotIn,
+        ast.CompareOperationOp.GlobalIn,
+        ast.CompareOperationOp.GlobalNotIn,
+    }
+)
+_SET_FUNCTIONS = frozenset({"in", "notIn", "globalIn", "globalNotIn"})
 _RANDOM_FUNCTIONS = frozenset({"rand", "rand32", "rand64", "randcanonical", "generateuuidv4", "generateuuidv7"})
 
 
@@ -21,14 +30,30 @@ class _Shape(TraversingVisitor):
     def __init__(self) -> None:
         super().__init__()
         self.selects = 0
+        self.selects_outside_sets = 0
         self.aggregates = 0
+        self._set_depth = 0
         self.unfilterable = False
         self.unsupported = False
         self.aggregate_depth = 0
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         self.selects += 1
+        if self._set_depth == 0:
+            self.selects_outside_sets += 1
         super().visit_select_query(node)
+
+    def _visit_set_subquery(self, subquery: ast.SelectQuery) -> None:
+        self._set_depth += 1
+        self.visit(subquery)
+        self._set_depth -= 1
+
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
+        if node.op in _SET_OPERATORS and isinstance(node.right, ast.SelectQuery):
+            self.visit(node.left)
+            self._visit_set_subquery(node.right)
+        else:
+            super().visit_compare_operation(node)
 
     def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
         self.unsupported = True
@@ -37,6 +62,10 @@ class _Shape(TraversingVisitor):
         self.unsupported = True
 
     def visit_call(self, node: ast.Call) -> None:
+        if node.name in _SET_FUNCTIONS and len(node.args) == 2 and isinstance(node.args[1], ast.SelectQuery):
+            self.visit(node.args[0])
+            self._visit_set_subquery(node.args[1])
+            return
         is_aggregate = find_hogql_aggregation(node.name) is not None
         if is_aggregate:
             self.aggregates += 1
@@ -118,17 +147,41 @@ def _has_only_plain_clauses(node: ast.SelectQuery) -> bool:
     )
 
 
-def _returns_one_row(node: ast.SelectQuery) -> bool:
-    # An aggregate without GROUP BY returns exactly one row, also when its input is empty.
-    if node.group_by or not _has_only_plain_clauses(node):
+def _has_bounded_result(node: ast.SelectQuery) -> bool:
+    """The whole result travels in one array, so the query must bound its own row count."""
+    if not _has_only_plain_clauses(node):
         return False
     if node.offset is not None and not (isinstance(node.offset, ast.Constant) and node.offset.value == 0):
         return False
-    if node.limit is not None and not (
-        isinstance(node.limit, ast.Constant) and type(node.limit.value) is int and node.limit.value >= 1
-    ):
-        return False
-    return any(_shape(expr).aggregates for expr in node.select)
+    if node.limit is not None:
+        return isinstance(node.limit, ast.Constant) and type(node.limit.value) is int and node.limit.value >= 1
+    # An aggregate without GROUP BY returns exactly one row.
+    return not node.group_by and any(_shape(expr).aggregates for expr in node.select)
+
+
+def _tuple_element_types(packed_type: str) -> tuple[str, ...]:
+    prefix, suffix = "Array(Tuple(", "))"
+    if not packed_type.startswith(prefix) or not packed_type.endswith(suffix):
+        raise ValueError("Unexpected fused scan result type")
+    elements: list[str] = []
+    depth = 0
+    quoted = False
+    start = 0
+    body = packed_type[len(prefix) : -len(suffix)]
+    for position, character in enumerate(body):
+        if character == "'" and (position == 0 or body[position - 1] != "\\"):
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        elif character == "," and depth == 0:
+            elements.append(body[start:position].strip())
+            start = position + 1
+    elements.append(body[start:].strip())
+    return tuple(elements)
 
 
 def _levels(node: ast.SelectQuery) -> list[ast.SelectQuery] | None:
@@ -162,6 +215,7 @@ class _Candidate:
     base_columns: tuple[str, ...]
     aggregate_position: int
     aggregate: ast.Expr
+    grouped: bool
     conjuncts: tuple[ast.Expr, ...]
     key: str
 
@@ -178,16 +232,20 @@ class FusedScanRouter:
     columns: tuple[tuple[str, ...], ...]
 
     def split(self, result: BatchQueryResult) -> dict[str, BatchQueryResult]:
-        width = sum(len(columns) for columns in self.columns)
+        width = len(self.query_ids)
         if len(result.rows) != 1 or len(result.rows[0]) != width or len(result.types) != width:
             raise ValueError("Unexpected fused scan result shape")
-        [row] = result.rows
         output: dict[str, BatchQueryResult] = {}
-        start = 0
-        for query_id, columns in zip(self.query_ids, self.columns):
-            end = start + len(columns)
-            output[query_id] = BatchQueryResult(columns=columns, types=result.types[start:end], rows=(row[start:end],))
-            start = end
+        for query_id, columns, packed_type, packed_rows in zip(
+            self.query_ids, self.columns, result.types, result.rows[0]
+        ):
+            types = _tuple_element_types(packed_type)
+            if len(types) != len(columns) or not isinstance(packed_rows, list | tuple):
+                raise ValueError("Unexpected fused scan result shape")
+            rows = tuple(tuple(row) for row in packed_rows)
+            if any(len(row) != len(columns) for row in rows):
+                raise ValueError("Unexpected fused scan row width")
+            output[query_id] = BatchQueryResult(columns=columns, types=types, rows=rows)
         return output
 
 
@@ -196,7 +254,8 @@ class BaseScanFusionRule:
 
     Each query keeps its outer SELECTs. Its innermost SELECT is replaced by a read of one materialized CTE, which
     computes every query's aggregate in the same pass. A materialized CTE is computed once only where every
-    reference sits in one SELECT, so the queries are cross joined, and each must return exactly one row.
+    reference sits in one SELECT, so the queries are cross joined. Each query packs its rows into one array of
+    tuples first, so that it adds exactly one row to the join and its column types and row order survive.
     """
 
     name = "base_scan_fusion"
@@ -206,27 +265,36 @@ class BaseScanFusionRule:
         node = query.query
         if not isinstance(node, ast.SelectQuery) or query.output_columns is None:
             return "only a single SELECT with known output columns can share a base scan"
-        if not _returns_one_row(node):
-            return "only a query that returns exactly one row can share a base scan"
+        if not _has_bounded_result(node):
+            return "only a query with its own LIMIT, or a single aggregate row, can share a base scan"
         if len(node.select) != len(query.output_columns) or not all(
-            isinstance(expr, ast.Alias) and expr.alias == column
+            (isinstance(expr, ast.Alias) and expr.alias == column)
+            or (isinstance(expr, ast.Field) and expr.chain[-1] == column)
             for expr, column in zip(node.select, query.output_columns)
         ):
-            return "every output column needs an alias to share a base scan"
+            return "every output column needs a name to share a base scan"
         levels = _levels(node)
-        if levels is None or len(levels) < 2:
-            return "only nested SELECTs over one unsampled events source can share a base scan"
+        if levels is None:
+            return "only SELECTs over one unsampled events source, without joins, can share a base scan"
         shape = _shape(node)
-        if shape.unsupported or shape.selects != len(levels):
-            return "subqueries outside FROM, set queries and random functions run separately"
+        base_filter = _shape(levels[-1].where) if levels[-1].where is not None else _Shape()
+        # HogQL has no correlated subqueries, so the set on the right of IN does not depend on the scanned row.
+        # It can move into the shared scan with the rest of the filter it belongs to.
+        if shape.unsupported or base_filter.selects_outside_sets or shape.selects != len(levels) + base_filter.selects:
+            return "subqueries other than an IN set in the innermost filter, set queries and random functions run separately"
         if not all(_has_only_plain_clauses(level) for level in levels):
             return "CTEs, settings and other SELECT clauses run separately"
         base = levels[-1]
         # Materializing the base prevents outer predicates from being pushed into its scan.
         if any(level.where is not None for level in levels[:-1]):
             return "outer WHERE clauses run separately to preserve predicate pushdown"
-        if not base.group_by or base.order_by or base.limit is not None or base.offset is not None:
-            return "the innermost SELECT must group its rows, without ordering or limits"
+        if len(levels) == 1:
+            # Count fusion owns a flat grouped query. A flat aggregate returns one row, so its ORDER BY and LIMIT
+            # change nothing and the read of the shared scan can drop them.
+            if base.group_by:
+                return "a query that groups events directly is left to count fusion"
+        elif base.order_by or base.limit is not None or base.offset is not None:
+            return "the innermost SELECT cannot order or limit its rows"
         aggregates: dict[int, ast.Expr] = {}
         base_columns: list[str] = []
         keys: dict[str, str] = {}
@@ -244,7 +312,7 @@ class BaseScanFusionRule:
         if len(aggregates) != 1:
             return "the innermost SELECT must compute exactly one aggregate column"
         grouped: set[str] = set()
-        for expr in base.group_by:
+        for expr in base.group_by or []:
             if isinstance(expr, ast.Field) and len(expr.chain) == 1 and expr.chain[0] in keys:
                 grouped.add(str(expr.chain[0]))
                 continue
@@ -265,6 +333,7 @@ class BaseScanFusionRule:
             base_columns=tuple(base_columns),
             aggregate_position=next(iter(aggregates)),
             aggregate=next(iter(aggregates.values())),
+            grouped=bool(base.group_by),
             conjuncts=tuple(_conjuncts(base.where)),
             key=repr((signature, base.select_from, sorted(keys.items()), base.group_by)),
         )
@@ -311,12 +380,15 @@ class BaseScanFusionRule:
                 ],
                 select_from=ast.JoinExpr(table=ast.Field(chain=[BASE_CTE])),
             )
-            if residual is not None:
+            if residual is not None and candidate.grouped:
                 # A separate query returns no row for a group where nothing passes its own filter.
                 presence = column("presence", ast.Call(name="countIf", args=[clone_expr(residual)]))
                 replacement.where = ast.CompareOperation(
                     op=ast.CompareOperationOp.Gt, left=ast.Field(chain=[presence]), right=ast.Constant(value=0)
                 )
+            if candidate.depth == 0:
+                branches.append(replacement)
+                continue
             branch = clone_expr(candidate.query)
             levels = _levels(branch)
             assert levels is not None
@@ -335,20 +407,26 @@ class BaseScanFusionRule:
             select=select,
             select_from=clone_expr(first.select_from),
             where=_all_of(where),
-            group_by=[clone_expr(expr) for expr in first.group_by or []],
+            group_by=[clone_expr(expr) for expr in first.group_by] if first.group_by else None,
         )
 
         outputs: list[ast.Expr] = []
         source: ast.JoinExpr | None = None
         for index, (candidate, branch) in reversed(list(enumerate(zip(candidates, branches)))):
             alias = f"__sharing_query_{index}"
-            source = ast.JoinExpr(
-                table=branch, alias=alias, join_type="CROSS JOIN" if index else None, next_join=source
+            packed = ast.Call(
+                name="groupArray",
+                args=[ast.Call(name="tuple", args=[ast.Field(chain=[name]) for name in candidate.columns])],
             )
-            outputs[:0] = [
-                ast.Alias(alias=f"__sharing_{index}_{position}", expr=ast.Field(chain=[alias, name]))
-                for position, name in enumerate(candidate.columns)
-            ]
+            source = ast.JoinExpr(
+                table=ast.SelectQuery(
+                    select=[ast.Alias(alias="rows", expr=packed)], select_from=ast.JoinExpr(table=branch)
+                ),
+                alias=alias,
+                join_type="CROSS JOIN" if index else None,
+                next_join=source,
+            )
+            outputs.insert(0, ast.Alias(alias=f"__sharing_rows_{index}", expr=ast.Field(chain=[alias, "rows"])))
         return ExecutionGroup(
             query_ids=tuple(candidate.query_id for candidate in candidates),
             query=ast.SelectQuery(

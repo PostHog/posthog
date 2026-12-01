@@ -16,7 +16,18 @@ INNER = (
 DAILY = f"SELECT groupArray(day) AS days, groupArray(total) AS totals FROM ({INNER})"
 SAMPLED = DAILY.replace("FROM events", "FROM events SAMPLE 0.1")
 JOINED = DAILY.replace("FROM events", "FROM events JOIN persons ON persons.id = person_id")
-IN_SUBQUERY = " AND distinct_id IN (SELECT distinct_id FROM events) GROUP BY"
+ROWS = f"SELECT day AS days, total AS totals FROM ({INNER}) ORDER BY days LIMIT 100"
+TOTAL = f"SELECT count() AS total FROM events WHERE event = '$pageview' AND {WINDOW}"
+SIGNED_UP = f"(SELECT distinct_id FROM events WHERE event = 'signup' AND {WINDOW})"
+IN_SUBQUERY = f" AND distinct_id IN {SIGNED_UP} GROUP BY"
+NOT_IN_SUBQUERY = f" AND distinct_id NOT IN {SIGNED_UP} GROUP BY"
+SCALAR_SUBQUERY = " AND toHour(timestamp) > (SELECT 3) GROUP BY"
+
+
+def _output_columns(sql: str) -> tuple[str, ...]:
+    query = parse_select(sql)
+    assert isinstance(query, ast.SelectQuery)
+    return tuple(expr.alias for expr in query.select if isinstance(expr, ast.Alias))
 
 
 class TestBaseScanFusionRule(SimpleTestCase):
@@ -29,15 +40,20 @@ class TestBaseScanFusionRule(SimpleTestCase):
             ("another_grouping", DAILY, DAILY.replace("toStartOfDay", "toStartOfWeek"), False),
             ("sampled_events", SAMPLED, SAMPLED, False),
             ("joined_events", JOINED, JOINED, False),
-            ("many_rows", DAILY, f"SELECT day AS days, total AS totals FROM ({INNER})", False),
+            ("many_rows_with_a_limit", ROWS, ROWS.replace("count()", "uniq(distinct_id)"), True),
+            ("many_rows_without_a_limit", ROWS.removesuffix(" LIMIT 100"), ROWS.removesuffix(" LIMIT 100"), False),
+            ("flat_totals", TOTAL, TOTAL.replace("count()", "uniq(distinct_id)"), True),
+            ("flat_grouped_rows", INNER + " LIMIT 100", INNER + " LIMIT 100", False),
             ("inner_limit", DAILY, DAILY.replace("GROUP BY day", "GROUP BY day LIMIT 3"), False),
             ("inner_having", DAILY, DAILY.replace("GROUP BY day", "GROUP BY day HAVING total > 1"), False),
             ("parametric_aggregate", DAILY, DAILY.replace("count()", "quantile(0.5)(toHour(timestamp))"), False),
             ("random_filter", DAILY, DAILY.replace(" GROUP BY", " AND rand() % 2 = 0 GROUP BY"), False),
-            ("subquery_filter", DAILY, DAILY.replace(" GROUP BY", IN_SUBQUERY), False),
             ("array_join", DAILY, DAILY.replace("count()", "sum(arrayJoin([1, 2]))"), False),
             ("outer_where", DAILY, DAILY + " WHERE day >= '2026-01-02'", False),
             ("nested_aggregate", DAILY, DAILY.replace("count()", "sum(count())"), False),
+            ("set_filter", DAILY.replace(" GROUP BY", IN_SUBQUERY), DAILY.replace(" GROUP BY", NOT_IN_SUBQUERY), True),
+            ("scalar_subquery_filter", DAILY, DAILY.replace(" GROUP BY", SCALAR_SUBQUERY), False),
+            ("outer_subquery", DAILY, DAILY.replace("groupArray(total)", "(SELECT count() FROM events)"), False),
         ]
     )
     def test_only_queries_over_the_same_rows_and_grouping_share(
@@ -48,7 +64,7 @@ class TestBaseScanFusionRule(SimpleTestCase):
                 query_id=query_id,
                 query=parse_select(sql),
                 context_key="request",
-                output_columns=("days", "totals"),
+                output_columns=_output_columns(sql),
                 sharing_enabled=True,
             )
             for query_id, sql in (("first", first), ("second", second))
@@ -83,17 +99,45 @@ class TestBaseScanFusionRule(SimpleTestCase):
         plan = MultiQueryPlanner([BaseScanFusionRule()]).plan(queries)
         self.assertEqual([group.query_ids for group in plan.groups], [("0",), ("1",)])
 
+    def test_router_unpacks_each_query_rows_with_their_types(self) -> None:
+        router = FusedScanRouter(query_ids=("first", "second"), columns=(("day", "tags"), ("kind",)))
+
+        split = router.split(
+            BatchQueryResult(
+                columns=("__sharing_rows_0", "__sharing_rows_1"),
+                types=(
+                    "Array(Tuple(DateTime64(6, 'UTC'), Array(Tuple(String, UInt8))))",
+                    "Array(Tuple(Enum8('a, b' = 1)))",
+                ),
+                rows=(([("2026-01-01", [("x", 1)]), ("2026-01-02", [])], []),),
+            )
+        )
+
+        self.assertEqual(
+            split,
+            {
+                "first": BatchQueryResult(
+                    columns=("day", "tags"),
+                    types=("DateTime64(6, 'UTC')", "Array(Tuple(String, UInt8))"),
+                    rows=(("2026-01-01", [("x", 1)]), ("2026-01-02", [])),
+                ),
+                "second": BatchQueryResult(columns=("kind",), types=("Enum8('a, b' = 1)",), rows=()),
+            },
+        )
+
     @parameterized.expand(
         [
-            ("no_rows", ()),
-            ("two_rows", ((1, 2, 3), (1, 2, 3))),
-            ("too_few_columns", ((1, 2),)),
+            ("no_rows", ("Array(Tuple(UInt64))", "Array(Tuple(UInt64))"), ()),
+            ("two_rows", ("Array(Tuple(UInt64))", "Array(Tuple(UInt64))"), (([(1,)], [(2,)]), ([(1,)], [(2,)]))),
+            ("missing_query", ("Array(Tuple(UInt64))",), (([(1,)],),)),
+            ("unpacked_type", ("UInt64", "Array(Tuple(UInt64))"), ((1, [(2,)]),)),
+            ("wrong_tuple_width", ("Array(Tuple(UInt64, String))", "Array(Tuple(UInt64))"), (([(1, "a")], [(2,)]),)),
         ]
     )
-    def test_router_refuses_anything_but_one_complete_row(
-        self, _name: str, rows: tuple[tuple[object, ...], ...]
+    def test_router_refuses_an_unexpected_result(
+        self, _name: str, types: tuple[str, ...], rows: tuple[tuple[object, ...], ...]
     ) -> None:
-        router = FusedScanRouter(query_ids=("first", "second"), columns=(("a", "b"), ("c",)))
+        router = FusedScanRouter(query_ids=("first", "second"), columns=(("a",), ("c",)))
 
         with self.assertRaises(ValueError):
-            router.split(BatchQueryResult(columns=("x", "y", "z"), types=("UInt64",) * 3, rows=rows))
+            router.split(BatchQueryResult(columns=tuple("x" * len(types)), types=types, rows=rows))
