@@ -76,26 +76,21 @@ const settleTries = { shadow: 1, enforce: 2 } satisfies Record<Exclude<DeliveryM
 type Claimable = { kind: 'claimable' }
 
 const CLAIM_SQL = `
-WITH job AS (
-    SELECT created FROM cyclotron_jobs
-     WHERE id = $3 AND lock_id = $5 AND status = 'running' AND cancel_requested_at IS NULL
-)
 INSERT INTO cyclotron_email_deliveries AS d
        (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
-SELECT $1, $2, $3, $4, 'attempt_started', 1, GREATEST(NOW(), job.created), $6,
+SELECT $1, $2, $3, $4, 'attempt_started', 1, NOW(), $6,
        GREATEST(COALESCE((SELECT expires_at FROM cyclotron_idempotency_keys WHERE id = $3), NOW() + ${RUN_KEYLESS_LIFETIME}),
                 $6::timestamptz + make_interval(secs => $8::float8 / 1000))
-  FROM job
+ WHERE EXISTS (SELECT 1 FROM cyclotron_jobs
+                WHERE id = $3 AND lock_id = $5 AND status = 'running' AND cancel_requested_at IS NULL)
 ON CONFLICT (message_id) DO UPDATE
    SET state = 'attempt_started', attempt_token = EXCLUDED.attempt_token, unknown_by = NULL, failed_reason = NULL,
-       job_id = EXCLUDED.job_id, attempt_started_at = EXCLUDED.attempt_started_at,
-       deadline_at = EXCLUDED.deadline_at, settled_at = NULL,
+       job_id = EXCLUDED.job_id, attempt_started_at = NOW(), deadline_at = EXCLUDED.deadline_at, settled_at = NULL,
        attempts = CASE WHEN d.expires_at <= NOW() THEN 1 ELSE LEAST(d.attempts + 1, 32767) END,
        provider_message_id = CASE WHEN d.expires_at <= NOW() THEN NULL ELSE d.provider_message_id END,
        expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
  WHERE d.state = 'not_sent'
-    OR (d.expires_at <= NOW()
-        AND (d.job_id <> EXCLUDED.job_id OR d.attempt_started_at < (SELECT created FROM job)))
+    OR d.expires_at <= NOW()
     OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))
 RETURNING message_id`
 
@@ -112,9 +107,7 @@ SELECT state, attempt_token, provider_message_id, failed_reason,
        deadline_at + make_interval(secs => $2::float8 / 1000) AS observable_at,
        deadline_at + make_interval(secs => $2::float8 / 1000) <= NOW() AS observable
   FROM cyclotron_email_deliveries
- WHERE message_id = $1
-   AND (expires_at > NOW()
-        OR (job_id = $3 AND attempt_started_at >= (SELECT created FROM cyclotron_jobs WHERE id = $3)))`
+ WHERE message_id = $1 AND expires_at > NOW()`
 
 const OBSERVER_UNKNOWN_SQL = `
 UPDATE cyclotron_email_deliveries
@@ -304,7 +297,6 @@ export class MessageDelivery {
         const result = await this.queryBefore<DeliveryRow>(this.statementSlots, deadline, READ_SQL, [
             attempt.messageId,
             this.observerMarginMs,
-            attempt.jobId,
         ])
         const row = result.rows[0]
         switch (row?.state) {

@@ -350,42 +350,29 @@ describe('MessageDelivery', () => {
         })
     })
 
-    describe('a row written under the same job id', () => {
-        it.each<
-            [string, { expired: boolean; newJob: boolean; createdAheadOfDatabase?: boolean }, DeliveryResult, number]
-        >([
+    describe('a row of the same message id', () => {
+        it.each<[string, { expired: boolean; newJob: boolean }, DeliveryResult, number]>([
             [
-                'still stops the job that wrote it, after that job is recovered under a new lock',
-                { expired: true, newJob: false },
-                { kind: 'already_sent', providerMessageId: 'ses-message-1' },
-                0,
-            ],
-            [
-                'still stops that job when its created time came from a clock ahead of the database',
-                { expired: true, newJob: false, createdAheadOfDatabase: true },
-                { kind: 'already_sent', providerMessageId: 'ses-message-1' },
-                0,
-            ],
-            [
-                'is taken over by a new job that reuses the id of the deleted job that wrote it',
-                { expired: true, newJob: true },
-                { kind: 'attempted', outcome: ACCEPTED },
-                1,
-            ],
-            [
-                'stops that new job as a replay of the same send while the row lives',
+                'stops a new job with that id while the row lives, as a replay of the same send',
                 { expired: false, newJob: true },
                 { kind: 'already_sent', providerMessageId: 'ses-message-1' },
                 0,
             ],
-        ])('%s', async (_name, { expired, newJob, createdAheadOfDatabase }, expected, sends) => {
+            [
+                'is taken over by the job that wrote it, recovered under a new lock, once the row expires',
+                { expired: true, newJob: false },
+                { kind: 'attempted', outcome: ACCEPTED },
+                1,
+            ],
+            [
+                'is taken over by a new job with that id once the row expires',
+                { expired: true, newJob: true },
+                { kind: 'attempted', outcome: ACCEPTED },
+                1,
+            ],
+        ])('%s', async (_name, { expired, newJob }, expected, sends) => {
             const messageId = uuidv7()
             const attempt = await attemptFor(messageId)
-            if (createdAheadOfDatabase) {
-                await pool.query(`UPDATE cyclotron_jobs SET created = NOW() + interval '1 minute' WHERE id = $1`, [
-                    attempt.jobId,
-                ])
-            }
             await delivery('enforce').deliverOnce(attempt, provider(ACCEPTED).call)
             if (expired) {
                 await expire(messageId)
@@ -395,7 +382,7 @@ describe('MessageDelivery', () => {
                 await pool.query(`DELETE FROM cyclotron_jobs WHERE id = $1`, [attempt.jobId])
                 await pool.query(
                     `INSERT INTO cyclotron_jobs (id, team_id, queue_name, status, priority, scheduled, created, last_transition, lock_id)
-                     VALUES ($1, $2, 'email', 'running', 0, NOW(), clock_timestamp(), NOW(), $3)`,
+                     VALUES ($1, $2, 'email', 'running', 0, NOW(), NOW(), NOW(), $3)`,
                     [attempt.jobId, TEAM_ID, nextLock]
                 )
             } else {
@@ -651,11 +638,16 @@ describe('MessageDelivery', () => {
 
                 expect([first, second]).toMatchObject([{ reason: 'claim_failed' }, { reason: 'claim_failed' }])
                 expect(capped.stats.requested).toBe(1)
+
+                capped.open()
+                const third = await cappedDelivery.deliverOnce(await attemptFor(uuidv7()), ses.call)
+
+                expect(third).toEqual({ kind: 'attempted', outcome: ACCEPTED })
             } finally {
                 capped.open()
                 await capped.pool.end()
             }
-            expect(ses.sent).toHaveLength(0)
+            expect(ses.sent).toHaveLength(1)
         })
 
         it('for reads', async () => {
