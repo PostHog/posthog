@@ -33,6 +33,7 @@ from products.signals.backend.temporal.buffer import (
     _is_batch_expired,
     check_signals_quota_limited_activity,
 )
+from products.signals.backend.temporal.buffer_backlog import StoreBacklogBatch
 from products.signals.backend.temporal.grouping import complete_signal_grouping_activity
 from products.signals.backend.temporal.safety_filter import (
     SafetyFilterInput,
@@ -40,7 +41,12 @@ from products.signals.backend.temporal.safety_filter import (
     SafetyFilterOutput,
     safety_filter_activity,
 )
-from products.signals.backend.temporal.types import BufferSignalsInput, EmitSignalInputs
+from products.signals.backend.temporal.types import (
+    BufferSignalsInput,
+    EmitSignalInputs,
+    ReadSignalsFromS3Input,
+    ReadSignalsFromS3Output,
+)
 from products.signals.backend.trial.policy import TrialRefused
 
 if TYPE_CHECKING:
@@ -74,10 +80,25 @@ class _Recorder:
         self.flush_scheduled_times: list[datetime] = []
         self.grouping_starts = 0
         self.github_blocked = False
+        self.arrival_while_paused: EmitSignalInputs | None = None
         self.recovery_checks = 0
 
 
 async def _drive(recorder: _Recorder, pending_signals: list[EmitSignalInputs] | None = None) -> int:
+    held: dict[str, list[EmitSignalInputs]] = {}
+
+    @activity.defn(name="store_signal_backlog_activity")
+    async def store(batch: StoreBacklogBatch) -> None:
+        held[batch.object_key] = batch.signals
+
+    @activity.defn(name="read_signals_from_s3_activity")
+    async def read(request: ReadSignalsFromS3Input) -> ReadSignalsFromS3Output:
+        return ReadSignalsFromS3Output(held[request.object_key])
+
+    @activity.defn(name="delete_signal_backlog_activity")
+    async def delete(key: str) -> None:
+        held.pop(key, None)
+
     @activity.defn(name="check_signal_backlog_activity")
     async def github_access(_team_id: int) -> bool:
         recorder.recovery_checks += 1
@@ -121,6 +142,9 @@ async def _drive(recorder: _Recorder, pending_signals: list[EmitSignalInputs] | 
         recorder,
         [
             github_access,
+            store,
+            read,
+            delete,
             enabled_sources,
             fake_quota,
             fake_safety,
@@ -179,18 +203,11 @@ async def _run_buffer_workflow(
                         [next_input] = await env.client.data_converter.decode(
                             continued.input.payloads, [BufferSignalsInput]
                         )
-                        if not next_input.pending_signals:
-                            for event in history.events:
-                                if event.HasField("child_workflow_execution_started_event_attributes"):
-                                    child = event.child_workflow_execution_started_event_attributes.workflow_execution
-                                    await env.client.test_service.unlock_time_skipping(UnlockTimeSkippingRequest())
-                                    try:
-                                        await env.client.get_workflow_handle(
-                                            child.workflow_id, run_id=child.run_id
-                                        ).result()
-                                    finally:
-                                        await env.client.test_service.lock_time_skipping(LockTimeSkippingRequest())
-                            return len(next_input.pending_signals)
+                        if next_input.backlog is not None and recorder.arrival_while_paused is not None:
+                            await handle.signal(BufferSignalsWorkflow.submit_signal, recorder.arrival_while_paused)
+                            recorder.arrival_while_paused = None
+                        if not next_input.pending_signals and next_input.backlog is None:
+                            return 0
                         run_id = continued.new_execution_run_id
             finally:
                 with suppress(RPCError):
@@ -213,11 +230,14 @@ async def test_disconnected_batch_releases_only_enabled_observations_still_under
         batch.append(signal)
     recorder = _Recorder(over_quota=False)
     recorder.github_blocked = True
+    later = _signal(1)
+    later.source_id = "arrived_while_paused"
+    recorder.arrival_while_paused = later
     await _drive(recorder, batch)
     assert recorder.recovery_checks >= 2
-    assert recorder.safety_sources == ["fresh"]
-    assert recorder.flushed_sources == ["fresh"]
-    assert recorder.grouping_starts == 1
+    assert recorder.safety_sources == ["fresh", "arrived_while_paused"]
+    assert recorder.flushed_sources == ["fresh", "arrived_while_paused"]
+    assert recorder.grouping_starts == 2
 
 
 @pytest.mark.asyncio
