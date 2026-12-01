@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import base64
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -61,6 +62,7 @@ def _stale() -> SimpleNamespace:
 def _session(*responses: SimpleNamespace) -> Iterator[Mock]:
     session = Mock()
     session.post.side_effect = list(responses)
+    session.get.return_value = _resp({"id": 42, "login": "dev", "name": "Dev Example"})
     with patch.object(pr_assets.requests, "Session", return_value=session):
         yield session
 
@@ -171,8 +173,9 @@ def test_gives_up_after_repeated_stale_heads(png: Path, token: None) -> None:
     ],
 )
 def test_http_failure_preserves_status_and_github_reason(
-    png: Path, token: None, status: int, message: str | None
+    png: Path, tmp_path: Path, token: None, status: int, message: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(pr_assets, "_GIT_URL", str(tmp_path / "missing.git"))
     response = _resp({"message": message}, status)
     if message is None:
         response.json = Mock(side_effect=ValueError("HTML error page"))
@@ -180,6 +183,42 @@ def test_http_failure_preserves_status_and_github_reason(
     with _session(_head(), response):
         with pytest.raises(click.ClickException, match=expected):
             pr_assets.publish([png], message="add screenshot")
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_refused_graphql_falls_back_to_a_signed_git_push(
+    png: Path, tmp_path: Path, token: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = tmp_path / "signing_key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    for index, (name, value) in enumerate(
+        [("gpg.format", "ssh"), ("user.signingkey", f"{key}.pub"), ("init.defaultBranch", "main")]
+    ):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{index}", name)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{index}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
+    remote = tmp_path / "remote.git"
+    seed = tmp_path / "seed"
+    _git(tmp_path, "init", "-q", "--bare", str(remote))
+    _git(tmp_path, "init", "-q", str(seed))
+    _git(seed, "-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-q", "--allow-empty", "-m", "seed")
+    _git(seed, "push", "-q", str(remote), "HEAD:main")
+    monkeypatch.setattr(pr_assets, "_GIT_URL", str(remote))
+
+    with _session(_resp({"message": "GraphQL is not available"}, 403)):
+        urls = pr_assets.publish([png], message="add screenshot")
+
+    head = _git(remote, "rev-parse", "main")
+    path = urls[0].split(f"/{head}/")[1]
+    assert subprocess.run(["git", "show", f"main:{path}"], cwd=remote, capture_output=True, check=True).stdout == (
+        png.read_bytes()
+    )
+    commit = _git(remote, "cat-file", "commit", "main")
+    assert "-----BEGIN SSH SIGNATURE-----" in commit
+    assert "committer Dev Example <42+dev@users.noreply.github.com>" in commit
 
 
 def test_missing_token_names_how_to_supply_one(png: Path, monkeypatch: pytest.MonkeyPatch) -> None:

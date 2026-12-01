@@ -9,11 +9,19 @@ Commits go through the GraphQL createCommitOnBranch mutation rather than the RES
 contents API because the repo requires verified signatures. GraphQL commits under
 GitHub's own signing key; the REST path commits as the caller, unsigned, and the
 ruleset rejects it.
+
+When GitHub refuses the GraphQL call with HTTP 403, as some agent sandboxes do, the
+commit is built with git, signed with the caller's git signing key, and pushed. GitHub
+verifies that signature only when the committer email belongs to the key's account, so
+the committer is the token owner's noreply address, not the local git user.
 """
 
 from __future__ import annotations
 
+import os
 import base64
+import tempfile
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -29,6 +37,8 @@ from hogli_commands.github_auth import github_headers, github_token
 REPO: Final = "PostHog/pr-assets"
 _OWNER, _NAME = REPO.split("/")
 _API: Final = "https://api.github.com/graphql"
+_USER_API: Final = "https://api.github.com/user"
+_GIT_URL: Final = f"https://github.com/{REPO}"
 # Each retry re-reads the branch head, and that round trip is the backoff.
 _MAX_ATTEMPTS: Final = 5
 
@@ -68,6 +78,10 @@ class _OperationFailed(Exception):
         super().__init__("; ".join(self.messages))
 
 
+class _GraphQLRefused(click.ClickException):
+    """GitHub answered the GraphQL endpoint with HTTP 403."""
+
+
 def make_key(ext: str) -> str:
     """Object key for an upload: ``YYYY/MM/<uuid4>.<ext>`` in UTC.
 
@@ -105,11 +119,78 @@ def publish(paths: Sequence[Path], *, message: str) -> list[str]:
             "no GitHub token found. Set GH_TOKEN or GITHUB_TOKEN, or install gh "
             "(https://cli.github.com/) and run `gh auth login`."
         )
-    additions = [
-        {"path": make_key(path.suffix.lower().lstrip(".")), "contents": _encode_base64(path)} for path in paths
-    ]
-    oid = _commit(requests.Session(), token, additions, message)
-    return [f"https://raw.githubusercontent.com/{REPO}/{oid}/{addition['path']}" for addition in additions]
+    keys = [make_key(path.suffix.lower().lstrip(".")) for path in paths]
+    additions = [{"path": key, "contents": _encode_base64(path)} for key, path in zip(keys, paths, strict=True)]
+    session = requests.Session()
+    try:
+        oid = _commit(session, token, additions, message)
+    except _GraphQLRefused as refused:
+        click.secho(f"{refused.message}; committing with git instead", fg="yellow", err=True)
+        try:
+            oid = _commit_with_git(list(zip(keys, paths, strict=True)), message, _noreply_identity(session, token))
+        except click.ClickException as exc:
+            raise click.ClickException(f"{refused.message}, and the git fallback failed: {exc.message}")
+    return [f"https://raw.githubusercontent.com/{REPO}/{oid}/{key}" for key in keys]
+
+
+def _noreply_identity(session: requests.Session, token: str) -> tuple[str, str]:
+    try:
+        resp = session.get(_USER_API, headers=github_headers(token), timeout=30)
+        user = resp.json() if resp.ok else {}
+    except (requests.RequestException, ValueError):
+        user = {}
+    if not user.get("id") or not user.get("login"):
+        raise click.ClickException("could not read the GitHub user that owns the token")
+    return user.get("name") or user["login"], f"{user['id']}+{user['login']}@users.noreply.github.com"
+
+
+def _git(cwd: str, *args: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env, check=False)
+    if result.returncode != 0:
+        raise click.ClickException(f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def _commit_with_git(files: list[tuple[str, Path]], message: str, identity: tuple[str, str]) -> str:
+    """Push one signed commit carrying every file, returning its sha.
+
+    The fetch is shallow and blob-free and the tree is built in the index, so no asset
+    is downloaded. `commit-tree` ignores `commit.gpgsign`, so `-S` is passed explicitly.
+    """
+    name, email = identity
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": name,
+        "GIT_AUTHOR_EMAIL": email,
+        "GIT_COMMITTER_NAME": name,
+        "GIT_COMMITTER_EMAIL": email,
+    }
+    with tempfile.TemporaryDirectory() as repo:
+        _git(repo, "init", "-q")
+        symref = _git(repo, "ls-remote", "--symref", _GIT_URL, "HEAD").splitlines()[0]
+        branch = symref.split()[1].removeprefix("refs/heads/")
+        for _ in range(_MAX_ATTEMPTS):
+            _git(repo, "fetch", "-q", "--depth", "1", "--filter=blob:none", _GIT_URL, branch)
+            _git(repo, "read-tree", "FETCH_HEAD")
+            for key, path in files:
+                blob = _git(repo, "hash-object", "-w", str(path.resolve()))
+                _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{key}")
+            tree = _git(repo, "write-tree")
+            sha = _git(repo, "commit-tree", "-S", tree, "-p", "FETCH_HEAD", "-m", message, env=env)
+            push = subprocess.run(
+                ["git", "push", _GIT_URL, f"{sha}:refs/heads/{branch}"],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if push.returncode == 0:
+                return sha
+            if "fetch first" not in push.stderr and "non-fast-forward" not in push.stderr:
+                raise click.ClickException(f"git push failed: {push.stderr.strip()}")
+    raise click.ClickException(
+        f"{REPO} moved under the upload {_MAX_ATTEMPTS} times in a row; nothing was published, so try again"
+    )
 
 
 def _encode_base64(path: Path) -> str:
@@ -144,7 +225,8 @@ def _graphql(session: requests.Session, token: str, query: str, variables: dict[
     if not resp.ok:
         message = body.get("message", "")
         detail = f": {message}" if message else ""
-        raise click.ClickException(f"GitHub returned HTTP {resp.status_code}{detail}")
+        error = _GraphQLRefused if resp.status_code == 403 else click.ClickException
+        raise error(f"GitHub returned HTTP {resp.status_code}{detail}")
 
     if errors := body.get("errors"):
         raise _OperationFailed(errors)
