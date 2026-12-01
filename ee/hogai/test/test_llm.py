@@ -21,6 +21,7 @@ from posthoganalytics.ai.langchain.callbacks import CallbackHandler
 
 from posthog.schema import PersonsOnEventsMode
 
+from posthog.data_access_policy import ProjectDataAccessDenied
 from posthog.llm.billing import BILLABLE_AI_PRODUCTS
 from posthog.llm.gateway_client import AIGatewayConfig
 from posthog.models import Organization, Team, User
@@ -103,6 +104,14 @@ class TestMaxChatOpenAI(BaseTest):
         self.user.first_name = "John"
         self.user.last_name = "Doe"
         self.user.email = "john@example.com"
+
+    def test_refuses_to_run_for_an_organization_without_data_access(self):
+        self.organization.ai_data_access = "metadata_only"
+        self.organization.save(update_fields=["ai_data_access"])
+        self.team.refresh_from_db()
+
+        with self.assertRaises(ProjectDataAccessDenied):
+            MaxChatOpenAI(user=self.user, team=self.team)
 
     def test_message_enrichment_with_context(self):
         """Test that context is properly injected into messages."""

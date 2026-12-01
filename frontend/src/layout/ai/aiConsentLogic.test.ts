@@ -48,21 +48,24 @@ describe('aiConsentLogic', () => {
         jest.restoreAllMocks()
     })
 
-    describe('dataProcessingAccepted selector', () => {
+    describe('dataProcessingAccepted and posthogAiRunsAccepted selectors', () => {
         it.each([
-            { approved: true, expected: true },
-            { approved: false, expected: false },
+            { approved: true, access: 'full' as const, dataProcessing: true, posthogAiRuns: true },
+            { approved: false, access: 'full' as const, dataProcessing: false, posthogAiRuns: false },
+            { approved: false, access: 'metadata_only' as const, dataProcessing: false, posthogAiRuns: true },
         ])(
-            'is $expected when the organization is_ai_data_processing_approved is $approved',
-            ({ approved, expected }) => {
+            'with approval $approved and $access data access, data processing is $dataProcessing and PostHog AI runs are $posthogAiRuns',
+            ({ approved, access, dataProcessing, posthogAiRuns }) => {
                 initKeaTests(true, undefined, undefined, {
                     ...MOCK_DEFAULT_ORGANIZATION,
                     is_ai_data_processing_approved: approved,
+                    ai_data_access: access,
                 })
                 logic = aiConsentLogic()
                 logic.mount()
 
-                expect(logic.values.dataProcessingAccepted).toBe(expected)
+                expect(logic.values.dataProcessingAccepted).toBe(dataProcessing)
+                expect(logic.values.posthogAiRunsAccepted).toBe(posthogAiRuns)
             }
         )
     })

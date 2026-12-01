@@ -641,6 +641,16 @@ class OrganizationSerializer(
             and self.instance.is_ai_data_processing_locked
         ):
             raise serializers.ValidationError(AI_DATA_PROCESSING_LOCKED_MESSAGE, code="locked")
+        requested_access = (getattr(self, "initial_data", None) or {}).get("ai_data_access")
+        if (
+            self.instance
+            and value
+            and (requested_access or self.instance.ai_data_access) == Organization.AIDataAccess.METADATA_ONLY
+        ):
+            raise serializers.ValidationError(
+                "No data access is on, so AI features can't process project data. Turn off no data access first.",
+                code="no_data_access",
+            )
         return value
 
     def validate_is_ai_training_opted_in(self, value: bool | None) -> bool | None:

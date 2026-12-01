@@ -141,7 +141,7 @@ export const aiOnboardingLogic = kea<aiOnboardingLogicType>([
             integrationsLogic,
             ['githubIntegrations', 'integrationsLoading'],
             aiConsentLogic,
-            ['dataProcessingAccepted'],
+            ['posthogAiRunsAccepted as dataProcessingAccepted'],
         ],
         actions: [
             userLogic,

@@ -1141,7 +1141,7 @@ describe('taskTrackerSceneLogic', () => {
     it('blocks submitNewTask and warming when AI data processing consent is not accepted', async () => {
         const consent = aiConsentLogic()
         consent.mount()
-        jest.spyOn(consent.selectors, 'dataProcessingAccepted').mockReturnValue(false)
+        jest.spyOn(consent.selectors, 'posthogAiRunsAccepted').mockReturnValue(false)
 
         const blockedLogic = taskTrackerSceneLogic({ panelId: 'consent-test' })
         blockedLogic.mount()

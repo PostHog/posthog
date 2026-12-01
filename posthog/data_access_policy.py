@@ -8,6 +8,7 @@ from django.urls import Resolver404, resolve
 
 import orjson
 import structlog
+from rest_framework.exceptions import PermissionDenied
 
 logger = structlog.get_logger(__name__)
 
@@ -85,6 +86,23 @@ SCOPE_OBJECT_POLICIES: dict[str, ObjectPolicy] = {
     "insight_variable": _policy(),
     "notebook": _policy(),
     "project": _policy(custom_actions=("invoke_tool",)),
+    "task": _policy(
+        custom_actions=(
+            "append_log",
+            "artifacts_prepare_upload",
+            "artifacts_finalize_upload",
+            "staged_artifacts_prepare_upload",
+            "staged_artifacts_finalize_upload",
+            "heartbeat",
+            "logs",
+            "relay_message",
+            "set_output",
+            "set_summary",
+            "subscription_token",
+            "task_session",
+            "sync_task_session",
+        )
+    ),
     "organization": _policy(),
     "organization_member": _policy(),
     "user": _policy(),
@@ -119,10 +137,15 @@ BLOCKED_VIEW_CLASSES: frozenset[str] = frozenset(
         "AnomalyViewSet",
         "FlagValueViewSet",
         "ChangeFeedViewSet",
+        "ActivitySummaryViewSet",
+        "SignalScoutChatTaskViewSet",
+        "ChannelFeedMessageViewSet",
+        "TaskThreadMessageViewSet",
+        "TaskRunLivingArtifactViewSet",
     }
 )
 
-ALLOWED_NON_SCOPED_URL_NAMES: frozenset[str] = frozenset({"personal_api_keys-detail"})
+ALLOWED_NON_SCOPED_ACTIONS: dict[str, frozenset[str]] = {"personal_api_keys-detail": frozenset({"retrieve"})}
 
 
 @dataclass(frozen=True)
@@ -147,8 +170,10 @@ def _resolve_view(request: HttpRequest) -> tuple[str | None, str | None, str | N
 
 
 def _decide_view(scope_object: str | None, action: str | None, url_name: str | None, view_name: str | None) -> Decision:
-    if url_name in ALLOWED_NON_SCOPED_URL_NAMES:
-        return Decision(allowed=True)
+    if url_name in ALLOWED_NON_SCOPED_ACTIONS:
+        if action in ALLOWED_NON_SCOPED_ACTIONS[url_name]:
+            return Decision(allowed=True)
+        return Decision(allowed=False, reason=f"{url_name}.{action} is not on the metadata-only allowlist.")
     if scope_object is None or scope_object == "INTERNAL":
         return Decision(allowed=False, reason=f"Route {url_name} has no data access policy.")
     if view_name in BLOCKED_VIEW_CLASSES:
@@ -291,7 +316,22 @@ def team_requires_metadata_only(team_id: int) -> bool:
     from posthog.models import Organization, Team
 
     data_access = Team.objects.filter(id=team_id).values_list("organization__ai_data_access", flat=True).first()
-    return data_access != Organization.AIDataAccess.FULL
+    return data_access == Organization.AIDataAccess.METADATA_ONLY
+
+
+class ProjectDataAccessDenied(PermissionDenied):
+    default_code = "no_data_access"
+
+
+def organization_is_metadata_only(organization: Any) -> bool:
+    return getattr(organization, "ai_data_access", None) == "metadata_only"
+
+
+def organization_requires_metadata_only(organization_id: Any) -> bool:
+    from posthog.models import Organization
+
+    data_access = Organization.objects.filter(id=organization_id).values_list("ai_data_access", flat=True).first()
+    return data_access == Organization.AIDataAccess.METADATA_ONLY
 
 
 def is_metadata_only_request(request: Any) -> bool:

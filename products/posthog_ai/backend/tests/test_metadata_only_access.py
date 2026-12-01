@@ -64,6 +64,7 @@ class TestMetadataOnlyAccess(ClickhouseTestMixin, APIBaseTest):
             ("events", "GET", "/api/environments/{team}/events/"),
             ("recordings", "GET", "/api/environments/{team}/session_recordings/"),
             ("query_log", "GET", "/api/environments/{team}/query/missing-id/"),
+            ("personal_key_update", "PATCH", "/api/personal_api_keys/@current/"),
         ]
     )
     def test_data_routes_are_blocked(self, _name: str, method: str, path: str) -> None:

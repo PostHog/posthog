@@ -7,7 +7,7 @@ from django.conf import settings
 
 import structlog
 
-from posthog.data_access_policy import METADATA_ONLY_SCOPE
+from posthog.data_access_policy import METADATA_ONLY_SCOPE, team_requires_metadata_only
 from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
 from posthog.models import OAuthApplication
 from posthog.models.oauth import mint_oauth_access_token
@@ -675,6 +675,8 @@ def create_oauth_access_token_for_user(
         resolved.append(SLACK_RUN_SCOPE)
     if include_monitoring_result_scope:
         resolved.append(SCOUT_MONITORING_RESULT_SCOPE)
+    if team_requires_metadata_only(team_id):
+        resolved.append(METADATA_ONLY_SCOPE)
     app = get_sandbox_oauth_app(application)
     return _mint_run_access_token(user, team_id, app=app, scopes=list(resolved), sandbox_task_id=sandbox_task_id)
 
@@ -730,4 +732,7 @@ def create_wizard_oauth_access_token_for_user(user, team_id: int) -> str:
     if ceiling is None or len(ceiling) == 0:
         raise RuntimeError("Wizard app has no scope ceiling. Must be configured in the database.")
 
-    return _mint_run_access_token(user, team_id, app=app, scopes=sorted(ceiling))
+    scopes = sorted(ceiling)
+    if team_requires_metadata_only(team_id):
+        scopes.append(METADATA_ONLY_SCOPE)
+    return _mint_run_access_token(user, team_id, app=app, scopes=scopes)

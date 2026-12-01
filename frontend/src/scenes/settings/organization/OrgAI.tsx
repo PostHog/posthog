@@ -14,7 +14,7 @@ import { ORG_ADMIN_REQUIRED_TOOLTIP } from './organizationSettingsConstants'
 
 const NO_DATA_ACCESS_LABEL = "Don't let PostHog AI see project data"
 const NO_DATA_ACCESS_HELP =
-    "PostHog AI can still create and change insights, dashboards, feature flags and more. It can't read events, persons, recordings or query results, and charts load only in the user's browser. Text that a person types in the chat is still sent."
+    "No PostHog AI agent or AI feature can read this organization's project data. This includes the chat, scouts, background tasks and workflow agents. PostHog AI can still create and change insights, dashboards, feature flags and more, and charts load only in the user's browser. AI features that need to process project data are turned off. Text that a person types in the chat is still sent."
 
 export function OrganizationAI(): JSX.Element {
     const { currentOrganization, currentOrganizationLoading } = useValues(organizationLogic)
@@ -25,24 +25,22 @@ export function OrganizationAI(): JSX.Element {
     const posthogAiV2 = useFeatureFlag('PHAI_SANDBOX_MODE')
 
     const checked = !!currentOrganization?.is_ai_data_processing_approved
+    const noDataAccess = currentOrganization?.ai_data_access === 'metadata_only'
     // The lock only stops turning AI on, so an organization that is locked can still turn it off.
     const disabledReason =
         currentOrganization?.is_ai_data_processing_locked && !checked
             ? AI_DATA_PROCESSING_LOCKED_REASON
             : restrictionReason
               ? ORG_ADMIN_REQUIRED_TOOLTIP
-              : undefined
+              : noDataAccess && !checked
+                ? 'Turn off "Don\'t let PostHog AI see project data" first.'
+                : undefined
 
     const handleChange = (value: boolean): void => {
         updateOrganization({ is_ai_data_processing_approved: value })
     }
 
-    const noDataAccess = currentOrganization?.ai_data_access === 'metadata_only'
-    const noDataAccessDisabledReason = restrictionReason
-        ? ORG_ADMIN_REQUIRED_TOOLTIP
-        : !checked
-          ? 'Turn on AI features first.'
-          : undefined
+    const noDataAccessDisabledReason = restrictionReason ? ORG_ADMIN_REQUIRED_TOOLTIP : undefined
     const handleNoDataAccessChange = (value: boolean): void => {
         updateOrganization({ ai_data_access: value ? 'metadata_only' : 'full' })
     }

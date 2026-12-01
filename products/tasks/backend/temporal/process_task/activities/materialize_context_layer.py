@@ -9,6 +9,7 @@ import shlex
 import structlog
 from temporalio import activity
 
+from posthog.data_access_policy import organization_requires_metadata_only
 from posthog.dataclasses import frozen
 from posthog.temporal.common.utils import asyncify
 
@@ -58,7 +59,11 @@ def materialize_context_layer_in_sandbox(input: MaterializeContextLayerInput) ->
         sandbox_id=input.sandbox_id,
         **ctx.to_log_context(),
     ):
-        mount = context_layer_facade.get_sandbox_mount(ctx.organization_id)
+        mount = (
+            None
+            if organization_requires_metadata_only(ctx.organization_id)
+            else context_layer_facade.get_sandbox_mount(ctx.organization_id)
+        )
         if mount is None:
             # A directory-resumed sandbox restores /tmp/workspace with the previous
             # run's checkout, so a wiki that has since gone dark (disabled, or the

@@ -36,6 +36,7 @@ from posthoganalytics.ai.langchain.callbacks import CallbackHandler, GenerationM
 from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from posthog.data_access_policy import ProjectDataAccessDenied, organization_is_metadata_only
 from posthog.llm.billing import BILLABLE_AI_PRODUCTS
 from posthog.llm.gateway_client import ai_gateway_headers, anthropic_gateway_base_url, resolve_ai_gateway_config
 from posthog.models import Team, User
@@ -274,6 +275,10 @@ class MaxChatMixin(BaseModel):
     """Direct twin that serves calls which must not route, and gateway failures before any output."""
 
     def model_post_init(self, __context: Any) -> None:
+        if organization_is_metadata_only(getattr(self.team, "organization", None)):
+            raise ProjectDataAccessDenied(
+                "No data access is on for this organization, so PostHog AI can't process project data here."
+            )
         if self.max_retries is None:
             self.max_retries = 3
         if self.stream_usage is None:

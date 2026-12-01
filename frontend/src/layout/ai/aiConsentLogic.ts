@@ -45,6 +45,7 @@ export interface aiConsentLogicValues {
     dataProcessingDismissed: boolean
     dataProcessingLocked: boolean
     pendingApprovalRedirect: PendingApprovalRedirect | null
+    posthogAiRunsAccepted: boolean
     requestingAiAccess: boolean
 }
 
@@ -78,6 +79,7 @@ export interface aiConsentLogicActions {
 export interface aiConsentLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         dataProcessingAccepted: (currentOrganization: OrganizationType | null) => boolean
+        posthogAiRunsAccepted: (currentOrganization: OrganizationType | null) => boolean
         dataProcessingLocked: (currentOrganization: OrganizationType | null) => boolean
         dataProcessingApprovalDisabledReason: (
             currentOrganization: OrganizationType | null,
@@ -189,6 +191,12 @@ export const aiConsentLogic = kea<aiConsentLogicType>([
             (s) => [s.currentOrganization],
             (currentOrganization: OrganizationType | null): boolean =>
                 !!currentOrganization?.is_ai_data_processing_approved,
+        ],
+        posthogAiRunsAccepted: [
+            (s) => [s.currentOrganization],
+            (currentOrganization: OrganizationType | null): boolean =>
+                !!currentOrganization?.is_ai_data_processing_approved ||
+                currentOrganization?.ai_data_access === 'metadata_only',
         ],
         dataProcessingLocked: [
             (s) => [s.currentOrganization],

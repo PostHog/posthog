@@ -25,6 +25,7 @@ import structlog
 import posthoganalytics
 from rest_framework.exceptions import ValidationError
 
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.models.integration import GitHubIntegration
@@ -699,6 +700,7 @@ class StartedReportTaskAction:
 
 
 REPORT_ACTION_START_FAILED = "report_action_start_failed"
+NO_DATA_ACCESS_CODE = "no_data_access"
 # The tasks facade's code for an implementation it could not find a repository for.
 REPOSITORY_UNRESOLVED_CODE = "report_implementation_repository_unresolved"
 
@@ -763,6 +765,11 @@ def start_report_task_action(
 
     Raises `ReportTaskCapExceeded` when the report has spent its task allowance.
     """
+    if team_requires_metadata_only(context.team.id):
+        raise ReportTaskActionStartError(
+            "No data access is on for this organization, so report content can't be sent to an agent.",
+            NO_DATA_ACCESS_CODE,
+        )
     if action.kind == ReportTaskActionKind.IMPLEMENT:
         prompt, relationship = action.question, TASK_RUN_TYPE_IMPLEMENTATION
     else:

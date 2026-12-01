@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.team.team import Team
 from posthog.temporal.oauth import ARRAY_APP_CLIENT_ID_DEV
@@ -734,7 +734,12 @@ class TestWorkflowTasksAPI(APIBaseTest):
         assert response.json()["attr"] == "output_fields"
         assert not Task.objects.filter(hog_flow_id=self.hog_flow.id).exists()
 
-    def test_includes_the_triggering_event_in_the_agent_prompt(self) -> None:
+    @parameterized.expand([("full", True), ("metadata_only", False)])
+    def test_includes_the_triggering_event_in_the_agent_prompt_unless_no_data_access(
+        self, data_access: str, included: bool
+    ) -> None:
+        Organization.objects.filter(id=self.organization.id).update(ai_data_access=data_access)
+
         response = self._post(
             {"event": {"event": "$slack_message_received", "properties": {"text": "Database latency alert fired"}}}
         )
@@ -742,8 +747,8 @@ class TestWorkflowTasksAPI(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         run = TaskRun.objects.get(id=response.json()["run_id"])
         message = run.state["initial_prompt_override"]
-        assert "<triggering_event>" in message
-        assert "Database latency alert fired" in message
+        assert ("<triggering_event>" in message) is included
+        assert ("Database latency alert fired" in message) is included
         assert Task.objects.get(id=response.json()["id"]).description == "look into the alert"
 
     def test_drops_the_raw_slack_payload_when_the_flat_text_carries_the_message(self) -> None:

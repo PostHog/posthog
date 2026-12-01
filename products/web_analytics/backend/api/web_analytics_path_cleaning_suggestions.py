@@ -11,6 +11,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.models.health_issue import HealthIssue
 from posthog.models.organization import OrganizationMembership
 from posthog.rate_limit import AIBurstRateThrottle, AISustainedRateThrottle
@@ -120,6 +121,8 @@ class WebAnalyticsPathCleaningSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets
     def generate(self, request: Request, **kwargs: Any) -> Response:
         # Dogfooding gate on the one verb that spends money (ClickHouse sampling + an LLM call).
         # preview/apply only operate on already-stored suggestions, so they stay scope/admin-gated.
+        if team_requires_metadata_only(self.team_id):
+            raise PermissionDenied("No data access is on for this organization, so AI suggestions are off.")
         distinct_id = getattr(request.user, "distinct_id", None)
         if not distinct_id or not posthoganalytics.feature_enabled(
             FEATURE_FLAG_KEY,

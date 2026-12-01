@@ -2141,7 +2141,7 @@ describe('runInteractionLogic', () => {
         async (source) => {
             const consent = aiConsentLogic()
             consent.mount()
-            const consentAccepted = jest.spyOn(consent.selectors, 'dataProcessingAccepted').mockReturnValue(false)
+            const consentAccepted = jest.spyOn(consent.selectors, 'posthogAiRunsAccepted').mockReturnValue(false)
 
             const blockedRunId = 'run-blocked'
             const blockedStream = runStreamLogic({ streamKey: blockedRunId })

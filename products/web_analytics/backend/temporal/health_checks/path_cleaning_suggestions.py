@@ -3,6 +3,7 @@ from django.conf import settings
 import structlog
 
 from posthog.clickhouse.query_tagging import Product
+from posthog.data_access_policy import team_requires_metadata_only
 from posthog.job_owners import JobOwners
 from posthog.models import Team
 from posthog.models.health_issue import HealthIssue
@@ -62,7 +63,9 @@ class PathCleaningSuggestionsCheck(HealthCheck):
 
     def detect(self, team_ids: list[int]) -> dict[int, list[HealthCheckResult]]:
         cohort = set(settings.WEB_ANALYTICS_PATH_CLEANING_SUGGESTIONS_TEAM_IDS)
-        candidate_ids = [team_id for team_id in team_ids if team_id in cohort]
+        candidate_ids = [
+            team_id for team_id in team_ids if team_id in cohort and not team_requires_metadata_only(team_id)
+        ]
         if not candidate_ids:
             return {}
 

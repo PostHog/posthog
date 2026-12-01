@@ -406,6 +406,26 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.is_ai_data_processing_approved, expected_approved)
 
+    def test_no_data_access_turns_ai_data_processing_off_and_keeps_it_off(self):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save()
+
+        self.organization.ai_data_access = Organization.AIDataAccess.METADATA_ONLY
+        self.organization.save(update_fields=["ai_data_access"])
+        self.organization.refresh_from_db()
+        self.assertFalse(self.organization.is_ai_data_processing_approved)
+
+        response = self.client.patch(
+            f"/api/organizations/{self.organization.id}/", {"is_ai_data_processing_approved": True}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(response.json()["code"], "no_data_access")
+        self.organization.refresh_from_db()
+        self.assertFalse(self.organization.is_ai_data_processing_approved)
+
     def test_update_from_a_stale_instance_keeps_a_new_ai_data_processing_lock(self):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
