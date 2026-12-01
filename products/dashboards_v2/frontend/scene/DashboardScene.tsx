@@ -1,6 +1,6 @@
 import { BindLogic, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useMemo, useRef } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 
 import { Button, Spinner } from '@posthog/quill'
 import { ChartThemeProvider } from '@posthog/quill-charts'
@@ -24,8 +24,11 @@ import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
+import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
 import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
+import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
+import type { MenuAction } from '../menu/menuAction'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
@@ -67,11 +70,14 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
     )
 }
 
+const REAL_QUERY_FILTER_TYPES = ANALYTICS_FILTER_TYPES.filter((type) => type.type !== BREAKDOWN_FILTER_TYPE)
+
 function DashboardV2(): JSX.Element {
     const { dashboard, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
     const { loadBoard } = useActions(savedDashboardLogic)
     const { activeTabId, activeTab, disabledReasonFor } = useValues(dashboardSceneLogic)
-    const { applyDashboardEdit, setActiveTab, undo, redo } = useActions(dashboardSceneLogic)
+    const { applyDashboardEdit, setActiveTab, undo, redo, openDashboard } = useActions(dashboardSceneLogic)
+    const [importing, setImporting] = useState(false)
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
@@ -114,12 +120,29 @@ function DashboardV2(): JSX.Element {
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
     }, [runsRealQueries, currentTeamId, sampleData])
-    // TODO(2026-11-25): Offer filters with real queries once the query batch request carries them; until then only the
-    // sample runner applies them, so a filter bar there would narrow nothing.
+    // TODO(2026-11-30): Offer the breakdown filter with real queries once the query batch request carries it.
+    // The batch carries property filters only, so a breakdown there would split nothing.
     const { filters, timeRange } = useDashboardFilters({
-        types: runsRealQueries ? undefined : ANALYTICS_FILTER_TYPES,
+        types: runsRealQueries ? REAL_QUERY_FILTER_TYPES : ANALYTICS_FILTER_TYPES,
         time: { timezone },
     })
+    const dashboardActions = useCallback(
+        (actions: MenuAction[]): MenuAction[] => [
+            {
+                key: 'import',
+                label: 'Import from Grafana or New Relic',
+                dataAttr: 'dashboard-v2-import-open-dialog',
+                // Without real queries, charts show sample numbers, which would pass as the imported board's own.
+                disabledReason: runsRealQueries
+                    ? disabledReasonFor('addTab')
+                    : 'Importing needs live queries, which are not on for you yet',
+                onSelect: () => setImporting(true),
+                group: 'dashboard',
+            },
+            ...actions,
+        ],
+        [disabledReasonFor, runsRealQueries]
+    )
     if (!dashboard) {
         return unavailable ? (
             <DashboardUnavailable
@@ -157,12 +180,22 @@ function DashboardV2(): JSX.Element {
                 onEdit={applyDashboardEdit}
                 onActiveTabChange={setActiveTab}
                 history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
+                dashboardActions={dashboardActions}
                 refresh={{}}
                 filters={filters}
                 timeRange={timeRange}
                 header={<DashboardHeader dashboard={dashboard} />}
             />
             <SaveConflictDialog />
+            <ImportDashboardDialog
+                open={importing}
+                onClose={() => setImporting(false)}
+                onOpenBoard={(imported) => {
+                    openDashboard(imported)
+                    // A time range picked on the last board would hide the one the import saved.
+                    timeRange?.onChange(undefined)
+                }}
+            />
         </ChartThemeProvider>
     )
 }

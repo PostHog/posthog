@@ -108,13 +108,13 @@ class RecordBatchModel(abc.ABC):
         The ClickHouse client reads these tags back to set `log_comment` on the requests
         it sends, which is what ties a row in `system.query_log` to its batch export.
         """
-        tags = query_tagging.get_query_tags()
-        tags.team_id = self.team_id
-        if self.batch_export_id:
-            tags.batch_export_id = uuid.UUID(self.batch_export_id)
-        tags.product = Product.BATCH_EXPORT
-        tags.query_type = "batch_export"
-        return tags.to_json()
+        query_tagging.tag_queries(
+            team_id=self.team_id,
+            batch_export_id=uuid.UUID(self.batch_export_id) if self.batch_export_id else None,
+            product=Product.BATCH_EXPORT,
+            query_type="batch_export",
+        )
+        return query_tagging.get_query_tags().to_json()
 
     @abc.abstractmethod
     def get_hogql_query(

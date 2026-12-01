@@ -17,6 +17,10 @@ const chartOf = (title: string, query: PanelQuery, viz: ChartConfig['viz']): Con
 })
 const chart = (title: string, sql: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
     chartOf(title, { language: 'hogql', query: sql }, viz)
+const clicks = (panel: ContentPanel<ChartConfig>, clickProperty: string, click: string): ContentPanel<ChartConfig> => ({
+    ...panel,
+    config: { ...panel.config, click, clickProperty },
+})
 const metrics = (title: string, promql: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
     chartOf(title, { language: 'query', query: { kind: NodeKind.MetricsQuery, clauses: [], language: 'promql', promql } }, viz)
 const traces = (title: string, service: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
@@ -30,6 +34,11 @@ const traces = (title: string, service: string, viz: ChartConfig['viz']): Conten
     )
 const metric = (title: string, sql: string, format?: MetricOptions['format']): ContentPanel<ChartConfig> =>
     chart(title, sql, format ? { type: 'metric', options: { format } } : { type: 'metric' })
+// The sessions table has no event properties, so an event property filter would fail its query.
+const eventFiltersOff = (panel: ContentPanel<ChartConfig>): ContentPanel<ChartConfig> => ({
+    ...panel,
+    config: { ...panel.config, ignoredFilterTypes: ['property'] },
+})
 const line = (title: string, sql: string): ContentPanel<ChartConfig> => chart(title, sql, { type: 'line' })
 const bar = (title: string, sql: string): ContentPanel<ChartConfig> => chart(title, sql, { type: 'bar' })
 const text = (markdown: string): SavedPanel => ({
@@ -204,7 +213,12 @@ export const kitchenSinkDashboard: Dashboard = {
     description: 'Every panel, section and chart option on one dashboard.',
     time: { from: 'now-14d', to: 'now' },
     allowFilters: true,
-    filters: [{ id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } }],
+    filters: [
+        { id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } },
+        { id: 'path', type: 'property', label: 'Path', config: { key: '$pathname', source: 'event' } },
+        { id: 'source', type: 'property', label: 'Referring domain', config: { key: '$referring_domain', source: 'event' } },
+        { id: 'device', type: 'property', label: 'Device type', config: { key: '$device_type', source: 'event' } },
+    ],
     tabs: [
         {
             id: 'kitchen-sink',
@@ -252,7 +266,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 query: { kind: NodeKind.TrendsQuery, series: [{ kind: NodeKind.EventsNode, event: '$pageview' }] },
                             },
                             viz: { type: 'line' },
-                            time: { from: 'now-24h', to: 'now' },
+                            timeOverride: { from: 'now-24h', to: 'now' },
                         },
                     }),
                     tile('ks-q-multi', 0, 30, 24, 16, {
@@ -296,7 +310,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 },
                             ],
                             viz: { type: 'line' },
-                            time: { from: 'now-6h', to: 'now' },
+                            timeOverride: { from: 'now-6h', to: 'now' },
                         },
                     }),
                 ]),
@@ -432,13 +446,13 @@ export const kitchenSinkDashboard: Dashboard = {
                     metric('Visitors', SQL.visitors),
                     metric('Page views', SQL.pageviews),
                     metric('Sessions', SQL.sessions),
-                    metric('Session duration', SQL.sessionDuration),
-                    metric('Bounce rate', SQL.bounceRate, 'percentage'),
+                    eventFiltersOff(metric('Session duration', SQL.sessionDuration)),
+                    eventFiltersOff(metric('Bounce rate', SQL.bounceRate, 'percentage')),
                 ]),
                 tile('wa-trend', 0, 8, 24, 16, chart('Visitors and page views', SQL.eventsByType, { type: 'area' })),
-                tile('wa-paths', 0, 24, 12, 10, chart('Top paths', SQL.paths, { type: 'bar-list' })),
-                tile('wa-sources', 12, 24, 12, 10, chart('Top sources', SQL.sources, { type: 'bar-list' })),
-                tile('wa-devices', 0, 34, 8, 14, chart('Device types', SQL.devices, { type: 'pie' })),
+                tile('wa-paths', 0, 24, 12, 10, clicks(chart('Top paths', SQL.paths, { type: 'bar-list' }), '$pathname', 'menu')),
+                tile('wa-sources', 12, 24, 12, 10, clicks(chart('Top sources', SQL.sources, { type: 'bar-list' }), '$referring_domain', 'filter-to')),
+                tile('wa-devices', 0, 34, 8, 14, clicks(chart('Device types', SQL.devices, { type: 'pie' }), '$device_type', 'menu')),
                 tile('wa-geo', 8, 34, 8, 14, chart('Countries', SQL.countries, { type: 'bar-list' })),
                 tile('wa-hours', 16, 34, 8, 14, chart('Active days', SQL.devices, { type: 'heatmap' })),
                 section('wa-goals', 0, 48, 24, 'Goals', [
