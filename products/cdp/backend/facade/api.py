@@ -22,7 +22,7 @@ from posthog.dataclasses import frozen
 from posthog.models.jsonb_path import jsonb_path_exists
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.resource_references.contracts import EventMatch, ReferencingResource
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 
 from products.actions.backend.facade.enums import ACTIONS_ARRAY_JSONPATH
 from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, gated_template_enabled
@@ -189,19 +189,9 @@ def hog_functions_referencing_event(*, team_id: int, match: EventMatch, limit: i
         HogFunction.objects.filter(team_id=team_id, deleted=False)
         .filter(jsonb_path_exists("filters", _EVENT_FILTER_JSONPATH, match.jsonpath_vars()))
         .order_by("-created_at", "id")
-        .values("id", "team_id", "name", "created_at", "created_by_id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
     )
-    return [
-        ReferencingResource(
-            id=str(row["id"]),
-            url_id=str(row["id"]),
-            team_id=row["team_id"],
-            name=row["name"],
-            created_at=row["created_at"],
-            created_by_id=row["created_by_id"],
-        )
-        for row in rows[:limit]
-    ]
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 def __getattr__(name: str):

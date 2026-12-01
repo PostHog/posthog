@@ -18,7 +18,7 @@ from posthog.dataclasses import frozen
 from posthog.models.jsonb_path import jsonb_path_exists
 from posthog.models.person.util import get_persons_by_distinct_ids
 from posthog.models.team import Team
-from posthog.resource_references.contracts import EventMatch, ReferencingResource
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_static_cohort_count_refresh
 
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
@@ -235,19 +235,9 @@ def cohorts_referencing_event(*, project_id: int, match: EventMatch, limit: int)
         Cohort.objects.filter(team__project_id=project_id, deleted=False)
         .filter(jsonb_path_exists("filters", _EVENT_CONDITION_JSONPATH, match.jsonpath_vars()))
         .order_by("-created_at", "id")
-        .values("id", "team_id", "name", "created_at", "created_by_id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
     )
-    return [
-        ReferencingResource(
-            id=str(row["id"]),
-            url_id=str(row["id"]),
-            team_id=row["team_id"],
-            name=row["name"],
-            created_at=row["created_at"],
-            created_by_id=row["created_by_id"],
-        )
-        for row in rows[:limit]
-    ]
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 StaticCohortResyncSkipReason = Literal["not_found", "not_static", "no_source_query"]

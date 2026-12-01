@@ -9,7 +9,7 @@ from posthog.helpers.full_text_search import build_rank
 from posthog.ingress.contracts import WebhookDelivery
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.jsonb_path import jsonb_path_exists
-from posthog.resource_references.contracts import EventMatch, ReferencingResource
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
@@ -312,19 +312,9 @@ def workflows_referencing_event(*, team_id: int, match: EventMatch, limit: int) 
             | Q(jsonb_path_exists("trigger", _LEGACY_TRIGGER_EVENT_JSONPATH, variables))
         )
         .order_by("-created_at", "id")
-        .values("id", "team_id", "name", "created_at", "created_by_id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
     )
-    return [
-        ReferencingResource(
-            id=str(row["id"]),
-            url_id=str(row["id"]),
-            team_id=row["team_id"],
-            name=row["name"],
-            created_at=row["created_at"],
-            created_by_id=row["created_by_id"],
-        )
-        for row in rows[:limit]
-    ]
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 def _team_workflows(team_id: int, workflow_ids: Iterable[str] | None) -> QuerySet[HogFlow]:
