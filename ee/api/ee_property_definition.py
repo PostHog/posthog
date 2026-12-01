@@ -1,6 +1,6 @@
 from django.utils import timezone
 
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin
@@ -8,8 +8,11 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
 from posthog.taxonomy.property_definition_api import PropertyDefinitionTypeSerializerMixin
 
+from products.event_definitions.backend.facade.api import update_definition_metadata
+from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
 from products.event_definitions.backend.models import PropertyDefinition
 
+from ee.api.ee_event_definition import split_definition_update
 from ee.models.property_definition import EnterprisePropertyDefinition
 
 
@@ -130,4 +133,23 @@ class EnterprisePropertyDefinitionSerializer(
             ),
         )
 
-        return super().update(property_definition, validated_data)
+        validated_data.pop("tags", None)
+        updated_by = validated_data.pop("updated_by")
+        metadata, definition = split_definition_update(validated_data)
+        written = update_definition_metadata(
+            "property",
+            [property_definition.id],
+            lambda _current: DefinitionMetadataChange(metadata=metadata, definition=definition),
+            updated_by_id=updated_by.pk,
+            update_definitions=bool(definition),
+        )
+        if not written:
+            raise exceptions.NotFound("Property definition not found.")
+        for name, value in validated_data.items():
+            setattr(property_definition, name, value)
+        property_definition.updated_by = updated_by
+        updated_at = written[0][1].updated_at
+        assert updated_at is not None  # every write sets it
+        property_definition.updated_at = updated_at
+        self._attempt_set_tags(self.initial_data.get("tags"), property_definition)
+        return property_definition

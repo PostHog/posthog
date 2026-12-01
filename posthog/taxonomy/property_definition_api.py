@@ -52,7 +52,7 @@ from posthog.taxonomy.taxonomy import (
 )
 from posthog.utils import relative_date_parse
 
-from products.event_definitions.backend.facade.api import lock_definition_for_delete
+from products.event_definitions.backend.facade.api import get_definition_metadata, lock_definition_for_delete
 from products.event_definitions.backend.models import EventProperty, PropertyDefinition, PropertyDefinitionMetadata
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
@@ -949,28 +949,15 @@ class PropertyDefinitionViewSet(
             id=id,
             effective_project_id=self.project_id,
         )
-        if EE_AVAILABLE:
-            from ee.models.property_definition import EnterprisePropertyDefinition
+        if not EE_AVAILABLE or self.action == "destroy":
+            return non_enterprise_property
 
-            enterprise_property = (
-                EnterprisePropertyDefinition.objects.alias(effective_project_id=effective_project_id_expr())
-                .filter(id=id, effective_project_id=self.project_id)
-                .first()
-            )
-            if enterprise_property:
-                return enterprise_property
-            if self.action == "destroy":
-                # The delete cascades to an ee row anyway. Creating one first only adds a save and a
-                # metadata copy, which race the deletes of concurrent requests.
-                return non_enterprise_property
-            # Lazy-create enterprise row if it doesn't exist
-            new_enterprise_property = EnterprisePropertyDefinition(
-                propertydefinition_ptr_id=non_enterprise_property.id, description=""
-            )
-            new_enterprise_property.__dict__.update(non_enterprise_property.__dict__)
-            new_enterprise_property.save()
-            return new_enterprise_property
-        return non_enterprise_property
+        from ee.models.property_definition import EnterprisePropertyDefinition
+
+        metadata = get_definition_metadata("property", [non_enterprise_property.id]).get(
+            str(non_enterprise_property.id)
+        )
+        return EnterprisePropertyDefinition.from_metadata(non_enterprise_property, metadata)
 
     @extend_schema(parameters=[PropertyDefinitionQuerySerializer])
     def list(self, request, *args, **kwargs):

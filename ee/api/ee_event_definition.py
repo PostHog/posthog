@@ -1,10 +1,11 @@
 from typing import TYPE_CHECKING
 
+from django.db.models import Model
 from django.utils import timezone
 
 import posthoganalytics
 from drf_spectacular.extensions import OpenApiSerializerExtension
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 
 from posthog.api.object_media_preview import visible_previews, with_preview_media
 from posthog.api.shared import UserBasicSerializer
@@ -13,9 +14,35 @@ from posthog.event_usage import groups
 from posthog.models import ObjectMediaPreview
 from posthog.models.organization import OrganizationMembership
 
+from products.event_definitions.backend.facade.api import update_definition_metadata
+from products.event_definitions.backend.facade.contracts import DefinitionMetadataChange
 from products.event_definitions.backend.models import EventDefinition
 
 from ee.models.event_definition import EnterpriseEventDefinition
+
+# The serializer fields that live in the metadata table, with the metadata field each one writes
+METADATA_FIELDS = {
+    "owner": "owner_id",
+    "description": "description",
+    "verified": "verified",
+    "verified_at": "verified_at",
+    "verified_by": "verified_by_id",
+    "hidden": "hidden",
+    "default_columns": "default_columns",
+}
+
+
+def split_definition_update(validated_data: dict) -> tuple[dict[str, object], dict[str, object]]:
+    """The metadata fields and the definition fields of a validated update, with users by id."""
+    metadata: dict[str, object] = {}
+    definition: dict[str, object] = {}
+    for name, value in validated_data.items():
+        if name in METADATA_FIELDS:
+            metadata[METADATA_FIELDS[name]] = value.pk if isinstance(value, Model) else value
+        else:
+            definition[name] = value
+    return metadata, definition
+
 
 if TYPE_CHECKING:
     from drf_spectacular.openapi import AutoSchema
@@ -211,7 +238,10 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
         return validated_data
 
     def update(self, event_definition: EnterpriseEventDefinition, validated_data):
-        """Track analytics for verification toggle."""
+        """Write the metadata and any definition fields, and track a verification toggle.
+
+        The instance is read-only: it carries the definition and its metadata for the response.
+        """
         user = self.context["request"].user
 
         # Track verification status changes for analytics
@@ -230,7 +260,42 @@ class EnterpriseEventDefinitionSerializer(TaggedItemSerializerMixin, serializers
                     groups=groups(user.organization),
                 )
 
-        return super().update(event_definition, validated_data)
+        validated_data.pop("tags", None)
+        updated_by = validated_data.pop("updated_by", user)
+        metadata, definition = split_definition_update(validated_data)
+        written = update_definition_metadata(
+            "event",
+            [event_definition.id],
+            lambda _current: DefinitionMetadataChange(metadata=metadata, definition=definition),
+            updated_by_id=updated_by.pk if updated_by else None,
+            update_definitions=bool(definition),
+        )
+        if not written:
+            raise exceptions.NotFound("Event definition not found.")
+        for name, value in validated_data.items():
+            setattr(event_definition, name, value)
+        event_definition.updated_by = updated_by
+        updated_at = written[0][1].updated_at
+        assert updated_at is not None  # every write sets it
+        event_definition.updated_at = updated_at
+        self._attempt_set_tags(self.initial_data.get("tags"), event_definition)
+        return event_definition
+
+    def create(self, validated_data):
+        validated_data.pop("tags", None)
+        user = self.context["request"].user
+        updated_by = validated_data.pop("updated_by", user)
+        metadata, definition = split_definition_update(validated_data)
+        event_definition = EventDefinition.objects.create(**definition)
+        written = update_definition_metadata(
+            "event",
+            [event_definition.id],
+            lambda _current: DefinitionMetadataChange(metadata=metadata),
+            updated_by_id=updated_by.pk if updated_by else None,
+        )
+        instance = EnterpriseEventDefinition.from_metadata(event_definition, written[0][1])
+        self._attempt_set_tags(self.initial_data.get("tags"), instance)
+        return instance
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)

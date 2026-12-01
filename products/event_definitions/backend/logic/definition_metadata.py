@@ -1,26 +1,38 @@
-"""Copies the ee definition columns to the team-scoped metadata tables.
+"""Reads and writes the team-scoped definition metadata tables, and copies the ee definition columns to them.
 
-The ee tables stay the source of truth until reads move to the metadata tables. Until then, every
-save of an ee row copies it here once the save commits, and the `backfill_definition_metadata`
-command copies the rows that were saved before. The copy reads the definition tables only by primary
-key, for the team_id, and never writes or locks them.
+The metadata tables are the source of truth: every edit writes them through `update_definition_metadata`.
+The copy from the ee tables stays until the ee tables are dropped. It runs only where an ee row is still
+saved, and in the `backfill_definition_metadata` command. The copy reads the definition tables only by
+primary key, for the team_id, and never writes or locks them.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
+from typing import cast
 from uuid import UUID
 
 from django.db import connection, transaction
+from django.utils import timezone
 
 import structlog
 
 from posthog.exceptions_capture import capture_exception
 
-from products.event_definitions.backend.facade.contracts import DefinitionKind
-from products.event_definitions.backend.models import EventDefinitionMetadata, PropertyDefinitionMetadata
+from products.event_definitions.backend.facade.contracts import (
+    DefinitionKind,
+    DefinitionMetadata,
+    DefinitionMetadataChange,
+)
+from products.event_definitions.backend.models import (
+    EventDefinition,
+    EventDefinitionMetadata,
+    PropertyDefinition,
+    PropertyDefinitionMetadata,
+)
+from products.event_definitions.backend.models.definition_metadata import DefinitionMetadata as MetadataRow
 
 logger = structlog.get_logger(__name__)
 
@@ -188,3 +200,141 @@ def next_enterprise_definition_ids(kind: DefinitionKind, *, after: str | None, l
     with connection.cursor() as cursor:
         cursor.execute(_COPIES[kind].next_ids_sql(), [after, after, limit])
         return [str(row[0]) for row in cursor.fetchall()]
+
+
+@dataclass(frozen=True)
+class _MetadataModel:
+    model: type[MetadataRow]
+    # The metadata row's column that holds its definition's id
+    link_column: str
+    definition_model: type[EventDefinition] | type[PropertyDefinition]
+    # The metadata fields a write may set, with foreign keys by id
+    fields: tuple[str, ...]
+    # The fields of the definition row that a write may set along with its metadata
+    definition_fields: frozenset[str]
+
+
+_SHARED_FIELDS = ("description", "verified", "verified_at", "verified_by_id", "hidden")
+
+_MODELS: dict[DefinitionKind, _MetadataModel] = {
+    "event": _MetadataModel(
+        model=EventDefinitionMetadata,
+        link_column="event_definition_id",
+        definition_model=EventDefinition,
+        fields=(*_SHARED_FIELDS, "owner_id", "default_columns"),
+        definition_fields=frozenset(
+            {"enforcement_mode", "primary_property", "scheduled_deletion_at", "ingestion_stopped_at"}
+        ),
+    ),
+    "property": _MetadataModel(
+        model=PropertyDefinitionMetadata,
+        link_column="property_definition_id",
+        definition_model=PropertyDefinition,
+        fields=_SHARED_FIELDS,
+        definition_fields=frozenset({"property_type", "is_numerical"}),
+    ),
+}
+
+
+def _to_contract(row: MetadataRow) -> DefinitionMetadata:
+    default_columns = getattr(row, "default_columns", None)
+    return DefinitionMetadata(
+        definition_id=row.pk,
+        description=row.description,
+        updated_at=row.updated_at,
+        updated_by_id=row.updated_by_id,
+        verified=row.verified,
+        verified_at=row.verified_at,
+        verified_by_id=row.verified_by_id,
+        hidden=row.hidden,
+        owner_id=getattr(row, "owner_id", None),
+        default_columns=tuple(default_columns) if default_columns is not None else None,
+    )
+
+
+def get_definition_metadata(
+    kind: DefinitionKind, definition_ids: Sequence[UUID | str], *, using: str | None = None
+) -> dict[str, DefinitionMetadata]:
+    """The metadata of each of these definitions that has a row, by definition id."""
+    if not definition_ids:
+        return {}
+    queryset = _MODELS[kind].model.all_teams.filter(pk__in=[str(definition_id) for definition_id in definition_ids])
+    if using is not None:
+        queryset = queryset.using(using)
+    return {str(row.pk): _to_contract(row) for row in queryset}
+
+
+def update_definition_metadata(
+    kind: DefinitionKind,
+    definition_ids: Sequence[UUID | str],
+    change: Callable[[DefinitionMetadata], DefinitionMetadataChange | None],
+    *,
+    updated_by_id: int | None,
+    update_definitions: bool = False,
+) -> list[tuple[DefinitionMetadata, DefinitionMetadata]]:
+    """Write the metadata of these definitions, in one transaction. Returns (before, after) for each written row.
+
+    `change` gets the current metadata of each definition, with the rows locked, and returns what to write,
+    or None to leave it. A definition without a metadata row gets one. A definition that doesn't exist is
+    skipped. Pass `update_definitions` when a change sets fields of the definition row itself.
+
+    Each definition row is locked first, then its metadata row, both in id order, the order in which a
+    delete locks them. A metadata-only write locks the definition row FOR KEY SHARE, which ingestion's
+    updates of that row don't wait for. A write that also sets definition fields locks it FOR NO KEY
+    UPDATE before it locks anything else, so two such writes can't deadlock on the upgrade.
+    """
+    spec = _MODELS[kind]
+    ids = sorted({str(definition_id) for definition_id in definition_ids})
+    if not ids:
+        return []
+    lock_mode = "FOR NO KEY UPDATE" if update_definitions else "FOR KEY SHARE"
+    results: list[tuple[DefinitionMetadata, DefinitionMetadata]] = []
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT id, team_id FROM {spec.definition_model._meta.db_table} "
+                f"WHERE id = ANY(%s::uuid[]) ORDER BY id {lock_mode}",
+                [ids],
+            )
+            found = cursor.fetchall()
+        if not found:
+            return []
+        spec.model.all_teams.bulk_create(
+            # An empty description, as the ee rows that the app created on first open had
+            [
+                spec.model(**{spec.link_column: definition_id, "team_id": team_id, "description": ""})
+                for definition_id, team_id in found
+            ],
+            ignore_conflicts=True,
+        )
+        rows = list(
+            spec.model.all_teams.select_for_update()
+            .filter(pk__in=[definition_id for definition_id, _ in found])
+            .order_by("pk")
+        )
+        now = timezone.now()
+        written: list[MetadataRow] = []
+        for row in rows:
+            before = _to_contract(row)
+            next_change = change(before)
+            if next_change is None:
+                continue
+            unknown = set(next_change.metadata) - set(spec.fields)
+            unknown_definition_fields = set(next_change.definition) - spec.definition_fields
+            if unknown or unknown_definition_fields:
+                raise ValueError(f"Unknown {kind} definition fields: {sorted(unknown | unknown_definition_fields)}")
+            if next_change.definition and not update_definitions:
+                raise ValueError("A change to definition fields needs update_definitions=True")
+            for name, value in next_change.metadata.items():
+                if name == "default_columns" and value is not None:
+                    value = list(cast(Iterable[str], value))
+                setattr(row, name, value)
+            row.updated_at = now
+            row.updated_by_id = updated_by_id
+            written.append(row)
+            if next_change.definition:
+                spec.definition_model.objects.filter(pk=row.pk).update(**next_change.definition)
+            results.append((before, _to_contract(row)))
+        if written:
+            spec.model.all_teams.bulk_update(written, [*spec.fields, "updated_at", "updated_by_id"])
+    return results
