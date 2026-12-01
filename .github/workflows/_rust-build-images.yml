@@ -19,7 +19,8 @@ on:
             timeout-minutes:
                 description: 'Per-image build timeout'
                 type: number
-                default: 30
+                # Covers two build attempts plus the debug symbol export and upload.
+                default: 40
             event-name:
                 description: 'PostHog event name for failure reporting'
                 type: string
@@ -209,10 +210,14 @@ jobs:
                       echo "Native symbol upload disabled for this build"
                   fi
 
+            # A build that fails on a network error, such as an unreachable package mirror,
+            # usually passes when it runs again. Without the retry, that failure skips the
+            # deploy, cancels the other images in the matrix, and sends the failure alert.
             - name: Build and push image
               id: docker_build
+              continue-on-error: true
               uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
-              with:
+              with: &rust-image-build
                   project: ${{ matrix.project }}
                   context: ./rust/
                   file: ${{ matrix.dockerfile }}
@@ -234,6 +239,12 @@ jobs:
                   secrets: |
                       SCCACHE_WEBDAV_ENDPOINT=${{ steps.sccache.outputs.endpoint }}
                       SCCACHE_WEBDAV_TOKEN=${{ steps.sccache.outputs.token }}
+
+            - name: Build and push image (retry)
+              id: docker_build_retry
+              if: steps.docker_build.outcome == 'failure'
+              uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+              with: *rust-image-build
 
             # The symbols stage of rust/Dockerfile: the binary and the workspace sources its
             # debug info names. The same arguments as the image build, so the builder stage
@@ -376,7 +387,7 @@ jobs:
             - name: Container image digest
               if: inputs.push
               env:
-                  DIGEST: ${{ steps.docker_build.outputs.digest }}
+                  DIGEST: ${{ steps.docker_build.outputs.digest || steps.docker_build_retry.outputs.digest }}
               run: echo "$DIGEST" > /tmp/digest-${{ matrix.image }}.txt
 
             - name: Upload digest
