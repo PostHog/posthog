@@ -261,6 +261,30 @@ def _current_revision_file_rows(config: GerritEndpointConfig, change: dict[str, 
     ]
 
 
+# A reviewer is listed under one state per change; older servers can also list an account under
+# REMOVED next to its current state, so the current state wins.
+REVIEWER_STATE_PRIORITY = ("REVIEWER", "CC", "REMOVED")
+
+
+def _reviewer_rows(config: GerritEndpointConfig, change: dict[str, Any]) -> list[dict[str, Any]]:
+    reviewers = change.get("reviewers") or {}
+    states = [state for state in REVIEWER_STATE_PRIORITY if state in reviewers]
+    states += [state for state in reviewers if state not in REVIEWER_STATE_PRIORITY]
+    parent_columns = _parent_columns(config, change)
+    rows: dict[str, dict[str, Any]] = {}
+    for state in states:
+        for account in reviewers.get(state) or []:
+            if not isinstance(account, dict):
+                continue
+            # Reviewers added by email without a Gerrit account carry only `email`.
+            account_id = account.get("_account_id")
+            reviewer_id = str(account_id) if account_id is not None else account.get("email")
+            if not reviewer_id or reviewer_id in rows:
+                continue
+            rows[reviewer_id] = {**account, "reviewer_id": reviewer_id, "state": state, **parent_columns}
+    return list(rows.values())
+
+
 def _connection_error_message(error: Exception) -> str:
     """Translate a low-level requests connection failure into a short, actionable message
     without echoing the raw error, which embeds the customer's host/IP."""
@@ -383,9 +407,13 @@ def _derive_batches(
     fetch: Callable[[str, frozenset[int]], Optional[str]],
 ) -> Iterator[list[dict[str, Any]]]:
     """Turn a page of listing rows into the endpoint's rows: the rows themselves, the files of
-    each change's current revision, or the child rows fetched per parent."""
-    if config.expand_current_files:
+    each change's current revision, the reviewers of each change, or the child rows fetched per
+    parent."""
+    if config.expand == "current_files":
         yield [file_row for change in rows for file_row in _current_revision_file_rows(config, change)]
+        return
+    if config.expand == "reviewers":
+        yield [reviewer_row for change in rows for reviewer_row in _reviewer_rows(config, change)]
         return
 
     fanout = config.fanout
@@ -399,9 +427,8 @@ def _derive_batches(
         if path is None:
             continue
         body = fetch(f"{api_base}{path}", fanout.ignore_statuses)
-        if body is None:
-            continue
-        yield _fanout_rows_from_response(config, fanout, parent, parse_gerrit_response(body))
+        # An ignored status still yields an empty batch, so the caller reaches a safe point.
+        yield [] if body is None else _fanout_rows_from_response(config, fanout, parent, parse_gerrit_response(body))
 
 
 def get_rows(
@@ -486,6 +513,10 @@ def get_rows(
         for batch in _derive_batches(config, rows, api_base, fetch):
             if batch:
                 yield batch
+            else:
+                # The staged offset covers only pages whose rows are all yielded, so resuming from
+                # it loses nothing after a request that returned no rows.
+                resumable_source_manager.safe_point()
 
         if not has_more:
             break

@@ -188,6 +188,46 @@ class TestGetRows:
                     ],
                 ],
             ),
+            (
+                "project_labels",
+                '{"gerrit": {"id": "gerrit"}, "plugins/replication": {"id": "plugins%2Freplication"}}',
+                # Label listing needs read access to refs/meta/config, which is often missing on some projects.
+                [
+                    _response(
+                        text=")]}'\n" + '[{"name": "Code-Review", "project": "gerrit", "function": "NoBlock",'
+                        ' "values": {"+1": "Looks good", " 0": "No score"}, "default_value": 0}]'
+                    ),
+                    _response(status_code=403),
+                ],
+                ["/a/projects/gerrit/labels/", "/a/projects/plugins%2Freplication/labels/"],
+                [
+                    [
+                        {
+                            "name": "Code-Review",
+                            "project": "gerrit",
+                            "function": "NoBlock",
+                            "values": {"+1": "Looks good", " 0": "No score"},
+                            "default_value": 0,
+                        }
+                    ]
+                ],
+            ),
+            (
+                "project_submit_requirements",
+                '{"plugins/replication": {"id": "plugins%2Freplication"}, "gerrit": {"id": "gerrit"}}',
+                # Servers older than 3.6 have no submit requirements endpoint and answer 404.
+                [
+                    _response(status_code=404),
+                    _response(
+                        text=")]}'\n" + '[{"name": "Verified", "submittability_expression": "label:Verified=MAX"}]'
+                    ),
+                ],
+                [
+                    "/a/projects/plugins%2Freplication/submit_requirements",
+                    "/a/projects/gerrit/submit_requirements",
+                ],
+                [[{"name": "Verified", "submittability_expression": "label:Verified=MAX", "project": "gerrit"}]],
+            ),
         ],
     )
     def test_fanout_fetches_children_per_parent(
@@ -237,6 +277,36 @@ class TestGetRows:
         # The resume offset counts changes, not file rows, because `S` skips changes.
         assert result.requests[1].param("S") == "2"
         assert result.saved_states == [GerritResumeConfig(offset=2)]
+
+    def test_change_reviewers_flattens_reviewer_map(self):
+        body = (
+            ")]}'\n"
+            '[{"id": "gerrit~12", "_number": 12, "project": "gerrit", "updated": "u", "created": "c",'
+            ' "reviewers": {'
+            '"REMOVED": [{"_account_id": 7, "name": "Ada"}],'
+            ' "CC": [{"email": "guest@example.com"}, {"name": "no id or email"}],'
+            ' "REVIEWER": [{"_account_id": 7, "name": "Ada"}, {"_account_id": 9, "name": "Bo"}]}},'
+            ' {"id": "gerrit~13", "_number": 13, "project": "gerrit", "updated": "u2", "created": "c2",'
+            ' "reviewers": {"CC": [{"_account_id": 7, "name": "Ada"}]}},'
+            ' {"id": "gerrit~14", "_number": 14, "project": "gerrit"}]'
+        )
+        result = _driver().run("change_reviewers", [_response(text=body)])
+
+        change_12 = {"_change_number": 12, "project": "gerrit", "change_updated": "u", "change_created": "c"}
+        change_13 = {"_change_number": 13, "project": "gerrit", "change_updated": "u2", "change_created": "c2"}
+        assert result.raised is None
+        # One row per reviewer and change: the current state wins over REMOVED, an email-only
+        # reviewer is keyed by email, and an entry with neither is dropped.
+        assert result.items == [
+            [
+                {"_account_id": 7, "name": "Ada", "reviewer_id": "7", "state": "REVIEWER", **change_12},
+                {"_account_id": 9, "name": "Bo", "reviewer_id": "9", "state": "REVIEWER", **change_12},
+                {"email": "guest@example.com", "reviewer_id": "guest@example.com", "state": "CC", **change_12},
+                {"_account_id": 7, "name": "Ada", "reviewer_id": "7", "state": "CC", **change_13},
+            ]
+        ]
+        # The listing only carries the reviewer map when labels are requested.
+        assert "LABELS" in result.requests[0].query["o"]
 
     def test_oversized_response_body_is_rejected(self):
         body = ")]}'\n" + "[" + ",".join(f'{{"id": "p~{i}"}}' for i in range(50)) + "]"
