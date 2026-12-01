@@ -5,6 +5,7 @@ import asyncio
 import functools
 import itertools
 import contextlib
+from datetime import timedelta
 
 import pytest
 from posthog.test.base import BaseTest
@@ -623,16 +624,40 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
             schema_snapshot={"name": "Customer", "sync_type": sync_type, "scheduled_full_refresh": True},
         )
         if webhook is not None:
+            inputs: dict = {"source_id": {"value": str(other_source.pk if webhook == "other_source" else source.pk)}}
+            if webhook != "without_secret":
+                inputs["signing_secret"] = {"value": "whsec_test"}
             HogFunction.objects.create(
                 team=self.team,
                 type="warehouse_source_webhook",
                 hog="return event",
                 enabled=webhook != "disabled",
                 deleted=webhook == "deleted",
-                inputs_schema=[{"key": "source_id", "type": "string"}],
-                inputs={"source_id": {"value": str(other_source.pk if webhook == "other_source" else source.pk)}},
+                inputs_schema=[
+                    {"key": "source_id", "type": "string"},
+                    {"key": "signing_secret", "type": "string", "secret": True},
+                ],
+                inputs=inputs,
             )
         return source, schema, job
+
+    def _webhook_state(self, source: ExternalDataSource, schema: ExternalDataSchema, job: ExternalDataJob, **kwargs):
+        inputs = _make_inputs(team_id=self.team.pk, schema_id=str(schema.id), **kwargs)
+        inputs.source_id = str(source.id)
+        inputs.job_id = str(job.id)
+        manager = WebhookSourceManager(inputs=inputs, logger=AsyncMock())
+        # The pool helper runs on another thread, whose connection can't see this test's transaction, and
+        # the read retry closes connections, which would close the test's own.
+        with (
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3.database_sync_to_async_pool",
+                database_sync_to_async,
+            ),
+            patch(_CLOSE_CONNECTIONS_PATH),
+        ):
+            state = async_to_sync(manager.webhook_state)()
+            async_to_sync(manager.record_webhook_fallback)(WebhookFallback.INCREMENTAL)
+        return manager, state
 
     @parameterized.expand(
         [
@@ -641,6 +666,14 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
             ("deleted_webhook", "webhook", True, False, "deleted", WebhookState.NO_WEBHOOK),
             ("webhook_for_other_source", "webhook", True, False, "other_source", WebhookState.NO_WEBHOOK),
             ("enabled_webhook", "webhook", True, False, "enabled", WebhookState.ACTIVE),
+            (
+                "enabled_webhook_without_signing_secret",
+                "webhook",
+                True,
+                False,
+                "without_secret",
+                WebhookState.NO_WEBHOOK,
+            ),
             ("initial_sync_pending", "webhook", False, False, None, WebhookState.POLL),
             ("reset_pipeline", "webhook", True, True, None, WebhookState.POLL),
             ("not_webhook_sync", "incremental", True, False, None, WebhookState.POLL),
@@ -658,22 +691,7 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
         source, schema, job = self._setup(
             sync_type=sync_type, initial_sync_complete=initial_sync_complete, webhook=webhook
         )
-        inputs = _make_inputs(team_id=self.team.pk, schema_id=str(schema.id), reset_pipeline=reset_pipeline)
-        inputs.source_id = str(source.id)
-        inputs.job_id = str(job.id)
-        manager = WebhookSourceManager(inputs=inputs, logger=AsyncMock())
-
-        # The pool helper runs on another thread, whose connection can't see this test's transaction, and
-        # the read retry closes connections, which would close the test's own.
-        with (
-            patch(
-                "products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3.database_sync_to_async_pool",
-                database_sync_to_async,
-            ),
-            patch(_CLOSE_CONNECTIONS_PATH),
-        ):
-            state = async_to_sync(manager.webhook_state)()
-            async_to_sync(manager.record_webhook_fallback)(WebhookFallback.INCREMENTAL)
+        manager, state = self._webhook_state(source, schema, job, reset_pipeline=reset_pipeline)
 
         job.refresh_from_db()
         assert state is expected_state
@@ -681,6 +699,55 @@ class TestWebhookStateAndFallbackStamp(BaseTest):
         expected_snapshot = {"name": "Customer", "sync_type": sync_type, "scheduled_full_refresh": True}
         if expected_state is WebhookState.NO_WEBHOOK:
             expected_snapshot["webhook_fallback"] = "incremental"
+        assert job.schema_snapshot == expected_snapshot
+
+    @parameterized.expand(
+        [
+            (
+                "after_a_fallback_poll",
+                ExternalDataJob.Status.COMPLETED,
+                {"webhook_fallback": "incremental"},
+                WebhookState.CATCH_UP,
+            ),
+            (
+                "after_a_catch_up_poll",
+                ExternalDataJob.Status.COMPLETED,
+                {"webhook_catch_up": True},
+                WebhookState.ACTIVE,
+            ),
+            ("after_a_webhook_read", ExternalDataJob.Status.COMPLETED, {}, WebhookState.ACTIVE),
+            (
+                "after_a_failed_fallback_poll",
+                ExternalDataJob.Status.FAILED,
+                {"webhook_fallback": "incremental"},
+                WebhookState.ACTIVE,
+            ),
+            ("first_run", None, None, WebhookState.ACTIVE),
+        ]
+    )
+    def test_polls_once_more_when_the_webhook_starts_to_deliver(
+        self, _name: str, previous_status: str | None, previous_marks: dict | None, expected_state: WebhookState
+    ) -> None:
+        source, schema, job = self._setup(sync_type="webhook", initial_sync_complete=True, webhook="enabled")
+        if previous_status is not None:
+            previous = ExternalDataJob.objects.create(
+                team=self.team,
+                pipeline=source,
+                schema=schema,
+                status=previous_status,
+                pipeline_version=ExternalDataJob.PipelineVersion.V3,
+                schema_snapshot={"name": "Customer", "sync_type": "webhook", **(previous_marks or {})},
+            )
+            ExternalDataJob.objects.filter(id=previous.id).update(created_at=job.created_at - timedelta(hours=1))
+
+        manager, state = self._webhook_state(source, schema, job)
+
+        job.refresh_from_db()
+        assert state is expected_state
+        assert not manager.webhook_missing
+        expected_snapshot = {"name": "Customer", "sync_type": "webhook", "scheduled_full_refresh": True}
+        if expected_state is WebhookState.CATCH_UP:
+            expected_snapshot["webhook_catch_up"] = True
         assert job.schema_snapshot == expected_snapshot
 
 
