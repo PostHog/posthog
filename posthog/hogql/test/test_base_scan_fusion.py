@@ -17,6 +17,12 @@ DAILY = f"SELECT groupArray(day) AS days, groupArray(total) AS totals FROM ({INN
 SAMPLED = DAILY.replace("FROM events", "FROM events SAMPLE 0.1")
 JOINED = DAILY.replace("FROM events", "FROM events JOIN persons ON persons.id = person_id")
 ROWS = f"SELECT day AS days, total AS totals FROM ({INNER}) ORDER BY days LIMIT 100"
+BY_BROWSER = (
+    "SELECT groupArray(browser) AS browsers, groupArray(total) AS totals FROM (SELECT count() AS total, "
+    f"ifNull(properties.$browser, 'none') AS browser FROM events WHERE event = '$pageview' AND {WINDOW} "
+    "GROUP BY browser) WHERE browser IS NOT NULL"
+)
+BY_RAW_BROWSER = BY_BROWSER.replace("ifNull(properties.$browser, 'none')", "properties.$browser")
 TOTAL = f"SELECT count() AS total FROM events WHERE event = '$pageview' AND {WINDOW}"
 SIGNED_UP = f"(SELECT distinct_id FROM events WHERE event = 'signup' AND {WINDOW})"
 IN_SUBQUERY = f" AND distinct_id IN {SIGNED_UP} GROUP BY"
@@ -50,6 +56,13 @@ class TestBaseScanFusionRule(SimpleTestCase):
             ("random_filter", DAILY, DAILY.replace(" GROUP BY", " AND rand() % 2 = 0 GROUP BY"), False),
             ("array_join", DAILY, DAILY.replace("count()", "sum(arrayJoin([1, 2]))"), False),
             ("outer_where", DAILY, DAILY + " WHERE day >= '2026-01-02'", False),
+            (
+                "outer_null_check_on_a_never_null_column",
+                BY_BROWSER,
+                BY_BROWSER.replace("count()", "uniq(distinct_id)"),
+                True,
+            ),
+            ("outer_null_check_on_a_nullable_column", BY_RAW_BROWSER, BY_RAW_BROWSER, False),
             ("nested_aggregate", DAILY, DAILY.replace("count()", "sum(count())"), False),
             ("set_filter", DAILY.replace(" GROUP BY", IN_SUBQUERY), DAILY.replace(" GROUP BY", NOT_IN_SUBQUERY), True),
             ("scalar_subquery_filter", DAILY, DAILY.replace(" GROUP BY", SCALAR_SUBQUERY), False),

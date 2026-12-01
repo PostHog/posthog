@@ -206,6 +206,60 @@ def _levels(node: ast.SelectQuery) -> list[ast.SelectQuery] | None:
             return None
 
 
+_NULL_FALLBACKS = frozenset({"ifnull", "coalesce"})
+_BRANCHES = frozenset({"if", "multiif"})
+
+
+def _output(level: ast.SelectQuery, name: str) -> ast.Expr | None:
+    for expr in level.select:
+        if isinstance(expr, ast.Alias) and expr.alias == name:
+            return expr.expr
+        if isinstance(expr, ast.Field) and expr.chain == [name]:
+            return expr
+    return None
+
+
+def _never_null(expr: ast.Expr, levels: Sequence[ast.SelectQuery], depth: int) -> bool:
+    """Whether an expression in the SELECT at `depth` is provably never NULL. Its fields read the SELECT below."""
+    if isinstance(expr, ast.Alias):
+        return _never_null(expr.expr, levels, depth)
+    if isinstance(expr, ast.Constant):
+        return expr.value is not None
+    if isinstance(expr, ast.Field):
+        if len(expr.chain) != 1 or depth + 1 >= len(levels):
+            return False
+        source = _output(levels[depth + 1], str(expr.chain[0]))
+        return source is not None and _never_null(source, levels, depth + 1)
+    if isinstance(expr, ast.Call) and expr.args:
+        name = expr.name.lower()
+        if name in _NULL_FALLBACKS:
+            return _never_null(expr.args[-1], levels, depth)
+        if name in _BRANCHES:
+            # The conditions sit at even positions before the final else branch.
+            values = [arg for index, arg in enumerate(expr.args) if index % 2 == 1 or index == len(expr.args) - 1]
+            return all(_never_null(value, levels, depth) for value in values)
+    return False
+
+
+def _only_checks_never_null_columns(conjunct: ast.Expr, levels: Sequence[ast.SelectQuery], depth: int) -> bool:
+    if isinstance(conjunct, ast.Call) and conjunct.name == "isNotNull" and len(conjunct.args) == 1:
+        column = conjunct.args[0]
+    elif (
+        isinstance(conjunct, ast.CompareOperation)
+        and conjunct.op == ast.CompareOperationOp.NotEq
+        and isinstance(conjunct.right, ast.Constant)
+        and conjunct.right.value is None
+    ):
+        column = conjunct.left
+    else:
+        return False
+    if not isinstance(column, ast.Field) or len(column.chain) != 1:
+        return False
+    # The name can mean this SELECT's own alias or the column of the SELECT below, so both must hold.
+    own = _output(levels[depth], str(column.chain[0]))
+    return _never_null(column, levels, depth) and (own is None or _never_null(own, levels, depth))
+
+
 @frozen
 class _Candidate:
     query_id: str
@@ -285,8 +339,13 @@ class BaseScanFusionRule:
         if not all(_has_only_plain_clauses(level) for level in levels):
             return "CTEs, settings and other SELECT clauses run separately"
         base = levels[-1]
-        # Materializing the base prevents outer predicates from being pushed into its scan.
-        if any(level.where is not None for level in levels[:-1]):
+        # Materializing the base prevents outer predicates from being pushed into its scan. A null check on a
+        # column that is never null removes no row, so nothing is lost when it stays outside.
+        if not all(
+            _only_checks_never_null_columns(conjunct, levels, depth)
+            for depth, level in enumerate(levels[:-1])
+            for conjunct in _conjuncts(level.where)
+        ):
             return "outer WHERE clauses run separately to preserve predicate pushdown"
         if len(levels) == 1:
             # Count fusion owns a flat grouped query. A flat aggregate returns one row, so its ORDER BY and LIMIT

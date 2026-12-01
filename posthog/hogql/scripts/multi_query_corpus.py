@@ -266,16 +266,7 @@ def build_corpus(window: DateWindow = DEFAULT_WINDOW) -> tuple[CorpusBatch, ...]
                     ),
                 ),
             ),
-            expected_groups=(),
-            # The breakdown filters its ranked values in an outer WHERE. A materialized scan would stop ClickHouse
-            # from pushing that filter down, so the series run separately.
-            expected_rejections=(
-                ExpectedRejection(
-                    query_id="trends[0]",
-                    rule="base_scan_fusion",
-                    reason="outer WHERE clauses run separately to preserve predicate pushdown",
-                ),
-            ),
+            expected_groups=(ExpectedGroup(rule="base_scan_fusion", query_ids=("trends[0]", "trends[1]")),),
         ),
         CorpusBatch(
             name="trends_total_value",
