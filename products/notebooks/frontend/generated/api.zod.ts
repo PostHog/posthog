@@ -1814,6 +1814,16 @@ export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsItemMax = 
 
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsMax = 100
 
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneColumnMax = 256
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneVariableMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionDefault = ``
+export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionMax = 1200
+
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemMinDefault = 0
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemMaxDefault = 100
 export const notebooksAppDraftComputeCreateBodyLayoutBlocksItemStepDefault = 1
@@ -1944,6 +1954,38 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemOptionsMax)
                         .optional()
                         .describe('Allowed values for a dropdown.'),
+                    selection: zod
+                        .union([
+                            zod.object({
+                                column: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneColumnMax)
+                                    .describe('Result column whose selected value sets the input.'),
+                                variable: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneVariableMax)
+                                    .describe('Published input to update.'),
+                                tab_id: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdMax)
+                                    .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneTabIdDefault)
+                                    .describe('Tab to open after selection.'),
+                                condition: zod
+                                    .string()
+                                    .max(notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionMax)
+                                    .default(
+                                        notebooksAppDraftComputeCreateBodyLayoutBlocksItemSelectionOneConditionDefault
+                                    )
+                                    .describe('Optional Hog condition over row, value, and inputs.'),
+                                condition_bytecode: zod
+                                    .array(zod.unknown())
+                                    .optional()
+                                    .describe('Hog bytecode compiled by the server for this selection.'),
+                            }),
+                            zod.null(),
+                        ])
+                        .optional()
+                        .describe('Action when a viewer selects a result.'),
                     min: zod
                         .number()
                         .default(notebooksAppDraftComputeCreateBodyLayoutBlocksItemMinDefault)
