@@ -3,6 +3,7 @@ from dataclasses import field as dataclass_field
 from functools import cached_property
 from hashlib import sha256
 from typing import Any, cast
+from unicodedata import category, normalize
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
@@ -76,16 +77,15 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
         return super().auth_complete(*args, **kwargs)
 
     def _normalized_authorization_code(self) -> str | None:
-        """The callback's code, stripped in `self.data` so the claim and the exchange use the same value.
-
-        An IdP that matches codes leniently would otherwise redeem a padded replay of a claimed code.
-        """
+        """Canonicalize the replay key while preserving the provider code's existing whitespace trim."""
         code = self.data.get("code")
         if not isinstance(code, str):
             return None
-        normalized = code.strip()
-        self.data["code"] = normalized
-        return normalized or None
+        stripped = code.strip()
+        self.data["code"] = stripped
+        folded = normalize("NFKC", normalize("NFKC", stripped).casefold())
+        significant = "".join(char for char in folded if category(char)[0] in "LMN")
+        return significant or folded or None
 
     def _claim_authorization_code(self, code: str) -> None:
         """Refuse an authorization code that already reached the callback.
