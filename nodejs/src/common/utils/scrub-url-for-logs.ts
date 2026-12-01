@@ -62,14 +62,15 @@ const BEARER_TOKEN = new RegExp(
     'g'
 )
 
-// The digits of a percent escape, such as the `2` in `%2F`, say nothing about whether the token is random.
-const withoutEscapes = (token: string): string => token.replace(/%[0-9A-Fa-f]{2}/g, '')
-const hasDigit = (token: string): boolean => /[0-9]/.test(withoutEscapes(token))
+// A token is judged by its decoded characters, so the digits of `%2F` do not count and `%2E` counts as a dot.
+const decodeEscapes = (token: string): string =>
+    token.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+const hasDigit = (token: string): boolean => /[0-9]/.test(decodeEscapes(token))
 const looksLikeToken = (token: string): boolean => token.length >= 16 && hasDigit(token)
 // In a URL, a `+` encodes a space, so a run of short words such as `bond+market+prices` is a search term.
 // Token punctuation, such as the dots of a JWT, marks a credential however short it is.
 const looksLikeTokenInUrl = (token: string): boolean =>
-    hasDigit(token) || /[._~/=-]/.test(withoutEscapes(token)) || token.split('+').some((word) => word.length >= 16)
+    hasDigit(token) || /[._~/=-]/.test(decodeEscapes(token)) || token.split('+').some((word) => word.length >= 16)
 
 const redactSecretShapes = (text: string, isToken: (token: string) => boolean): string =>
     text
@@ -143,6 +144,9 @@ const stripUserInfo = (text: string): string => {
             next < 0 || beyond(query) || beyond(joined)
                 ? -1
                 : text.lastIndexOf('@', delimiterAfter(text, next, special) - 1)
+        if (at >= start && /[&=]/.test(text.slice(at + 1, delimiterAfter(text, at + 1, special)))) {
+            at = -1
+        }
     }
     return at < start ? text : `${text.slice(0, start)}${text.slice(at + 1)}`
 }
@@ -179,6 +183,7 @@ const NAME_END = /[=&?]/g
 const SAFE_VALUE_END = /[&?]/g
 
 const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
+const CLOSER_OF = { ')': '(', ']': '[', '}': '{' }
 const VALUE_IN_TEXT_STOP = /[&,()[\]{}]/g
 const AFTER_CLOSER = /[\s,;]/
 
@@ -231,6 +236,9 @@ const redactParams = (params: string, inText: boolean, closer?: string): string 
             if (valueEnd < 0) {
                 return output
             }
+            if (params[valueEnd] in CLOSER_OF) {
+                return output + params.slice(valueEnd)
+            }
             start = params[valueEnd] === '&' ? valueEnd + 1 : valueEnd
             output += params[valueEnd] === '&' ? '&' : ''
             continue
@@ -245,7 +253,7 @@ const redactParams = (params: string, inText: boolean, closer?: string): string 
     return output
 }
 
-const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&']*@/g
+const NESTED_USER_INFO = /(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#&',]|,(?![A-Za-z_][\w.-]*=))*@/g
 
 const scrubUrl = (value: unknown, inText: boolean, closer?: string): string => {
     const outerScrubbed = clearParsedUserInfo(stripUserInfo(asText(value)))
@@ -265,7 +273,7 @@ export const scrubUrlForLogs = (value: unknown): string => scrubUrl(value, false
 // `url=https://a.example.com,owner=x@y`, ends the URL at the comma, so the `@` of a later field is not read
 // as the end of user info.
 const URL_IN_TEXT =
-    /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:[^\s'"<>`/\\?#@:,]*(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)|(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+)/g
+    /\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:(?:\[[0-9A-Fa-f:.]*\]|[^\s'"<>`/\\?#@:,]*)(?::[0-9]*)?(?=,[A-Za-z_][\w.-]*=)|(?:[^\s'"<>`/\\?#@:]*:(?![0-9]*')[^\s"<>`/\\?#@]*@)?[^\s'"<>`]+)/g
 
 const AUTHORITY_ENDED = /^[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]/
 

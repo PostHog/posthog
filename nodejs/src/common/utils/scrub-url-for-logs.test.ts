@@ -108,6 +108,11 @@ describe('scrubUrlForLogs', () => {
         ['backslash_at_in_path_kept', 'https://example.com\\@me', 'https://example.com\\@me'],
         ['slash_in_password', 'postgres://u:ab/cd@example.com/db', 'postgres://example.com/db'],
         ['question_mark_in_password', 'rediss://:pa?ss@example.com', 'rediss://example.com'],
+        [
+            'invalid_port_then_at_in_a_query_flag',
+            'https://example.com:bad?contact@host&token=fake',
+            'https://example.com:bad?contact@host&token=[REDACTED]',
+        ],
         ['hash_in_password', 'rediss://:pa#ss@example.com/0', 'rediss://example.com/0'],
         ['empty_port_before_delimiter', 'rediss://:?fake@example.com/0', 'rediss://example.com/0'],
         ['file_path_at_kept', 'file:///build@cache/report.log', 'file:///build@cache/report.log'],
@@ -294,9 +299,9 @@ describe('scrubUrlForLogs', () => {
             'GET https://example.com/search?q=bearer%20bond%20prices done',
         ],
         [
-            'bearer_search_term_with_encoded_slash_kept',
-            'GET https://example.com/search?q=bearer+bond%2Fyield done',
-            'GET https://example.com/search?q=bearer+bond%2Fyield done',
+            'bearer_with_encoded_punctuation_in_url',
+            'GET https://example.com/?h=Bearer%20opaque%2Etoken done',
+            'GET https://example.com/?h=[REDACTED] done',
         ],
         [
             'bearer_search_term_of_short_words_kept',
@@ -317,6 +322,21 @@ describe('scrubUrlForLogs', () => {
             'host_with_port_then_email_field_kept',
             'url=https://example.com:443,owner=someone@example.org done',
             'url=https://example.com:443,owner=someone@example.org done',
+        ],
+        [
+            'ipv6_host_then_email_field_kept',
+            'url=https://[::1]:443,owner=someone@example.org done',
+            'url=https://[::1]:443,owner=someone@example.org done',
+        ],
+        [
+            'nested_url_then_email_field_kept',
+            'GET https://example.com/cb?next=https://example.org,owner=someone@example.net done',
+            'GET https://example.com/cb?next=https://example.org,owner=someone@example.net done',
+        ],
+        [
+            'bracketed_url_then_fields_kept',
+            '(https://example.com/?token=fake),status=failed&code=503',
+            '(https://example.com/?token=[REDACTED]),status=failed&code=503',
         ],
         [
             'quoted_credential_url_then_colon_field',
