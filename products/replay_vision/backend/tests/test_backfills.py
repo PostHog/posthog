@@ -11,7 +11,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.status import HTTP_429_TOO_MANY_REQUESTS
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
-from posthog.models import Organization, Team
+from posthog.models import Team
 from posthog.redis import get_client
 from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
     STUCK_SESSION_THRESHOLD,
@@ -75,6 +75,7 @@ from products.replay_vision.backend.temporal.types import CreateObservationInput
 from products.replay_vision.backend.tests.helpers import (
     TEST_FREE_CREDITS,
     create_experiment,
+    make_scanner,
     seed_scanner_spend,
     unsynced_allowance,
     update_experiment,
@@ -82,20 +83,6 @@ from products.replay_vision.backend.tests.helpers import (
 
 _WINDOW_END = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
 _WINDOW_START = _WINDOW_END - dt.timedelta(days=30)
-
-
-def _make_scanner(**overrides) -> ReplayScanner:
-    org = Organization.objects.create(name="backfill-test-org")
-    team = Team.objects.create(organization=org, name="backfill-test-team")
-    defaults: dict = {
-        "team": team,
-        "name": "t",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "p"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
 
 
 def _frozen_snapshot(scanner: ReplayScanner, **overrides) -> dict:
@@ -137,7 +124,7 @@ def test_backfill_dispatch_budget_takes_the_tightest_cap(
 @pytest.mark.django_db(transaction=True)
 class TestBackfillQuotaCommitment:
     def test_only_active_backfills_contribute_their_remaining_commitment(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         org_id = scanner.team.organization_id
         _make_backfill(scanner, total_count=100, dispatched_count=40, credits_per_observation=5)
         # Terminal rows and fully-dispatched rows must not inflate the prognosis.
@@ -154,7 +141,7 @@ class TestBackfillQuotaCommitment:
         assert compute_quota_snapshot(org_id).projected_monthly_credits == 60 * 5
 
     def test_free_only_backfill_commits_only_the_free_credits_left(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         ReplayScanner.objects.filter(pk=scanner.pk).update(free_only=True)
         org_id = scanner.team.organization_id
         seed_scanner_spend(scanner, TEST_FREE_CREDITS - 100)
@@ -163,7 +150,7 @@ class TestBackfillQuotaCommitment:
             assert spend_projection(org_id).backfills_committed_credits == 100
 
     def test_paused_backfill_still_counts_as_committed(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         _make_backfill(
             scanner, status=BackfillStatus.PAUSED_QUOTA, total_count=10, dispatched_count=4, credits_per_observation=2
         )
@@ -175,7 +162,7 @@ class TestBackfillQuotaCommitment:
 @pytest.mark.django_db(transaction=True)
 class TestCreateObservationForBackfill:
     def test_backfill_observation_uses_frozen_snapshot_not_live_scanner(self) -> None:
-        scanner = _make_scanner(scanner_config={"prompt": "new prompt"})
+        scanner = make_scanner(scanner_config={"prompt": "new prompt"})
         backfill = _make_backfill(
             scanner, scanner_snapshot=_frozen_snapshot(scanner, scanner_config={"prompt": "frozen prompt"})
         )
@@ -198,7 +185,7 @@ class TestCreateObservationForBackfill:
     def test_scanner_limit_prices_the_backfill_observation_from_its_frozen_model(self) -> None:
         # The frozen 15-credit model is what the observation charges; switching the scanner to a
         # 2-credit model must not let it slip under a limit with only 5 credits left.
-        scanner = _make_scanner(credit_limit=20)
+        scanner = make_scanner(credit_limit=20)
         backfill = _make_backfill(scanner, scanner_snapshot=_frozen_snapshot(scanner))
         seed_scanner_spend(scanner, 15)
         ReplayScanner.objects.filter(pk=scanner.pk).update(model=ScannerModel.GEMINI_3_5_FLASH_LITE)
@@ -222,7 +209,7 @@ class TestCreateObservationForBackfill:
         # The retake reserves fresh budget under the admission lock, so the next admission's budget
         # read must see it and refuse; missing it would overshoot the cap by the retaken row.
         credits = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLASH.value)
-        scanner = _make_scanner(credit_limit=credits)
+        scanner = make_scanner(credit_limit=credits)
         backfill = _make_backfill(scanner)
         failed = ReplayObservation.objects.create(
             scanner=scanner,
@@ -277,7 +264,7 @@ class TestCreateObservationForBackfill:
         ],
     )
     def test_backfill_retakes_only_a_failed_observation(self, seeded_status: str, expect_retaken: bool) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         existing = ReplayObservation.objects.create(
             scanner=scanner,
@@ -314,7 +301,7 @@ class TestCreateObservationForBackfill:
             assert existing.created_at > seeded_at
 
     def test_cancelled_backfill_skips_creation(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner, status=BackfillStatus.CANCELLED, finished_at=timezone.now())
         result = create_observation_activity(
             CreateObservationInputs(
@@ -338,7 +325,7 @@ class TestBackfillTickActivities:
         return BackfillTickInputs(backfill_id=backfill.id, team_id=backfill.team_id, scanner_id=backfill.scanner_id)
 
     def test_prepare_finishes_on_terminal_row_and_skips_on_disabled_scanner(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         cancelled = _make_backfill(scanner, status=BackfillStatus.CANCELLED, finished_at=timezone.now())
         assert prepare_backfill_tick_activity(self._tick_inputs(cancelled)).action == BackfillTickAction.FINISHED
 
@@ -348,9 +335,9 @@ class TestBackfillTickActivities:
         assert prepare_backfill_tick_activity(self._tick_inputs(running)).action == BackfillTickAction.SKIP
 
     def test_a_child_environment_backfill_runs_under_the_scanners_team(self) -> None:
-        parent = _make_scanner().team
+        parent = make_scanner().team
         child = Team.objects.create(organization=parent.organization, project=parent.project, parent_team=parent)
-        scanner = _make_scanner(team=child)
+        scanner = make_scanner(team=child)
         backfill = _make_backfill(scanner)
         assert _active_backfills_by_id()[backfill.id] == (child.id, scanner.id, BackfillStatus.RUNNING)
 
@@ -364,13 +351,13 @@ class TestBackfillTickActivities:
 
     def test_prepare_repauses_a_quota_paused_row(self) -> None:
         # The reaper can recreate a paused backfill's schedule unpaused; a SKIP here would tick forever.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner, status=BackfillStatus.PAUSED_QUOTA)
         assert prepare_backfill_tick_activity(self._tick_inputs(backfill)).action == BackfillTickAction.PAUSE
 
     def test_prepare_skips_without_org_ai_consent(self) -> None:
         # Children would decline at create while the cursor walks past their sessions.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         org = scanner.team.organization
         org.is_ai_data_processing_approved = False
         org.save()
@@ -378,7 +365,7 @@ class TestBackfillTickActivities:
         assert prepare_backfill_tick_activity(self._tick_inputs(backfill)).action == BackfillTickAction.SKIP
 
     def test_prepare_clamps_batch_to_remaining_quota(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner, credits_per_observation=5)
         # A real state, not a mock: the point of the test is the arithmetic that turns remaining
         # credits into a batch size, and a stubbed collaborator can't fail when that changes.
@@ -397,7 +384,7 @@ class TestBackfillTickActivities:
         assert result.dispatch_budget == 1
 
     def test_prepare_pauses_when_org_quota_exhausted(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         exhausted = MagicMock(awaiting_billing_sync=False)
         exhausted.would_exceed.return_value = True
@@ -411,7 +398,7 @@ class TestBackfillTickActivities:
         assert backfill.status == BackfillStatus.PAUSED_QUOTA
 
     def test_prepare_holds_without_pausing_while_billing_has_not_synced_the_org(self) -> None:
-        backfill = _make_backfill(_make_scanner())
+        backfill = _make_backfill(make_scanner())
 
         with patch.object(quota, "UNSYNCED_ALLOWANCE", None):
             result = prepare_backfill_tick_activity(self._tick_inputs(backfill))
@@ -420,7 +407,7 @@ class TestBackfillTickActivities:
         assert (result.action, backfill.status) == (BackfillTickAction.SKIP, BackfillStatus.RUNNING)
 
     def test_prepare_dispatches_with_budget_when_headroom_available(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         result = prepare_backfill_tick_activity(self._tick_inputs(backfill))
         assert result.action == BackfillTickAction.DISPATCH
@@ -430,7 +417,7 @@ class TestBackfillTickActivities:
         # Held like the disabled-scanner case: children would decline at create while the cursor walks
         # past their sessions, completing the backfill with zero observations. The hold keeps it
         # RUNNING so it resumes when the period resets or the limit rises.
-        scanner = _make_scanner(credit_limit=10)
+        scanner = make_scanner(credit_limit=10)
         backfill = _make_backfill(scanner, credits_per_observation=5)
         seed_scanner_spend(scanner, 10)
         result = prepare_backfill_tick_activity(self._tick_inputs(backfill))
@@ -439,7 +426,7 @@ class TestBackfillTickActivities:
         assert backfill.status == BackfillStatus.RUNNING
 
     def test_prepare_clamps_batch_to_the_scanner_limits_headroom(self) -> None:
-        scanner = _make_scanner(credit_limit=22)
+        scanner = make_scanner(credit_limit=22)
         backfill = _make_backfill(scanner, credits_per_observation=5)
         seed_scanner_spend(scanner, 10)
         result = prepare_backfill_tick_activity(self._tick_inputs(backfill))
@@ -448,7 +435,7 @@ class TestBackfillTickActivities:
         assert result.dispatch_budget == 2
 
     def test_prepare_ignores_spend_on_an_uncapped_scanner(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner, credits_per_observation=5)
         seed_scanner_spend(scanner, 1000)
         result = prepare_backfill_tick_activity(self._tick_inputs(backfill))
@@ -458,7 +445,7 @@ class TestBackfillTickActivities:
     def test_advance_is_idempotent_under_retry(self) -> None:
         # Temporal retries an activity whose result was lost after it committed; a blind second
         # increment would inflate progress and understate the remaining credit commitment.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         advance = AdvanceBackfillCursorInputs(
             backfill_id=backfill.id,
@@ -476,7 +463,7 @@ class TestBackfillTickActivities:
     def test_skipped_candidates_count_as_done_and_clear_their_commitment(self) -> None:
         # A skipped candidate was quoted and then scanned by the live sweep first, so it is done and the
         # backfill no longer owes its credits.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         ReplayScannerBackfill.objects.for_team(backfill.team_id).filter(pk=backfill.id).update(
             total_count=10, credits_per_observation=5
@@ -500,7 +487,7 @@ class TestBackfillTickActivities:
         assert spend_projection(scanner.team.organization_id).backfills_committed_credits == 0
 
     def test_advance_updates_cursor_and_short_batch_completes(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         cursor_time = _WINDOW_END - dt.timedelta(days=2)
         result = advance_backfill_cursor_activity(
@@ -536,7 +523,7 @@ class TestBackfillTickActivities:
     def test_drained_window_finishes_instead_of_crashing_the_tick(self) -> None:
         # An empty batch used to index candidates[-1]. The activity runs with maximum_attempts=1, so the
         # tick died, the minute schedule refired forever, and the backfill sat RUNNING until cancelled.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         with patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls:
             query_cls.return_value.run.return_value = []
@@ -558,7 +545,7 @@ class TestBackfillTickActivities:
         ],
     )
     def test_backfill_stops_at_its_quoted_count(self, dispatched: int, expected_ids: list[str], queried: bool) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         cursor_end_time = timezone.now() - dt.timedelta(minutes=30)
         backfill = _make_backfill(
             scanner,
@@ -591,7 +578,7 @@ class TestBackfillTickActivities:
         # unspent credits kept inflating the spend projection — the tick must cancel it terminally.
         # Also pins the fail-closed manager path: the cancel runs outside request context, where a
         # bare `objects` access raises TeamScopeError instead of cancelling.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         with patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls:
             query_cls.return_value.run.side_effect = PermissionDenied("experiment access lost")
@@ -607,7 +594,7 @@ class TestBackfillTickActivities:
     def test_excluded_sessions_are_walked_over_not_dispatched(self) -> None:
         # The cursor must pass an excluded session exactly as it passes an already-succeeded one.
         # Filtering before the walk would leave the cursor short and refetch the same rows forever.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         fetched = [
             CandidateSession(session_id="keep", session_end=timezone.now() - dt.timedelta(hours=2)),
@@ -630,7 +617,7 @@ class TestBackfillTickActivities:
     def test_stuck_sessions_are_walked_over_not_dispatched(self) -> None:
         # A session quarantined by the rasterizer's stuck counter cannot render; dispatching it from
         # a backfill burns retry envelopes the same way the live sweep's filter prevents.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         fetched = [
             CandidateSession(session_id="keep", session_end=timezone.now() - dt.timedelta(hours=2)),
@@ -653,7 +640,7 @@ class TestBackfillTickActivities:
 
     def test_exclusion_failure_fails_the_tick_rather_than_dispatching(self) -> None:
         # In-query blocklists are off by this point, so swallowing would dispatch unfiltered.
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner)
         with (
             patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls,
@@ -668,7 +655,7 @@ class TestBackfillTickActivities:
                 )
 
     def test_advance_loses_to_concurrent_cancel(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         backfill = _make_backfill(scanner, status=BackfillStatus.CANCELLED, finished_at=timezone.now())
         result = advance_backfill_cursor_activity(
             AdvanceBackfillCursorInputs(backfill_id=backfill.id, team_id=backfill.team_id, exhausted=True)
