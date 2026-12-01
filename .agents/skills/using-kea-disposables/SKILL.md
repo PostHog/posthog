@@ -174,7 +174,7 @@ cache.disposables.add(() => {
 }, 'popstateListener')
 ```
 
-**`visibilitychange` listener with `pauseOnPageHidden: false`** — `frontend/src/scenes/product-tours/productTourLogic.ts:647-663`
+**`visibilitychange` listener with `pauseOnPageHidden: false`**
 
 ```ts
 openToolbarModal: () => {

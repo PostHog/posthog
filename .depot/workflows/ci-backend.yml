@@ -605,6 +605,8 @@ jobs:
                         # .semgrep is not listed), so a change to any would skip repo-checks and report green while
                         # leaving a tag or a path pointing at something that no longer exists.
                         # The out-of-band domain ratchet reads these trees, so a resolver added there must run it.
+                        # An instruction file can name any path, so deleting or renaming any file can strand one.
+                        - deleted: '**'
                         - 'nodejs/src/**'
                         - 'rust/**'
                         - 'products/desktop/**'

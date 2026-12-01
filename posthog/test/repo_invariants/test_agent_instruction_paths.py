@@ -33,29 +33,42 @@ class RepoPaths:
         self.dirs = frozenset(str(parent) for path in tracked for parent in PurePosixPath(path).parents)
 
     def exists(self, path: str) -> bool:
-        # A prefix match accepts a path written without its extension (`frontend/src/types`)
-        # or cut to a filename prefix (a migration number).
+        if path in self.dirs:
+            return True
+        # A path may drop its extension (`frontend/src/types`) or stop at a migration number.
         index = bisect.bisect_left(self._sorted, path)
-        return index < len(self._sorted) and self._sorted[index].startswith(path)
+        return index < len(self._sorted) and (
+            self._sorted[index] == path or self._sorted[index].startswith((f"{path}.", f"{path}_"))
+        )
+
+    def deepest_existing_dir(self, path: str) -> str:
+        return next((str(parent) for parent in PurePosixPath(path).parents if str(parent) in self.dirs), ".")
+
+
+def _through_skills_symlink(path: str) -> str:
+    # git tracks `.claude/skills` as one symlink to `.agents/skills`, so it lists no path below it.
+    return f".agents/skills/{path.removeprefix('.claude/skills/')}" if path.startswith(".claude/skills/") else path
 
 
 def dead_reference(doc: str, token: str, is_link: bool, paths: RepoPaths) -> str | None:
     if NOT_A_PATH.search(token):
         return None
-    target = SYMBOL_SUFFIX.sub("", token.split("#")[0]).rstrip("/.,;")
-    if "/" not in target:
+    written = posixpath.normpath(SYMBOL_SUFFIX.sub("", token.split("#")[0]).rstrip("/.,;:"))
+    if "/" not in written:
         return None
-    relative = posixpath.normpath(posixpath.join(posixpath.dirname(doc), target))
-    if paths.exists(relative) or (not is_link and paths.exists(target)):
+    target = _through_skills_symlink(written)
+    relative = _through_skills_symlink(posixpath.normpath(posixpath.join(posixpath.dirname(doc), written)))
+    # Agents read a path as written from the repo root, so a link written that way also resolves.
+    if paths.exists(relative) or paths.exists(target):
         return None
-    # A markdown link resolves from its file. A code span usually names a path from the repo root,
-    # and is flagged only when its parent directory exists below the top level: a path whose parent
-    # is missing is more often in another repository or relative to a directory the prose names.
-    candidate = relative if is_link else target
-    parent = posixpath.dirname(candidate)
-    if candidate.startswith("..") or parent not in paths.dirs or (not is_link and "/" not in parent):
+    if is_link:
+        return None if relative.startswith("..") else relative
+    # A code span usually names a path from the repo root. It is flagged only when a directory
+    # below the top level of that path exists: otherwise it more often lives in another repository,
+    # or is relative to a directory the prose names.
+    if "/" not in paths.deepest_existing_dir(target):
         return None
-    return candidate
+    return target
 
 
 def _repo_root() -> Path:
@@ -63,9 +76,12 @@ def _repo_root() -> Path:
 
 
 def _git(*args: str, stdin: str | None = None) -> list[str]:
-    return subprocess.run(
-        ["git", *args], cwd=_repo_root(), input=stdin, capture_output=True, text=True
-    ).stdout.splitlines()
+    result = subprocess.run(["git", *args], cwd=_repo_root(), input=stdin, capture_output=True, text=True)
+    # `git check-ignore` exits 1 when no path is ignored.
+    succeeded = (0, 1) if args[0] == "check-ignore" else (0,)
+    if result.returncode not in succeeded:
+        raise RuntimeError(f"git {args[0]} failed: {result.stderr}")
+    return result.stdout.splitlines()
 
 
 def _is_instruction_file(path: str) -> bool:
@@ -80,9 +96,10 @@ def _scan() -> set[str]:
     found: dict[str, str] = {}
     for doc in tracked:
         # Root and nested CLAUDE.md files are symlinks to AGENTS.md, so each text is read once.
-        if not _is_instruction_file(doc) or (repo_root / doc).is_symlink():
+        path = repo_root / doc
+        if not _is_instruction_file(doc) or path.is_symlink() or not path.exists():
             continue
-        text = (repo_root / doc).read_text(errors="ignore")
+        text = path.read_text(errors="ignore")
         for pattern, is_link in ((CODE_SPAN, False), (LINK_TARGET, True)):
             for match in pattern.finditer(text):
                 dead = dead_reference(doc, match.group(1), is_link, paths)
@@ -131,8 +148,18 @@ def test_agent_instruction_files_name_paths_that_exist() -> None:
     "doc,token,is_link,expected",
     [
         (".agents/skills/x/SKILL.md", "products/a/backend/gone.py", False, "products/a/backend/gone.py"),
+        (".agents/skills/x/SKILL.md", "products/a/backend/gone/x.py", False, "products/a/backend/gone/x.py"),
         (".agents/skills/x/SKILL.md", "products/a/backend/api.py:emit", False, None),
+        (".agents/skills/x/SKILL.md", "products/a/backend/api.py:", False, None),
         (".agents/skills/x/SKILL.md", "products/a/backend/api", False, None),
+        (".agents/skills/x/SKILL.md", "products/a/backend/ap", False, "products/a/backend/ap"),
+        (
+            ".agents/skills/x/SKILL.md",
+            ".claude/skills/x/references/gone.md",
+            False,
+            ".agents/skills/x/references/gone.md",
+        ),
+        (".agents/skills/x/SKILL.md", "references/gone/x.md", True, ".agents/skills/x/references/gone/x.md"),
         (".agents/skills/x/SKILL.md", "products/<name>/backend/gone.py", False, None),
         (".agents/skills/x/SKILL.md", "packages/browser/src/gone.ts", False, None),
         (".agents/skills/x/SKILL.md", "references/gone.md", True, ".agents/skills/x/references/gone.md"),

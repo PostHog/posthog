@@ -37,8 +37,8 @@ Users can gain access through:
 ### Key Files
 
 - `products/access_control/backend/facade/user_access_control.py` - Core access control logic
-- `ee/models/rbac/access_control.py` - Database model
-- `ee/api/rbac/access_control.py` - API endpoints and ViewSet mixin
+- `products/access_control/backend/models/access_control.py` - Database model
+- `products/access_control/backend/presentation/access_control.py` - API endpoints and ViewSet mixin
 - `posthog/permissions.py` - Permission classes
 - `posthog/scopes/catalog.py` - Resource type definitions
 
