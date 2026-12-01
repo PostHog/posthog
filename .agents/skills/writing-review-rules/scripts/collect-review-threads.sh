@@ -2,6 +2,7 @@
 # Prints one JSON line per review thread on merged PRs that touched the given directories.
 # Keeps threads that a person opened, and PostHog Review findings with their reactions and first reply.
 # Usage: collect-review-threads.sh <since YYYY-MM-DD> <dir> [<dir>...]
+# Each <dir> is relative to the repository root, such as products/workflows.
 # shellcheck disable=SC2016  # the jq filter and the sh -c script expand their own $ variables
 set -euo pipefail
 
@@ -11,10 +12,14 @@ if [ $# -lt 2 ]; then
 fi
 since=$1
 shift
+cd "$(git rev-parse --show-toplevel)"
 
 for dir in "$@"; do
-    if [ ! -d "$dir" ] || [ "${dir%/}" = "." ]; then
-        echo "error: '$dir' is not a directory below the repository root" >&2
+    case "$dir" in
+        /* | ./* | ../* | .) dir="" ;;
+    esac
+    if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+        echo "error: each path must be a directory relative to the repository root, such as products/workflows" >&2
         exit 2
     fi
 done
@@ -41,8 +46,11 @@ git log --since="$since" --format=%s -- "$@" |
     sed -nE 's/.*\(#([0-9]+)\)$/\1/p' |
     sort -un |
     xargs -P 8 -I{} sh -c '
-        gh api --paginate --slurp "repos/PostHog/posthog/pulls/$1/comments" 2> "$3/$1.err" | jq -r "$2" > "$3/$1.jsonl" ||
+        if gh api --paginate --slurp "repos/PostHog/posthog/pulls/$1/comments?per_page=100" > "$3/$1.json" 2> "$3/$1.err"; then
+            jq -r "$2" "$3/$1.json" > "$3/$1.jsonl"
+        else
             echo "warning: skipped PR $1: $(head -c 200 "$3/$1.err")" >&2
+        fi
     ' _ {} "$filter" "$out"
 
 find "$out" -name '*.jsonl' -exec cat {} +

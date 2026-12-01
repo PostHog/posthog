@@ -175,7 +175,7 @@ Each guide's row below holds its full trigger. A section may still link one part
 ## Code review rules
 
 A review applies [REVIEW.md](REVIEW.md) and every `REVIEW.md` in a parent directory of a changed file.
-A change that fixes a repeat review catch adds the rule behind it to the `REVIEW.md` at the top of the product or package, with links to both comments.
+A change that fixes a repeat review catch adds the rule behind it to the `REVIEW.md` at the top of the product or package, with links to the comments that caught it.
 A repeat catch is a problem reviewers flagged before in that directory, and that no rule file states yet.
 
 ## CI / GitHub Actions
