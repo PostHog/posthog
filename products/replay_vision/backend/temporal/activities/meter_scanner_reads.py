@@ -86,28 +86,35 @@ def meter_scanner_read_bytes_activity() -> MeterScannerReadsResult:
     deep_prune_cutoff = now - dt.timedelta(days=DEEP_SPEND_WINDOW_DAYS)
     # Throttled scanners that read nothing lately are included too, so their stored factor decays.
     scanners = list(
-        ReplayScanner.objects.filter(Q(pk__in=by_scanner.keys()) | Q(sweep_throttle_factor__gt=1)).only(
+        ReplayScanner.objects.filter(Q(pk__in=by_scanner.keys()) | Q(sweep_state__sweep_throttle_factor__gt=1))
+        # A scanner with no sweep-state row has nothing to meter into, and must not fail the run for the rest.
+        .filter(sweep_state__isnull=False)
+        # In primary-key order, so the batches below lock scanners in the order every other writer does.
+        .order_by("pk")
+        .select_related("sweep_state")
+        .only(
             "id",
-            "sweep_read_bytes_by_hour",
-            "deep_read_bytes_by_hour",
-            "fast_read_bytes_by_hour",
-            "sweep_throttle_factor",
+            "sweep_state__sweep_read_bytes_by_hour",
+            "sweep_state__deep_read_bytes_by_hour",
+            "sweep_state__fast_read_bytes_by_hour",
         )
     )
     for scanner in scanners:
         metered = by_scanner.get(str(scanner.id), {})
         scanner.sweep_read_bytes_by_hour = _merged_buckets(
-            scanner.sweep_read_bytes_by_hour, {h: total for h, (total, _, _) in metered.items()}, prune_cutoff
+            scanner.sweep_state.sweep_read_bytes_by_hour,
+            {h: total for h, (total, _, _) in metered.items()},
+            prune_cutoff,
         )
         # Zeros are omitted: a missing bucket already reads as no spend, and most scanners never run a
         # deep pass in a given hour, so storing them would double this table's hourly write volume.
         scanner.deep_read_bytes_by_hour = _merged_buckets(
-            scanner.deep_read_bytes_by_hour,
+            scanner.sweep_state.deep_read_bytes_by_hour,
             {h: deep for h, (_, deep, _) in metered.items() if deep},
             deep_prune_cutoff,
         )
         scanner.fast_read_bytes_by_hour = _merged_buckets(
-            scanner.fast_read_bytes_by_hour, {h: fast for h, (_, _, fast) in metered.items()}, prune_cutoff
+            scanner.sweep_state.fast_read_bytes_by_hour, {h: fast for h, (_, _, fast) in metered.items()}, prune_cutoff
         )
         scanner.sweep_throttle_factor = current_sweep_throttle_factor(
             scanner.fast_read_bytes_by_hour, scanner.sweep_read_bytes_by_hour, None, now

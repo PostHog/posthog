@@ -28,6 +28,7 @@ import {
     EXAMPLE_ENGINE_SETTINGS,
     EXAMPLE_SETUP_CONTEXT,
     EXAMPLE_PROMPTS,
+    EXAMPLE_FULL_CHECK,
     EXAMPLE_PROMPT_CHECKS,
     EXAMPLE_PROMPT_CITATIONS,
     EXAMPLE_PROMPT_VERSIONS,
@@ -121,6 +122,7 @@ const workspaceHandlers = ({
                 },
             ],
             '/api/projects/:team_id/aeo_engines/': () => [200, EXAMPLE_ENGINE_SETTINGS],
+            '/api/projects/:team_id/aeo_engines/last_run/': () => [200, { ended_at: '2026-09-29T21:00:00Z' }],
             '/api/projects/:team_id/aeo_setup/context/': () => [200, EXAMPLE_SETUP_CONTEXT],
             '/api/projects/:team_id/aeo_prompts/:id/': () => [200, EXAMPLE_PROMPTS[0]],
             '/api/projects/:team_id/aeo_prompts/:id/stats/': () => [200, EXAMPLE_PROMPT_STATS],
@@ -129,6 +131,7 @@ const workspaceHandlers = ({
                 200,
                 { count: EXAMPLE_PROMPT_CHECKS.length, next: null, previous: null, results: EXAMPLE_PROMPT_CHECKS },
             ],
+            '/api/projects/:team_id/aeo_prompts/:id/checks/:check_id/': () => [200, EXAMPLE_FULL_CHECK],
         },
         post: {
             '/api/environments/:team_id/query/:query_kind/': queryResponse,

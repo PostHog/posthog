@@ -253,6 +253,8 @@ export class PostgresProxy {
     private readonly holding = new Set<HeldQuery>()
     private readonly sockets = new Set<Socket>()
     private readonly server = createTcpServer((client) => this.forward(client))
+    private refusalsLeft = 0
+    refusedConnections = 0
 
     static async start(upstream: URL): Promise<PostgresProxy> {
         const proxy = new PostgresProxy(upstream)
@@ -267,6 +269,17 @@ export class PostgresProxy {
 
     hold(matches: (request: string) => boolean): Promise<HeldQuery> {
         return new Promise((caught) => this.waiting.push({ matches, caught }))
+    }
+
+    failOver(refusals: number): void {
+        this.refusalsLeft = refusals
+        for (const socket of this.sockets) {
+            socket.destroy()
+        }
+    }
+
+    recover(): void {
+        this.refusalsLeft = 0
     }
 
     releaseAll(): void {
@@ -284,6 +297,12 @@ export class PostgresProxy {
     }
 
     private forward(client: Socket): void {
+        if (this.refusalsLeft > 0) {
+            this.refusalsLeft--
+            this.refusedConnections++
+            client.destroy()
+            return
+        }
         const upstream = connect(Number(this.upstream.port || 5432), this.upstream.hostname)
         for (const socket of [client, upstream]) {
             this.sockets.add(socket)

@@ -999,6 +999,19 @@ class AEOBrandDetailSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "600/hour"
 
 
+# The AEO last run time is read when the report opens and again each time its numbers reload, so a person reads it
+# about once per filter click. The rates clear a reader while bounding a loop of session requests, which the
+# project-global Burst/Sustained pair does not count.
+class AEOLastRunBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_last_run_burst"
+    rate = "60/minute"
+
+
+class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_last_run_sustained"
+    rate = "600/hour"
+
+
 # The batch session-context endpoint computes experiment context for up to 20 recordings per
 # call, in up to several per-day ClickHouse scan sets — heavier than most ClickHouse endpoints
 # — and its primary caller is the session-authenticated replay/experiment UI, which the

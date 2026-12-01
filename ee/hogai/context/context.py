@@ -187,7 +187,8 @@ class AssistantContextManager(AssistantContextMixin):
     @database_sync_to_async
     def _get_viewable_saved_queries(self, short_ids: list[str]) -> dict[str, dict[str, Any]]:
         # The ids come from the client, so apply the same viewer check as reading an insight.
-        return viewable_saved_queries(team=self._team, user=self._user, short_ids=short_ids)
+        saved = viewable_saved_queries(team=self._team, user=self._user, short_ids=short_ids)
+        return {insight.short_id: insight.query for insight in saved}
 
     @database_sync_to_async
     def check_has_audit_logs_access(self) -> bool:
