@@ -1,9 +1,9 @@
 import { CUSTOM_RANGE } from '@posthog/quill'
 
-import { type QuickRange, describeTimeRange, fromPickerValue, toPickerValue } from './timeRanges'
+import { type TimeRangePreset, describeTimeRange, fromPickerValue, toPickerValue } from './timeRanges'
 import { type TimeRange } from './timeRangeSchema'
 
-const RANGES: QuickRange[] = [
+const RANGES: TimeRangePreset[] = [
     { label: 'Last hour', from: 'now-1h' },
     { label: 'Last 2 hours', from: 'now-2h' },
 ]

@@ -1,5 +1,6 @@
 import { saveDashboard } from '../dashboard/document/sharedPanels'
 import { validateDashboard } from '../dashboard/document/validateDashboard'
+import { TIME_FILTER_SPEC } from '../filters/time/timeFilterSpec'
 import { DEFAULT_PANELS } from '../panels/defaultPanels'
 import { grafanaRoot, importGrafana } from './grafanaImport'
 import type { ImportResult } from './importReport'
@@ -43,7 +44,7 @@ export function importDashboard(text: string): ImportResult | { error: string } 
         return result
     }
     // A tile the query batch endpoint rejects fails every other tile's query in the same batch, so it can't open.
-    const [problem] = validateDashboard(result.dashboard, DEFAULT_PANELS)
+    const [problem] = validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC])
     if (problem) {
         return { error: `This board can't be opened: ${problem.path}: ${problem.message}` }
     }

@@ -1,4 +1,5 @@
 import type { Dashboard, GridTab, Tile } from '../dashboard/document/dashboardTypes'
+import { timeFilter } from '../filters/time/timeFilterSpec'
 import type { TimeRange } from '../filters/time/timeRangeSchema'
 import type { ChartConfig } from '../panels/chart/chartSpec'
 import { type PanelQuery, panelQuerySchema } from '../query/querySchema'
@@ -212,7 +213,8 @@ export function importNewRelic(input: unknown): ImportResult {
         version: 2,
         title: String(root.name || 'Imported dashboard'),
         ...(root.description ? { description: String(root.description) } : {}),
-        ...(boardTime ? { time: boardTime } : {}),
+        showFilterBar: true,
+        filters: [timeFilter(boardTime)],
         tabs: tabs.length > 0 ? tabs : [{ id: 'tab-1', title: 'Page 1', tiles: [] }],
     }
     return { dashboard, report: report.finish() }

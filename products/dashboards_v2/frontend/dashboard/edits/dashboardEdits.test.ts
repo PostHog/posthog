@@ -413,4 +413,18 @@ describe('dashboardEdits', () => {
         expect(moved.tabs.map((tab) => tab.id)).toEqual(expected)
         expect(allPlaces(moved).sort()).toEqual(allPlaces(board).sort())
     })
+    it.each([
+        { name: 'locks a value', value: ['Chrome'], expected: { locked: true, value: ['Chrome'] } },
+        { name: 'unlocks', value: undefined, expected: {} },
+    ])('$name on one filter and leaves the others', ({ value, expected }) => {
+        const other = { id: 'b', type: 'select', config: {}, locked: true, value: ['Safari'] }
+        const board = {
+            ...dashboard([]),
+            filters: [{ id: 'a', type: 'select', config: {}, locked: true, value: ['Edge'] }, other],
+        }
+
+        const edited = applyEdit(board, { edit: 'setFilterLocked', id: 'a', value }, sizeOf)
+
+        expect(edited.filters).toEqual([{ id: 'a', type: 'select', config: {}, ...expected }, other])
+    })
 })
