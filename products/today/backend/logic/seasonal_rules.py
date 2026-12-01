@@ -86,7 +86,7 @@ class Facts:
         ][:MAX_CHOICES]
 
     def _pinned_insights(self) -> list[str]:
-        pins = get_choices(team=self.team, user_id=self.user.id, scopes=None).pins
+        pins = get_choices(team=self.team, user_id=self.user.id, scopes=self.scopes).pins
         return [pin.key.removeprefix(INSIGHT_PREFIX) for pin in pins if pin.key.startswith(INSIGHT_PREFIX)]
 
     def _home_dashboard_insights(self) -> list[str]:

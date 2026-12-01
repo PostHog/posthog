@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import time_machine
-from posthog.test.base import APIBaseTest
+from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import PropertyMock, patch
 
 from django.db import connection
@@ -31,6 +31,7 @@ from products.today.backend.logic.seasonal_campaigns import (
     resolve_choices,
 )
 from products.today.backend.logic.seasonal_rules import Facts, KeyInsight, RuleResult, evaluate, select
+from products.today.backend.models import TodayPulsePins
 
 CHECKLIST_MODULE = "products.today.backend.logic.seasonal_checklist"
 
@@ -642,3 +643,40 @@ class TestRollingOutFlags(APIBaseTest):
         self._flag("rollout", author=self.user)
 
         assert [flag.key for flag in Facts(environment, self.user).rolling_out_flags] == ["rollout"]
+
+
+class TestPinnedKeyInsights(BaseTest):
+    @parameterized.expand(
+        [
+            ("browser session", None, ["plain1", "board1"]),
+            ("token with dashboard access", frozenset({"insight:read", "dashboard:read"}), ["plain1", "board1"]),
+            ("token without dashboard access", frozenset({"insight:read"}), ["plain1"]),
+        ]
+    )
+    def test_a_pin_from_a_dashboard_needs_dashboard_read(
+        self, _name: str, scopes: frozenset[str] | None, expected: list[str]
+    ) -> None:
+        def trends_definition(insight_id: int, kind: str = "TrendsQuery") -> SimpleNamespace:
+            return SimpleNamespace(id=insight_id, name=None, query={"source": {"kind": kind}})
+
+        definitions = {"plain1": trends_definition(1), "board1": trends_definition(2)}
+        TodayPulsePins.objects.for_team(self.team.id, canonical=True).create(
+            team_id=self.team.id,
+            user_id=self.user.id,
+            pins=[
+                {"key": "insight:plain1", "name": "Pinned"},
+                {"key": "insight:board1", "name": "From a dashboard", "dashboard_id": 1},
+            ],
+        )
+
+        with (
+            patch(f"{RULES_MODULE}.home_dashboard_insights", return_value=None),
+            patch(f"{RULES_MODULE}.recently_viewed_insights", return_value=[]),
+            patch(
+                f"{RULES_MODULE}.viewable_insight_definitions",
+                side_effect=lambda team, user, short_ids: {s: definitions[s] for s in short_ids if s in definitions},
+            ),
+        ):
+            found = Facts(self.team, self.user, scopes).key_trends_insights
+
+        assert [insight.short_id for insight in found] == expected
