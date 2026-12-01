@@ -223,7 +223,7 @@
             "type": "string"
         },
         "tags": {
-            "description": "Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected.",
+            "description": "Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected. A reference tag names the one PostHog object the report is about, as `ref-account-<account uuid>`. Add one only for an id a tool returned. A reference tag stays on the report: a later edit cannot remove it. A report holds at most 5.",
             "items": {
                 "type": "string"
             },
