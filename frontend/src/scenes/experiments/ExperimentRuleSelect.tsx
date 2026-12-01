@@ -3,14 +3,13 @@ import { LemonSelect } from 'lib/lemon-ui/LemonSelect'
 
 import type { FeatureFlagRulesV2ExperimentRule, FeatureFlagType } from '~/types'
 
-import { isRulesV2FeatureFlagConfig } from 'products/feature_flags/frontend/featureFlagConfigFormat'
-
 import {
     experimentRuleUnavailableReason,
     getFlagExperimentRule,
     getFlagExperimentRules,
     getRuleExperiment,
-} from './utils'
+} from 'products/experiments/frontend/utils'
+import { isRulesV2FeatureFlagConfig } from 'products/feature_flags/frontend/featureFlagConfigFormat'
 
 // Rules are numbered by their position in the flag, as on the flag's page
 const ruleLabel = (flag: FeatureFlagType, rule: FeatureFlagRulesV2ExperimentRule): string => {
