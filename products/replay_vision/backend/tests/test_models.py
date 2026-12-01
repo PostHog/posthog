@@ -15,6 +15,7 @@ from products.replay_vision.backend.models.replay_observation import Observation
 from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerProvider, ScannerType
 from products.replay_vision.backend.models.replay_scanner_sweep_state import SWEEP_STATE_FIELDS, ReplayScannerSweepState
 from products.replay_vision.backend.queries.filter_errors import record_filter_error
+from products.replay_vision.backend.sweep_state_parity import sweep_state_drift
 from products.replay_vision.backend.tests.helpers import (
     make_observation,
     make_scanner,
@@ -341,6 +342,21 @@ class TestSweepStateMirror(BaseTest):
         state = ReplayScannerSweepState.objects.for_team(child.id).get(pk=scanner.pk)
 
         assert state.team_id == self.team.id
+
+    def test_the_parity_check_reports_missing_and_differing_rows(self) -> None:
+        # The check decides when readers may switch tables, so it must not call a drifted table in sync.
+        in_sync = make_scanner(self.team, name="in sync")
+        missing = make_scanner(self.team, name="missing")
+        differing = make_scanner(self.team, name="differing")
+        states = ReplayScannerSweepState.objects.for_team(self.team.id)
+        states.filter(pk=missing.pk).delete()
+        states.filter(pk=differing.pk).update(sweep_throttle_factor=9, filter_error="stale")
+
+        assert sweep_state_drift() == {"missing": 1, "sweep_throttle_factor": 1, "filter_error": 1}
+
+        states.filter(pk=differing.pk).update(sweep_throttle_factor=in_sync.sweep_throttle_factor, filter_error=None)
+        missing.save()
+        assert sweep_state_drift() == {}
 
     def test_deleting_a_scanner_deletes_its_sweep_state(self) -> None:
         scanner = make_scanner(self.team)

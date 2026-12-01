@@ -11919,15 +11919,15 @@ Re-audited 2026-11-19 against <https://developers.postscript.io/llms.txt>: no ne
 
 ## Power BI admin — gaps
 
-Today (9): `activity_events`, `capacities`, `dashboard_tiles`, `dashboards`, `dataflows`, `datasets`, `groups`, `refreshables`, `reports`
+Today (13): `activity_events`, `capacities`, `dashboard_tiles`, `dashboards`, `dataflows`, `dataset_datasources`, `dataset_users`, `datasets`, `groups`, `refreshables`, `report_users`, `reports`, `workspace_users`
 
 Diffed against: <https://raw.githubusercontent.com/microsoft/PowerBI-CSharp/master/sdk/swaggers/swagger.json>
 
-- [ ] `Workspace users (GET /v1.0/myorg/admin/groups/{groupId}/users)` — connect workspace access and roles to the existing workspace inventory (high)
+- [x] `Workspace users (GET /v1.0/myorg/admin/groups/{groupId}/users)` — connect workspace access and roles to the existing workspace inventory (high). Added as `workspace_users` from the workspace scan API (100 workspaces per call) instead of one call per item.
 - [x] `Refreshables (GET /v1.0/myorg/admin/capacities/refreshables)` — measure refresh failures, duration, and load across capacities and datasets (high)
-- [ ] `Dataset data sources (GET /v1.0/myorg/admin/datasets/{datasetId}/datasources)` — identify upstream databases and connections for semantic model lineage (medium)
-- [ ] `Dataset users (GET /v1.0/myorg/admin/datasets/{datasetId}/users)` — audit direct access and permissions for existing semantic models (medium)
-- [ ] `Report users (GET /v1.0/myorg/admin/reports/{reportId}/users)` — compare report access with actual viewing activity (medium)
+- [x] `Dataset data sources (GET /v1.0/myorg/admin/datasets/{datasetId}/datasources)` — identify upstream databases and connections for semantic model lineage (medium). Added as `dataset_datasources` from the workspace scan API (100 workspaces per call) instead of one call per item.
+- [x] `Dataset users (GET /v1.0/myorg/admin/datasets/{datasetId}/users)` — audit direct access and permissions for existing semantic models (medium). Added as `dataset_users` from the workspace scan API (100 workspaces per call) instead of one call per item.
+- [x] `Report users (GET /v1.0/myorg/admin/reports/{reportId}/users)` — compare report access with actual viewing activity (medium). Added as `report_users` from the workspace scan API (100 workspaces per call) instead of one call per item.
 - [ ] `Apps (GET /v1.0/myorg/admin/apps)` — track published analytics apps and their workspace distribution (medium)
 - [ ] `Dataset to dataflow links (GET /v1.0/myorg/admin/groups/{groupId}/datasets/upstreamDataflows)` — connect existing datasets and dataflows to analyze dependencies (medium)
 - [ ] `Dataflow data sources (GET /v1.0/myorg/admin/dataflows/{dataflowId}/datasources)` — trace dataflow dependencies to external systems (medium)
@@ -13894,7 +13894,7 @@ Re-audited 2026-11-19 against <https://api.smartwaiver.com/docs/v4>: no new gaps
 
 ## Snowplow — gaps
 
-Today (11): `data_catalog`, `data_models`, `data_products`, `data_structures`, `event_specs`, `failed_event_metrics`, `job_run_steps`, `job_runs`, `pipelines`, `source_apps`, `users`
+Today (14): `data_catalog`, `data_models`, `data_products`, `data_structure_deployments`, `data_structures`, `event_specs`, `failed_event_details`, `failed_event_metrics`, `job_run_steps`, `job_runs`, `pipeline_enrichments`, `pipelines`, `source_apps`, `users`
 
 Diffed against: <https://console.snowplowanalytics.com/api/msc/v1/docs/docs.yaml>
 
@@ -13902,10 +13902,10 @@ Diffed against: <https://console.snowplowanalytics.com/api/msc/v1/docs/docs.yaml
 - [x] `GET /event-specs/v1 (plus /metrics, /{eventSpecId}/versions, /{eventSpecId}/history)` — event specifications with observed-volume metrics and version history - the tracking-quality core (high)
 - [x] `GET /source-apps/v1` — lookup table resolving the source app ids referenced by data products and event specs (high)
 - [x] `GET /data-catalog/v1 (and /data-catalog/v1/search)` — the catalog of events and entities actually observed in the pipeline, the join key between data structures and real traffic (high)
-- [ ] `GET /data-structures/v1/{schemaHash}/deployments` — which schema version is deployed to dev vs prod - deployment state history for structures we already sync (medium)
-- [ ] `GET /metrics/v1/pipelines/{pipelineId}/failed-events/{errorId}` — per-error breakdown behind the failed-event totals already synced (medium)
-- [ ] `GET /tracking-scenarios/v2 (plus /metrics and /{scenarioId}/history)` — tracking scenarios and their conformance metrics for orgs not yet migrated to event specs (medium)
-- [ ] `GET /pipelines/v1/{pipelineId}/enrichments` — which enrichments are live per pipeline - explains enrichment-driven data quality shifts (low)
+- [x] `GET /data-structures/v1/{schemaHash}/deployments` — which schema version is deployed to dev vs prod - deployment state history for structures we already sync (medium)
+- [x] `GET /metrics/v1/pipelines/{pipelineId}/failed-events/{errorId}` — per-error breakdown behind the failed-event totals already synced (medium)
+- [ ] `GET /tracking-scenarios/v2 (plus /metrics and /{scenarioId}/history)` — tracking scenarios and their conformance metrics for orgs not yet migrated to event specs (medium). Skipped: all three operations are marked deprecated in the vendor spec; event specs replace them and are already synced.
+- [x] `GET /pipelines/v1/{pipelineId}/enrichments` — which enrichments are live per pipeline - explains enrichment-driven data quality shifts (low)
 - [ ] `GET /data-products/v1/{dataProductId}/subscriptions` — who subscribes to each data product (low)
 - [ ] `GET /minis/v1 (and /minis/v1/{miniId}/enrichments)` — Snowplow Mini test environments alongside the production pipelines (low)
 - [ ] `GET /data-structure-drafts/v1` — in-flight schema drafts not yet promoted (low)

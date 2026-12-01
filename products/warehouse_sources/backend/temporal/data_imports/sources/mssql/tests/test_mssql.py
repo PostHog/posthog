@@ -1007,6 +1007,7 @@ class TestMSSQLSourceValidateCredentials:
                 ("host and port", "firewall"),
             ),
             (
+                # FreeTDS 1.5 wording of the case above.
                 "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
                 "unavailable or does not exist (db.example.com)",
                 ("host and port", "firewall"),

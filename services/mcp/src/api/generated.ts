@@ -62401,6 +62401,32 @@ export namespace Schemas {
       TransactionalPush: 'transactional_push',
     } as const;
 
+    export type WorkflowKindEnum = typeof WorkflowKindEnum[keyof typeof WorkflowKindEnum];
+
+
+    export const WorkflowKindEnum = {
+      Messaging: 'messaging',
+      Automation: 'automation',
+      Loop: 'loop',
+      Broadcast: 'broadcast',
+      TransactionalEmail: 'transactional_email',
+      TransactionalPush: 'transactional_push',
+    } as const;
+
+    /**
+     * * `email` - Email
+     * * `sms` - SMS
+     * * `push` - Push
+     */
+    export type MessageChannelEnum = typeof MessageChannelEnum[keyof typeof MessageChannelEnum];
+
+
+    export const MessageChannelEnum = {
+      Email: 'email',
+      Sms: 'sms',
+      Push: 'push',
+    } as const;
+
     export interface HogFlowMasking {
       /**
          * Seconds (60 to ~94M / 3y) to suppress repeat firings of the same hash.
@@ -62723,6 +62749,10 @@ export namespace Schemas {
        * * `transactional_email_keys` - Transactional email keys
        * * `transactional_push` - Transactional push notifications */
       origin_product?: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels: readonly MessageChannelEnum[];
       /**
          * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
          * @maxLength 255
@@ -63102,6 +63132,10 @@ export namespace Schemas {
       readonly version: number;
       readonly status: HogFlowStateEnum;
       readonly origin_product: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels: readonly MessageChannelEnum[];
       readonly created_at: string;
       readonly created_by: UserBasic;
       readonly updated_at: string;
@@ -63507,6 +63541,10 @@ export namespace Schemas {
        * * `transactional_email_keys` - Transactional email keys
        * * `transactional_push` - Transactional push notifications */
       readonly origin_product: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels: readonly MessageChannelEnum[];
       readonly created_at: string;
       readonly created_by: UserBasic;
       readonly updated_at: string;
@@ -80233,6 +80271,31 @@ export namespace Schemas {
       Table: 'table',
     } as const;
 
+    export interface NotebookAppSelection {
+      /**
+         * Result column whose selected value sets the input.
+         * @maxLength 256
+         */
+      column: string;
+      /**
+         * Published input to update.
+         * @maxLength 80
+         */
+      variable: string;
+      /**
+         * Tab to open after selection.
+         * @maxLength 80
+         */
+      tab_id?: string;
+      /**
+         * Optional Hog condition over row, value, and inputs.
+         * @maxLength 1200
+         */
+      condition?: string;
+      /** Hog bytecode compiled by the server for this selection. */
+      condition_bytecode?: unknown[];
+    }
+
     /**
      * * `output` - Output
      * * `source` - Source
@@ -80316,6 +80379,8 @@ export namespace Schemas {
          * @items.maxLength 1000
          */
       options?: string[];
+      /** Action when a viewer selects a result. */
+      selection?: NotebookAppSelection | null;
       /** Slider minimum. */
       min?: number;
       /** Slider maximum. */
@@ -97568,6 +97633,10 @@ export namespace Schemas {
        * * `transactional_email_keys` - Transactional email keys
        * * `transactional_push` - Transactional push notifications */
       readonly origin_product?: HogFlowOriginProductEnum | null;
+      /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+      readonly kind?: WorkflowKindEnum;
+      /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+      readonly channels?: readonly MessageChannelEnum[];
       readonly created_at?: string;
       readonly created_by?: UserBasic;
       readonly updated_at?: string;
@@ -104754,6 +104823,24 @@ export namespace Schemas {
       timestamp: string;
     }
 
+    export interface PeopleFirstSeenRequest {
+      /** Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago. */
+      date_from?: string;
+      /** End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now. */
+      date_to?: string;
+      /**
+         * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+         * @nullable
+         */
+      filter_test_accounts?: boolean | null;
+      /**
+         * The UUIDs of the people on a page of the list, from 1 to 100. Items come back in this order, once per person.
+         * @minItems 1
+         * @maxItems 100
+         */
+      person_ids: string[];
+    }
+
     export interface PeopleImport {
       /** The static cohort that fills with the imported people. */
       cohort_id: number;
@@ -104785,6 +104872,19 @@ export namespace Schemas {
          */
       rows: PeopleImportCreateRowsItem[];
     }
+
+    export interface PeopleNewCount {
+      /** How many of the people the list shows have no AI activity in the 30 days before the range starts, under the test-account filter only. The new people view lists them. */
+      count: number;
+    }
+
+    export type PeopleOrder = typeof PeopleOrder[keyof typeof PeopleOrder];
+
+
+    export const PeopleOrder = {
+      LastSeen: 'last_seen',
+      Cost: 'cost',
+    } as const;
 
     export interface PersonBulkDeleteRequest {
       /** A list of PostHog person UUIDs to delete (max 1000). */
@@ -104824,6 +104924,74 @@ export namespace Schemas {
     export interface PersonDeletePropertyRequest {
       /** A property key, or a list of property keys, to remove from this person. */
       $unset: string | string[];
+    }
+
+    export interface PersonFirstSeen {
+      /** The person's UUID. */
+      personId: string;
+      /** The time of the person's earliest AI event from the checked date to the end of the range, whatever day it falls on. Null when they have none there. */
+      firstSeen: string | null;
+      /** Whether the person has no AI activity in the 30 days before the range starts, under the test-account filter only. */
+      isNew: boolean;
+    }
+
+    export interface PersonFirstSeenList {
+      /** One item per requested person, once each, in the order first requested. */
+      items: PersonFirstSeen[];
+      /** The lookback bound: the date 30 days before the range starts. Nothing before it was read, so a person first seen on it may have been active earlier. */
+      checkedFrom: string;
+    }
+
+    export interface TracePerson {
+      distinctId: string;
+      label: string;
+    }
+
+    /**
+     * A person with AI events in range. Every field reads only their events in range that match the property filters
+     * and scopes. Whether they are new comes from the first seen sub-resource.
+     */
+    export interface PersonListItem {
+      /** The person's UUID. */
+      id: string;
+      /** The latest identified distinct id among the person's events in range, or their latest anonymous one when they are anonymous, labeled by the project's display name properties, else by the distinct id. An anonymous person is labeled Anonymous and the first 8 characters of their distinct id. */
+      person: TracePerson;
+      /** Whether every event of the person in range has the trace id as its distinct id, which is what an SDK sends when no user was identified. */
+      anonymous: boolean;
+      /** How many sessions the person's events in range carry. */
+      sessionCount: number;
+      /** How many traces have an event of the person in range. */
+      traceCount: number;
+      /** The summed cost in USD of the person's own events in range. A trace shared with other people adds only the person's events. Null when none of their events reports a cost. */
+      cost: number | null;
+      /** The time of the person's earliest event in range. */
+      firstSeenInRange: string;
+      /** The time of the person's latest event in range. */
+      lastSeen: string;
+    }
+
+    export interface PersonListCounts {
+      /** How many people in range are anonymous, whether or not they are listed. */
+      anonymous: number;
+    }
+
+    export interface PersonList {
+      /** How many people the list holds across every page, only new ones in the new view. */
+      count: number;
+      /** A page of people in the requested order. */
+      results: PersonListItem[];
+      /** How many people in range are anonymous, the same on every page and in the new people view. The number of new people is its own sub-resource, because only it and the new people view read the lookback. */
+      counts: PersonListCounts;
+      /** How many days before the range starts a person's AI activity makes them not new, the same for the new people view and the new people count. */
+      lookbackDays: number;
+      /** Whether the people in range are all anonymous, so hiding anonymous people lists nobody until users are identified. False while a person search, the new people view, a scope or a property filter narrows the list. */
+      needsIdentification: boolean;
+      /** The order the people are sorted by: the one the request asked for, or last seen when it asked for none. */
+      order: PeopleOrder;
+      /** URL of the next page, or null on the last page. */
+      next: string | null;
+      /** URL of the previous page, or null on the first page. */
+      previous: string | null;
     }
 
     /**
@@ -123779,11 +123947,6 @@ export namespace Schemas {
          * @items.maxLength 400
          */
       session_ids: string[];
-    }
-
-    export interface TracePerson {
-      distinctId: string;
-      label: string;
     }
 
     export interface SessionPersonItem {
@@ -144272,6 +144435,164 @@ export namespace Schemas {
       Any: 'any',
       All: 'all',
     } as const;
+
+    export type AiObservabilityPeopleListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only people whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Whether to list anonymous people, whose events carry the trace id as their distinct id.
+     */
+    include_anonymous?: boolean;
+    /**
+     * How many people a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * How many people to skip before the page starts, from 0 to 10000. Defaults to 0.
+     * @minimum 0
+     * @maximum 10000
+     */
+    offset?: number;
+    /**
+     * last_seen lists the most recently seen people first, and cost lists the people whose events cost the most first, with unknown costs last. Ties go by person id. Defaults to last seen.
+     *
+     * * `last_seen` - Last seen
+     * * `cost` - Cost
+     * @minLength 1
+     */
+    order?: AiObservabilityPeopleListOrder;
+    /**
+     * Lists only the person with this UUID.
+     */
+    person_id?: string;
+    /**
+     * Text to look for in the distinct ids of each person's AI events in the date range and in their display name properties, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    person_search?: string;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. A person is listed when one of their events in range matches every filter, and their row counts only such events. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    /**
+     * Lists only people with no AI activity in the 30 days before the range starts, a slower read. The response's count follows the view, and its counts field does not.
+     *
+     * * `new` - New
+     * @minLength 1
+     */
+    view?: AiObservabilityPeopleListView;
+    };
+
+    export type AiObservabilityPeopleListOrder = typeof AiObservabilityPeopleListOrder[keyof typeof AiObservabilityPeopleListOrder];
+
+
+    export const AiObservabilityPeopleListOrder = {
+      LastSeen: 'last_seen',
+      Cost: 'cost',
+    } as const;
+
+    export type AiObservabilityPeopleListView = typeof AiObservabilityPeopleListView[keyof typeof AiObservabilityPeopleListView];
+
+
+    export const AiObservabilityPeopleListView = {
+      New: 'new',
+    } as const;
+
+    export type AiObservabilityPeopleRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. The person's row counts only their events that match every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
+
+    export type AiObservabilityPeopleNewCountRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null;
+    /**
+     * Lists only people whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string;
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number;
+    /**
+     * Whether to list anonymous people, whose events carry the trace id as their distinct id.
+     */
+    include_anonymous?: boolean;
+    /**
+     * Lists only the person with this UUID.
+     */
+    person_id?: string;
+    /**
+     * Text to look for in the distinct ids of each person's AI events in the date range and in their display name properties, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    person_search?: string;
+    /**
+     * Up to 50 property filters as a JSON-encoded list. A person is listed when one of their events in range matches every filter, and their row counts only such events. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string;
+    };
 
     export type AiObservabilitySessionsListParams = {
     /**

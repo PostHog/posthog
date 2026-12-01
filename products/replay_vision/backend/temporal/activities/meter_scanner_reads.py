@@ -89,6 +89,8 @@ def meter_scanner_read_bytes_activity() -> MeterScannerReadsResult:
         ReplayScanner.objects.filter(Q(pk__in=by_scanner.keys()) | Q(sweep_state__sweep_throttle_factor__gt=1))
         # A scanner with no sweep-state row has nothing to meter into, and must not fail the run for the rest.
         .filter(sweep_state__isnull=False)
+        # In primary-key order, so the batches below lock scanners in the order every other writer does.
+        .order_by("pk")
         .select_related("sweep_state")
         .only(
             "id",
