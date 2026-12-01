@@ -137,6 +137,7 @@ from posthog.hogql.database.schema.preaggregation_results import PreaggregationR
 from posthog.hogql.database.schema.precalculated_events import PrecalculatedEventsTable
 from posthog.hogql.database.schema.precalculated_person_properties import PrecalculatedPersonPropertiesTable
 from posthog.hogql.database.schema.query_log_archive import QueryLogArchiveTable, RawQueryLogArchiveTable
+from posthog.hogql.database.schema.series_values_preaggregated import SeriesValuesPreaggregatedTable
 from posthog.hogql.database.schema.session_replay_events import RawSessionReplayEventsTable, SessionReplayEventsTable
 from posthog.hogql.database.schema.sessions_v1 import RawSessionsTableV1, SessionsTableV1
 from posthog.hogql.database.schema.sessions_v2 import RawSessionsTableV2, SessionsTableV2
@@ -352,20 +353,52 @@ def is_reserved_models_name(name: str) -> bool:
     return name == "models" or name.startswith("models.")
 
 
-def models_namespace_chain(saved_query: Any) -> list[str] | None:
-    """The `models.` path an authored saved query also resolves under, or None when it gets only its stored name.
-
-    `origin` is nullable on old rows, so authored means "not machine-made" rather than an exact origin match.
-    """
+def is_authored_model(saved_query: Any) -> bool:
+    # `origin` is nullable on old rows, so authored means "not machine-made" rather than an exact origin match.
     origin = getattr(saved_query, "origin", None)
     if origin in (DataWarehouseSavedQueryOrigin.ENDPOINT, DataWarehouseSavedQueryOrigin.MANAGED_VIEWSET):
-        return None
-    if getattr(saved_query, "managed_viewset_id", None) is not None:
-        return None
+        return False
+    return getattr(saved_query, "managed_viewset_id", None) is None
+
+
+def models_namespace_chain(saved_query: Any) -> list[str] | None:
+    """The `models.` path an authored saved query also resolves under, or None when it gets only its stored name."""
     name: str = saved_query.name
-    if is_reserved_models_name(name) or is_reserved_system_name(name):
+    if not is_authored_model(saved_query) or is_reserved_models_name(name) or is_reserved_system_name(name):
         return None
     return ["models", *name.split(".")]
+
+
+def _without_table(root: TableNode, path: list[str], table: FieldOrTable | None) -> TableNode:
+    """`root` with `table` taken off `path`, copying only the nodes on the path. A table that another
+    source put at the path, or the nodes nested under it, stay."""
+    first, *rest = path
+    child = root.children.get(first)
+    if child is None:
+        return root
+    if rest:
+        updated: TableNode | None = _without_table(child, rest, table)
+    elif child.table is not table:
+        return root
+    else:
+        updated = child.model_copy(update={"table": None}) if child.children else None
+    children = {name: node for name, node in root.children.items() if name != first}
+    if updated is not None:
+        children[first] = updated
+    return root.model_copy(update={"children": children})
+
+
+def _with_table(root: TableNode, path: list[str], table: FieldOrTable | None) -> TableNode:
+    """`root` with `table` at `path`, unless a table already holds the path, as `Database._add_views` merges."""
+    first, *rest = path
+    child = root.children.get(first) or TableNode(name=first)
+    if rest:
+        updated = _with_table(child, rest, table)
+    elif child.table is not None:
+        return root
+    else:
+        updated = child.model_copy(update={"table": table})
+    return root.model_copy(update={"children": {**root.children, first: updated}})
 
 
 def _revenue_trigger_prefixes(handles: list[SourceHandle]) -> set[str]:
@@ -694,6 +727,9 @@ def _construct_database_root_node(*, include_posthog_tables: bool) -> TableNode:
                     "web_goals_preaggregated": TableNode(
                         name="web_goals_preaggregated", table=WebGoalsPreaggregatedTable()
                     ),
+                    "series_values_preaggregated": TableNode(
+                        name="series_values_preaggregated", table=SeriesValuesPreaggregatedTable()
+                    ),
                 },
             ),
             "system": SystemTables(),
@@ -706,6 +742,70 @@ def _construct_database_root_node(*, include_posthog_tables: bool) -> TableNode:
         }
 
     return TableNode(children=children)
+
+
+# Built-in tables that hold a product's own data, by the access-control resource of that product. A
+# member with "none" for the resource can't read these tables, matching the product's own API.
+PRODUCT_RESOURCE_TABLES: Mapping[APIScopeObject, tuple[str, ...]] = MappingProxyType(
+    {
+        "logs": (
+            "logs",
+            "log_attributes",
+            "posthog.logs",
+            "posthog.log_attributes",
+            "posthog.logs_volume_buckets",
+            "posthog.logs_pattern_buckets",
+            "logs_kafka_metrics",
+            "posthog.logs_kafka_metrics",
+        ),
+        "tracing": ("posthog.trace_spans", "posthog.trace_attributes", "posthog.trace_spans_kafka_metrics"),
+        "metrics": (
+            "posthog.metrics",
+            "posthog.metric_samples",
+            "posthog.metric_names",
+            "posthog.metric_series",
+            "posthog.metric_attributes",
+            "posthog.metrics_kafka_metrics",
+        ),
+    }
+)
+
+# A stored async result carries one of these per product its submitter could read, since the result can hold
+# rows from any of them. Reading it back needs access to every product it names.
+PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
+# Stands in for an empty set, so a submitter who could read no product still marks the result as labelled.
+NO_PRODUCT_ACCESS_LABEL_VALUE = "none"
+# A result a shared link computed names that share, so only the same share can read it back.
+SHARED_LINK_QUERY_STATUS_LABEL_PREFIX = "shared-link:"
+
+
+def readable_product_resources(
+    *, user_id: int | None, team_id: int | None, user_access_control: Optional[UserAccessControl] = None
+) -> frozenset[str]:
+    """The products in PRODUCT_RESOURCE_TABLES whose tables the user may read in the team. A missing user or
+    team reads none. Pass the UserAccessControl a caller already loaded to skip loading the rules again."""
+    if user_id is None or team_id is None:
+        return frozenset()
+
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+
+    resources = list(PRODUCT_RESOURCE_TABLES)
+    with authorization.authorization_session():
+        if user_access_control is not None:
+            authorization.reuse_current_rules(user_access_control)
+        allowed = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(type=ResourceType(resource), project_id=team_id),
+                    action=Action.VIEW,
+                    subject=Subject(user_id=user_id),
+                )
+                for resource in resources
+            ]
+        )
+    return frozenset(resource for resource, is_allowed in zip(resources, allowed) if is_allowed)
 
 
 @cache
@@ -874,6 +974,7 @@ class Database(BaseModel):
     _table_slot_origins: dict[tuple[str, ...], str] = {}
     _denied_tables: set[str] = set()  # Tables user doesn't have permission to access
     _denied_warehouse_table_ids: set[str] = set()  # Ids of the warehouse tables in _denied_tables
+    _denied_saved_query_ids: set[str] = set()  # Ids of the views in _denied_tables
     # `models.<stored name>` -> stored chain, for authored saved queries. Only the deny check reads it.
     _models_aliases: dict[str, list[str]] = {}
     # `models.<stored name>` -> the model's own view node. Resolution uses this and not the stored chain,
@@ -949,6 +1050,7 @@ class Database(BaseModel):
         self._table_slot_origins = {}
         self._denied_tables = set()
         self._denied_warehouse_table_ids = set()
+        self._denied_saved_query_ids = set()
         self._models_aliases = {}
         self._models_alias_nodes = {}
         self._connection_id = None
@@ -1016,6 +1118,64 @@ class Database(BaseModel):
         if alias_node is None or self.is_table_access_denied(table_name):
             return None
         return alias_node
+
+    def shallow_copy(self) -> Database:
+        """A copy that `replace_table` and `move_model` can change without changing this database.
+        Every node and table stays shared until one of them replaces it."""
+        copied = self.model_copy()
+        copied._models_aliases = dict(self._models_aliases)
+        copied._models_alias_nodes = dict(self._models_alias_nodes)
+        return copied
+
+    def replace_table(self, path: list[str], old: FieldOrTable, new: FieldOrTable) -> None:
+        """Puts `new` wherever `old` is: at `path` and in any `models.` alias. Only the nodes on `path` are copied."""
+        if self.tables.has_child(path) and self.tables.get_child(path).table is old:
+            self.tables = _with_table(_without_table(self.tables, path, old), path, new)
+        for alias, node in self._models_alias_nodes.items():
+            if node.table is old:
+                self._models_alias_nodes[alias] = TableNode(name=node.name, table=new)
+
+    def move_model(self, old_name: str, new_name: str, table: FieldOrTable | None) -> None:
+        """Takes the authored model stored as `old_name` off its path and its `models.` alias, and puts `table` at
+        `new_name` with the alias the catalog build gives a model stored there. Only the nodes on the two paths
+        are copied. Raises KeyError when `old_name` is not an authored model."""
+        old_node = self.authored_model_node(old_name)
+        if old_node is None:
+            raise KeyError(old_name)
+        new_chain = new_name.split(".")
+        self.tables = _with_table(_without_table(self.tables, old_name.split("."), old_node.table), new_chain, table)
+        self._models_aliases.pop(f"models.{old_name}", None)
+        self._models_alias_nodes.pop(f"models.{old_name}", None)
+        self._register_models_alias(new_name, TableNode(name=new_chain[-1], table=table))
+
+    def _register_models_alias(
+        self, name: str, node: TableNode | None, stored_names: Collection[str] = frozenset()
+    ) -> None:
+        """Gives the authored model stored as `name` its `models.<name>` alias. A reserved name gets none, and a
+        model stored as `models.x` owns that name over the alias of `x`."""
+        alias_chain = ["models", *name.split(".")]
+        alias = ".".join(alias_chain)
+        if (
+            is_reserved_models_name(name)
+            or is_reserved_system_name(name)
+            or alias in stored_names
+            or self.tables.has_child(alias_chain)
+        ):
+            return
+        self._models_aliases[alias] = name.split(".")
+        if node is not None:
+            self._models_alias_nodes[alias] = node
+
+    def authored_model_node(self, name: str) -> TableNode | None:
+        """The node of the authored model stored as `name`: its `models.` alias, or its stored path when it has none."""
+        alias_node = self._models_alias_nodes.get(f"models.{name}")
+        if alias_node is not None:
+            return alias_node
+        try:
+            node = self.tables.get_child(name.split("."))
+        except ResolutionError:
+            return None
+        return node if isinstance(node.table, SavedQuery) and node.table.name == name else None
 
     def get_table_node(self, table_name: str | list[str]) -> TableNode:
         if isinstance(table_name, str):
@@ -1262,9 +1422,11 @@ class Database(BaseModel):
 
     # These are the tables exposed via SQL editor autocomplete and data management
     def get_posthog_table_names(self, include_hidden: bool = False) -> list[str]:
+        # Product tables removed for a member without access to the product are no longer root children.
+        root_children = self.tables.children
         if include_hidden:
-            root_keys = set(ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys())
-            posthog_node = self.tables.children.get("posthog")
+            root_keys = {name for name in ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys() if name in root_children}
+            posthog_node = root_children.get("posthog")
             if posthog_node and posthog_node.children:
                 posthog_only_keys = {f"posthog.{k}" for k in posthog_node.children.keys() if k not in root_keys}
             else:
@@ -1272,13 +1434,8 @@ class Database(BaseModel):
             return sorted(root_keys | posthog_only_keys)
 
         return [
-            "events",
-            "groups",
-            "persons",
-            "sessions",
-            "logs",
-            *self.get_system_table_names(),
-        ]
+            name for name in ("events", "groups", "persons", "sessions", "logs") if name in root_children
+        ] + self.get_system_table_names()
 
     def get_system_table_names(self) -> list[str]:
         system_tables = self.tables.children.get("system")
@@ -1481,6 +1638,31 @@ class Database(BaseModel):
                         removed.add(name)
 
         self._denied_tables = {f"system.{name}" for name in removed}
+        self._apply_product_table_access(user_access_control)
+
+    def _apply_product_table_access(self, user_access_control: Optional[UserAccessControl]) -> None:
+        """Remove a product's tables for a user with no access to that product. Builds without a real
+        user have no UserAccessControl here and keep every table, as internal product queries need them."""
+        if user_access_control is None:
+            return
+
+        team = user_access_control.team
+        readable = readable_product_resources(
+            user_id=getattr(user_access_control.user, "pk", None),
+            team_id=team.id if team is not None else None,
+            user_access_control=user_access_control,
+        )
+
+        for resource, table_names in PRODUCT_RESOURCE_TABLES.items():
+            if resource in readable:
+                continue
+            for table_name in table_names:
+                *parent_path, name = table_name.split(".")
+                parent: TableNode | None = self.tables
+                for part in parent_path:
+                    parent = parent.children.get(part) if parent is not None else None
+                if parent is not None and parent.children.pop(name, None) is not None:
+                    self._denied_tables.add(table_name)
 
     def _is_warehouse_table_denied(self, table: DataWarehouseTable) -> bool:
         """
@@ -1532,6 +1714,7 @@ class Database(BaseModel):
 
         # Add view names to denied tables so the query raises "You don't have access" instead of "Unknown table"
         self._denied_tables.add(saved_query.name)
+        self._denied_saved_query_ids.add(str(saved_query.id))
         return True
 
     def _is_warehouse_expression_denied(self, expression: Any) -> bool:
@@ -2750,9 +2933,8 @@ class Database(BaseModel):
                 with timings.measure(f"saved_query_{saved_query.name}"):
                     if is_reserved_system_name(saved_query.name):
                         continue
-                    models_chain = models_namespace_chain(saved_query)
-                    if models_chain is not None and ".".join(models_chain) not in stored_names:
-                        database._models_aliases[".".join(models_chain)] = saved_query.name.split(".")
+                    if is_authored_model(saved_query):
+                        database._register_models_alias(saved_query.name, None, stored_names)
                     if (
                         sources.is_hogql_warehouse_access_control_enabled
                         and not sources.bypass_warehouse_access_control

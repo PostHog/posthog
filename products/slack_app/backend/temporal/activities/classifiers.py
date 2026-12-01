@@ -11,11 +11,7 @@ from pydantic import BaseModel, ValidationError
 from temporalio import activity
 
 from posthog.dataclasses import frozen
-from posthog.llm.gateway_client import (
-    build_ai_gateway_anthropic_client,
-    build_ai_gateway_openai_client,
-    trace_id_from_seed,
-)
+from posthog.llm.gateway_client import build_ai_gateway_openai_client, build_anthropic_client, trace_id_from_seed
 from posthog.llm.managed_decision_model import DEFAULT_DECISION_MODEL
 from posthog.llm.prompt_templates import PromptTemplates
 from posthog.llm.semantic_enrichment import extract_json_object
@@ -241,7 +237,7 @@ def classify_task_needs_repo(
     )
     try:
         # The Go gateway refuses a Claude model on chat completions.
-        client = build_ai_gateway_anthropic_client(
+        client = build_anthropic_client(
             ai_product=CLASSIFIER_AI_PRODUCT,
             trace_id=trace_id,
             properties=_classifier_properties("task_needs_repo", team_id),
@@ -280,7 +276,9 @@ NEEDS_REPO_INSTRUCTIONS = (
     "It can also open one of the team's code repositories, which costs time. `routing_rules` lists kinds of "
     "requests the team sends to a repository. Does answering `message` need the team's source code? A "
     "question about how the team's own product, app, job or service behaves is answered from its code, even "
-    "when it does not say the word code."
+    "when it does not say the word code. When `message` is a short instruction or reply that does not say what "
+    'to do on its own, such as "fix it", "investigate" or "yes, do it", judge the request in `thread` it '
+    "refers to."
 )
 NEEDS_REPO_TRUE = (
     "Reading, changing, reviewing or debugging the team's code: fix a bug, implement or change a feature, "
@@ -290,7 +288,10 @@ NEEDS_REPO_TRUE = (
     "when a retry gives up. It also includes a request to start, change or stop tracking something, such as "
     '"can we track when someone does X?": a new event or property is sent from the team\'s app, so it is a '
     "code change. Investigating a bug or wrong behavior in the team's own app, such as a broken page element "
-    "or a feature that does the wrong thing, is code work too, even when it is asked as a question."
+    "or a feature that does the wrong thing, is code work too, even when it is asked as a question. So is "
+    "editing the text or content the team publishes on its website, documentation or handbook, because that "
+    "content lives in a repository. A question about which team or person owns a service, part of the code or "
+    "part of the product is code work too, because the repository records who owns what."
 )
 NEEDS_REPO_FALSE = (
     "A question about the team's product data or setup that PostHog holds: metrics, trends, funnels, "
@@ -302,7 +303,9 @@ NEEDS_REPO_FALSE = (
     "or pull request itself, such as who opened it, its status, or when it merged, is answered from GitHub "
     "without the code. So is listing or finding pull requests or issues, such as open pull requests by status "
     "or the ones a person merged this week. Reviewing the changes in a pull request is code. How often errors "
-    "happen, or how many users they reach, is a data question."
+    "happen, or how many users they reach, is a data question, also when the errors are on a page of the "
+    "team's own product, unless the person asks for a fix. A short reply in a thread about a data "
+    "question or a PostHog setting is that same kind of request."
 )
 
 

@@ -133,6 +133,14 @@ class ArtifactStorageUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ActionTarget:
+    id: int
+    name: str
+    team_id: int
+    created_by_id: int | None
+
+
+@dataclass(frozen=True)
 class TrainingTrendPoint:
     iteration_number: int
     best_holdout_score: float
@@ -286,6 +294,7 @@ class TrainingRunSummary:
     horizon_days: int
     best_holdout_score: float | None
     champion_promoted: bool
+    champion_refreshed: bool
     champion_model_class: str
     kept_ladder: list[TrainingRunSummaryLadderItem]
     dead_ends: list[TrainingRunSummaryLadderItem]
@@ -316,6 +325,9 @@ class TrainingRun:
     reader_summary: str | None
     headline: str | None
     next_steps: list[str] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
     error: str
     started_at: datetime | None
@@ -342,6 +354,7 @@ class Iteration:
     headline: str | None
     agent_confidence: float | None
     parent_suggestion: UUID | None
+    baseline_of_model: UUID | None
     created_at: datetime
 
 
@@ -528,6 +541,9 @@ class TrainingRunHistoryEntry:
     iteration_count: int
     completed_at: datetime | None
     summary: dict[str, Any] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
 
 

@@ -31,6 +31,7 @@ The same API key works for both versions; only the header changes. `limit` defau
 | categories  | `/categories` / `categories` / `categoryID` | `/product-categories` / `categories` / `categoryID` | —                  |
 | automations | —                                           | `/automations` / `automations` / `id`               | `createdAt`        |
 | segments    | —                                           | `/segments` / `segments` / `segmentID`              | `createdAt`        |
+| brand       | —                                           | `/brands/current` / bare object / `brandID`         | —                  |
 
 v3 endpoint existence was confirmed against the live API (all return non-404 without a key).
 v3 response array keys follow the plural `<resource>` convention **except `/campaigns`, which
@@ -46,6 +47,9 @@ their header values (often third-party credentials) verbatim. `/segments`
 caps `limit` at 50. Each `segments` row also carries `contactsCount` from
 `GET /segments/{segmentID}/statistics`, one request per segment. A segment deleted between the
 two calls keeps a null count. Segment reads share a 100 req/min limit.
+
+`brand` reads `GET /brands/current` (scope `brands.read`).
+The body is one bare object, not a list envelope, so the table holds one row and syncs full refresh.
 
 ## Analytics tables
 

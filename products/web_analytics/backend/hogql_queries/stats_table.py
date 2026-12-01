@@ -29,9 +29,10 @@ from posthog.hogql.property import (
     get_property_value,
     property_to_expr,
 )
+from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import TraversingVisitor
 
-from posthog.clickhouse.query_tagging import clear_tag
+from posthog.clickhouse.query_tagging import clear_tag, tag_queries
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 
 from products.web_analytics.backend.hogql_queries.first_pageview_attribution import (
@@ -64,11 +65,14 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_precompute imp
     WEB_STATS_DIMENSIONAL_READ_TABLE,
 )
 from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
+    DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
     DimensionalReadFailure,
     DimensionalStatsTableQueryBuilder,
     classify_dimensional_read_failure,
     dimensional_precompute_stale,
     dimensional_precomputed_at,
+    reads_dimensional,
+    reads_top_k_paths,
     ready_dimensional_job_ids,
 )
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import lazy_precompute_ineligible_reason
@@ -112,6 +116,23 @@ class ResolvedStatsTableStrategy:
     uses_preaggregated_tables: bool = False
 
 
+# Strategies whose sessions side is read only for the sessions of matching events: the lazy events-to-sessions
+# join, and the two-phase channel query's LEFT JOIN. The no-join strategies read no sessions, or count sessions
+# on their own, so restricting them would change results.
+SESSION_RESTRICTABLE_STRATEGIES = frozenset(
+    {
+        "stats_table_channel_type",
+        "stats_table_channel_type_two_phase",
+        "stats_table_entry_bounce",
+        "stats_table_first_pageview_attribution",
+        "stats_table_frustration_metrics",
+        "stats_table_path_bounce",
+        "stats_table_path_bounce_and_avg_time",
+        "stats_table_simple_breakdown",
+    }
+)
+
+
 class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryResponse]):
     query: WebStatsTableQuery
     cached_response: CachedWebStatsTableQueryResponse
@@ -127,6 +148,8 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
         self.used_preaggregated_tables = False
         # None = not yet checked (e.g. EXPLAIN paths); set by `_calculate` before execution.
         self._session_id_set_selectivity_ok: Optional[bool] = None
+        # Set by `_calculate_from_query` before the query is built, so EXPLAIN paths keep the unrestricted shape.
+        self.restrict_sessions = False
 
         limit = self.query.limit if self.query.limit else None
         offset = self.query.offset if self.query.offset else None
@@ -240,6 +263,10 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
         # entry-attributed runs must not share cache entries — and rolling the
         # flag back to 0% must instantly serve the old key again.
         variant = super().get_cache_key_variant()
+        if reads_dimensional(self):
+            variant = f"{variant}_dim"
+        if reads_top_k_paths(self):
+            variant = f"{variant}_topk"
         effective_breakdown = self._effective_breakdown()
         if effective_breakdown != self.query.breakdownBy:
             return f"{variant}_{effective_breakdown.value}"
@@ -874,6 +901,13 @@ WHERE and(
         ):
             self._session_id_set_selectivity_ok = self._check_session_id_set_selectivity()
 
+        builder = self.dimensional_query_builder
+        if builder is not None and builder.wants_top_k_paths():
+            self._run_top_k_candidates(builder)
+
+        if self.query_strategy() in SESSION_RESTRICTABLE_STRATEGIES and self.dimensional_query_builder is None:
+            self.restrict_sessions = self.restricts_sessions_to_event_sessions
+
         query = self.to_query()
 
         # Pre-aggregated tables store data in UTC **buckets**, so we need to disable timezone conversion
@@ -886,6 +920,11 @@ WHERE and(
             # The id-set shape relies on `build_direct_session_id_in_pushdown`
             # rewriting the bounce side's id filter below the sessions GROUP BY;
             # that rewrite is gated on the sessionIdPushdown modifier.
+            modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+            modifiers.sessionIdPushdown = True
+        elif self.restrict_sessions:
+            # The lazy events-to-sessions join and the two-phase channel query push the session id set below the
+            # sessions GROUP BY only with this modifier on.
             modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
             modifiers.sessionIdPushdown = True
 
@@ -904,6 +943,11 @@ WHERE and(
         results = self.paginator.results
 
         assert results is not None
+
+        if builder is not None and builder.top_k_active and not builder.top_k_bound_holds(results, response.columns):
+            builder.top_k_disabled = True
+            tag_queries(web_analytics_dimensional_top_k="bound_failed")
+            return self._calculate_from_query()
 
         results_mapped = map_columns(
             results,
@@ -938,12 +982,15 @@ WHERE and(
         )
 
         dimensional_job_ids = self.dimensional_query_builder.job_ids if self.dimensional_query_builder else None
+        # The two-phase read's HogQL lists every candidate path, including paths outside this page, and shared
+        # insights return the HogQL to their viewers.
+        hogql = None if builder is not None and builder.top_k_active else response.hogql
         return WebStatsTableQueryResponse(
             columns=columns,
             results=results_mapped,
             timings=response.timings,
             types=response.types,
-            hogql=response.hogql,
+            hogql=hogql,
             modifiers=self.modifiers,
             preComputeStrategy=strategy,
             preComputeIneligibleReason=lazy_precompute_ineligible_reason(strategy),
@@ -951,6 +998,25 @@ WHERE and(
             preComputedAt=dimensional_precomputed_at(dimensional_job_ids),
             **self.paginator.response_params(),
         )
+
+    def _run_top_k_candidates(self, builder: DimensionalStatsTableQueryBuilder) -> None:
+        modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+        modifiers.convertToProjectTimezone = False
+        response = execute_hogql_query(
+            query_type="web_stats_dimensional_top_k_candidates",
+            query=builder.top_k_candidates_query(),
+            team=self.team,
+            user=self.user,
+            timings=self.timings,
+            modifiers=modifiers,
+            limit_context=self.limit_context,
+            settings=HogQLGlobalSettings(
+                max_bytes_before_external_group_by=DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY
+            ),
+            **self._hogql_context_kwargs(),
+        )
+        builder.set_top_k_candidates(response.results or [])
+        tag_queries(web_analytics_dimensional_top_k="candidates")
 
     def _join_with_aggregation_value(self, breakdown_value: str, row: list):
         if self.query.breakdownBy != WebStatsBreakdown.LANGUAGE:
