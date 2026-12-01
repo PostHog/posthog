@@ -662,7 +662,7 @@ class TestStripeSource:
             # text names an app scope the user can't grant on the token.
             (
                 "PermissionError: Request req_abc123: This application does not have the required permissions for "
-                "this endpoint on account 'acct_example'. Having the 'read_only' permission would allow this "
+                "this endpoint on account 'acct_example'. Having the 'read_only' scope would allow this "
                 "request to continue.",
                 "syncing for it was turned off",
             ),
@@ -932,11 +932,10 @@ class TestStripeSource:
                 "oauth",
                 {
                     "Event": "This application does not have the required permissions for this endpoint on account "
-                    "'acct_123'. Having the 'read_only' permission would allow this request to continue."
+                    "'acct_123'. Having the 'read_only' scope would allow this request to continue."
                 },
-                "The PostHog Stripe app doesn't have access to Event. If your Stripe dashboard shows a pending "
-                "permission update for the PostHog app, approve it. Otherwise, connect with a restricted API key that "
-                "has read access to this table.",
+                "The PostHog Stripe app doesn't have access to Event. "
+                "Connect Stripe with a restricted API key that has read access instead.",
             ),
             (
                 "oauth",
@@ -1001,7 +1000,7 @@ class TestStripeSource:
                         "error": {
                             "type": "invalid_request_error",
                             "message": "This application does not have the required permissions for this endpoint "
-                            "on account 'acct_example'. Having the 'read_only' permission would allow this request "
+                            "on account 'acct_example'. Having the 'read_only' scope would allow this request "
                             "to continue.",
                         }
                     },
@@ -1018,7 +1017,7 @@ class TestStripeSource:
         if shows_oauth_guidance:
             assert result["Event"] == STRIPE_OAUTH_MISSING_SCOPE_ERROR
         else:
-            assert "Having the 'read_only' permission" in (result["Event"] or "")
+            assert "Having the 'read_only' scope" in (result["Event"] or "")
 
     @pytest.mark.parametrize(
         "stripe_error,expected_start",
