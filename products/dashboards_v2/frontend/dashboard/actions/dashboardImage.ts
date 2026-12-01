@@ -6,10 +6,10 @@ import {
 import { downloadFile } from 'lib/utils/dom'
 import { slugify } from 'lib/utils/strings'
 
+import { TILE_PLACEHOLDER_CLASS } from '../../menu/ActionContextMenu'
 import type { MenuAction } from '../../menu/menuAction'
 import { INTERACTIVE_ONLY_CLASS } from '../../tiles/core/ContentTile'
 import { DESCRIPTION_ICON_CLASS } from '../../tiles/core/DescriptionIcon'
-import { TILE_PLACEHOLDER_CLASS } from '../../tiles/core/TileContextMenu'
 
 export type ImageFormat = 'png' | 'webp'
 
@@ -18,7 +18,7 @@ export const IMAGE_FORMATS: { format: ImageFormat; label: string }[] = [
     { format: 'webp', label: '.webp' },
 ]
 
-const LEFT_OUT = `.TileActions, .${INTERACTIVE_ONLY_CLASS}, .${DESCRIPTION_ICON_CLASS}, .react-resizable-handle, .TileGrid__drop-preview, .DashboardActions, [data-attr="dashboard-v2-add-tab"]`
+const LEFT_OUT = `.TileActions, .${INTERACTIVE_ONLY_CLASS}, .${DESCRIPTION_ICON_CLASS}, .react-resizable-handle, .TileGrid__drop-preview, .DashboardActions, [data-attr="dashboard-v2-add-tab"], [data-attr="dashboard-v2-save-as-board"], [data-attr="dashboard-v2-save-as-board-error"]`
 const NOT_READY = `.${TILE_PLACEHOLDER_CLASS}, [aria-busy="true"]`
 const CAPTURING_CLASS = 'dash-capturing'
 const REPAINTING = 'canvas[data-hog-charts-paint="pending"]'
@@ -49,6 +49,19 @@ async function waitUntilReady(root: HTMLElement, signal?: AbortSignal): Promise<
     }
 }
 
+// A hidden tab gets no animation frames, so a timer ends the wait there and the capture can still time out or stop.
+function twoFrames(): Promise<void> {
+    return new Promise((resolve) => {
+        const timer = setTimeout(resolve, POLL_MS)
+        requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+                clearTimeout(timer)
+                resolve()
+            })
+        )
+    })
+}
+
 /** The class shows each tile's description under its title while the image is taken: see `ContentTile.css`. */
 async function capture(root: HTMLElement, type?: `image/${ImageFormat}`, signal?: AbortSignal): Promise<Blob> {
     await waitUntilReady(root, signal)
@@ -58,7 +71,7 @@ async function capture(root: HTMLElement, type?: `image/${ImageFormat}`, signal?
         // redraws, so the capture waits for both.
         const deadline = Date.now() + READY_TIMEOUT_MS
         do {
-            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            await twoFrames()
             signal?.throwIfAborted()
         } while (root.querySelector(REPAINTING) && Date.now() < deadline)
         return await captureElementAsImage(root, LEFT_OUT, type)

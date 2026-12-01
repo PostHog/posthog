@@ -6,6 +6,7 @@ from django.db.models import QuerySet
 from rest_framework.exceptions import ValidationError
 
 from products.notebooks.backend.app_release_results import capture_published_sql_rows
+from products.notebooks.backend.app_widget_sources import widget_source_slots
 from products.notebooks.backend.facade.contracts import AppBlockSource, AppRelease, AppReleaseReview
 from products.notebooks.backend.markdown_collab import get_markdown_notebook_markdown
 from products.notebooks.backend.models import Notebook, NotebookAppRelease, NotebookNodeRun
@@ -91,12 +92,24 @@ def review_release(team_id: int, notebook_id: UUID, blocks: list[AppBlockSource]
 
 
 def review_sources(notebook: Notebook, markdown: str, blocks: list[AppBlockSource]) -> AppReleaseReview:
+    from products.notebooks.backend.facade.contracts import AppCellDependencies
+
     sources = {
         block.node_id: block
         for block in iter_markdown_blocks(
             markdown, max_prose_blocks=MAX_ADDRESSABLE_PROSE_BLOCKS, group_anchored_prose=True
         )
     }
+    displayed = {block.node_id for block in blocks if block.kind == "cell" and block.display != "source"}
+    if any(node_id in sources and sources[node_id].tag_name == "Widget" for node_id in displayed):
+        widget_sources = widget_source_slots(notebook.team_id, notebook.id, markdown, displayed, native_only=False)
+        blocks = [
+            *blocks,
+            *(
+                AppBlockSource(id=node_id, node_id=node_id, kind="cell")
+                for node_id in widget_sources.keys() - displayed
+            ),
+        ]
     variables = {variable["name"]: variable.get("type") for variable in notebook.variables or []}
     result_ids = {
         block.node_id
@@ -134,6 +147,14 @@ def review_sources(notebook: Notebook, markdown: str, blocks: list[AppBlockSourc
             completed.append(cell.last_run["finished_at"])
     return AppReleaseReview(
         problems=problems,
+        dependencies=[
+            AppCellDependencies(
+                node_id=cell.node_id,
+                dataframe=cell.dataframe_name or cell.node_id,
+                upstream=[states[node].dataframe_name or node for node in cell.depends_on if node in states],
+            )
+            for cell in sorted(states.values(), key=lambda item: (item.dataframe_name, item.node_id))
+        ],
         results_as_of=min(completed, default=None),
         has_previous=notebook.app_published is not None and releases_for(notebook)[1:2].exists(),
     )
