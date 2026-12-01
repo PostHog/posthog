@@ -110,6 +110,17 @@ export interface DeviceGrantDetailsApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -153,6 +164,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -6683,10 +6699,10 @@ export interface LeakedKeyReportApi {
 }
 
 /**
- * * `personal_api_key` - Personal Api Key
- * * `project_secret_api_key` - Project Secret Api Key
- * * `oauth_access_token` - Oauth Access Token
- * * `oauth_refresh_token` - Oauth Refresh Token
+ * * `personal_api_key` - Personal API key
+ * * `project_secret_api_key` - Project secret API key
+ * * `oauth_access_token` - OAuth access token
+ * * `oauth_refresh_token` - OAuth refresh token
  */
 export type LeakedKeyTypeEnumApi = (typeof LeakedKeyTypeEnumApi)[keyof typeof LeakedKeyTypeEnumApi]
 
@@ -6702,10 +6718,10 @@ export interface LeakedKeyReportResponseApi {
     found: boolean
     /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
      *
-     * * `personal_api_key` - Personal Api Key
-     * * `project_secret_api_key` - Project Secret Api Key
-     * * `oauth_access_token` - Oauth Access Token
-     * * `oauth_refresh_token` - Oauth Refresh Token */
+     * * `personal_api_key` - Personal API key
+     * * `project_secret_api_key` - Project secret API key
+     * * `oauth_access_token` - OAuth access token
+     * * `oauth_refresh_token` - OAuth refresh token */
     type: LeakedKeyTypeEnumApi | null
 }
 
@@ -7069,6 +7085,11 @@ export interface UserApi {
     readonly uuid: string
     /** @nullable */
     readonly distinct_id: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -7187,6 +7208,11 @@ export interface PatchedUserApi {
     readonly uuid?: string
     /** @nullable */
     readonly distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type?: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
