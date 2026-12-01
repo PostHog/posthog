@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from django.utils import timezone
 
-from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
@@ -21,7 +20,7 @@ from products.signals.backend.github_readiness import (
 )
 from products.signals.backend.github_readiness_tasks import resume_github_blocked_reports
 from products.signals.backend.models import SignalReport, SignalScoutConfig
-from products.signals.backend.temporal.buffer import check_signal_backlog_activity
+from products.signals.backend.temporal.buffer_backlog import _can_group_signals
 from products.signals.backend.temporal.types import SignalData
 from products.tasks.backend.facade.github_readiness import get_team_github_readiness
 
@@ -228,7 +227,7 @@ class TestGitHubReadiness(BaseTest):
         report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.CANDIDATE)
         with patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=eligible):
             assert check_report_github_readiness(self.team.id, str(report.id)) is expected
-            assert async_to_sync(check_signal_backlog_activity)(self.team.id) is expected
+            assert _can_group_signals(self.team.id) is expected
         report.refresh_from_db()
         assert report.status == SignalReport.Status.CANDIDATE
         assert report.first_visible_at is None

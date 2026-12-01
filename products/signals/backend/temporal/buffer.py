@@ -17,19 +17,13 @@ from temporalio.common import MetricCounter, RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError
 
 from posthog.dataclasses import frozen
-from posthog.models import Team
-from posthog.models.integration.github_readiness import GitHubReadinessStatus
 from posthog.storage import object_storage
-from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
-from products.signals.backend.github_disconnect import pending_github_disconnect
-from products.signals.backend.github_optional import ResearchAccessPolicy
-from products.signals.backend.github_readiness import enabled_signal_indexes
-from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.temporal import metrics
+from products.signals.backend.temporal.buffer_backlog import SignalBacklog
 from products.signals.backend.temporal.grouping import _complete_signal_batch
 from products.signals.backend.temporal.grouping_v2 import TeamSignalGroupingV2Workflow
 from products.signals.backend.temporal.safety_filter import (
@@ -38,8 +32,12 @@ from products.signals.backend.temporal.safety_filter import (
     SafetyFilterInput,
     safety_filter_activity,
 )
-from products.signals.backend.temporal.types import BufferSignalsInput, EmitSignalInputs, TeamSignalGroupingV2Input
-from products.tasks.backend.facade.github_readiness import get_team_github_readiness
+from products.signals.backend.temporal.types import (
+    BufferSignalsInput,
+    EmitSignalInputs,
+    FlushBufferInput,
+    TeamSignalGroupingV2Input,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -65,12 +63,6 @@ def _is_batch_expired(batch: list[EmitSignalInputs], now: datetime) -> bool:
         signal.buffered_at is not None and now - datetime.fromisoformat(signal.buffered_at) > BUFFER_MAX_SIGNAL_AGE
         for signal in batch
     )
-
-
-@dataclass
-class FlushBufferInput:
-    team_id: int
-    signals: list[EmitSignalInputs]
 
 
 @dataclass
@@ -135,41 +127,6 @@ async def signal_with_start_grouping_v2_activity(input: SignalWithStartGroupingV
     )
 
 
-def _can_group_signals(team_id: int) -> bool:
-    if pending_github_disconnect(team_id):
-        return False
-    status = get_team_github_readiness(team_id).status
-    if status == GitHubReadinessStatus.READY or ResearchAccessPolicy.enabled(team_id):
-        return True
-    if status == GitHubReadinessStatus.TEMPORARILY_UNAVAILABLE:
-        return get_team_github_readiness(team_id, verify=True).status == GitHubReadinessStatus.READY
-    return False
-
-
-@activity.defn
-@scoped_temporal()
-@close_db_connections
-async def check_signal_backlog_activity(team_id: int) -> bool:
-    return await database_sync_to_async(_can_group_signals)(team_id)
-
-
-@activity.defn
-@scoped_temporal()
-@close_db_connections
-async def enabled_backlog_signals_activity(input: FlushBufferInput) -> list[int]:
-    if not await Team.objects.filter(pk=input.team_id, organization__is_ai_data_processing_approved=True).aexists():
-        return []
-    return await database_sync_to_async(enabled_signal_indexes)(input.team_id, input.signals)
-
-
-def _backlog_deadline(signal: EmitSignalInputs) -> datetime:
-    # Live sources have no separate observation time. First buffer arrival also bounds a source clock ahead of ours.
-    if signal.buffered_at is None:
-        raise ValueError("A buffered signal must have an arrival time")
-    observed = datetime.fromisoformat(signal.observed_at or signal.buffered_at)
-    return min(observed, datetime.fromisoformat(signal.buffered_at)) + SIGNAL_BACKLOG_WINDOW
-
-
 @dataclass
 class SubmitSignalToBufferInput:
     team_id: int
@@ -208,7 +165,7 @@ class BufferSignalsWorkflow:
 
     def __init__(self) -> None:
         self._signal_buffer: list[EmitSignalInputs] = []
-        self._recovering_backlog = False
+        self._backlog = SignalBacklog(None)
         self._signals_emitted_counters: dict[tuple[str, str], MetricCounter] = {}
 
     @staticmethod
@@ -230,54 +187,9 @@ class BufferSignalsWorkflow:
                 team_id=team_id,
                 pending_signals=list(self._signal_buffer),
                 provider_usage_limited=provider_usage_limited,
-                github_backlog=self._recovering_backlog,
+                backlog=self._backlog.state,
             )
         )
-
-    async def _admit_backlog(self, team_id: int, batch: list[EmitSignalInputs]) -> list[EmitSignalInputs]:
-        while batch:
-            if self._recovering_backlog:
-                now = workflow.now()
-                expired = [signal for signal in batch if _backlog_deadline(signal) <= now]
-                if expired:
-                    metrics.increment_dropped(stage="buffer", reason="expired", count=len(expired))
-                    await _complete_signal_batch(expired, {})
-                    batch = [signal for signal in batch if _backlog_deadline(signal) > now]
-                    if not batch:
-                        break
-
-            if await workflow.execute_activity(
-                check_signal_backlog_activity,
-                team_id,
-                start_to_close_timeout=timedelta(minutes=1),
-            ):
-                if not self._recovering_backlog:
-                    return batch
-                admitted = await workflow.execute_activity(
-                    enabled_backlog_signals_activity,
-                    FlushBufferInput(team_id=team_id, signals=batch),
-                    start_to_close_timeout=timedelta(minutes=1),
-                )
-                now = workflow.now()
-                allowed = {i for i in admitted if _backlog_deadline(batch[i]) > now}
-                excluded = [signal for i, signal in enumerate(batch) if i not in allowed]
-                if excluded:
-                    await _complete_signal_batch(excluded, {})
-                return [signal for i, signal in enumerate(batch) if i in allowed]
-
-            if not self._recovering_backlog:
-                # A held batch owns its timers so new signals can still enter the team's bounded buffer.
-                await workflow.start_child_workflow(
-                    BufferSignalsWorkflow.run,
-                    BufferSignalsInput(team_id=team_id, pending_signals=batch, github_backlog=True),
-                    run_timeout=SIGNAL_BACKLOG_WINDOW + timedelta(hours=1),
-                    parent_close_policy=workflow.ParentClosePolicy.ABANDON,
-                )
-                break
-            until_expiry = min(_backlog_deadline(signal) for signal in batch) - workflow.now()
-            if until_expiry > timedelta(0):
-                await workflow.sleep(min(timedelta(minutes=15), until_expiry))
-        return []
 
     def _get_emitted_counter(self, team_id: int, source_product: str, source_type: str) -> MetricCounter:
         key = (source_product, source_type)
@@ -309,7 +221,7 @@ class BufferSignalsWorkflow:
             await self._run_impl(input)
 
     async def _run_impl(self, input: BufferSignalsInput) -> None:
-        self._recovering_backlog = input.github_backlog
+        self._backlog = SignalBacklog(input.backlog)
         for signal in input.pending_signals:
             self._buffer_signal(signal)
         if input.provider_usage_limited:
@@ -317,13 +229,15 @@ class BufferSignalsWorkflow:
             await workflow.sleep(PROVIDER_USAGE_LIMIT_RETRY_DELAY)
 
         while True:
-            if self._recovering_backlog and not self._signal_buffer:
-                return
-            # Wait for at least one signal
-            await workflow.wait_condition(lambda: len(self._signal_buffer) > 0)
+            delay = self._backlog.next_wakeup()
+            if delay is None or delay > timedelta(0):
+                try:
+                    await workflow.wait_condition(lambda: bool(self._signal_buffer), timeout=delay)
+                except TimeoutError:
+                    pass
 
             # Wait until buffer is full or timeout expires since oldest signal arrived
-            if len(self._signal_buffer) < BUFFER_MAX_SIZE:
+            if 0 < len(self._signal_buffer) < BUFFER_MAX_SIZE:
                 try:
                     await workflow.wait_condition(
                         lambda: len(self._signal_buffer) >= BUFFER_MAX_SIZE,
@@ -337,7 +251,7 @@ class BufferSignalsWorkflow:
             self._signal_buffer.clear()
 
             if workflow.patched("signals-github-backlog-v1"):
-                batch = await self._admit_backlog(input.team_id, batch)
+                batch = await self._backlog.admit(input.team_id, batch)
                 if not batch:
                     self._continue_as_new(input.team_id)
 

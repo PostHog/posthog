@@ -151,6 +151,8 @@ class TestSignalsProductModuleIntegrity:
             "check_signal_backlog_activity",
             "check_signals_quota_limited_activity",
             "enabled_backlog_signals_activity",
+            "store_signal_backlog_activity",
+            "delete_signal_backlog_activity",
             "delete_report_activity",
             "emit_eval_signal_activity",
             "fetch_report_contexts_activity",
