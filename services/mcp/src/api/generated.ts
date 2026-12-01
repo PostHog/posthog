@@ -50979,6 +50979,8 @@ export namespace Schemas {
       bucketStatus: BucketStatusEnum[];
       /** Key of the category a categorical evaluation's trend follows. */
       trackedCategory: string | null;
+      /** Position in the default urgency order: errored, then worse by how much worse, then silent, then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent. */
+      urgencyRank: number;
     }
 
     /**
@@ -152230,11 +152232,13 @@ export namespace Schemas {
 
     export type EvaluationsRunsRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152267,11 +152271,13 @@ export namespace Schemas {
 
     export type EvaluationsScoreDistributionRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152282,11 +152288,13 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**

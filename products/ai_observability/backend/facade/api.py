@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from itertools import batched
 from typing import IO, Any, Final
@@ -47,7 +47,13 @@ from ..logic.evaluations.judge_preview import (
     MAX_JUDGE_TEST_UNITS as MAX_JUDGE_TEST_UNITS,
     run_judge_test,
 )
-from ..logic.evaluations.overview import evaluation_result, group_by_evaluation, overview_totals, pass_rate_overview
+from ..logic.evaluations.overview import (
+    evaluation_result,
+    group_by_evaluation,
+    overview_totals,
+    pass_rate_overview,
+    rank_by_urgency,
+)
 from ..logic.evaluations.overview_queries import load_bucket_counts, load_category_counts
 from ..logic.evaluations.pass_filters import build_evaluation_pass_filters, build_pass_rules
 from ..logic.evaluations.period import (
@@ -1331,9 +1337,11 @@ def _to_distributed_traces(links: DistributedTraceLinks) -> contracts.TraceDistr
     )
 
 
-def evaluations_period(team: Team, date_from: date | datetime | None, date_to: date | datetime | None) -> PeriodBounds:
-    """Raises `InvalidPeriodError` for a period that is empty, longer than 91 days or out of range."""
-    return PeriodBounds.from_request(date_from, date_to, team.timezone_info)
+def evaluations_period(team: Team, date_from: str | None, date_to: str | None) -> PeriodBounds:
+    """The period for a request's bounds, resolved in the project's timezone and calendar. Raises
+    `InvalidPeriodError` for a bound that does not parse, or a period that is empty, out of range, all time or longer
+    than 91 days, the last two with `PERIOD_TOO_LONG_CODE`."""
+    return PeriodBounds.resolve(date_from, date_to, team.timezone_info, now(), team.week_start_day or 0)
 
 
 def get_evaluations_overview(
@@ -1354,10 +1362,14 @@ def get_evaluations_overview(
             team, user, overview, {meta.id: len(meta.categories) for meta in metas if meta.kind == "categories"}
         )
     )
-    rows = [
-        evaluation_result(meta, overview.buckets, counts.get(meta.id, []), categories.get(meta.id, []))
-        for meta in metas
-    ]
+    rows = rank_by_urgency(
+        [
+            evaluation_result(
+                meta, overview.buckets, counts.get(meta.id, []), categories.get(meta.id, []), overview.end
+            )
+            for meta in metas
+        ]
+    )
     bucket_count = len(overview.buckets)
     return contracts.EvaluationsOverview(
         start=overview.start,

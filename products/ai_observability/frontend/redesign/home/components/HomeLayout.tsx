@@ -10,6 +10,7 @@ export interface HomeLayoutProps {
     instrumentation: ReactNode
     expensivePeople: ReactNode
     toReview: ReactNode
+    evals: ReactNode
 }
 
 export function HomeLayout({
@@ -20,6 +21,7 @@ export function HomeLayout({
     instrumentation,
     expensivePeople,
     toReview,
+    evals,
 }: HomeLayoutProps): JSX.Element {
     return (
         <div className="@container flex min-w-0 flex-col gap-4">
@@ -35,7 +37,7 @@ export function HomeLayout({
             {tiles}
             {instrumentation}
             {toReview}
-            <HomeSectionPlaceholder section="evals" title="Evals to inspect" />
+            {evals}
             <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
                 <HomeSectionPlaceholder section="topics" title="Top topics" />
                 {expensivePeople}

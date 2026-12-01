@@ -1,6 +1,6 @@
 import { IconWrench } from '@posthog/icons'
 
-export type HomeSectionKey = 'expensive-users' | 'evals' | 'topics'
+export type HomeSectionKey = 'expensive-users' | 'topics'
 
 export interface HomeSectionPlaceholderProps {
     section: HomeSectionKey

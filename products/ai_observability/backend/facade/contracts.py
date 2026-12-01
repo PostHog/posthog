@@ -994,6 +994,10 @@ class EvaluationResult(Contract):
         description="Each bucket against the previous period. A bucket with too few graded runs to judge is never a dip."
     )
     tracked_category: str | None = Field(description="Key of the category a categorical evaluation's trend follows.")
+    urgency_rank: int = Field(
+        description="Position in the default urgency order: errored, then worse by how much worse, then silent, "
+        "then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent."
+    )
 
 
 class PeriodComparison(Contract):

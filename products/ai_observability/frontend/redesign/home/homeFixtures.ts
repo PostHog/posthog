@@ -6,6 +6,8 @@ import {
     TraceMetricChangeUnitApi,
     TraceMetricKeyApi,
     TraceMetricStatusApi,
+    type EvaluationResultApi,
+    type EvaluationsOverviewApi,
     type InstrumentationCheckApi,
     type InstrumentationChecklistApi,
     type TraceMetricsApi,
@@ -244,3 +246,97 @@ export const TO_REVIEW_PAGE: TraceListApi = {
     nextCursor: null,
     slowAfterMs: 10000,
 }
+
+const EVAL_BUCKETS = Array.from({ length: DAYS }, (_, index) => `2026-11-${String(12 + index).padStart(2, '0')}`)
+
+export function makeEvalResult(overrides: Partial<EvaluationResultApi> = {}): EvaluationResultApi {
+    return {
+        id: 'eval-1',
+        name: 'Answer is grounded',
+        directoryName: null,
+        evaluationType: 'llm_judge',
+        outputType: 'boolean',
+        enabled: true,
+        statusReason: null,
+        createdBy: null,
+        gradedCount: 240,
+        previousGradedCount: 210,
+        notApplicableCount: 0,
+        skippedCount: 0,
+        lastRunAt: '2026-11-18T22:00:00Z',
+        summary: { kind: 'pass_rate', passed: 204, failed: 36, previous: null, score: null },
+        trend: { values: [88, 87, 86, 85, 86, 84, 85], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: -3.2, unit: 'pp', subject: null },
+        lowEvidence: false,
+        attentionReasons: [],
+        bucketStatus: [],
+        trackedCategory: null,
+        urgencyRank: 0,
+        ...overrides,
+    }
+}
+
+export function makeEvalsOverview(evaluations: EvaluationResultApi[]): EvaluationsOverviewApi {
+    return {
+        start: '2026-11-12T00:00:00Z',
+        end: '2026-11-19T00:00:00Z',
+        previousStart: '2026-11-05T00:00:00Z',
+        previousEnd: '2026-11-12T00:00:00Z',
+        interval: 'day',
+        buckets: EVAL_BUCKETS,
+        evaluations,
+        totals: {
+            graded: evaluations.reduce((sum, row) => sum + row.gradedCount, 0),
+            gradedComparison: null,
+            gradedTrend: [],
+            sentiment: null,
+        },
+        passRateOverview: { entries: [], median: null, medianComparison: null },
+    }
+}
+
+export const EVALS_OVERVIEW: EvaluationsOverviewApi = makeEvalsOverview([
+    makeEvalResult({
+        id: 'eval-tone',
+        name: 'Tone stays polite',
+        attentionReasons: ['worse'],
+        summary: { kind: 'pass_rate', passed: 171, failed: 69, previous: null, score: null },
+        trend: { values: [82, 80, 77, 75, 73, 72, 71], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: -11.4, unit: 'pp', subject: null },
+        urgencyRank: 1,
+    }),
+    makeEvalResult({
+        id: 'eval-sql',
+        name: 'Generated SQL runs',
+        enabled: true,
+        attentionReasons: ['errored'],
+        statusReason: 'provider_key_invalid',
+        gradedCount: 0,
+        previousGradedCount: 120,
+        summary: { kind: 'pass_rate', passed: 0, failed: 0, previous: null, score: null },
+        trend: { values: [null, null, null, null, null, null, null], volume: [0, 0, 0, 0, 0, 0, 0] },
+        change: null,
+        urgencyRank: 0,
+    }),
+    makeEvalResult({ id: 'eval-grounded', name: 'Answer is grounded', urgencyRank: 3 }),
+    makeEvalResult({
+        id: 'eval-helpful',
+        name: 'Helpfulness',
+        outputType: 'numeric',
+        summary: { kind: 'score', score: { mean: 7.4, scale: { min: 0, max: 10 } }, previousMean: 7.1 },
+        trend: { values: [7.1, 7.2, 7.3, 7.2, 7.5, 7.4, 7.6], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: 0.3, unit: 'points', subject: null },
+        urgencyRank: 4,
+    }),
+    makeEvalResult({
+        id: 'eval-sentiment',
+        name: 'User sentiment',
+        outputType: 'sentiment',
+        summary: { kind: 'sentiment', positive: 120, neutral: 80, negative: 40, previousNegativeShare: 12 },
+        trend: { values: [14, 15, 16, 17, 16, 17, 17], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: 4.7, unit: 'pp', subject: null },
+        attentionReasons: ['worse'],
+        urgencyRank: 2,
+    }),
+    makeEvalResult({ id: 'eval-paused', name: 'Cites a source', enabled: false, urgencyRank: 5 }),
+])

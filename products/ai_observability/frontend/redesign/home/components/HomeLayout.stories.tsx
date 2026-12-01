@@ -3,7 +3,16 @@ import type { Meta, StoryObj } from '@storybook/react'
 import { LemonBanner } from '@posthog/lemon-ui'
 
 import { makeLoadedTraceCells } from '../../traces/testFixtures'
-import { METRICS, METRICS_NOT_SET_UP, RANGE_TOO_LONG_DETAIL, TILE_LINKS, TO_REVIEW_PAGE } from '../homeFixtures'
+import { EVALS_PAGE_PIECES } from '../EvalsToInspectHost'
+import {
+    EVALS_OVERVIEW,
+    METRICS,
+    METRICS_NOT_SET_UP,
+    RANGE_TOO_LONG_DETAIL,
+    TILE_LINKS,
+    TO_REVIEW_PAGE,
+} from '../homeFixtures'
+import { EvalsToInspectSection } from './EvalsToInspectSection'
 import { HomeLayout } from './HomeLayout'
 import { HomeRangeTooLong } from './HomeRangeTooLong'
 import { HomeSectionPlaceholder } from './HomeSectionPlaceholder'
@@ -42,6 +51,19 @@ const meta: Meta<typeof HomeLayout> = {
                 onRetry={() => {}}
                 traceHref={(item) => `/ai-observability/traces?view=needs_review&trace=${item.id}`}
                 viewAllHref="/ai-observability/traces?view=needs_review"
+            />
+        ),
+        evals: (
+            <EvalsToInspectSection
+                evaluations={EVALS_OVERVIEW.evaluations.slice(0, 5)}
+                buckets={EVALS_OVERVIEW.buckets}
+                loading={false}
+                state="ok"
+                onRetry={() => {}}
+                viewAllHref="/ai-evals/evaluations"
+                createHref="/ai-evals/evaluations/templates"
+                rowHref={(id) => `/ai-evals/evaluations/${id}`}
+                {...EVALS_PAGE_PIECES}
             />
         ),
     },
