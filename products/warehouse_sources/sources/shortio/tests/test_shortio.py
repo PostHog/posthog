@@ -7,6 +7,7 @@ from products.warehouse_sources.sources.sdk import RESTClientRetryableError
 from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver, always
 from products.warehouse_sources.sources.shortio._config import ShortioSourceConfig
 from products.warehouse_sources.sources.shortio.shortio import (
+    CLICKS_PAGE_SIZE,
     CLICKS_START_DATE,
     DOMAIN_TOP_DIMENSIONS,
     SHORTIO_BASE_URL,
@@ -164,7 +165,7 @@ class TestShortioSource:
             "startDate": CLICKS_START_DATE,
             "endDate": "2026-02-01T00:00:00.000Z",
             "tz": "UTC",
-            "limit": 30,
+            "limit": CLICKS_PAGE_SIZE,
         }
         assert [request.json() for request in result.requests[1:]] == [
             period,
@@ -175,7 +176,7 @@ class TestShortioSource:
         assert result.committed_states
         assert result.completed_state is None
 
-    @parameterized.expand([(30,), (60,)])
+    @parameterized.expand([(CLICKS_PAGE_SIZE,), (CLICKS_PAGE_SIZE * 2,)])
     def test_last_clicks_resume_before_date(self, limit: int) -> None:
         result = _driver().run(
             "last_clicks",
@@ -195,7 +196,7 @@ class TestShortioSource:
     @parameterized.expand([(0, False), (10, False), (0, True), (10, True)])
     def test_last_clicks_preserve_clicks_sharing_page_boundary(self, newer_count: int, inclusive: bool) -> None:
         newer = [{"dt": "2026-01-02T00:00:00Z", "path": "/newer"} for _ in range(newer_count)]
-        boundary = [{"dt": "2026-01-01T00:00:00Z", "path": "/same"} for _ in range(31)]
+        boundary = [{"dt": "2026-01-01T00:00:00Z", "path": "/same"} for _ in range(CLICKS_PAGE_SIZE + 1)]
 
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == "/api/domains":
@@ -217,7 +218,7 @@ class TestShortioSource:
 
         assert result.raised is None
         assert result.rows == [{**row, "domain_id": 1} for row in newer + boundary]
-        assert any(request.json()["limit"] == 60 for request in result.requests[1:])
+        assert any(request.json()["limit"] == CLICKS_PAGE_SIZE * 2 for request in result.requests[1:])
 
     @parameterized.expand([(False,), (True,)])
     def test_last_clicks_reject_unsafe_pagination(self, oversized_group: bool) -> None:

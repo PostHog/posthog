@@ -34,6 +34,9 @@ DOMAIN_TOP_DIMENSIONS = ("path", *TOP_DIMENSIONS)
 # observed that "total" ignores it and that a custom period with ISO millisecond dates honours it,
 # so pagination asks for a custom period that starts before any Short.io domain existed.
 CLICKS_START_DATE = "2010-01-01T00:00:00.000Z"
+# Each sync reads the whole click history, so pages are large. The Airbyte Short.io connector also
+# requests 1,000 raw clicks per page.
+CLICKS_PAGE_SIZE = 1000
 
 
 def _auth_headers(api_key: str) -> dict[str, str]:
@@ -67,7 +70,7 @@ class LastClicksPaginator(StatisticsPaginator):
     def __init__(self) -> None:
         super().__init__()
         self.before_date: str | None = None
-        self.limit = 30
+        self.limit = CLICKS_PAGE_SIZE
 
     def init_request(self, request: Request) -> None:
         end_date = format_datetime(datetime.now(UTC), "iso_z_millis")
@@ -100,7 +103,7 @@ class LastClicksPaginator(StatisticsPaginator):
             data[:] = complete_rows
             before_date = min(row["dt"] for row in data)
         self.before_date = before_date
-        self.limit = 30
+        self.limit = CLICKS_PAGE_SIZE
 
     def _expand_page(self, data: list[Any]) -> None:
         # Bound memory use and fail instead of dropping an oversized timestamp group.
@@ -119,7 +122,7 @@ class LastClicksPaginator(StatisticsPaginator):
 
     def set_resume_state(self, state: dict[str, Any]) -> None:
         self.before_date = state.get("before_date")
-        self.limit = state.get("limit", 30)
+        self.limit = state.get("limit", CLICKS_PAGE_SIZE)
 
 
 class LinksBatchPaginator(JSONResponseCursorPaginator):
