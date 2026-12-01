@@ -222,7 +222,12 @@ export class HogExecutorAsyncService {
             metrics.push(...result.metrics)
 
             // If we have finished _or_ something has been scheduled to run later _or_ the job was routed to a different queue then we break the loop
-            if (result.finished || result.invocation.queueScheduledAt || result.invocation.queue !== invocation.queue) {
+            if (
+                result.finished ||
+                result.routingOnly ||
+                result.invocation.queueScheduledAt ||
+                result.invocation.queue !== invocation.queue
+            ) {
                 break
             }
         }
@@ -353,7 +358,6 @@ export class HogExecutorAsyncService {
                 queuePriority: getEmailQueuePriority(invocation.hogFunction.metadata),
                 queueParameters: invocation.queueParameters,
                 queueMetadata: entryInvocation.queueMetadata,
-                queueScheduledAt: DateTime.now(),
             },
             { finished: false }
         )
