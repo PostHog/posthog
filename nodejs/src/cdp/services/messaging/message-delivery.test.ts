@@ -145,6 +145,7 @@ describe('MessageDelivery', () => {
     }
 
     const instrumentedPool = (faults: Record<number, 'refuse' | 'lose_reply'> = {}, holdFrom = Infinity) => {
+        let holdAt = holdFrom
         const instrumented = new Pool({ connectionString: SCHEMA_URL })
         const connect = instrumented.connect.bind(instrumented) as () => Promise<PoolClient>
         let open: () => void = () => {}
@@ -155,7 +156,7 @@ describe('MessageDelivery', () => {
         Object.assign(instrumented, {
             connect: async (): Promise<PoolClient> => {
                 const checkout = ++stats.requested
-                if (checkout >= holdFrom) {
+                if (checkout >= holdAt) {
                     hold()
                     await gate
                 }
@@ -173,7 +174,10 @@ describe('MessageDelivery', () => {
                 return client
             },
         })
-        return { pool: instrumented, stats, held, open }
+        const holdNextCheckouts = (): void => {
+            holdAt = stats.requested + 1
+        }
+        return { pool: instrumented, stats, held, open, holdNextCheckouts }
     }
 
     const microtasksSettled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
@@ -341,19 +345,41 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'failed', attempts: 1, provider_message_id: null })
         })
 
-        it('still stops the job that wrote it, after that job is recovered under a new lock', async () => {
+        it.each<[string, boolean, DeliveryResult, number]>([
+            [
+                'still stops the job that wrote it, after that job is recovered under a new lock',
+                false,
+                { kind: 'already_sent', providerMessageId: 'ses-message-1' },
+                0,
+            ],
+            [
+                'is taken over by a new job that reuses the id of the deleted job that wrote it',
+                true,
+                { kind: 'attempted', outcome: ACCEPTED },
+                1,
+            ],
+        ])('%s', async (_name, newJob, expected, sends) => {
             const messageId = uuidv7()
             const attempt = await attemptFor(messageId)
             await delivery('enforce').deliverOnce(attempt, provider(ACCEPTED).call)
             await expire(messageId)
-            const recoveredLock = uuidv7()
-            await pool.query(`UPDATE cyclotron_jobs SET lock_id = $2 WHERE id = $1`, [attempt.jobId, recoveredLock])
+            const nextLock = uuidv7()
+            if (newJob) {
+                await pool.query(`DELETE FROM cyclotron_jobs WHERE id = $1`, [attempt.jobId])
+                await pool.query(
+                    `INSERT INTO cyclotron_jobs (id, team_id, queue_name, status, priority, scheduled, created, last_transition, lock_id)
+                     VALUES ($1, $2, 'email', 'running', 0, NOW(), NOW(), NOW(), $3)`,
+                    [attempt.jobId, TEAM_ID, nextLock]
+                )
+            } else {
+                await pool.query(`UPDATE cyclotron_jobs SET lock_id = $2 WHERE id = $1`, [attempt.jobId, nextLock])
+            }
             const ses = provider(ACCEPTED)
 
-            const result = await delivery('enforce').deliverOnce({ ...attempt, lockId: recoveredLock }, ses.call)
+            const result = await delivery('enforce').deliverOnce({ ...attempt, lockId: nextLock }, ses.call)
 
-            expect(result).toEqual({ kind: 'already_sent', providerMessageId: 'ses-message-1' })
-            expect(ses.sent).toHaveLength(0)
+            expect(result).toEqual(expected)
+            expect(ses.sent).toHaveLength(sends)
         })
     })
 
@@ -458,24 +484,26 @@ describe('MessageDelivery', () => {
         })
     })
 
-    it.each<[DeliveryMode, string, string, number]>([
-        ['shadow', 'leaves the row attempt_started', 'attempt_started', 2],
-        ['enforce', 'retries it and settles the row sent', 'sent', 3],
-    ])('in %s mode, a settle refused once %s', async (mode, _outcome, expectedState, checkouts) => {
+    it.each<[DeliveryMode, 'refuse' | 'lose_reply', string, string, string]>([
+        ['shadow', 'refuse', 'leaves the row attempt_started', 'attempt_started', 'settle_failed'],
+        ['enforce', 'refuse', 'retries it and settles the row sent', 'sent', 'sent'],
+        ['enforce', 'lose_reply', 'finds its own settle on the retry and counts it sent', 'sent', 'sent'],
+    ])('in %s mode, a first settle that fails with %s %s', async (mode, fault, _outcome, expectedState, label) => {
         const messageId = uuidv7()
-        const firstSettleRefused = instrumentedPool({ 2: 'refuse' })
+        const firstSettleFails = instrumentedPool({ 2: fault })
+        const counted = await countOf({ mode, result: label })
 
         try {
-            const result = await delivery(mode, { pool: firstSettleRefused.pool }).deliverOnce(
+            const result = await delivery(mode, { pool: firstSettleFails.pool }).deliverOnce(
                 await attemptFor(messageId),
                 provider(ACCEPTED).call
             )
             expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
         } finally {
-            await firstSettleRefused.pool.end()
+            await firstSettleFails.pool.end()
         }
-        expect(firstSettleRefused.stats.requested).toBe(checkouts)
         expect(await rowOf(messageId)).toMatchObject({ state: expectedState })
+        expect(await countOf({ mode, result: label })).toBe(counted + 1)
     })
 
     describe('a claim that cannot be written', () => {
@@ -552,7 +580,7 @@ describe('MessageDelivery', () => {
 
     describe('never asks the pool for more connections than its caps', () => {
         it('for settles', async () => {
-            const capped = instrumentedPool({}, 4)
+            const capped = instrumentedPool()
             const cappedDelivery = delivery('enforce', { pool: capped.pool, maxConcurrentSettles: 1 })
             const providers = [heldProvider(), heldProvider(), heldProvider()]
             const attempts = await Promise.all(providers.map(() => attemptFor(uuidv7())))
@@ -560,11 +588,13 @@ describe('MessageDelivery', () => {
             try {
                 const sends = providers.map((ses, index) => cappedDelivery.deliverOnce(attempts[index], ses.call))
                 await Promise.all(providers.map((ses) => ses.started))
+                const checkoutsBeforeSettles = capped.stats.requested
+                capped.holdNextCheckouts()
                 providers.forEach((ses) => ses.answer(ACCEPTED))
                 await capped.held
                 await microtasksSettled()
 
-                expect(capped.stats.requested).toBe(4)
+                expect(capped.stats.requested - checkoutsBeforeSettles).toBe(1)
                 capped.open()
                 expect(await Promise.all(sends)).toEqual(
                     providers.map(() => ({ kind: 'attempted', outcome: ACCEPTED }))
@@ -639,23 +669,31 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'sent', attempts: 1 })
         })
 
-        it('settles the row by its token when the claim committed but its reply was lost', async () => {
-            const messageId = uuidv7()
-            const claimReplyLost = instrumentedPool({ 1: 'lose_reply' })
-            const ses = provider(ACCEPTED)
+        it.each([
+            ['the provider accepts it', false, { state: 'sent', provider_message_id: 'ses-message-1' }],
+            ['the provider call throws', true, { state: 'unknown', provider_message_id: null }],
+        ])(
+            'settles the row by its token when the claim committed but its reply was lost, and %s',
+            async (_name, throws, expectedRow) => {
+                const messageId = uuidv7()
+                const claimReplyLost = instrumentedPool({ 1: 'lose_reply' })
+                const ses = provider(ACCEPTED)
+                const call = throws ? () => Promise.reject(new Error('socket hang up')) : ses.call
 
-            try {
-                const result = await delivery('shadow', { pool: claimReplyLost.pool }).deliverOnce(
-                    await attemptFor(messageId),
-                    ses.call
-                )
-                expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
-            } finally {
-                await claimReplyLost.pool.end()
+                try {
+                    const result = delivery('shadow', { pool: claimReplyLost.pool }).deliverOnce(
+                        await attemptFor(messageId),
+                        call
+                    )
+                    await (throws
+                        ? expect(result).rejects.toThrow('socket hang up')
+                        : expect(result).resolves.toEqual({ kind: 'attempted', outcome: ACCEPTED }))
+                } finally {
+                    await claimReplyLost.pool.end()
+                }
+                expect(await rowOf(messageId)).toMatchObject(expectedRow)
             }
-            expect(ses.sent).toHaveLength(1)
-            expect(await rowOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-message-1' })
-        })
+        )
 
         it('sends when the claim cannot be written', async () => {
             const messageId = uuidv7()

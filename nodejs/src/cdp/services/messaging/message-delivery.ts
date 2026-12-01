@@ -90,7 +90,9 @@ ON CONFLICT (message_id) DO UPDATE
        provider_message_id = CASE WHEN d.expires_at <= NOW() THEN NULL ELSE d.provider_message_id END,
        expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
  WHERE d.state = 'not_sent'
-    OR (d.expires_at <= NOW() AND d.job_id <> EXCLUDED.job_id)
+    OR (d.expires_at <= NOW()
+        AND (d.job_id <> EXCLUDED.job_id
+             OR d.attempt_started_at < (SELECT created FROM cyclotron_jobs WHERE id = EXCLUDED.job_id)))
     OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))
 RETURNING message_id`
 
@@ -99,7 +101,7 @@ UPDATE cyclotron_email_deliveries
    SET state = $3, settled_at = NOW(), unknown_by = NULL, failed_reason = $5,
        provider_message_id = COALESCE($4, provider_message_id)
  WHERE message_id = $1 AND attempt_token = $2
-   AND (state = 'attempt_started'
+   AND (state = 'attempt_started' OR state = $3
         OR (state = 'unknown' AND unknown_by = 'observer' AND $3 IN ('sent', 'failed')))`
 
 const READ_SQL = `
@@ -107,7 +109,9 @@ SELECT state, attempt_token, provider_message_id, failed_reason,
        deadline_at + make_interval(secs => $2::float8 / 1000) AS observable_at,
        deadline_at + make_interval(secs => $2::float8 / 1000) <= NOW() AS observable
   FROM cyclotron_email_deliveries
- WHERE message_id = $1 AND (expires_at > NOW() OR job_id = $3)`
+ WHERE message_id = $1
+   AND (expires_at > NOW()
+        OR (job_id = $3 AND attempt_started_at >= (SELECT created FROM cyclotron_jobs WHERE id = $3)))`
 
 const OBSERVER_UNKNOWN_SQL = `
 UPDATE cyclotron_email_deliveries
@@ -183,8 +187,22 @@ export class MessageDelivery {
             teamId: attempt.teamId,
             result: labelOf(wouldStop),
         })
-        const outcome = await call()
-        if (wouldStop.kind === 'not_attempted' && wouldStop.reason === 'claim_failed') {
+        const claimMayHaveCommitted = wouldStop.kind === 'not_attempted' && wouldStop.reason === 'claim_failed'
+        let outcome: SesSendOutcome
+        try {
+            outcome = await call()
+        } catch (error) {
+            if (claimMayHaveCommitted) {
+                await this.settle(
+                    attempt.messageId,
+                    token,
+                    { kind: 'unknown', message: String(error) },
+                    settleTries.shadow
+                )
+            }
+            throw error
+        }
+        if (claimMayHaveCommitted) {
             await this.settle(attempt.messageId, token, outcome, settleTries.shadow)
         }
         return { kind: 'attempted', outcome }
@@ -357,11 +375,19 @@ export class MessageDelivery {
         text: string,
         values: unknown[]
     ): Promise<QueryResult<R>> {
-        const releaseSlot = await slots.acquire(Math.max(1, deadline - Date.now()))
+        if (Date.now() >= deadline) {
+            throw new NoConnectionBeforeDeadline('The deadline passed before the statement')
+        }
+        const releaseSlot = await slots.acquire(deadline - Date.now())
         if (!releaseSlot) {
             throw new NoConnectionBeforeDeadline('No delivery slot before the deadline')
         }
         const client = await this.connectBefore(deadline, releaseSlot)
+        if (Date.now() >= deadline) {
+            client.release()
+            releaseSlot()
+            throw new NoConnectionBeforeDeadline('The deadline passed before the statement')
+        }
         let broken: Error | undefined
         try {
             const query = { text, values, query_timeout: Math.max(1, deadline - Date.now()) }
