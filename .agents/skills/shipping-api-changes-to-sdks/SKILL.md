@@ -51,7 +51,7 @@ Run the SDKs as parallel lanes, one agent per SDK, each in its own clone or work
 - the instruction to mirror the closest existing operation or option in that SDK, with no refactors;
 - one test per behavior in the spec, written first, including each refusal the SDK makes before sending a request;
 - full doc comments on each new option: what it does, its limits, the release that adds it, and each refusal code. Those comments are the SDK reference (see step 5);
-- the instruction to commit the regenerated reference when the repository's CI checks it, such as posthog-js's "Check public API references";
+- the instruction to run the repository's reference generator and commit the regenerated `references/` in the same PR, whether or not CI checks it. The "Generate references" workflow needs a maintainer's app secret, so an agent can't run it after merge, and `references/` on `main` can already be behind;
 - a changeset for the release that ships the feature;
 - the instruction to open a draft PR that links the spec PR, and to report the PR URL, head SHA, the release version, and the test command with its result.
 
@@ -73,7 +73,7 @@ Done when the spec and every SDK PR are merged and released.
 
 Start only once every SDK that exposes the feature has a published release. The docs must never name an option that users can't install yet. Follow [PostHog/posthog.com](https://github.com/PostHog/posthog.com)'s AGENTS.md.
 
-- **Generated SDK references** (Python, Node, Go, Rust): the doc comments from step 3 are the docs. Each repository commits them to `references/` on `main`, either in the PR or with its "Generate references" workflow, run by hand after merge. Strapi pulls `references/` from `main` at 10:00 and 22:00 UTC, and the next posthog.com build serves them at `/docs/libraries/<sdk>`. Check that the generator passes on `main` first: a broken one stops every update.
+- **Generated SDK references** (Python, Node, Go, Rust): the doc comments from step 3 are the docs. They reach `references/` on `main` only when the PR commits the generated files (see step 3). If a merged PR left them out, open a PR that commits only the generator's output. Strapi pulls `references/` from `main` at 10:00 and 22:00 UTC, and the next posthog.com build serves them at `/docs/libraries/<sdk>`. Check that the generator passes on `main` first: a broken one stops every update.
 - **Hand-written SDK references** (Ruby, PHP, .NET, Elixir): add the option to `contents/docs/libraries/<sdk>/index.mdx` yourself, from the SDK's source and changelog. Match a generated reference, such as Python's `references/posthog-python-reference.md`: a heading per method, its signature, then Parameters, Returns, Raises and Examples tables, with each parameter's type, default and the release that added it.
 - **Product docs:** show each option once, on the feature's shared page, with a value a caller would set, its limits and its refusal codes. Add the release that ships it to the SDK version table. Keep per-SDK install pages short, and link to the references for every option.
 
