@@ -1,6 +1,6 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
-import { waitFor } from '@testing-library/react'
+import { waitFor } from '@testing-library/dom'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
