@@ -2702,6 +2702,18 @@ pub async fn close_missing_keys(
             opts.partition_column
         )));
     }
+    if opts.key_columns.contains(&opts.valid_to_column) {
+        return Err(Error::Generic(format!(
+            "'{}' is set by close_missing_keys and cannot be a key column",
+            opts.valid_to_column
+        )));
+    }
+    if opts.valid_from_column == opts.valid_to_column {
+        return Err(Error::Generic(format!(
+            "valid_from and valid_to must be different columns, both are '{}'",
+            opts.valid_to_column
+        )));
+    }
     let snapshot = table.snapshot()?;
     let table_schema: SchemaRef = RecordBatchWriter::for_table(table)?.arrow_schema();
     let (valid_to_idx, partition_idx) = resolve_validity(&table_schema, opts)?;

@@ -819,6 +819,12 @@ def test_close_missing_keys_refuses_bad_input_before_any_commit(tmp_path):
         table.close_missing_keys(
             pa.table({"id": ["a"], "p": [CURRENT]}), ["id", "p"], "ts", "valid_to", "p", CURRENT, T2
         )
+    with pytest.raises(deltalite.DeltaLiteError, match="cannot be a key column"):
+        table.close_missing_keys(
+            pa.table({"id": ["a"], "valid_to": [T2]}), ["id", "valid_to"], "ts", "valid_to", "p", CURRENT, T2
+        )
+    with pytest.raises(deltalite.DeltaLiteError, match="different columns"):
+        table.close_missing_keys(pa.table({"id": ["a"]}), ["id"], "valid_to", "valid_to", "p", CURRENT, T2)
     assert deltalake.DeltaTable(uri).version() == version
 
     unpartitioned = create(tmp_path / "flat", [])
