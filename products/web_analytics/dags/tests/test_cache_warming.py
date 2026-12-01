@@ -33,6 +33,7 @@ from products.web_analytics.dags.cache_warming import (
     PRESET_LANE_MAX_SHAPES_PER_PRESET,
     WARMING_RELEASE_WINDOW_SECONDS,
     WarmQueriesConfig,
+    _merge_shard_metadata,
     build_replay_runner,
     canonicalize_lazy_replay_json,
     deepen_to_widest_warmable_range,
@@ -40,7 +41,7 @@ from products.web_analytics.dags.cache_warming import (
     maybe_expand_warming_date_range,
     maybe_opt_into_lazy_precompute,
     queries_to_keep_fresh,
-    split_warmable_queries_op,
+    split_warmable_queries,
     warm_queries_op,
     web_analytics_cache_warming_job,
     web_analytics_cache_warming_schedule,
@@ -433,15 +434,15 @@ class TestSplitWarmableQueries(BaseTest):
         # under- or over-warms. Both fail here.
         queries = [self._shape(team, n) for n, team in enumerate([1, 2, 3, 9, 10, 17, 2, 9, 1])]
 
-        outputs = list(split_warmable_queries_op(dagster.build_op_context(), WarmQueriesConfig(), queries))
+        outputs = split_warmable_queries(WarmQueriesConfig(), queries)
 
-        team_to_shard: dict[int, str] = {}
+        team_to_shard: dict[int, int] = {}
         seen_hashes = []
-        for out in outputs:
-            for q in out.value["queries"]:
+        for shard_index, out in enumerate(outputs):
+            for q in out["queries"]:
                 seen_hashes.append(q["normalized_query_hash"])
-                previously = team_to_shard.setdefault(q["team_id"], out.mapping_key)
-                self.assertEqual(previously, out.mapping_key)
+                previously = team_to_shard.setdefault(q["team_id"], shard_index)
+                self.assertEqual(previously, shard_index)
         self.assertEqual(sorted(seen_hashes), sorted(q["normalized_query_hash"] for q in queries))
 
     def test_scoping_applies_before_sharding(self) -> None:
@@ -450,20 +451,26 @@ class TestSplitWarmableQueries(BaseTest):
         # holding the schedule's slot.
         queries = [self._shape(team, n) for n, team in enumerate([1, 2, 1, 3, 1])]
 
-        outputs = list(
-            split_warmable_queries_op(
-                dagster.build_op_context(), WarmQueriesConfig(mode="backfill", team_ids=[1], limit=2), queries
-            )
-        )
+        outputs = split_warmable_queries(WarmQueriesConfig(mode="backfill", team_ids=[1], limit=2), queries)
 
-        shapes = [q for out in outputs for q in out.value["queries"]]
+        shapes = [q for out in outputs for q in out["queries"]]
         self.assertEqual(len(shapes), 2)
         self.assertTrue(all(q["team_id"] == 1 for q in shapes))
-        self.assertTrue(all(out.value["mode"] == "backfill" for out in outputs))
+        self.assertTrue(all(out["mode"] == "backfill" for out in outputs))
 
     def test_unknown_mode_fails_before_fanout(self) -> None:
         with self.assertRaises(ValueError):
-            list(split_warmable_queries_op(dagster.build_op_context(), WarmQueriesConfig(mode="bogus"), []))
+            split_warmable_queries(WarmQueriesConfig(mode="bogus"), [])
+
+    def test_merged_metadata_counts_every_shard(self) -> None:
+        merged = _merge_shard_metadata(
+            [
+                {"queries_warmed": 3, "queries_failed": 1, "mode": "fresh"},
+                {"queries_warmed": 4, "queries_failed": 0, "mode": "fresh"},
+            ]
+        )
+
+        self.assertEqual(merged, {"queries_warmed": 7, "queries_failed": 1, "mode": "fresh"})
 
     def test_hourly_schedule_config_reaches_every_shard(self) -> None:
         # The schedule writes its run config as a raw dict, so a renamed op alias or
@@ -475,11 +482,9 @@ class TestSplitWarmableQueries(BaseTest):
         resolved = dagster.validate_run_config(web_analytics_cache_warming_job, request.run_config)
         config = WarmQueriesConfig(**resolved["ops"]["warm_queries_op"]["config"])
 
-        outputs = list(
-            split_warmable_queries_op(dagster.build_op_context(), config, [self._shape(1, 1), self._shape(2, 2)])
-        )
+        outputs = split_warmable_queries(config, [self._shape(1, 1), self._shape(2, 2)])
 
-        self.assertEqual({out.value["release_window_seconds"] for out in outputs}, {WARMING_RELEASE_WINDOW_SECONDS})
+        self.assertEqual({out["release_window_seconds"] for out in outputs}, {WARMING_RELEASE_WINDOW_SECONDS})
 
 
 class TestFleetQuerySelection(BaseTest):

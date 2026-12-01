@@ -296,6 +296,7 @@ export function MCPAnalyticsLeaderboardHome(): JSX.Element {
                         dataAttr="mcp-dashboard-user-share"
                         unknownLabel="Anonymous"
                         sensitive
+                        defaultView="bars"
                         setupEmptyState={
                             usersAnonymous ? (
                                 <InstrumentationEmptyState
