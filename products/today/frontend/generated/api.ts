@@ -18,6 +18,7 @@ import type {
     ReportKeyClausesApi,
     ReportPageApi,
     SeasonalChecklistApi,
+    SeasonalProgressApi,
     SetHiddenPulseNumbersApi,
     TodayHighlightsRetrieveParams,
     TodayReportsKeyClausesRetrieveParams,
@@ -228,7 +229,7 @@ export const getTodaySeasonalChecklistRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * The active seasonal checklist and its items, in order, with whether each item is already done for this person. Staff write the campaign in Django admin. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.
+ * The active seasonal checklist and its items, in order, with whether each item is already done for this person. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.
  * @summary Get the seasonal checklist
  */
 export const todaySeasonalChecklistRetrieve = async (
@@ -238,5 +239,44 @@ export const todaySeasonalChecklistRetrieve = async (
     return apiMutator<SeasonalChecklistApi>(getTodaySeasonalChecklistRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getTodaySeasonalChecklistProgressUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/seasonal_checklist/progress/`
+}
+
+/**
+ * Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.
+ * @summary Save the person's seasonal checklist progress
+ */
+export const todaySeasonalChecklistProgressUpdate = async (
+    projectId: string,
+    seasonalProgressApi: SeasonalProgressApi,
+    options?: RequestInit
+): Promise<SeasonalProgressApi> => {
+    return apiMutator<SeasonalProgressApi>(getTodaySeasonalChecklistProgressUpdateUrl(projectId), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(seasonalProgressApi),
+    })
+}
+
+export const getTodaySeasonalChecklistProgressDestroyUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/today/seasonal_checklist/progress/`
+}
+
+/**
+ * Forgets the items the person ticked and whether they hid the checklist, for the active campaign. Items PostHog sees as done stay done. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.
+ * @summary Reset the person's seasonal checklist progress
+ */
+export const todaySeasonalChecklistProgressDestroy = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getTodaySeasonalChecklistProgressDestroyUrl(projectId), {
+        ...options,
+        method: 'DELETE',
     })
 }

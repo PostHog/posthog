@@ -32,6 +32,7 @@ export type PgFaults = {
     refusePg(): string | undefined
     pgRefusalAnswered(token: string): void
     losePgCommitReply(): boolean
+    pgWriterDown(): boolean
 }
 
 export type PgProxy = { url: string; close(): Promise<void> }
@@ -184,6 +185,14 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults): void
         () => (started ? TYPED_HEADER_BYTES : STARTUP_MIN_BYTES),
         (header) => (started ? typedLength(header) : startupLength(header)),
         (message) => {
+            if (client.destroyed) {
+                return
+            }
+            if (faults.pgWriterDown()) {
+                client.destroy()
+                server.destroy()
+                return
+            }
             if (started) {
                 const enqueue = enqueueOf(message)
                 const token = enqueue && faults.refusePg()
