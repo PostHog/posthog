@@ -260,6 +260,7 @@ def fetch_query_usage(
     }
 
 
+@_tagged_as_definition_page
 def fetch_query_usage_totals(
     team: "Team", app_source: str, instance_id_prefix: str, *, now: datetime | None = None
 ) -> dict[str, int] | None:

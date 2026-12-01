@@ -1,5 +1,7 @@
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin, run_clickhouse_statement_in_parallel
@@ -144,29 +146,49 @@ class TestQueryUsageUnavailable(SimpleTestCase):
 
 
 class TestQueryUsageQueryTags(SimpleTestCase):
+    # The usage reads run in order: the current window, the coverage lookup, and the previous window, which runs
+    # only because the coverage lookup returns a row.
     @parameterized.expand(
         [
-            ("events", EVENT_USAGE_APP_SOURCE, Feature.EVENT_DEFINITION_SCENE),
-            ("properties", PROPERTY_USAGE_APP_SOURCE, Feature.PROPERTY_DEFINITION_SCENE),
+            (
+                "event_usage",
+                lambda team: fetch_query_usage(team, EVENT_USAGE_APP_SOURCE, ["event:signed_up"], with_previous=True),
+                [[], [(1,)], []],
+                Feature.EVENT_DEFINITION_SCENE,
+            ),
+            (
+                "property_usage",
+                lambda team: fetch_query_usage(
+                    team, PROPERTY_USAGE_APP_SOURCE, ["property:event:plan"], with_previous=True
+                ),
+                [[], [(1,)], []],
+                Feature.PROPERTY_DEFINITION_SCENE,
+            ),
+            (
+                "property_totals",
+                lambda team: fetch_query_usage_totals(team, PROPERTY_USAGE_APP_SOURCE, "property:event:"),
+                [[]],
+                Feature.PROPERTY_DEFINITION_SCENE,
+            ),
         ]
     )
-    def test_every_read_carries_the_definition_page_tags(self, _name: str, app_source: str, feature: Feature) -> None:
+    def test_every_read_carries_the_definition_page_tags(
+        self, _name: str, read: Callable[[Any], object], results: list[list[tuple]], feature: Feature
+    ) -> None:
         cache.clear()
         team = MagicMock(pk=1, timezone_info=ZoneInfo("UTC"))
         sent_tags = []
-        # The reads in order: the current window, the coverage lookup, and the previous window, which runs only
-        # because the coverage lookup returns a row.
-        results = iter([[], [(1,)], []])
+        remaining_results = iter(results)
 
         def run_query(*args, **kwargs):
             tags = get_query_tags()
             sent_tags.append((tags.product, tags.feature, tags.team_id))
-            return next(results)
+            return next(remaining_results)
 
         with patch("posthog.taxonomy.query_usage.sync_execute", side_effect=run_query):
-            fetch_query_usage(team, app_source, ["event:signed_up"], with_previous=True)
+            read(team)
 
-        assert sent_tags == [(Product.PRODUCT_ANALYTICS, feature, 1)] * 3
+        assert sent_tags == [(Product.PRODUCT_ANALYTICS, feature, 1)] * len(results)
 
 
 class TestFetchQueryUsage(ClickhouseTestMixin, BaseTest):
