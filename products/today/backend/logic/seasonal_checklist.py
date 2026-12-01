@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_not_covered
 
@@ -9,8 +10,8 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ..facade.contracts import SeasonalChecklist, SeasonalChecklistItem
 from ..facade.enums import SeasonalItemRule
-from .seasonal_campaigns import active_campaign
-from .seasonal_rules import RULES, Facts, Rule, RuleResult, evaluate, select
+from .seasonal_campaigns import active_campaign, resolve_action, resolve_choices
+from .seasonal_rules import HIDDEN, RULES, Facts, Rule, RuleResult, evaluate, select
 
 
 def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owner_access: bool, rule: Rule) -> bool:
@@ -34,12 +35,26 @@ def _allowed(team: Team, user: User, scopes: frozenset[str] | None, project_owne
 
 
 def _rule_results(
-    team: Team, user: User, rules: set[SeasonalItemRule], scopes: frozenset[str] | None, project_owner_access: bool
+    team: Team,
+    user: User,
+    facts: Facts,
+    rules: set[SeasonalItemRule],
+    scopes: frozenset[str] | None,
+    project_owner_access: bool,
 ) -> dict[SeasonalItemRule, RuleResult]:
-    facts = Facts(team, user)
     return {
-        rule: evaluate(rule, facts) for rule in rules if _allowed(team, user, scopes, project_owner_access, RULES[rule])
+        rule: _evaluate(rule, facts)
+        for rule in rules
+        if _allowed(team, user, scopes, project_owner_access, RULES[rule])
     }
+
+
+def _evaluate(rule: SeasonalItemRule, facts: Facts) -> RuleResult:
+    try:
+        return evaluate(rule, facts)
+    except Exception as error:
+        capture_exception(error, {"seasonal_rule": rule.value})
+        return HIDDEN
 
 
 def seasonal_checklist(
@@ -48,7 +63,8 @@ def seasonal_checklist(
     campaign = active_campaign(now)
     if campaign is None:
         return None
-    results = _rule_results(team, user, {item.rule for item in campaign.items}, scopes, project_owner_access)
+    facts = Facts(team, user, scopes)
+    results = _rule_results(team, user, facts, {item.rule for item in campaign.items}, scopes, project_owner_access)
     candidates = [
         (
             SeasonalChecklistItem(
@@ -56,7 +72,9 @@ def seasonal_checklist(
                 title=item.title,
                 description=item.description,
                 icon=item.icon,
-                action=item.action,
+                action=resolve_action(item, facts),
+                choices=(choices := resolve_choices(item, facts)),
+                choices_title=item.choices_title if choices else None,
                 done=result.done,
             ),
             result.done,

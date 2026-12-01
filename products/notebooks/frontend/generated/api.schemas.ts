@@ -733,6 +733,8 @@ export const NotebookAppBlockKindEnumApi = {
 /**
  * * `auto` - Automatic
  * * `select` - Dropdown
+ * * `query_select` - Query dropdown
+ * * `date_range` - Date range
  * * `slider` - Slider
  * * `table` - Editable table
  */
@@ -741,6 +743,8 @@ export type NotebookAppInputKindEnumApi = (typeof NotebookAppInputKindEnumApi)[k
 export const NotebookAppInputKindEnumApi = {
     Auto: 'auto',
     Select: 'select',
+    QuerySelect: 'query_select',
+    DateRange: 'date_range',
     Slider: 'slider',
     Table: 'table',
 } as const
@@ -834,10 +838,17 @@ export interface NotebookAppBlockApi {
      * @maxLength 80
      */
     variable?: string
+    /**
+     * End date variable for a date range.
+     * @maxLength 80
+     */
+    end_variable?: string
     /** Control used for an input.
      *
      * * `auto` - Automatic
      * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
      * * `slider` - Slider
      * * `table` - Editable table */
     input_kind?: NotebookAppInputKindEnumApi
@@ -847,6 +858,11 @@ export interface NotebookAppBlockApi {
      * @items.maxLength 80
      */
     table_columns?: string[]
+    /**
+     * Column supplying choices for a query dropdown.
+     * @maxLength 256
+     */
+    option_column?: string
     /**
      * Allowed values for a dropdown.
      * @maxItems 100
