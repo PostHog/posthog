@@ -80,3 +80,13 @@ Pick the first that fits:
 1. **A query result** drawn as a chart, number or table: a kind of chart (`VizSpec` passed in `createChartPanel({ extraVizTypes })`). It gets queries, filters, sample data, image export and the chart menu for free. See "Your own kind of chart" in [composing.md](composing.md).
 2. **A product's own component**, such as a prompt, a list with actions or a filter control: custom content in a content package. Use `/adding-dashboard-v2-custom-content`.
 3. **A new kind of content every host could use**, with its own config and loading, such as markdown: a panel type. Use `/adding-dashboard-v2-panel-types`.
+
+## Styling
+
+Primitives follow quill's pattern, so a host can restyle any part of one by its class.
+
+- Every element a primitive renders with styles gets a named class (`SectionTile__title`, `dash-ContentTile__footer`), and its styles live in the component's colocated stylesheet as plain CSS. No Tailwind utilities in `tiles/`, `grid/`, `panels/`, `menu/`, `filters/` or `dashboard/core/`. `[review]`
+- A state is a modifier class (`SectionTile__header--described`) or a data attribute, not a conditional utility.
+- To change a quill component's own default, such as `Metric`'s padding, pass a Tailwind utility through its `className`, as quill expects. A plain class loses to the component's own utility, which sits later in the cascade.
+- Marker classes that only a selector reads, such as `TileGrid__text` and `TileGrid__zoomable`, are not styles and stay as they are.
+- Host and demo code (`scene/`, `fixtures/`, `import/`) uses Tailwind like the rest of the app.

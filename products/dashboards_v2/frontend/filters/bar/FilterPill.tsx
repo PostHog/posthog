@@ -1,3 +1,5 @@
+import './FilterPill.css'
+
 import { IconLock, IconUnlock, IconX } from '@posthog/icons'
 import { Button, ButtonGroup } from '@posthog/quill'
 
@@ -37,9 +39,9 @@ export function FilterPill({
     // React 18 types have no `inert` prop, and it takes the empty string to turn the attribute on.
     const inertProps = readOnly ? ({ inert: '' } as object) : {}
     return (
-        <ButtonGroup className={unset ? '[&_button]:border-dashed' : undefined}>
+        <ButtonGroup className={unset ? 'FilterPill--unset' : undefined}>
             {definition && validConfig ? (
-                <div className="contents" {...inertProps}>
+                <div className="FilterPill__control" {...inertProps}>
                     <definition.Control filter={filter} value={value} onChange={onChange} defaultOpen={defaultOpen} />
                 </div>
             ) : (
