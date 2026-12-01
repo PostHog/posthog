@@ -78,7 +78,10 @@ class CustomerioCampaignSerializer(serializers.Serializer):
 
 
 class CustomerioSenderIdentitySerializer(serializers.Serializer):
-    id = CustomerioIdField(help_text="The sender identity's id, which templates name in `from_identity_id`.")
+    id = CustomerioIdField(
+        max_length=MAX_SOURCE_ID_LENGTH,
+        help_text="The sender identity's id, which templates name in `from_identity_id`.",
+    )
     email = serializers.EmailField(help_text="The address the sender sends from.")
     name = serializers.CharField(required=False, allow_blank=True, default="", help_text="The sender's display name.")
 
