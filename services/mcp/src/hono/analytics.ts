@@ -252,6 +252,12 @@ export async function trackToolCall(
                 // breakdown rather than a string split over `tool_name` in HogQL.
                 ...(gatewayServer ? { mcp_gateway_server: gatewayServer } : {}),
                 ...(analyticsMeta?.requestMetaKeys ? { mcp_request_meta_keys: analyticsMeta.requestMetaKeys } : {}),
+                ...(requestContext.clientConversation
+                    ? {
+                          $mcp_session_source: 'client_metadata',
+                          mcp_client_conversation_key: requestContext.clientConversation.key,
+                      }
+                    : {}),
                 ...(requestContext.requestHeaderNames
                     ? { mcp_request_header_names: requestContext.requestHeaderNames }
                     : {}),

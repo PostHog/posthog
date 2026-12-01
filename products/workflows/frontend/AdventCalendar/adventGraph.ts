@@ -9,7 +9,6 @@ import {
 } from './adventContent'
 import type { AdventRewards } from './adventDraw'
 
-export const ADVENT_PICTURE = { width: 1200, height: 675 }
 export const ADVENT_DOOR_SIZE = 56
 
 export interface AdventProgress {
@@ -78,7 +77,6 @@ const TRAIL_COLUMNS = 8
 const TRAIL_LANE_OFFSET = 40
 const TRAIL_ORIGIN = { x: 195, y: 137 }
 const TRAIL_GAP = { x: 125, y: 205 }
-const HOG_SIZES = [70, 82, 96]
 
 type TrailLane = 'upper' | 'lower'
 const LANES: TrailLane[] = ['upper', 'lower']
@@ -123,18 +121,6 @@ function trailPoint(day: number): AdventPoint & { row: number } {
         x: TRAIL_ORIGIN.x + column * TRAIL_GAP.x,
         y: TRAIL_ORIGIN.y + row * TRAIL_GAP.y + Math.round(8 * Math.sin(index * 1.1)),
     }
-}
-
-export function adventDoorGround(door: AdventPoint): AdventPoint {
-    return { x: door.x + ADVENT_DOOR_SIZE / 2, y: door.y + ADVENT_DOOR_SIZE + 2 }
-}
-
-export function adventPictureAt(point: AdventPoint): { left: string; top: string } {
-    return { left: `${(point.x / ADVENT_PICTURE.width) * 100}%`, top: `${(point.y / ADVENT_PICTURE.height) * 100}%` }
-}
-
-export function adventHogSize(door: AdventDoor): number {
-    return HOG_SIZES[door.row] * (door.reward?.isPortrait ? 0.8 : 1)
 }
 
 function doorsOf(day: number, progress: AdventProgress, today: number, rewards: AdventRewards): AdventDoor[] {

@@ -69,7 +69,7 @@ export function QuillRecommendationsModal({
         selectedGroup,
         selectedGroupTotals,
         dataGaps,
-        serverDataGaps,
+        dataGapCount,
         conversionSource,
         disclaimer,
     } = useValues(recommendationsLogic)
@@ -85,10 +85,8 @@ export function QuillRecommendationsModal({
                         <DialogTitle ref={titleRef} tabIndex={-1} className="m-0 outline-none">
                             Recommendations
                         </DialogTitle>
-                        {dataGaps.length + serverDataGaps.length > 0 && (
+                        {dataGapCount > 0 && (
                             <QuillRecommendationDataGapButton
-                                gaps={dataGaps}
-                                serverGaps={serverDataGaps}
                                 dataAttr="marketing-recommendations-modal-data-gaps"
                                 location="modal_data_gaps"
                             />

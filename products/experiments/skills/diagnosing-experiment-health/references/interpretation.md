@@ -362,7 +362,7 @@ Read `status` first when the user says "complete".
 
 <!-- Source for maintainers (may rot): ExperimentRemainingTime.tsx in
 products/experiments/frontend/components/ExperimentMetaBar; runningTimeLogic.ts in
-frontend/src/scenes/experiments/RunningTimeCalculator; running_time_target.py in products/experiments/backend. -->
+products/experiments/frontend/modals/RunningTimeConfigModal; running_time_target.py in products/experiments/backend. -->
 
 **Evidence to gather.** On a running experiment, read `experiment-health-get` first.
 Its `result_ready` finding with subcode `target_reached_not_significant` says that the current result counts at least the target sample and shows no variant as significant, with `samples`, `planned_samples` and `minimum_detectable_effect` in its evidence.

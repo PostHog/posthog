@@ -5,14 +5,15 @@ import { LemonButton, LemonTable, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 import { Label } from 'lib/ui/Label/Label'
+
+import { Experiment } from '~/types'
+
 import {
     describeCheckpointDay,
     describeUseButton,
     formatDetectableEffect,
-} from 'scenes/experiments/RunningTimeCalculator/calculations'
-import { runningTimeLogic } from 'scenes/experiments/RunningTimeCalculator/runningTimeLogic'
-
-import { Experiment } from '~/types'
+} from 'products/experiments/frontend/modals/RunningTimeConfigModal/calculations'
+import { runningTimeLogic } from 'products/experiments/frontend/modals/RunningTimeConfigModal/runningTimeLogic'
 
 export interface DetectableEffectTableProps {
     experiment: Experiment

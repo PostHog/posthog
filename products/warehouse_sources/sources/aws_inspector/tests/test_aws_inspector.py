@@ -636,3 +636,62 @@ def test_clusters_for_image_fan_out(config: AwsInspectorSourceConfig) -> None:
         AwsInspectorResumeConfig(parent_token="images-2"),
         AwsInspectorResumeConfig(completed=True),
     ]
+
+
+def test_usage_totals_has_one_row_per_account_and_usage_type(config: AwsInspectorSourceConfig) -> None:
+    def usage(usage_type: str, total: float) -> dict[str, Any]:
+        return {"type": usage_type, "total": total, "estimatedMonthlyCost": total / 10, "currency": "USD"}
+
+    result = driver(config).run(
+        "usage_totals",
+        [
+            ScriptedResponse(
+                json={
+                    "totals": [
+                        {
+                            "accountId": "111111111111",
+                            "usage": [usage("EC2_INSTANCE_HOURS", 720.0), usage("ECR_INITIAL_SCAN", 12.0)],
+                        },
+                        {"accountId": "222222222222", "usage": []},
+                        {"accountId": "333333333333"},
+                    ],
+                    "nextToken": "totals-2",
+                }
+            ),
+            ScriptedResponse(json={"totals": [{"accountId": "222222222222", "usage": [usage("ECR_RESCAN", 3.0)]}]}),
+        ],
+    )
+    assert result.raised is None
+    payloads = [assert_valid_request(request) for request in result.requests]
+    assert [request.path for request in result.requests] == ["/usage/list", "/usage/list"]
+    assert payloads == [{"maxResults": 500}, {"maxResults": 500, "nextToken": "totals-2"}]
+    assert result.rows == [
+        {
+            "account_id": "111111111111",
+            "type": "EC2_INSTANCE_HOURS",
+            "total": 720.0,
+            "estimated_monthly_cost": 72.0,
+            "currency": "USD",
+            "region": "eu-west-1",
+        },
+        {
+            "account_id": "111111111111",
+            "type": "ECR_INITIAL_SCAN",
+            "total": 12.0,
+            "estimated_monthly_cost": 1.2,
+            "currency": "USD",
+            "region": "eu-west-1",
+        },
+        {
+            "account_id": "222222222222",
+            "type": "ECR_RESCAN",
+            "total": 3.0,
+            "estimated_monthly_cost": 0.3,
+            "currency": "USD",
+            "region": "eu-west-1",
+        },
+    ]
+    assert result.response is not None
+    assert result.response.primary_keys is not None
+    assert len({tuple(row[key] for key in result.response.primary_keys) for row in result.rows}) == 3
+    assert result.final_state == AwsInspectorResumeConfig(completed=True)

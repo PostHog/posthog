@@ -138,6 +138,22 @@ const rowOfDay = (day: number): number => ROW_BREAKS.filter((start) => day >= st
 const rowCenter = (row: number): number => ROWS_MARGIN.top + ROW_REACH + row * ROW_PITCH
 export const ADVENT_FLOW_ROWS_SIZE = { width: ROWS_WIDTH, height: rowCenter(2) + ROW_REACH + ROWS_MARGIN.top }
 
+const BESIDE = { gap: 8, width: 112, clearance: PORT + 5 }
+
+function besideCaption(door: AdventDoor | null, tile: AdventFlowRect): AdventFlowRect | null {
+    if (door?.status !== 'open' || !door.question || !door.answer) {
+        return null
+    }
+    const center = tile.y + DOOR_HEIGHT / 2
+    const tookUpper = door.question.options.indexOf(door.answer) === 0
+    return {
+        x: tile.x + DOOR_WIDTH + BESIDE.gap,
+        y: tookUpper ? center + BESIDE.clearance : center - BESIDE.clearance - CAPTION.wrappedHeight,
+        width: BESIDE.width,
+        height: CAPTION.wrappedHeight,
+    }
+}
+
 function rowsSlot(slot: Slot, x: number, row: number): AdventFlowNode {
     const sign = slot.lane === 'upper' ? -1 : slot.lane === 'lower' ? 1 : 0
     const tile = {
@@ -147,7 +163,7 @@ function rowsSlot(slot: Slot, x: number, row: number): AdventFlowNode {
         height: DOOR_HEIGHT,
     }
     const captionY = slot.lane === 'upper' ? tile.y - CAPTION.gap - CAPTION.height : tile.y + DOOR_HEIGHT + CAPTION.gap
-    const caption = {
+    const caption = besideCaption(slot.door, tile) ?? {
         x: x + DOOR_WIDTH / 2 - ROWS_CAPTION_WIDTH / 2,
         y: captionY,
         width: ROWS_CAPTION_WIDTH,
