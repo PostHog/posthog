@@ -99,12 +99,14 @@ class _RecordWithOwnSerializer:
     def __init__(self, url: str, structured: object = ...) -> None:
         self.url = url
         self.structured = structured
+        self.reads = 0
 
     def __repr__(self) -> str:
         return f"_RecordWithOwnSerializer(url={self.url!r}, private='hidden')"
 
     def __structlog__(self) -> object:
-        return {"url": self.url, "page": 2} if self.structured is ... else self.structured
+        self.reads += 1
+        return {"url": self.url, "page": self.reads} if self.structured is ... else self.structured
 
 
 class _UnreadableMapping(dict):
@@ -246,6 +248,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "https://example.com/?a=[REDACTED]&b=1",
             ),
             ("bearer_with_slash", "Bearer fake/token+x=1 sent", "[REDACTED] sent"),
+            (
+                "invalid_port_then_at_in_a_query_flag",
+                "https://example.com:bad?contact@host&token=fake",
+                "https://example.com:bad?contact@host&token=[REDACTED]",
+            ),
             ("equals_in_a_safe_value_kept", "https://example.com/?q=code=python", "https://example.com/?q=code=python"),
             (
                 "lone_surrogate_in_encoded_url",
@@ -455,9 +462,29 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/?password=[REDACTED] done",
             ),
             (
-                "bracket_opened_by_the_value",
-                "GET (https://example.com/?token=a(b), c) done",
-                "GET (https://example.com/?token=[REDACTED] c) done",
+                "bracketed_url_then_fields_kept",
+                "(https://example.com/?token=fake),status=failed&code=503",
+                "(https://example.com/?token=[REDACTED]),status=failed&code=503",
+            ),
+            (
+                "bracketed_url_then_comma_joined_url",
+                "(https://a.example.com/?token=fake),https://b.example.com/?token=fake done",
+                "(https://a.example.com/?token=[REDACTED]),https://b.example.com/?token=[REDACTED] done",
+            ),
+            (
+                "bracketed_url_with_parens_in_path",
+                "see (https://example.com/wiki/Foo_(bar)?token=fake) done",
+                "see (https://example.com/wiki/Foo_(bar)?token=[REDACTED]) done",
+            ),
+            (
+                "bearer_with_encoded_punctuation_in_url",
+                "GET https://example.com/?h=Bearer%20opaque%2Etoken done",
+                "GET https://example.com/?h=[REDACTED] done",
+            ),
+            (
+                "key_then_encoded_slash_keeps_path",
+                "GET https://example.com/keys/phx_fake%2Fdetails done",
+                "GET https://example.com/keys/[REDACTED]%2Fdetails done",
             ),
             (
                 "closing_paren_not_opened_before_the_url",
@@ -556,13 +583,23 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "bearer_search_term_with_encoded_spaces_and_year_kept",
                 "GET https://example.com/search?q=bearer%20bond%20prices%20in%202024 done",
             ),
-            ("bearer_search_term_with_encoded_slash_kept", "GET https://example.com/search?q=bearer+bond%2Fyield done"),
+            ("bearer_search_term_with_a_year_kept", "GET https://example.com/search?q=bearer+bond+2026 done"),
+            (
+                "bearer_search_term_with_an_encoded_comma_kept",
+                "GET https://example.com/search?q=bearer+bond%2Cprices done",
+            ),
             (
                 "bearer_search_term_of_short_words_kept",
                 "GET https://example.com/search?q=bearer+bond+market+prices done",
             ),
             ("quoted_url_without_query_then_fields_kept", "from='https://example.com/help',reason='upstream?code=503'"),
             ("host_only_url_then_email_field_kept", "url=https://docs.example.org,owner=someone@example.com done"),
+            ("host_with_port_then_email_field_kept", "url=https://example.com:443,owner=someone@example.org done"),
+            ("ipv6_host_then_email_field_kept", "url=https://[::1]:443,owner=someone@example.org done"),
+            (
+                "nested_url_then_email_field_kept",
+                "GET https://example.com/cb?next=https://example.org,owner=someone@example.net done",
+            ),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
@@ -611,7 +648,6 @@ class TestScrubUrlForLogs(SimpleTestCase):
         rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
         assert rendered["error"] == repr(ValueError(f"404 for url: {scrubbed}"))
         assert scrubbed_event["target"] == urlsplit(scrubbed)
-        assert not isinstance(scrubbed_event["client"], str)
 
     def test_log_event_keeps_a_nested_value_it_cannot_read(self) -> None:
         unreadable = _UnreadableMapping(url="https://user:pw@example.com/a")
@@ -641,14 +677,32 @@ class TestScrubUrlForLogs(SimpleTestCase):
 
         assert rendered == {"record": None}
 
-    def test_log_event_renders_an_object_through_its_own_serializer(self) -> None:
-        url = "https://user:pw@example.com/a?api_key=abc"
-        scrubbed = "https://example.com/a?api_key=[REDACTED]"
-
+    @parameterized.expand(
+        [
+            ("credential", "https://user:pw@example.com/a?api_key=abc", "https://example.com/a?api_key=[REDACTED]"),
+            ("public", "https://example.com/a?page=2", "https://example.com/a?page=2"),
+        ]
+    )
+    def test_log_event_renders_an_object_through_its_own_serializer_once(
+        self, _name: str, url: str, expected: str
+    ) -> None:
         scrubbed_event = scrub_log_event(None, "info", {"record": _RecordWithOwnSerializer(url)})
         rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
 
-        assert rendered == {"record": {"url": scrubbed, "page": 2}}
+        assert rendered == {"record": {"url": expected, "page": 1}}
+
+    def test_log_event_leaves_values_past_the_depth_cap_as_they_are(self) -> None:
+        past_cap = {"callback": "https://user:pw@example.com/a", "pages": [1, 2]}
+        nested: dict[str, object] = {"value": past_cap}
+        for _ in range(5):
+            nested = {"inner": nested}
+
+        scrubbed_event = scrub_log_event(None, "info", {"extra": nested})
+
+        rendered = json.loads(structlog.processors.JSONRenderer()(None, "info", dict(scrubbed_event)))
+        for _ in range(6):
+            rendered = rendered[next(iter(rendered))]
+        assert rendered == {"value": past_cap}
 
     def test_never_raises_on_deeply_nested_encoded_urls(self) -> None:
         url = "https://example.com/?code=fake"

@@ -1,4 +1,5 @@
 import re
+import inspect
 from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
 from typing import Any
@@ -56,10 +57,11 @@ _HYPHEN = r"(?:-|%2[Dd])"
 
 
 _ESCAPE = r"%(?!20|09|0[AaDd])[0-9A-Fa-f]{2}"
+_KEY_ESCAPE = r"%(?:3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff]|2[Dd])"
 
 
-def _body(chars: str) -> str:
-    return rf"(?:[{chars}]|{_ESCAPE})"
+def _body(chars: str, escape: str = _KEY_ESCAPE) -> str:
+    return rf"(?:[{chars}]|{escape})"
 
 
 _SECRET_SHAPES = re.compile(
@@ -72,19 +74,25 @@ _SECRET_SHAPES = re.compile(
     rf"|xox[bpa]{_HYPHEN}{_body('A-Za-z0-9-')}+"
     r")"
 )
-_BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-')}+)")
+_BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-', _ESCAPE)}+)")
+_BEARER_TOKEN_IN_URL = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s|%20|\+)+({_body('A-Za-z0-9._~/=-', _ESCAPE)}+)")
 _DIGIT = re.compile(r"[0-9]")
 _TOKEN_PUNCTUATION = re.compile(r"[._~/=-]")
-_PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
-_VALUE_IN_TEXT_STOP = re.compile(r"[,()\[\]{}]")
-_AFTER_CLOSER = re.compile(r"[\s,;]")
-_CLOSER = {"(": ")", "[": "]", "{": "}"}
-_NO_STRUCTURE = object()
-_NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&\s']*@")
+_PERCENT_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_CLOSING_BRACKET = {
+    "(": re.compile(r"\)(?=[\s,;]|\Z)"),
+    "[": re.compile(r"\](?=[\s,;]|\Z)"),
+    "{": re.compile(r"\}(?=[\s,;]|\Z)"),
+}
+_NESTED_USER_INFO = re.compile(
+    r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#&\s',]|,(?![A-Za-z_][A-Za-z0-9_.-]*=))*@"
+)
 _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
 _CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s\"<>`,;:)\]}]|\Z")
-_HOST_THEN_FIELD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^/\\?#@:,\s]*(?=,[A-Za-z_][A-Za-z0-9_.-]*=)")
+_HOST_THEN_FIELD = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?:\[[0-9A-Fa-f:.]*\]|[^/\\?#@:,\s]*)(?::[0-9]*)?(?=,[A-Za-z_][A-Za-z0-9_.-]*=)"
+)
 _PARAM_MARK = re.compile(r"[=&]")
 _JOINED_URL = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})")
 _AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
@@ -102,7 +110,6 @@ _URL_STOP = re.compile(r"[\s'\"<>`]")
 class ScrubbedValue:
     text: str
     detail: str
-    structured: object = _NO_STRUCTURE
 
     def __str__(self) -> str:
         return self.text
@@ -110,8 +117,20 @@ class ScrubbedValue:
     def __repr__(self) -> str:
         return self.detail
 
+
+@dataclass(frozen=True)
+class ScrubbedOnRender:
+    value: object
+    depth: int
+
+    def __str__(self) -> str:
+        return scrub_log_text(str(self.value))
+
+    def __repr__(self) -> str:
+        return scrub_log_text(repr(self.value))
+
     def __structlog__(self) -> object:
-        return self.detail if self.structured is _NO_STRUCTURE else self.structured
+        return _scrub_log_value(self.value.__structlog__(), self.depth)  # type: ignore[attr-defined]
 
 
 def scrub_url_for_logs(value: object) -> str:
@@ -123,7 +142,7 @@ def scrub_log_text(text: str) -> str:
         return text  # type: ignore[unreachable]
     if ":/" in text or ":\\" in text:
         text = _scrub_urls_in_text(text)
-    return _redact_secret_shapes(text, _looks_like_token)
+    return _redact_secret_shapes(text, _BEARER_TOKEN, _looks_like_token)
 
 
 def scrub_log_event(
@@ -174,7 +193,9 @@ def _scrub_readable_value(value: object, depth: int) -> object:
         url = value.geturl()
         scrubbed_url = scrub_log_text(url)
         return value if scrubbed_url == url else _parsed_like(value, scrubbed_url)
-    if depth > 0 and isinstance(value, dict):
+    if depth <= 0 and isinstance(value, dict | list | tuple):
+        return value
+    if isinstance(value, dict):
         keys = [(key, _scrub_log_value(key, 0), item) for key, item in value.items()]
         kept = {key for key, scrubbed_key, _ in keys if scrubbed_key is key or scrubbed_key == key}
         scrubbed_dict: dict[object, object] = {}
@@ -184,22 +205,22 @@ def _scrub_readable_value(value: object, depth: int) -> object:
                 scrubbed_key = _unique_key(scrubbed_key, lambda name: name in scrubbed_dict or name in kept, suffixes)
             scrubbed_dict[scrubbed_key] = _scrub_log_value(item, depth - 1)
         return scrubbed_dict
-    if depth > 0 and isinstance(value, list):
+    if isinstance(value, list):
         return [_scrub_log_value(item, depth - 1) for item in value]
-    if depth > 0 and isinstance(value, tuple):
+    if isinstance(value, tuple):
         return tuple(_scrub_log_value(item, depth - 1) for item in value)
+    if inspect.getattr_static(value, "__structlog__", None) is not None:
+        return ScrubbedOnRender(value, depth)
     try:
         shown = str(value)
         detailed = repr(value)
-        structured = value.__structlog__() if hasattr(value, "__structlog__") else _NO_STRUCTURE
     except Exception:
         return value
     scrubbed = scrub_log_text(shown)
     scrubbed_detail = scrub_log_text(detailed)
-    scrubbed_structured = structured if structured is _NO_STRUCTURE else _scrub_log_value(structured, depth)
-    if scrubbed == shown and scrubbed_detail == detailed and scrubbed_structured == structured:
+    if scrubbed == shown and scrubbed_detail == detailed:
         return value
-    return ScrubbedValue(scrubbed, scrubbed_detail, scrubbed_structured)
+    return ScrubbedValue(scrubbed, scrubbed_detail)
 
 
 def _parsed_like(value: ParseResult | SplitResult, url: str) -> object:
@@ -223,6 +244,7 @@ def _scrub_urls_in_text(text: str) -> str:
     parts = []
     position = 0
     next_space = next_at = next_stop = -1
+    closings: dict[str, int] = {}
     while (match := _URL_START.search(text, position)) is not None:
         start = match.start()
         if next_stop < start:
@@ -230,8 +252,12 @@ def _scrub_urls_in_text(text: str) -> str:
             next_stop = stop.start() if stop is not None else len(text)
         end = next_stop
         host = _HOST_THEN_FIELD.match(text, start, end)
-        if host is not None and host.end() < end:
+        if host is not None:
             end = host.end()
+        elif (opener := text[start - 1 : start]) in _CLOSING_BRACKET and (
+            closing := _closing_bracket(text, opener, match.end(), closings)
+        ) < end:
+            end = closing
         elif _authority_cut_short(url := text[start:end]):
             if next_space < end:
                 space = _WHITESPACE.search(text, end)
@@ -248,11 +274,17 @@ def _scrub_urls_in_text(text: str) -> str:
             end = next_space
         elif text.startswith('"', end):
             end -= _escaping_backslash(text, start, end)
-        closer = _CLOSER.get(text[start - 1 : start])
-        parts += [text[position:start], _scrub_url(text[start:end], in_text=True, closer=closer)]
+        parts += [text[position:start], _scrub_url(text[start:end], in_text=True)]
         position = end
     parts.append(text[position:])
     return "".join(parts)
+
+
+def _closing_bracket(text: str, opener: str, after: int, closings: dict[str, int]) -> int:
+    if closings.get(opener, -1) < after:
+        closing = _CLOSING_BRACKET[opener].search(text, after)
+        closings[opener] = closing.start() if closing is not None else len(text)
+    return closings[opener]
 
 
 def _escaping_backslash(text: str, start: int, end: int) -> int:
@@ -283,38 +315,34 @@ def _in_query_or_fragment(url: str) -> bool:
     return authority is not None and ("?" in url[authority.end() - 1 :] or "#" in url[authority.end() - 1 :])
 
 
-def _scrub_url(text: str, in_text: bool, nesting: int = 0, closer: str | None = None) -> str:
+def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
     before_fragment, hash_sign, fragment = _strip_user_info(text).partition("#")
     head, separator, query = before_fragment.partition("?")
-    scrubbed = (
-        _NESTED_USER_INFO.sub(r"\1", head) + separator + _redact_credential_params(query, nesting, in_text, closer)
-    )
+    params = separator + _redact_credential_params(query, nesting, in_text)
     if in_text and hash_sign:
-        scrubbed += hash_sign + _redact_credential_params(fragment, nesting, in_text, closer)
-    return _redact_secret_shapes(scrubbed, _url_token)
+        params += hash_sign + _redact_credential_params(fragment, nesting, in_text)
+    return _redact_secret_shapes(_NESTED_USER_INFO.sub(r"\1", head), _BEARER_TOKEN, _url_token) + _redact_secret_shapes(
+        params, _BEARER_TOKEN_IN_URL, _url_token
+    )
 
 
-def _redact_secret_shapes(text: str, is_token: Callable[[str], bool]) -> str:
+def _redact_secret_shapes(text: str, bearer: re.Pattern[str], is_token: Callable[[str], bool]) -> str:
     if "bearer" in text.lower():
-        text = _BEARER_TOKEN.sub(lambda match: REDACTED if is_token(match[1]) else match[0], text)
+        text = bearer.sub(lambda match: REDACTED if is_token(match[1]) else match[0], text)
     return _SECRET_SHAPES.sub(REDACTED, text)
 
 
 def _url_token(token: str) -> bool:
-    plain = _PERCENT_ESCAPE.sub("", token)
-    return (
-        _DIGIT.search(plain) is not None
-        or _TOKEN_PUNCTUATION.search(plain) is not None
-        or any(len(word) >= 16 for word in token.split("+"))
-    )
+    decoded = _decoded(token)
+    return len(token) >= 16 or _DIGIT.search(decoded) is not None or _TOKEN_PUNCTUATION.search(decoded) is not None
 
 
 def _looks_like_token(token: str) -> bool:
-    return len(token) >= 16 and _has_digit(token)
+    return len(token) >= 16 and _DIGIT.search(_decoded(token)) is not None
 
 
-def _has_digit(token: str) -> bool:
-    return _DIGIT.search(_PERCENT_ESCAPE.sub("", token)) is not None
+def _decoded(token: str) -> str:
+    return _PERCENT_ESCAPE.sub(lambda escape: chr(int(escape[1], 16)), token)
 
 
 def _as_text(value: object) -> str:
@@ -374,6 +402,8 @@ def _strip_user_info(text: str) -> str:
             and (fragment < 0 or following < fragment)
         ):
             at = text.rfind("@", start, _delimiter_after(text, following, special))
+            if at >= 0 and _PARAM_MARK.search(text, at + 1, _delimiter_after(text, at + 1, special)) is not None:
+                at = -1
     return text if at < 0 else text[:start] + text[at + 1 :]
 
 
@@ -383,17 +413,14 @@ def _crosses_params(text: str, end: int, following: int) -> bool:
     return _PARAM_MARK.search(text, end, following) is not None
 
 
-def _redact_credential_params(params: str, nesting: int, in_text: bool, closer: str | None) -> str:
+def _redact_credential_params(params: str, nesting: int, in_text: bool) -> str:
     if not params:
         return params
     params = _NESTED_USER_INFO.sub(r"\1", params)
-    fields = params.split("&")
-    return "&".join(
-        _redact_field(field, nesting, in_text, index == len(fields) - 1, closer) for index, field in enumerate(fields)
-    )
+    return "&".join(_redact_field(field, nesting, in_text) for field in params.split("&"))
 
 
-def _redact_field(field: str, nesting: int, in_text: bool, last: bool, closer: str | None) -> str:
+def _redact_field(field: str, nesting: int, in_text: bool) -> str:
     parts = []
     position = 0
     equals = field.find("=")
@@ -413,10 +440,10 @@ def _redact_field(field: str, nesting: int, in_text: bool, last: bool, closer: s
         name = field[position:equals]
         if _is_credential_name(name):
             parts.append(f"{name}={REDACTED}")
-            value_end = _credential_value_end(field, equals + 1, last, closer) if in_text else None
-            if value_end is None:
+            joined = _JOINED_URL.search(field, equals + 1) if in_text else None
+            if joined is None:
                 break
-            position = value_end
+            position = joined.start()
             continue
         value_start = equals + 1
         if _ENCODED_URL.match(field, value_start):
@@ -433,26 +460,6 @@ def _redact_field(field: str, nesting: int, in_text: bool, last: bool, closer: s
         parts.append(field[position : question + 1])
         position = question + 1
     return "".join(parts)
-
-
-def _credential_value_end(field: str, start: int, last: bool, closer: str | None) -> int | None:
-    depth = 0
-    for stop in _VALUE_IN_TEXT_STOP.finditer(field, start):
-        char, at = stop[0], stop.start()
-        if char == ",":
-            if _JOINED_URL.match(field, at):
-                return at
-        elif closer is None:
-            continue
-        elif _CLOSER.get(char) == closer:
-            depth += 1
-        elif char == closer:
-            following = field[at + 1 : at + 2]
-            separated = _AFTER_CLOSER.match(following) is not None if following else last
-            if depth == 0 and separated:
-                return at
-            depth = max(0, depth - 1)
-    return None
 
 
 def _is_credential_name(name: str) -> bool:
