@@ -1,6 +1,8 @@
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { dayjs } from 'lib/dayjs'
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -151,6 +153,17 @@ describe('platformAlertsLogic', () => {
 
     afterEach(() => {
         logic.unmount()
+    })
+
+    it('keeps the opened alert and the alert_id search param in step, so a link opens the drawer', async () => {
+        router.actions.push(urls.platformAlerts(), { alert_id: ALERT.id })
+        await expectLogic(logic).toMatchValues({ openedAlertId: ALERT.id })
+
+        logic.actions.setOpenedAlertId(SNOOZED.id)
+        expect(router.values.searchParams.alert_id).toEqual(SNOOZED.id)
+
+        logic.actions.setOpenedAlertId(null)
+        expect(router.values.searchParams).not.toHaveProperty('alert_id')
     })
 
     it('snoozes the alert for the given hours and shows it in the reloaded list', async () => {

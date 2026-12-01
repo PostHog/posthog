@@ -472,18 +472,24 @@ class TestStripeLatestObjectsOldestFirst:
             for i, timestamp in enumerate(timestamps)
         ]
         loaded: list[str] = []
-        runs = 0
-        with patch.object(stripe_module, "INCREMENTAL_RUN_SECONDS", run_seconds):
+        stopped_early: list[bool] = []
+        with (
+            patch.object(stripe_module, "INCREMENTAL_RUN_SECONDS", run_seconds),
+            patch.object(WebhookSourceManager, "record_catch_up_incomplete", autospec=True) as record_incomplete,
+        ):
             while rows := [
                 row for table in self._sync(resource, objects, field, watermark).items for row in table.to_pylist()
             ]:
-                runs += 1
+                stopped_early.append(record_incomplete.call_count > 0)
+                record_incomplete.reset_mock()
                 loaded.extend(row["id"] for row in rows)
                 # The pipeline stages the newest value a desc source read as the run's watermark.
                 watermark = max(row[field] for row in rows)
 
         assert sorted(loaded) == sorted(obj["id"] for obj in objects[2:])
-        assert (runs > 1) is several_runs
+        assert (len(stopped_early) > 1) is several_runs
+        # A catch-up poll that stops at its budget must say so, or the webhook takes over with rows still unread.
+        assert stopped_early == [True] * (len(stopped_early) - 1) + [False]
 
     def test_a_backlog_with_nothing_at_or_before_the_watermark_loads_in_one_run(self) -> None:
         charges: list[dict[str, Any]] = [

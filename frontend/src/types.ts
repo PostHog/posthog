@@ -5250,7 +5250,6 @@ export interface InstanceSetting {
     value_type: 'bool' | 'str' | 'int' | 'list[int]'
     description?: string
     editable: boolean
-    is_secret: boolean
 }
 
 export interface MovedInstanceSetting {
@@ -5454,6 +5453,7 @@ export const INTEGRATION_KINDS = [
     'google-pubsub',
     'google-cloud-service-account',
     'google-cloud-storage',
+    'google-admob',
     'google-ads',
     'google-analytics',
     'google-calendar',
@@ -6013,6 +6013,7 @@ export enum ActivityScope {
     SIGNAL_SOURCE_CONFIG = 'SignalSourceConfig',
     SIGNAL_TEAM_CONFIG = 'SignalTeamConfig',
     STAMPHOG_REPO_CONFIG = 'StamphogRepoConfig',
+    STAMPHOG_PROJECT_SETTINGS = 'StamphogProjectSettings',
     REVIEW_REPOSITORY = 'ReviewRepository',
     REVIEW_PROJECT_SETTINGS = 'ReviewProjectSettings',
     REVIEW_INSTALLATION_CLAIM = 'ReviewInstallationClaim',
