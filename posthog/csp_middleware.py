@@ -6,6 +6,7 @@ require a team-security review for every change to this file.
 
 import re
 import json
+import math
 import time
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 from uuid import UUID
@@ -67,17 +68,31 @@ def parse_posthog_js_session(cookie: str) -> PosthogJsSession | None:
         last_activity_ms, session_id, started_ms = json.loads(unquote(cookie))["$sesid"]
 
         # The browser controls the cookie and the id lands in a response header, so only a UUID passes.
-        return PosthogJsSession(
+        session = PosthogJsSession(
             id=str(UUID(session_id)),
             last_activity_ms=float(last_activity_ms),
             started_ms=float(started_ms),
         )
-    except (ValueError, TypeError, KeyError, AttributeError):
+    # A cookie-sized integer can overflow a float, and deeply nested JSON exhausts the recursion limit.
+    # Both must give None here, because an exception would turn every HTML response into a 500.
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
         return None
+
+    # json.loads accepts Infinity and NaN, and an infinite last activity would keep a session live forever.
+    if not (math.isfinite(session.last_activity_ms) and math.isfinite(session.started_ms)):
+        return None
+
+    return session
 
 
 def posthog_js_session_id(request: HttpRequest, report_endpoint: str) -> str | None:
-    """The live posthog-js session in this browser for the project that `report_endpoint` reports to."""
+    """The live posthog-js session in this browser for the project that `report_endpoint` reports to.
+
+    This is best effort, because the header is fixed when the document loads and the server sees only
+    the cookie. A session that posthog-js rotates later in the same document keeps the old id. When
+    another subdomain wrote a different session to the shared cookie, the app keeps its localStorage
+    session, so that document's reports join the other subdomain's recording.
+    """
     # posthog-js names its cookie after the project token, so only that project's session is read.
     token = dict(parse_qsl(urlsplit(report_endpoint).query)).get("token")
     cookie = request.COOKIES.get(f"ph_{token}_posthog") if token else None

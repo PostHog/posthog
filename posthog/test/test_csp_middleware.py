@@ -754,6 +754,9 @@ class TestPosthogJsSession(SimpleTestCase):
             # The browser controls the cookie and the id ends up in the policy header.
             ("id_that_adds_a_directive", _sesid_cookie([NOW_MS, "x; script-src *", NOW_MS]), None),
             ("timestamp_that_is_not_a_number", _sesid_cookie(["soon", SESSION_ID, NOW_MS]), None),
+            ("timestamp_too_large_for_a_float", _sesid_cookie([10**309, SESSION_ID, NOW_MS]), None),
+            ("infinite_timestamp", _sesid_cookie([float("inf"), SESSION_ID, NOW_MS]), None),
+            ("deeply_nested_json", quote("[" * 100_000), None),
             ("too_few_items", _sesid_cookie([NOW_MS, SESSION_ID]), None),
             ("no_session_yet", quote(json.dumps({"distinct_id": "someone"})), None),
             ("json_that_is_not_an_object", quote(json.dumps([NOW_MS, SESSION_ID, NOW_MS])), None),
