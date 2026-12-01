@@ -111,7 +111,7 @@ describe('MessageDelivery', () => {
 
     const rowOf = async (messageId: string): Promise<DeliveryRow | undefined> => {
         const result = await pool.query<DeliveryRow>(
-            `SELECT state, unknown_by, failed_reason, attempts, provider_message_id, job_id, settled_at
+            `SELECT state, unknown_by, failed_reason, attempts, provider_message_id, job_id, settled_at::text AS settled_at
              FROM cyclotron_email_deliveries WHERE message_id = $1`,
             [messageId]
         )
