@@ -97,8 +97,11 @@ def test_formatters_scrub_credential_urls(formatter_name, get_logger) -> None:
     try:
         try:
             raise ValueError(f"404 for url: {url}")
-        except ValueError:
-            get_logger(name).exception("fetching %s", url)
+        except ValueError as error:
+            if get_logger is structlog.get_logger:
+                get_logger(name).exception("fetching %s", url, url=url, error=error)
+            else:
+                get_logger(name).exception("fetching %s", url)
     finally:
         stdlib_logger.removeHandler(handler)
 

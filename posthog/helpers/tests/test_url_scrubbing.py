@@ -1,4 +1,5 @@
 import re
+from collections import OrderedDict
 
 from django.test import SimpleTestCase
 
@@ -9,7 +10,7 @@ from hypothesis import (
 )
 from parameterized import parameterized
 
-from posthog.helpers.url_scrubbing import scrub_log_text, scrub_url_for_logs
+from posthog.helpers.url_scrubbing import scrub_log_event, scrub_log_text, scrub_url_for_logs
 
 SAFE_WORDS = [
     "Function",
@@ -87,6 +88,16 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ("slash_in_password", "postgres://u:ab/cd@example.com/db", "postgres://example.com/db"),
             ("question_mark_in_password", "redis://:pa?ss@example.com", "redis://example.com"),
             ("hash_in_password", "redis://:pa#ss@example.com/0", "redis://example.com/0"),
+            (
+                "nested_user_info_in_query",
+                "https://proxy.example.com/?url=https://user:pw@db.example.com/x",
+                "https://proxy.example.com/?url=https://db.example.com/x",
+            ),
+            (
+                "nested_query_in_param",
+                "https://example.com/?next=https://example.org/?token=demo",
+                "https://example.com/?next=https://example.org/?token=[REDACTED]",
+            ),
             (
                 "tab_in_port_kept",
                 "https://example.com:8\t0/p?email=person@example.org&token=demo",
@@ -263,6 +274,11 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done",
                 "redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done",
             ),
+            (
+                "routed_fragment",
+                "open https://example.com/#/callback?access_token=demo now",
+                "open https://example.com/#/callback?access_token=[REDACTED] now",
+            ),
             ("backslash_user_info", "GET https:\\\\user:pw@example.com/a failed", "GET https:\\\\example.com/a failed"),
             (
                 "tab_in_scheme_user_info",
@@ -303,6 +319,8 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             ("url_then_punctuation", "Read the docs (see https://posthog.com/docs/cdp)."),
             ("fragment_then_fields", "Read (https://example.com/help#setup),status=failed"),
+            ("fragment_path_at", "https://example.com/#next=https://docs.example.com/users//alice@example.com"),
+            ("fragment_login_hint", "https://example.com/cb#next=https://app.example.com&login_hint=user@example.org"),
             ("non_url_schemes", "mailto:someone@example.com and file:///build@cache/report.log"),
             ("unicode_and_emoji", "🦔 café 日本語 https://example.com/日本?q=café"),
             ("empty", ""),
@@ -314,6 +332,17 @@ class TestScrubUrlForLogs(SimpleTestCase):
     @parameterized.expand([("none", None), ("int", 42), ("bytes", b"https://u:p@example.com")])
     def test_log_text_passes_a_non_string_through(self, _name: str, value: object) -> None:
         assert scrub_log_text(value) is value  # type: ignore[arg-type]
+
+    def test_log_event_scrubs_keys_and_values_of_nested_mappings(self) -> None:
+        url = "https://user:pw@example.com/a?api_key=abc"
+        scrubbed = "https://example.com/a?api_key=[REDACTED]"
+        event = {"event": url, "request": OrderedDict({url: [url]}), "count": 3}
+
+        assert scrub_log_event(None, "info", event) == {
+            "event": scrubbed,
+            "request": {scrubbed: [scrubbed]},
+            "count": 3,
+        }
 
     @hypothesis_settings(max_examples=300, derandomize=True, deadline=None)
     @given(text=SAFE_TEXT)

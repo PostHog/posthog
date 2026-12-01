@@ -1,3 +1,4 @@
+import io
 import json
 import uuid
 import random
@@ -295,18 +296,45 @@ async def test_logger_formats_positional_args(log_capture):
 async def test_logger_scrubs_credential_urls(log_capture):
     logger = structlog.get_logger("test_logger_scrubs_credential_urls")
     url = "https://user:pw@example.com/a?api_key=abc"
+    scrubbed = "https://example.com/a?api_key=[REDACTED]"
 
     try:
         raise ValueError(f"404 for url: {url}")
-    except ValueError:
-        logger.exception("Fetching %s", url, request={"url": url})
+    except ValueError as error:
+        logger.exception("Fetching %s", url, request={"url": url}, error=error)
 
     (entry,) = log_capture.write_entries
     entry_dict = json.loads(entry)
-    scrubbed = "https://example.com/a?api_key=[REDACTED]"
     assert entry_dict["msg"] == f"Fetching {scrubbed}"
     assert entry_dict["request"] == {"url": scrubbed}
+    assert entry_dict["error"] == f"ValueError('404 for url: {scrubbed}')"
     assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
+
+
+def test_logger_scrubs_before_the_otel_mirror_and_on_the_console():
+    mirrored: list[dict] = []
+
+    def mirror(logger, method_name, event_dict):
+        mirrored.append(dict(event_dict))
+        return event_dict
+
+    console = io.StringIO()
+    with override_settings(TEST=True):
+        configure_logger(otel_log_mirror=mirror, file=console, cache_logger_on_first_use=False)
+    url = "https://user:pw@example.com/a?api_key=abc"
+    scrubbed = "https://example.com/a?api_key=[REDACTED]"
+
+    error = ValueError(f"404 for url: {url}")
+    structlog.get_logger("test_logger_scrubs_before_the_otel_mirror").error("Fetching %s", url, url=url, exc_info=error)
+
+    assert mirrored[0]["event"] == f"Fetching {scrubbed}"
+    assert mirrored[0]["url"] == scrubbed
+    output = console.getvalue()
+    assert "\x1b[" in output
+    assert f"ValueError: 404 for url: {scrubbed}" in output
+    assert scrubbed in output
+    assert "api_key=abc" not in output
+    assert "user:pw" not in output
 
 
 @dataclasses.dataclass

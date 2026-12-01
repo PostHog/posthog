@@ -70,7 +70,10 @@ _SECRET_SHAPES = re.compile(
 )
 _BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-')}+)")
 _DIGIT = re.compile(r"[0-9]")
-_NESTED_USER_INFO = re.compile(r"([/\\]{2})[^/\\?#@]*@")
+_NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#@&\s]*@")
+_PARAM_SEPARATOR = re.compile(r"([&?])")
+_ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+_JSON_SCALARS = (bool, int, float, type(None))
 _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
 
 
@@ -90,24 +93,41 @@ def scrub_log_event(
     _logger: object, _method_name: str, event_dict: MutableMapping[str, Any]
 ) -> MutableMapping[str, Any]:
     for key, value in event_dict.items():
-        event_dict[key] = _scrub_log_value(value, depth=2)
+        if key != "exc_info":
+            event_dict[key] = _scrub_log_value(value, depth=2)
     return event_dict
 
 
 def scrub_rendered_log(_logger: object, _method_name: str, rendered: Any) -> Any:
-    return scrub_log_text(rendered)
+    if not isinstance(rendered, str) or "\x1b" not in rendered:
+        return scrub_log_text(rendered)
+    return "".join(_scrub_colored_line(line) for line in rendered.splitlines(keepends=True))
+
+
+def _scrub_colored_line(line: str) -> str:
+    # Highlighters color a URL's parts separately, so scrub the line without its escape codes.
+    plain = _ANSI_ESCAPE.sub("", line)
+    scrubbed = scrub_log_text(plain)
+    return line if scrubbed == plain else scrubbed
 
 
 def _scrub_log_value(value: object, depth: int) -> object:
     if isinstance(value, str):
         return scrub_log_text(value)
-    if depth > 0 and type(value) is dict:
-        return {key: _scrub_log_value(item, depth - 1) for key, item in value.items()}
-    if depth > 0 and type(value) is list:
+    if isinstance(value, _JSON_SCALARS):
+        return value
+    if depth > 0 and isinstance(value, dict):
+        return {_scrub_log_value(key, 0): _scrub_log_value(item, depth - 1) for key, item in value.items()}
+    if depth > 0 and isinstance(value, list):
         return [_scrub_log_value(item, depth - 1) for item in value]
-    if depth > 0 and type(value) is tuple:
+    if depth > 0 and isinstance(value, tuple):
         return tuple(_scrub_log_value(item, depth - 1) for item in value)
-    return value
+    try:
+        text = repr(value)
+    except Exception:
+        return value
+    scrubbed = scrub_log_text(text)
+    return value if scrubbed == text else scrubbed
 
 
 def _scrub_url(text: str, keep_fragment: bool) -> str:
@@ -115,7 +135,7 @@ def _scrub_url(text: str, keep_fragment: bool) -> str:
     head, separator, query = before_fragment.partition("?")
     scrubbed = head + separator + _redact_credential_params(query)
     if keep_fragment and hash_sign:
-        scrubbed += hash_sign + _redact_credential_params(_NESTED_USER_INFO.sub(r"\1", fragment))
+        scrubbed += hash_sign + _redact_credential_params(fragment)
     return _redact_secret_shapes(scrubbed)
 
 
@@ -183,8 +203,11 @@ def _strip_user_info(text: str) -> str:
     return text if at < 0 else text[:start] + text[at + 1 :]
 
 
-def _redact_credential_params(query: str) -> str:
-    return "&".join(_redact_param(param) for param in query.split("&")) if query else query
+def _redact_credential_params(params: str) -> str:
+    if not params:
+        return params
+    params = _NESTED_USER_INFO.sub(r"\1", params)
+    return "".join(_redact_param(part) for part in _PARAM_SEPARATOR.split(params))
 
 
 def _redact_param(param: str) -> str:
