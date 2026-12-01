@@ -423,12 +423,13 @@ impl FlagsCanonicalLogLine {
             .map(|host| truncate_chars(host, 512));
         let distinct_id = self.distinct_id.as_deref().map(loggable_distinct_id);
         let anon_distinct_id = self.anon_distinct_id.as_deref().map(loggable_distinct_id);
+        let device_id = self.device_id.as_deref().map(loggable_distinct_id);
 
         tracing::info!(
             request_id = %self.request_id,
             team_id = self.team_id,
             distinct_id = distinct_id.as_deref(),
-            device_id = self.device_id.as_deref(),
+            device_id = device_id.as_deref(),
             anon_distinct_id = anon_distinct_id.as_deref(),
             ip = %self.ip,
             user_agent = user_agent,

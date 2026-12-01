@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-const SECRET_KEY_PREFIXES: [&str; 6] = ["phx_", "phs_", "pha_", "phr_", "phh_", "phe_"];
+const SECRET_KEY_PREFIXES: [&str; 7] = ["phx_", "phs_", "pha_", "phr_", "phh_", "phe_", "phvt_"];
 
 /// Redacts a token for safe logging, showing only a prefix and suffix.
 pub fn redact_token(token: &str) -> String {
@@ -66,7 +66,7 @@ mod tests {
     #[rstest]
     #[case("phx_abcdefghijklmnop", "phx_<redacted>")]
     #[case("phs_abcdefghijklmnop", "phs_<redacted>")]
-    #[case("phe_abcdefghijklmnop", "phe_<redacted>")]
+    #[case("phvt_abcdefghijklmnop", "phvt_<redacted>")]
     #[case("phc_abcdefghijklmnop", "phc_abcdefghijklmnop")]
     #[case("user_phx_123", "user_phx_123")]
     fn test_loggable_distinct_id(#[case] distinct_id: &str, #[case] logged: &str) {
