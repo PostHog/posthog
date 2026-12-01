@@ -905,9 +905,17 @@ describe('broadcastWizardLogic', () => {
             saved: 0,
             deleted: [],
         },
+        {
+            outcome: 'takes it back when another tab launched during the write',
+            editedElsewhere: false,
+            otherTabSchedules: [{ id: 'removed-by-launch' }],
+            launchedDuringWrite: true,
+            saved: 0,
+            deleted: ['removed-by-launch', 'schedule-1'],
+        },
     ])(
         'on a send time picked on the schedule step, $outcome',
-        async ({ editedElsewhere, otherTabSchedules, saved, deleted }) => {
+        async ({ editedElsewhere, otherTabSchedules, launchedDuringWrite, saved, deleted }) => {
             const createdSchedules: Record<string, any>[] = []
             const deletedSchedules: string[] = []
             useMocks({
@@ -915,13 +923,16 @@ describe('broadcastWizardLogic', () => {
                     '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
                         const body = (await request.json()) as Record<string, any>
                         createdSchedules.push(body)
+                        if (launchedDuringWrite) {
+                            latest = { ...latest, status: 'active' }
+                        }
                         return [201, { id: 'schedule-1', ...body }]
                     },
                 },
                 delete: {
                     '/api/projects/:team_id/hog_flows/:id/schedules/:schedule_id/': ({ params }) => {
                         deletedSchedules.push(String(params.schedule_id))
-                        return [204]
+                        return [params.schedule_id === 'removed-by-launch' ? 404 : 204]
                     },
                 },
             })
@@ -941,7 +952,7 @@ describe('broadcastWizardLogic', () => {
             logic.actions.setSendAt(sendAt)
             await expectLogic(logic).toFinishAllListeners()
 
-            expect(createdSchedules).toHaveLength(saved)
+            expect(createdSchedules).toHaveLength(launchedDuringWrite ? 1 : saved)
             expect(deletedSchedules).toEqual(deleted)
             expect(logic.values.broadcast?.schedules).toHaveLength(saved)
         }
@@ -1108,7 +1119,7 @@ describe('broadcastWizardLogic', () => {
         }
     })
 
-    it('removes a schedule another tab saved when the broadcast launches', async () => {
+    it('removes schedules another tab saved before or during the launch', async () => {
         latest = {
             ...savedBroadcast({ name: '', subject: 'Spring sale', updatedAt: '2026-09-24T10:00:00Z' }),
             schedules: [{ id: 'saved-in-another-tab' } as any],
@@ -1120,12 +1131,18 @@ describe('broadcastWizardLogic', () => {
             patch: {
                 '/api/projects/:team_id/hog_flows/:id/': async ({ request }) => {
                     const { status } = (await request.json()) as { status?: string }
+                    // Another tab's autosave lands after the launch read the schedules it replaces.
+                    latest = {
+                        ...latest,
+                        schedules: [...(latest.schedules ?? []), { id: 'saved-during-launch' } as any],
+                    }
                     return [200, { ...latest, status: status ?? latest.status }]
                 },
             },
             delete: {
                 '/api/projects/:team_id/hog_flows/:id/schedules/:schedule_id/': ({ params }) => {
                     deletedSchedules.push(String(params.schedule_id))
+                    latest = { ...latest, schedules: latest.schedules?.filter((s) => s.id !== params.schedule_id) }
                     return [204]
                 },
             },
@@ -1142,7 +1159,7 @@ describe('broadcastWizardLogic', () => {
 
         await expectLogic(logic, () => logic.actions.launchBroadcast()).toDispatchActions(['launchBroadcastFinished'])
 
-        expect(deletedSchedules).toEqual(['saved-in-another-tab'])
+        expect(deletedSchedules).toEqual(['saved-in-another-tab', 'saved-during-launch'])
     })
 
     it('refreshes the realtime cohort status until the cohort is ready, past a failed check', async () => {
