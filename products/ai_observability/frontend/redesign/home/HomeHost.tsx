@@ -15,7 +15,9 @@ import { InstrumentationRow } from './components/InstrumentationRow'
 import { KpiTileChartPanel } from './components/KpiTileChartPanel'
 import { KpiTileRow } from './components/KpiTileRow'
 import { OpenDashboardLink } from './components/OpenDashboardLink'
+import { ToReviewSection } from './components/ToReviewSection'
 import { homeLogic } from './homeLogic'
+import { homeToReviewLogic } from './homeToReviewLogic'
 
 const FALLBACK_PEOPLE_DOCS_URL = shellDocsUrl({ tab: 'people', scope: null })
 
@@ -39,6 +41,8 @@ export function HomeHost(): JSX.Element {
         expensivePeopleViewAllHref,
     } = useValues(logic)
     const { loadMetrics, loadExpensivePeoplePage, toggleChart, closeChart } = useActions(logic)
+    const toReview = useValues(homeToReviewLogic)
+    const { loadToReview } = useActions(homeToReviewLogic)
     const { timezone } = useValues(teamLogic)
     const { checklist, checklistBusy, checklistLoading, pendingCheckKey, refreshFailed } =
         useValues(instrumentationChecklistLogic)
@@ -105,6 +109,18 @@ export function HomeHost(): JSX.Element {
                     onRetry={loadExpensivePeoplePage}
                     personHref={expensivePersonHref}
                     viewAllHref={expensivePeopleViewAllHref}
+                />
+            }
+            toReview={
+                <ToReviewSection
+                    items={toReview.items}
+                    loading={toReview.itemsLoading}
+                    failure={toReview.failure}
+                    previews={toReview.previews}
+                    people={toReview.people}
+                    onRetry={loadToReview}
+                    traceHref={toReview.traceHref}
+                    viewAllHref={toReview.viewAllHref}
                 />
             }
             instrumentation={
