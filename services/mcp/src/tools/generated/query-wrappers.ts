@@ -493,7 +493,19 @@ const BaseMathType = z.enum([
 
 const FunnelMathType = z.enum(['total', 'first_time_for_user', 'first_time_for_user_with_filters'])
 
-const PropertyMathType = z.enum(['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99'])
+const PropertyMathType = z.enum([
+    'avg',
+    'sum',
+    'min',
+    'max',
+    'median',
+    'p75',
+    'p90',
+    'p95',
+    'p99',
+    'custom_percentile',
+    'trimmed_mean',
+])
 
 const CountPerActorMathType = z.enum([
     'avg_count_per_actor',
@@ -504,6 +516,8 @@ const CountPerActorMathType = z.enum([
     'p90_count_per_actor',
     'p95_count_per_actor',
     'p99_count_per_actor',
+    'custom_percentile_count_per_actor',
+    'trimmed_mean_count_per_actor',
 ])
 
 const GroupMathType = z.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group'])
@@ -548,8 +562,26 @@ const AssistantTrendsEventsNode = z.object({
         )
         .optional(),
     math_multiplier: z.coerce.number().optional(),
+    math_percentile: z.coerce
+        .number()
+        .describe(
+            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+        )
+        .optional(),
     math_property: z.string().optional(),
     math_property_type: z.string().optional(),
+    math_trim_lower_percentile: z.coerce
+        .number()
+        .describe(
+            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+        )
+        .optional(),
+    math_trim_upper_percentile: z.coerce
+        .number()
+        .describe(
+            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+        )
+        .optional(),
     name: z.string().optional(),
     optionalInFunnel: z.coerce.boolean().optional(),
     properties: z.array(AssistantPropertyFilter).optional(),
@@ -569,8 +601,26 @@ const AssistantTrendsActionsNode = z.object({
         )
         .optional(),
     math_multiplier: z.coerce.number().optional(),
+    math_percentile: z.coerce
+        .number()
+        .describe(
+            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+        )
+        .optional(),
     math_property: z.string().optional(),
     math_property_type: z.string().optional(),
+    math_trim_lower_percentile: z.coerce
+        .number()
+        .describe(
+            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+        )
+        .optional(),
+    math_trim_upper_percentile: z.coerce
+        .number()
+        .describe(
+            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+        )
+        .optional(),
     name: z.string().describe('Action name from the plan.'),
     optionalInFunnel: z.coerce.boolean().optional(),
     properties: z.array(AssistantPropertyFilter).optional(),

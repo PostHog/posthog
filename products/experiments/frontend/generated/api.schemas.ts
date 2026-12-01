@@ -1381,6 +1381,8 @@ export const PropertyMathTypeApi = {
     P90: 'p90',
     P95: 'p95',
     P99: 'p99',
+    CustomPercentile: 'custom_percentile',
+    TrimmedMean: 'trimmed_mean',
 } as const
 
 export type CountPerActorMathTypeApi = (typeof CountPerActorMathTypeApi)[keyof typeof CountPerActorMathTypeApi]
@@ -1394,6 +1396,8 @@ export const CountPerActorMathTypeApi = {
     P90CountPerActor: 'p90_count_per_actor',
     P95CountPerActor: 'p95_count_per_actor',
     P99CountPerActor: 'p99_count_per_actor',
+    CustomPercentileCountPerActor: 'custom_percentile_count_per_actor',
+    TrimmedMeanCountPerActor: 'trimmed_mean_count_per_actor',
 } as const
 
 export type GroupMathTypeApi = (typeof GroupMathTypeApi)[keyof typeof GroupMathTypeApi]
@@ -1647,9 +1651,15 @@ export interface EventsNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
+    /** Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging. */
+    math_trim_lower_percentile?: number | null
+    /** Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging. */
+    math_trim_upper_percentile?: number | null
     name?: string | null
     optionalInFunnel?: boolean | null
     /** Columns to order by */
@@ -1736,9 +1746,15 @@ export interface ActionsNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
+    /** Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging. */
+    math_trim_lower_percentile?: number | null
+    /** Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging. */
+    math_trim_upper_percentile?: number | null
     name?: string | null
     optionalInFunnel?: boolean | null
     /** Properties configurable in the interface */
@@ -1824,9 +1840,15 @@ export interface ExperimentDataWarehouseNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
+    /** Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging. */
+    math_trim_lower_percentile?: number | null
+    /** Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging. */
+    math_trim_upper_percentile?: number | null
     name?: string | null
     optionalInFunnel?: boolean | null
     /** Properties configurable in the interface */

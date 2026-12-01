@@ -831,6 +831,8 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
+                                                'trimmed_mean',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -841,6 +843,8 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
+                                                'trimmed_mean_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -877,6 +881,12 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -1046,6 +1056,18 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         ])
                                         .optional(),
                                     math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                                    math_trim_lower_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                                        ),
+                                    math_trim_upper_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                                        ),
                                     name: zod.string(),
                                     optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                                     orderBy: zod
@@ -1490,6 +1512,8 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
+                                                'trimmed_mean',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -1500,6 +1524,8 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
+                                                'trimmed_mean_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -1536,6 +1562,12 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -1705,6 +1737,18 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         ])
                                         .optional(),
                                     math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                                    math_trim_lower_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                                        ),
+                                    math_trim_upper_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                                        ),
                                     name: zod.string(),
                                     optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                                     properties: zod
@@ -2148,6 +2192,8 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
+                                                'trimmed_mean',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -2158,6 +2204,8 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
+                                                'trimmed_mean_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -2194,6 +2242,12 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -2363,6 +2417,18 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         ])
                                         .optional(),
                                     math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                                    math_trim_lower_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                                        ),
+                                    math_trim_upper_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                                        ),
                                     name: zod.string(),
                                     optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                                     properties: zod
@@ -3809,6 +3875,8 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
+                                                'trimmed_mean',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -3819,6 +3887,8 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
+                                                'trimmed_mean_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -3855,6 +3925,12 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -4024,6 +4100,18 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         ])
                                         .optional(),
                                     math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                                    math_trim_lower_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                                        ),
+                                    math_trim_upper_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                                        ),
                                     name: zod.string(),
                                     optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                                     orderBy: zod
@@ -4468,6 +4556,8 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
+                                                'trimmed_mean',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -4478,6 +4568,8 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
+                                                'trimmed_mean_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -4514,6 +4606,12 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -4683,6 +4781,18 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         ])
                                         .optional(),
                                     math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                                    math_trim_lower_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                                        ),
+                                    math_trim_upper_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                                        ),
                                     name: zod.string(),
                                     optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                                     properties: zod
@@ -5126,6 +5236,8 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
+                                                'trimmed_mean',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -5136,6 +5248,8 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
+                                                'trimmed_mean_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -5172,6 +5286,12 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -5341,6 +5461,18 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         ])
                                         .optional(),
                                     math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                                    math_trim_lower_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                                        ),
+                                    math_trim_upper_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                                        ),
                                     name: zod.string(),
                                     optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                                     properties: zod
