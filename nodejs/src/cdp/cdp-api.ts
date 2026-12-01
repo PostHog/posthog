@@ -3,6 +3,7 @@ import express from 'ultimate-express'
 import { z } from 'zod'
 
 import { ModifiedRequest } from '~/common/api/router'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
@@ -14,6 +15,7 @@ import {
     resolveLogTransformationInputs,
 } from '~/logs/transformations/hog-log-exec'
 import { PluginEvent } from '~/plugin-scaffold'
+import type { ValueMatcher } from '~/types'
 
 import {
     HealthCheckResult,
@@ -161,6 +163,9 @@ import { PosthogJwtAudience } from './utils/jwt-utils'
 import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
+
+// Code send fields that each team gets only once its email workers can send them.
+const CALLER_EMAIL_FIELDS = ['headers'] as const
 
 // Allowlist of safe content types for webhook responses to prevent XSS
 const SAFE_CONTENT_TYPES = new Set([
@@ -418,6 +423,7 @@ export class CdpApi {
     private manageTransactionalEmailJwt: ScopedServiceJwt
     private transactionalEmailBatchCapacity: BatchCapacity
     private attachmentUploads: AttachmentUploads
+    private callerEmailFieldsTeams: ValueMatcher<number>
     private emailSuppressionService: EmailSuppressionService
     private emailValidationService: EmailValidationService
     private teamWorkflowsConfigService: TeamWorkflowsConfigService
@@ -523,6 +529,7 @@ export class CdpApi {
             teams: config.CDP_EMAIL_ATTACHMENTS_TEAMS,
             maxBytesPerTeamDay: config.CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY,
         })
+        this.callerEmailFieldsTeams = buildIntegerMatcher(config.CDP_EMAIL_CALLER_FIELDS_TEAMS, true)
         // The same workers that wake parked steps wake parked batch resolvers, so they share the
         // key. The audience keeps a step-resume token from waking a batch, and the reverse.
         this.resumeBatchJwt = new ScopedServiceJwt(
@@ -1574,6 +1581,11 @@ export class CdpApi {
                 const references = send?.attachments ?? []
                 if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
                     return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
+                }
+                const callerField = CALLER_EMAIL_FIELDS.find((field) => send?.[field])
+                if (callerField && !this.callerEmailFieldsTeams(parseInt(req.params.team_id))) {
+                    const issue = { code: 'unrecognized_keys', path: ['send'], keys: [callerField] }
+                    return reply('field_not_accepted', 400, { error: JSON.stringify([issue]) })
                 }
 
                 stages.start('load')

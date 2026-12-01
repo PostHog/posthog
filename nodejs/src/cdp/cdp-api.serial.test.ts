@@ -29,6 +29,7 @@ import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { setupExpressApp } from '~/common/api/router'
 import { KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { APP_METRICS_OUTPUT } from '~/common/outputs'
 import { PersonReadRepository } from '~/common/persons/repositories/person-repository'
@@ -3661,6 +3662,30 @@ describe('CDP API', () => {
                 expect(res.status).toEqual(400)
                 expect(await outcomeCount('invalid_request')).toEqual(invalidBefore + 1)
                 expect(await queuedSends(hogFlow.id)).toEqual([])
+            })
+
+            it.each([
+                ['off the caller fields allowlist', '', 400, []],
+                ['on the caller fields allowlist', '*', 202, [{ 'X-Entity-Ref-ID': 'order-1' }]],
+            ])('answers a code send with headers from a team %s', async (_desc, teams, status, queuedHeaders) => {
+                const allowlist = api['callerEmailFieldsTeams']
+                api['callerEmailFieldsTeams'] = buildIntegerMatcher(teams, true)
+                try {
+                    const send = { ...codeSend, headers: { 'X-Entity-Ref-ID': 'order-1' } }
+
+                    const res = await sendAccepted(hogFlow.id, { ...body, send })
+
+                    expect(res.status).toEqual(status)
+                    if (status === 400) {
+                        expect(parseJSON(res.body.error)).toEqual([
+                            { code: 'unrecognized_keys', path: ['send'], keys: ['headers'] },
+                        ])
+                    }
+                    const queued = (await queuedSends(hogFlow.id)) as { headers?: unknown }[]
+                    expect(queued.map((queuedSend) => queuedSend.headers)).toEqual(queuedHeaders)
+                } finally {
+                    api['callerEmailFieldsTeams'] = allowlist
+                }
             })
 
             it('refuses a send in an archived category that is no retry of an accepted send', async () => {
