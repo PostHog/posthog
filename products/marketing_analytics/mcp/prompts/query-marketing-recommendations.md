@@ -40,6 +40,8 @@ Present the results as suggestions for the user to evaluate, not as instructions
 
 A cost per conversion is judged only from 30 conversions in the selected dates. This applies to a campaign's own CPA as a benchmark for its search terms, and to `review_campaign`, `review_ad_group`, `scale_campaign`, `budget_constrained` and `search_settings`. A campaign with no conversions at all is still judged on its spend. The account's own non-brand CPA, the benchmark for campaigns and search terms without a target CPA or enough conversions of their own, has no minimum. Small accounts may get no CPA recommendations.
 
+Brand searches are the ones that name the brand, or that behave like brand searches in Search Console (the site ranks near the top and gets a high share of the clicks). The brand is read from the Search Console site's domain unless the project saved `brand_names` in `marketing_analytics_config`, which replace the domain and match as whole words, joined or not, ignoring case, accents and punctuation. When brand searches are counted wrong, such as a brand that differs from the domain, suggest saving `brand_names`; read them with `project-get` and change them with `project-settings-update` only when the user asks.
+
 An empty result means no rule fired, or the project has no synced Google Ads `campaign` and `campaign_stats` tables. Call `marketing-analytics-data-sources` to tell the two apart.
 
 # Example

@@ -6,6 +6,7 @@ from parameterized import parameterized
 
 from posthog.schema import MarketingAnalyticsRecommendationResolution
 
+from products.marketing_analytics.backend.hogql_queries.brand_matcher import BrandMatcher
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
     PER_RULE_LIMIT,
     SEARCH_CONSOLE_PERFORMANCE_URL,
@@ -32,7 +33,6 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     SpendChange,
     TermKeywordStats,
     apply_resolutions,
-    brands_from_site_urls,
     dedupe_account_agnostic_rules,
     hidden_search_spend,
     recommend,
@@ -593,7 +593,67 @@ class TestMarketingRecommendations(SimpleTestCase):
         ]
     )
     def test_brand_comes_from_the_registrable_domain(self, _name: str, site_url: str, expected: set[str]) -> None:
-        assert brands_from_site_urls([site_url]) == expected
+        assert BrandMatcher.resolve(None, [site_url]).compact_names == expected
+
+    @parameterized.expand(
+        [
+            ("site_domain_when_nothing_is_saved", None, "myexample pricing", "example"),
+            ("site_domain_misspelled", None, "exampel", "example", False),
+            ("saved_names_replace_the_site_domain", ["Acme"], "example pricing", None),
+            ("accents_and_case", ["Café Olé"], "cafe ole precios", "Café Olé"),
+            ("hyphen_searched_as_words", ["Coca-Cola"], "coca cola zero", "Coca-Cola"),
+            ("hyphen_searched_joined", ["Coca-Cola"], "cocacola zero", "Coca-Cola"),
+            ("apostrophe_searched_joined", ["McDonald's"], "mcdonalds menu", "McDonald's"),
+            ("joined_form_of_a_spaced_name", ["post hog"], "posthog pricing", "post hog"),
+            ("spaced_form", ["post hog"], "post hog pricing", "post hog"),
+            ("part_of_another_word", ["hub"], "github pricing", None),
+            ("short_name_has_no_misspellings", ["acme"], "acne", None),
+            ("long_name_misspelled", ["example"], "exampel", "example", False),
+            ("empty_list_names_no_brand", [], "example", None),
+        ]
+    )
+    def test_brand_matcher_spells_saved_names_as_whole_words(
+        self, _name: str, brand_names: list[str] | None, term: str, expected: str | None, exact: bool = True
+    ) -> None:
+        matcher = BrandMatcher.resolve(brand_names, ["sc-domain:example.com"])
+        spelled, named = matcher.spelled_by(term), matcher.named_in(term)
+
+        assert (spelled.name if spelled else None) == expected
+        assert (named.name if named else None) == (expected if exact else None)
+
+    @parameterized.expand(
+        [
+            ("site_domain", None, "acme pricing", None, None),
+            ("saved_brand_name", ("acme",), "acme pricing", 'Add "acme" as a negative keyword', '"acme"'),
+            (
+                "joined_form_of_a_spaced_name",
+                ("Acme Labs",),
+                "acmelabs pricing",
+                'Add "Acme Labs" as a negative keyword',
+                '"Acme Labs"\n"acmelabs"',
+            ),
+        ]
+    )
+    def test_saved_brand_names_decide_which_searches_leak_brand(
+        self,
+        _name: str,
+        brand_names: tuple[str, ...] | None,
+        term: str,
+        action: str | None,
+        negatives: str | None,
+    ) -> None:
+        campaign = _campaign(id="generic", name="Generic", cost=2000, conversions=20)
+        terms = (
+            _term(term, "generic", cost=800, conversions=1),
+            _term("product analytics", "generic", cost=1200, conversions=19),
+        )
+        settings = replace(LOW_DATA_SETTINGS, brand_names=brand_names)
+
+        leaks = [rec for rec in recommend(_inputs((campaign,), terms, settings=settings)) if rec.rule == "brand_leak"]
+
+        assert [rec.action for rec in leaks] == ([action] if action else [])
+        if negatives:
+            assert [step.copyValue for step in leaks[0].steps or [] if step.copyValue] == ["Generic", negatives]
 
     @parameterized.expand(
         [

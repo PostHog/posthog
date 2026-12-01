@@ -1,0 +1,105 @@
+import re
+import unicodedata
+from collections.abc import Iterable
+from difflib import SequenceMatcher
+from enum import StrEnum
+
+import tldextract
+
+from posthog.dataclasses import frozen
+
+PUNCTUATION = re.compile(r"[^\w\s]")
+SITE_HOST = re.compile(r"^(?:sc-domain:|https?://)([a-z0-9.-]+)")
+MIN_SITE_BRAND_LENGTH = 3
+# How close a search must spell the brand to count as a misspelling of it, as a SequenceMatcher ratio.
+MIN_MISSPELLING_SIMILARITY = 0.75
+# Shorter names are one or two letters away from common words, so a near spelling says nothing.
+MIN_MISSPELLING_NAME_LENGTH = 5
+# The bundled public suffix snapshot, so parsing a site never fetches the list over the network.
+DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=(), include_psl_private_domains=True)
+
+
+class BrandOrigin(StrEnum):
+    SITE = "site"
+    NAMED = "named"
+
+
+@frozen
+class Brand:
+    name: str
+    origin: BrandOrigin
+    words: tuple[str, ...]
+
+    @property
+    def compact(self) -> str:
+        return "".join(self.words)
+
+
+def _normalize(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    stripped = "".join(char for char in decomposed if not unicodedata.combining(char))
+    # "Coca-Cola" and "McDonald's" are searched as separate or joined words, never with the punctuation.
+    return " ".join(PUNCTUATION.sub(" ", stripped).split())
+
+
+def _site_brand(site_url: str) -> Brand | None:
+    match = SITE_HOST.match(site_url.lower())
+    if not match:
+        return None
+    # A URL-prefix property can be app.example.com or blog.example.com, so the brand is the registrable label.
+    name = DOMAIN_PARTS(match.group(1).strip(".")).domain
+    return Brand(name=name, origin=BrandOrigin.SITE, words=(name,)) if len(name) >= MIN_SITE_BRAND_LENGTH else None
+
+
+def _named_brand(name: str) -> Brand | None:
+    words = tuple(_normalize(name).split())
+    # The saved spelling is what the advertiser pastes as a negative keyword, so only matching is normalized.
+    return Brand(name=" ".join(name.split()), origin=BrandOrigin.NAMED, words=words) if words else None
+
+
+def _similarity(brand: str, compact_term: str) -> float:
+    return SequenceMatcher(None, brand, compact_term).ratio()
+
+
+class BrandMatcher:
+    def __init__(self, brands: Iterable[Brand]) -> None:
+        self.brands = tuple(sorted({brand.name: brand for brand in brands}.values(), key=lambda brand: brand.name))
+        self.compact_names = frozenset(brand.compact for brand in self.brands)
+
+    @classmethod
+    def resolve(cls, brand_names: Iterable[str] | None, site_urls: Iterable[str]) -> "BrandMatcher":
+        # Saved names replace the site's domain, so a domain that is not the brand stops matching once corrected.
+        if brand_names is not None:
+            return cls(brand for name in brand_names if (brand := _named_brand(name)))
+        return cls(brand for url in site_urls if (brand := _site_brand(url)))
+
+    @staticmethod
+    def _compact(brand: Brand, term: str) -> str:
+        return (term if brand.origin == BrandOrigin.SITE else _normalize(term)).replace(" ", "")
+
+    def spells(self, brand: Brand, term: str) -> bool:
+        if brand.origin == BrandOrigin.SITE:
+            return brand.compact in self._compact(brand, term)
+        words = _normalize(term).split()
+        # A named brand matches whole words, so "hub" does not match "github", and its joined form counts too.
+        size = len(brand.words)
+        return brand.compact in words or any(
+            tuple(words[start : start + size]) == brand.words for start in range(len(words) - size + 1)
+        )
+
+    def named_in(self, term: str) -> Brand | None:
+        return next((brand for brand in self.brands if self.spells(brand, term)), None)
+
+    def spelled_by(self, term: str) -> Brand | None:
+        if named := self.named_in(term):
+            return named
+        scores = {
+            brand: _similarity(brand.compact, self._compact(brand, term))
+            for brand in self.brands
+            if brand.origin == BrandOrigin.SITE or len(brand.compact) >= MIN_MISSPELLING_NAME_LENGTH
+        }
+        closest = max(scores, key=lambda brand: scores[brand], default=None)
+        return closest if closest and scores[closest] >= MIN_MISSPELLING_SIMILARITY else None
+
+    def by_name(self, name: str) -> Brand | None:
+        return next((brand for brand in self.brands if brand.name == name), None)
