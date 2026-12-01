@@ -1,4 +1,4 @@
-import { useActions, useMountedLogic, useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
 import { LemonButton } from '@posthog/lemon-ui'
@@ -7,7 +7,7 @@ import { Button } from '@posthog/quill'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
-import { SceneExport } from 'scenes/sceneTypes'
+import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -19,7 +19,6 @@ import { AdventEntry } from '../AdventCalendar/entry/AdventEntry'
 import { EmailSuspensionBanner } from '../EmailSuspensionBanner'
 import { EngagementEventsBanner } from '../EngagementEventsBanner'
 import { MessagingSetup } from '../MessagingSetup'
-import { messagingSurfaceArrivalLogic } from '../messagingSurfaceArrivalLogic'
 import { MessagingTabActions } from '../MessagingTabActions'
 import {
     MESSAGING_NAV_TAB_KEYS,
@@ -31,6 +30,7 @@ import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolBut
 import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
 import { SendCalendar } from '../SendCalendar/SendCalendar'
 import { SendCalendarTabLabel } from '../SendCalendar/SendCalendarTabLabel'
+import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { NewWorkflowModal } from '../Workflows/NewWorkflowModal'
 import { BroadcastAudienceSuggestions } from './audienceSuggestions/BroadcastAudienceSuggestions'
 import { BroadcastsFeaturePreview } from './BroadcastsFeaturePreview'
@@ -44,7 +44,7 @@ export const scene: SceneExport = {
 
 export function BroadcastsScene(): JSX.Element {
     const { location } = useValues(router)
-    useMountedLogic(messagingSurfaceArrivalLogic)
+    useMessagingSurfaceArrival(Scene.Broadcasts)
     const { startNewBroadcast } = useActions(newBroadcastAgentLogic)
     // The tab routes are literal paths, so the tab is the last path segment rather than a route param.
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')

@@ -1,15 +1,4 @@
-import {
-    MakeLogicType,
-    actions,
-    kea,
-    path,
-    props,
-    reducers,
-    selectors,
-    useActions,
-    useMountedLogic,
-    useValues,
-} from 'kea'
+import { MakeLogicType, actions, kea, path, props, reducers, selectors, useActions, useValues } from 'kea'
 import { router, urlToAction } from 'kea-router'
 
 import { LemonButton } from '@posthog/lemon-ui'
@@ -37,7 +26,6 @@ import { EmailSuspensionBanner } from './EmailSuspensionBanner'
 import { workflowsEmptyState } from './emptyState/workflowsEmptyState'
 import { EngagementEventsBanner } from './EngagementEventsBanner'
 import { MessagingSetup } from './MessagingSetup'
-import { messagingSurfaceArrivalLogic } from './messagingSurfaceArrivalLogic'
 import { MessagingTabActions } from './MessagingTabActions'
 import { isMessagingSetupTab } from './messagingTabs'
 import { ImportFromAnotherToolButton } from './OptOuts/ImportFromAnotherToolButton'
@@ -46,6 +34,7 @@ import { SendCalendar } from './SendCalendar/SendCalendar'
 import { SendCalendarTabLabel } from './SendCalendar/SendCalendarTabLabel'
 import { MessagingSetupTabLabel } from './setupGuide/MessagingSetupTabLabel'
 import { WorkflowsOnboardingWizard } from './setupGuide/wizard/WorkflowsOnboardingWizard'
+import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
 import { newWorkflowLogic } from './Workflows/newWorkflowLogic'
 import { NewWorkflowModal } from './Workflows/NewWorkflowModal'
 import { workflowTemplatesLogic } from './Workflows/templates/workflowTemplatesLogic'
@@ -215,7 +204,7 @@ function isWorkflowListTab(tab: WorkflowsSceneTab): tab is 'workflows' | 'templa
 
 export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
     const { currentTab } = useValues(workflowsSceneLogic(props))
-    useMountedLogic(messagingSurfaceArrivalLogic)
+    useMessagingSurfaceArrival(Scene.Workflows)
     const { startNewWorkflow } = useActions(newWorkflowLogic)
     const { setTypeFilter } = useActions(workflowTemplatesLogic)
     const { filters } = useValues(workflowsLogic)

@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom'
 
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { useMountedLogic, useValues } from 'kea'
+import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -15,16 +15,17 @@ import { urls } from 'scenes/urls'
 
 import { initKeaTests } from '~/test/init'
 
-import { messagingSurfaceArrivalLogic } from './messagingSurfaceArrivalLogic'
+import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
 
 jest.mock('posthog-js')
 
 let workflowsSuspends: Promise<void> | null = null
 let transactionalLoads: Promise<void> = Promise.resolve()
+let broadcastsLoads: Promise<void> = Promise.resolve()
 let insightsLoads: Promise<void> = Promise.resolve()
 
 function BroadcastsScene(): JSX.Element {
-    useMountedLogic(messagingSurfaceArrivalLogic)
+    useMessagingSurfaceArrival(Scene.Broadcasts)
     return <h1>Broadcasts</h1>
 }
 
@@ -32,12 +33,12 @@ function WorkflowsScene(): JSX.Element {
     if (workflowsSuspends) {
         throw workflowsSuspends
     }
-    useMountedLogic(messagingSurfaceArrivalLogic)
+    useMessagingSurfaceArrival(Scene.Workflows)
     return <h1>Workflows</h1>
 }
 
 function TransactionalScene(): JSX.Element {
-    useMountedLogic(messagingSurfaceArrivalLogic)
+    useMessagingSurfaceArrival(Scene.Transactional)
     return <h1>Transactional</h1>
 }
 
@@ -51,7 +52,7 @@ function InsightsScene(): JSX.Element {
 
 const sceneModule = (component: () => JSX.Element): any => ({ scene: { component, logic: null } })
 const scenes: any = {
-    [Scene.Broadcasts]: () => sceneModule(BroadcastsScene),
+    [Scene.Broadcasts]: () => broadcastsLoads.then(() => sceneModule(BroadcastsScene)),
     [Scene.Workflows]: () => sceneModule(WorkflowsScene),
     [Scene.Transactional]: () => transactionalLoads.then(() => sceneModule(TransactionalScene)),
     [Scene.Dashboards]: () => sceneModule(DashboardsScene),
@@ -125,6 +126,7 @@ describe('messagingSurfaceArrivalLogic', () => {
         jest.mocked(posthog.capture).mockClear()
         workflowsSuspends = null
         transactionalLoads = Promise.resolve()
+        broadcastsLoads = Promise.resolve()
         insightsLoads = Promise.resolve()
         await boot([])
     })
@@ -171,6 +173,15 @@ describe('messagingSurfaceArrivalLogic', () => {
             'a Broadcasts path the scene does not know as a tab opens the list',
             [{ push: `${urls.broadcasts()}/%63alendar` }],
             ['broadcasts'],
+        ],
+        [
+            'an encoded Workflows tab is the tab the scene shows',
+            [
+                { push: urls.workflows('calendar') },
+                { push: `${urls.workflows()}/%63alendar` },
+                { push: urls.workflows('calendar') },
+            ],
+            ['calendar'],
         ],
         [
             'leaving for a non-messaging scene resets it',
@@ -238,7 +249,32 @@ describe('messagingSurfaceArrivalLogic', () => {
         expect(arrivedSurfaces()).toEqual(surfaces)
     })
 
-    it('records one arrival when the next scene suspends before it mounts', async () => {
+    it('records one arrival for the same surface in the next scene behind a spinner', async () => {
+        setFlags([])
+        await navigate({ push: urls.workflows('calendar') })
+        let finishLoading = (): void => {}
+        broadcastsLoads = new Promise((resolve) => {
+            finishLoading = resolve
+        })
+        jest.useFakeTimers()
+
+        act(() => router.actions.push(urls.broadcasts('calendar')))
+        act(() => jest.advanceTimersByTime(500))
+        expect(screen.getByText('Loading')).toBeInTheDocument()
+        jest.useRealTimers()
+
+        await act(async () => {
+            finishLoading()
+            await expectLogic(sceneLogic).toFinishAllListeners()
+        })
+        expect(screen.getByText('Broadcasts')).toBeInTheDocument()
+        expect(arrivedSurfaces()).toEqual(['calendar'])
+    })
+
+    it.each<[string, string | null, string[]]>([
+        ['records one arrival when the next scene suspends before it mounts', null, ['broadcasts', 'calendar']],
+        ['records no arrival for a scene left while it suspends', urls.dashboards(), ['broadcasts']],
+    ])('%s', async (_, urlDuringSuspense, surfaces) => {
         setFlags([])
         await navigate({ push: urls.broadcasts() })
         let finishSuspending = (): void => {}
@@ -248,13 +284,15 @@ describe('messagingSurfaceArrivalLogic', () => {
 
         await navigate({ push: urls.workflows('calendar') })
         expect(screen.getByText('Loading')).toBeInTheDocument()
+        if (urlDuringSuspense) {
+            await navigate({ push: urlDuringSuspense })
+        }
         await act(async () => {
             workflowsSuspends = null
             finishSuspending()
         })
 
-        expect(screen.getByText('Workflows')).toBeInTheDocument()
-        expect(arrivedSurfaces()).toEqual(['broadcasts', 'calendar'])
+        expect(arrivedSurfaces()).toEqual(surfaces)
     })
 
     it.each<[string, string[], Record<string, unknown>[]]>([
