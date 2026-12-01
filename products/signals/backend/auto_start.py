@@ -80,7 +80,11 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     resolve_org_github_login_to_users,
     resolve_org_users_by_uuid,
 )
-from products.signals.backend.report_generation.select_repo import RepoSelectionResult
+from products.signals.backend.report_generation.select_repo import (
+    RepoSelectionResult,
+    choose_implementation_repository,
+    discovery_candidates,
+)
 from products.signals.backend.report_monitoring_provenance import monitoring_repository_allowed
 from products.signals.backend.report_steering import NO_STEERING, ReportSteering, load_report_steering
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
@@ -116,6 +120,7 @@ from products.signals.backend.typed_report_links import (
 )
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import SourceKind, TaskRunOptions, TaskSource
+from products.tasks.backend.facade.repo_selection_types import RepositoryDiscoveryScope
 from products.tasks.backend.facade.usage import task_run_usage_limited
 
 logger = structlog.get_logger(__name__)
@@ -802,6 +807,7 @@ def _create_implementation_task_if_absent(
     supersede: SupersedeDecision = NO_SUPERSEDE,
     dispatch: ImplementationDispatch | None = None,
     requested_after_run_count: int | None = None,
+    discovery_scope: RepositoryDiscoveryScope | None = None,
     runner_source: str = "requested",
     expected_reviewers: ReviewerState | None = None,
     ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
@@ -865,6 +871,12 @@ def _create_implementation_task_if_absent(
             raise ReportChangedDuringAutostart("Reviewers changed before task creation")
         if ImplementationReportContent.from_report(report) != expected_content:
             raise ReportChangedDuringAutostart("Report changed before its implementation task could start")
+        if discovery_scope is not None:
+            selection = SignalReportArtefact.latest_content(
+                team_id=team_id, report_id=report_id, model=RepoSelectionResult
+            )
+            if selection is None or selection.repository != repository or selection.discovery_scope != discovery_scope:
+                raise ReportChangedDuringAutostart("The report repository changed before implementation")
         if requested_after_run_count is not None and (
             report.status != SignalReport.Status.READY
             or report.run_count <= requested_after_run_count
@@ -1393,7 +1405,7 @@ async def maybe_autostart_implementation_task(
     team_id: int,
     report_id: str,
     implementation_spend_kind: str = "reviewer_triggered_implementation",
-    repository: str,
+    repository: str | None,
     title: str,
     summary: str,
     actionability: ActionabilityAssessment,
@@ -1402,6 +1414,7 @@ async def maybe_autostart_implementation_task(
     triggering_user_id: int | None = None,
     billing_exempt_reason: str | None = None,
     repository_autostart_eligible: bool = True,
+    discovery_scope: RepositoryDiscoveryScope | None = None,
     implementation_decision: ImplementationDecision | None = None,
     remaining_retries: int = 2,
     dispatch: ImplementationDispatch | None = None,
@@ -1564,18 +1577,28 @@ async def maybe_autostart_implementation_task(
         )
         return AutostartOutcome(status="blocked", reason="Autostart is disabled")
     team_default_priority = Priority(effective_autostart_priority(team_config))
-    repository_reachable = await database_sync_to_async(
-        ResearchAccessPolicy.repository_available, thread_sensitive=False
-    )(team_id, repository, priority=EgressPriority.BATCH)
-    if not repository_reachable:
-        return AutostartOutcome(status="blocked", reason="Connect or repair GitHub access to the selected repository")
+    if repository:
+        repository_reachable = await database_sync_to_async(
+            ResearchAccessPolicy.repository_available, thread_sensitive=False
+        )(team_id, repository, priority=EgressPriority.BATCH)
+        if not repository_reachable:
+            return AutostartOutcome(
+                status="blocked", reason="Connect or repair GitHub access to the selected repository"
+            )
 
-    if not await database_sync_to_async(monitoring_repository_allowed, thread_sensitive=False)(
-        team_id, report_id, repository
-    ):
-        return AutostartOutcome(
-            status="blocked", reason="The selected repository does not satisfy source privacy requirements"
-        )
+        if not await database_sync_to_async(monitoring_repository_allowed, thread_sensitive=False)(
+            team_id, report_id, repository
+        ):
+            return AutostartOutcome(
+                status="blocked", reason="The selected repository does not satisfy source privacy requirements"
+            )
+
+        if discovery_scope is not None and repository not in await database_sync_to_async(
+            discovery_candidates, thread_sensitive=False
+        )(team_id, discovery_scope):
+            return AutostartOutcome(status="blocked", reason="The implementation target is no longer eligible")
+    elif discovery_scope is None:
+        return AutostartOutcome(status="blocked", reason="No repository selected")
 
     # Dependency lines in the report's GitHub issues become `depends_on` links first, so the link
     # gates below already see them. A dependency issue that no report holds yet holds the report too.
@@ -1632,7 +1655,7 @@ async def maybe_autostart_implementation_task(
             await database_sync_to_async(confirmed_research_reviewer_uuids, thread_sensitive=False)(
                 team_id, report_id, repository, reviewers_content
             )
-            if any(entry.get("is_research_selected") for entry in reviewers_content)
+            if repository and any(entry.get("is_research_selected") for entry in reviewers_content)
             else set()
         )
         exclude_scout_picks = any(entry.get("source_skill") for entry in reviewers_content) and (
@@ -1704,6 +1727,22 @@ async def maybe_autostart_implementation_task(
         )
         return AutostartOutcome(status="blocked", reason="Organization is on a free trial")
 
+    if repository is None:
+        if (
+            discovery_scope is None
+            or not remaining_retries
+            or not await choose_implementation_repository(report, task_user.id, discovery_scope)
+        ):
+            return AutostartOutcome(status="blocked", reason="No eligible implementation repository")
+        return await maybe_autostart_from_report_artefacts(
+            team_id=team_id,
+            report_id=report_id,
+            implementation_spend_kind=implementation_spend_kind,
+            dispatch=dispatch,
+            remaining_retries=remaining_retries - 1,
+            ch_user=ch_user,
+        )
+
     base_branch = team_config.base_branch_for(repository) if team_config else None
     stack_base_branch = await database_sync_to_async(dependency_head_branch, thread_sensitive=False)(
         team_id=team_id, report_id=report_id, repository=repository
@@ -1749,6 +1788,7 @@ async def maybe_autostart_implementation_task(
             supersede=supersede,
             dispatch=dispatch,
             runner_source=runner_source,
+            discovery_scope=discovery_scope,
             ch_user=ch_user,
         )
     except ReportChangedDuringAutostart:
@@ -1825,6 +1865,7 @@ async def maybe_autostart_from_report_artefacts(
     triggering_user_id: int | None = None,
     implementation_spend_kind: str = "reviewer_triggered_implementation",
     remaining_retries: int = 2,
+    can_run_repository_selector: bool = False,
     dispatch: ImplementationDispatch | None = None,
     ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
 ) -> AutostartOutcome:
@@ -1911,7 +1952,9 @@ async def maybe_autostart_from_report_artefacts(
         team_id=team_id, report_id=report_id, model=RepoSelectionResult
     )
     repository = repo_selection.repository if repo_selection is not None else None
-    if repo_selection is None or not repository:
+    if repo_selection is None or (
+        not repository and (repo_selection.discovery_scope is None or not can_run_repository_selector)
+    ):
         logger.info(
             "signals auto-start re-eval skipped",
             report_id=report_id,
@@ -1942,6 +1985,7 @@ async def maybe_autostart_from_report_artefacts(
         reviewers_content=[],
         priority=priority,
         repository_autostart_eligible=repo_selection.autostart_eligible,
+        discovery_scope=repo_selection.discovery_scope,
         implementation_decision=implementation_decision,
         remaining_retries=remaining_retries,
         dispatch=dispatch,
