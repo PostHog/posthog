@@ -67,11 +67,11 @@ def _index() -> CatalogIndex:
 
 
 def _reply(text: str | None) -> SimpleNamespace:
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+    return SimpleNamespace(content=[] if text is None else [SimpleNamespace(type="text", text=text)])
 
 
 def _client(create: Callable[..., Awaitable[SimpleNamespace]]) -> SimpleNamespace:
-    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    return SimpleNamespace(messages=SimpleNamespace(create=create))
 
 
 class _Gateway:
@@ -80,13 +80,13 @@ class _Gateway:
         self.calls_with_consent = calls_with_consent
         self.first_draft_reply = first_draft_reply
         self.first_merge_reply = first_merge_reply
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+        self.messages = SimpleNamespace(create=self._create)
 
     async def consent_holds(self) -> bool:
         return len(self.calls) < self.calls_with_consent
 
     async def _create(self, **request: Any) -> SimpleNamespace:
-        if "same" in request["response_format"]["json_schema"]["schema"]["properties"]:
+        if '"same"' in request["system"]:
             self.calls.append("merge check")
             if self.first_merge_reply and self.calls.count("merge check") == 1:
                 return _reply(self.first_merge_reply)
@@ -296,7 +296,11 @@ class TestProposalDrafts(SimpleTestCase):
                 ],
                 ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
             ),
-            ("no_choice_twice", [SimpleNamespace(choices=[])] * 2, None),
+            (
+                "only_thinking_twice",
+                [SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking="")])] * 2,
+                None,
+            ),
         ]
     )
     def test_an_unreadable_reply_is_asked_once_more_and_never_reads_as_noise(
@@ -434,7 +438,7 @@ class TestDraftConsent(SimpleTestCase):
             patch.object(usage_uncovered, "_fold_window", AsyncMock(return_value=folded)),
             patch.object(usage_uncovered, "_proposed_metrics", return_value=[]),
             patch.object(usage_uncovered, "write_uncovered_sections") as write,
-            patch.object(usage_uncovered, "build_async_openai_client") as build_client,
+            patch.object(usage_uncovered, "build_async_anthropic_client") as build_client,
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(return_value=draft)),
         ):
             asyncio.run(
@@ -532,7 +536,7 @@ class TestDraftConsent(SimpleTestCase):
             ),
             patch.object(usage_uncovered, "_proposed_metrics", return_value=[]),
             patch.object(usage_uncovered, "write_uncovered_sections") as write,
-            patch.object(usage_uncovered, "build_async_openai_client"),
+            patch.object(usage_uncovered, "build_async_anthropic_client"),
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(side_effect=draft_or_fail)),
             patch.object(usage_uncovered, "readable_sql", lambda sql: f"readable {sql}"),
         ):
