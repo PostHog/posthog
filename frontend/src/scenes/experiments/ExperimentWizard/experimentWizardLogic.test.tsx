@@ -26,11 +26,11 @@ import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, type AppContext, type FeatureFlagType } from '~/types'
 
 import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
+import { linkedFlagConfig } from 'products/experiments/frontend/utils'
 
 import { experimentsLogic } from '../../../../../products/experiments/frontend/scenes/experimentsLogic'
 import { createExperimentLogic } from '../ExperimentForm/createExperimentLogic'
 import { variantsPanelLogic } from '../ExperimentForm/variantsPanelLogic'
-import { linkedFlagConfig } from '../utils'
 import { experimentWizardLogic, stepStorageKey } from './experimentWizardLogic'
 import { AboutStep } from './steps/AboutStep'
 import { AnalyticsStep } from './steps/AnalyticsStep'

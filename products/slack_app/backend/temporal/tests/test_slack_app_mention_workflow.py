@@ -669,21 +669,18 @@ async def test_repo_picker_signal_resolves_and_queue_continues():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("connects", [True, False])
-async def test_a_connect_offer_holds_the_task_until_the_tool_is_connected_or_the_wait_ends(connects: bool):
+async def test_a_connect_offer_does_not_hold_the_task():
     rec = _Recorder()
     rec.tool_offers["1.1"] = True
+    rec.create_reached["1.1"] = asyncio.Event()
 
     async with _Harness(rec) as h:
-        handle = await _signal_with_start(h.env, h.task_queue, f"wf-{uuid.uuid4()}", _message("1.1"))
-        await asyncio.wait_for(rec.tool_offer_posted.wait(), timeout=30)
-        assert rec.created == []
-        if connects:
-            assert rec.tool_offer_workflow_id is not None
-            await h.env.client.get_workflow_handle(rec.tool_offer_workflow_id).signal("tool_connection_resolved")
-        await asyncio.wait_for(handle.result(), timeout=30)
+        await _signal_with_start(h.env, h.task_queue, f"wf-{uuid.uuid4()}", _message("1.1"))
+        # Time skips only while a test awaits a workflow result, so a wait for the connection would hold this past
+        # the timeout instead of ending at once.
+        await asyncio.wait_for(rec.create_reached["1.1"].wait(), timeout=30)
 
-    assert rec.created == [("1.1", "org/auto-repo")]
+    assert rec.tool_offer_posted.is_set()
 
 
 @pytest.mark.asyncio

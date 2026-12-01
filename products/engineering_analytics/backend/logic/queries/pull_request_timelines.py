@@ -36,6 +36,7 @@ from products.engineering_analytics.backend.logic.queries._workflow_filters impo
     DECISIVE_FAILURE_CONCLUSIONS,
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
     date_to_filter_clause,
+    default_branch_predicate,
     run_started_floor_constant,
     run_windowed_job_created_floor_constant,
 )
@@ -118,7 +119,7 @@ _MASTER_FAILURES_SELECT = f"""
     SELECT j.workflow_name, j.name, j.completed_at, j.id AS job_id, j.ci_engine AS ci_engine
     FROM __JOBS_SOURCE__ AS j
     INNER JOIN __RUNS_SOURCE__ AS r ON r.id = j.run_id AND r.ci_engine = j.ci_engine
-    WHERE r.head_branch = {{default_branch}}
+    WHERE {default_branch_predicate("{default_branch}")}
         AND NOT r.is_merge_queue
         AND r.run_started_at >= {{run_from}}
         AND j.conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})
