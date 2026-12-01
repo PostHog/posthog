@@ -79,7 +79,15 @@ export function DateTimePicker({
     const isLargeScreen = useMediaQuery(LG_QUERY)
     const twoCalendars = !compact && isLargeScreen
     const [initial] = React.useState<DateTimeValue>(
-        () => value ?? { start: startOfDay(new Date()), end: new Date(), range: CUSTOM_RANGE }
+        () => {
+            if (value) {
+                return value
+            }
+            // Clamp the fallback so editing one edge can't apply a date outside the host's bounds.
+            const end = new Date(Math.min(Date.now(), maxDate.getTime()))
+            const start = new Date(Math.max(startOfDay(end).getTime(), minDate?.getTime() ?? -Infinity))
+            return { start, end, range: CUSTOM_RANGE }
+        }
     )
     const [picked, setPicked] = React.useState(value !== undefined)
     const [start, setStartState] = React.useState<Date>(initial.start)
