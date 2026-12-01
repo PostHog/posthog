@@ -141,6 +141,9 @@ export interface savedDashboardLogicActions {
         board: Board | null
         payload?: any
     }
+    openDashboard: (dashboard: Dashboard) => {
+        dashboard: Dashboard
+    }
     rebaseOnBoard: (
         board: Board,
         dashboard: Dashboard
@@ -228,6 +231,8 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
         /** The one entry point for edits to the layout. Drags and menus call it, so the permission check lives here only. */
         applyDashboardEdit: (edit: DashboardEdit, view?: View) => ({ edit, view }),
         commitDashboard: (dashboard: Dashboard) => ({ dashboard }),
+        /** Shows another dashboard in place of this one, such as an imported one. Undo goes back to the last one. */
+        openDashboard: (dashboard: Dashboard) => ({ dashboard }),
         undo: true,
         redo: true,
         stepHistory: (step: 'back' | 'forward') => ({ step }),
@@ -382,6 +387,16 @@ export const savedDashboardLogic = kea<savedDashboardLogicType>([
                 return
             }
             const next = applyEdit(dashboard, edit, values.sizeOf, view)
+            if (recordEdit(history, next) !== history) {
+                actions.commitDashboard(next)
+            }
+        },
+        openDashboard: ({ dashboard }) => {
+            const { history } = values
+            if (!history || values.disabledReasonFor('addTab')) {
+                return
+            }
+            const next = settleDashboard(dashboard, values.sizeOf)
             if (recordEdit(history, next) !== history) {
                 actions.commitDashboard(next)
             }
