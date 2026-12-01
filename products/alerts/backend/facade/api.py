@@ -72,16 +72,16 @@ from products.alerts.backend.models.alert import (
     AlertSubscription,
 )
 from products.alerts.backend.platform_hooks import key_scopes_lack_metrics
-from products.alerts.backend.platform_insight_alert import interval_of, native_insight_alert_view
+from products.alerts.backend.platform_insight_alert import interval_of, rowless_insight_alert_view
 from products.alerts_platform.backend.facade.api import (
+    configuration_team_id,
     count_configurations,
     enabled_native_configurations,
     list_configurations,
-    native_configuration_team_id,
-    native_source_config_values,
     owned_copies_by_legacy_id,
     rows_with_counted_copies,
     runtime_by_public_id,
+    source_config_values,
     update_configuration,
 )
 from products.alerts_platform.backend.facade.contracts import (
@@ -130,8 +130,7 @@ def get_alert_team_id(alert_id: uuid.UUID) -> int | None:
     team_id = AlertConfiguration.objects.filter(id=alert_id).values_list("team_id", flat=True).first()
     if team_id is not None:
         return team_id
-    # An alert with no insight row carries its platform alert's id.
-    return native_configuration_team_id(configuration_id=alert_id, source_kind=SourceKind.INSIGHT)
+    return configuration_team_id(public_id=alert_id, source_kind=SourceKind.INSIGHT)
 
 
 def search_insight_alerts(
@@ -184,7 +183,7 @@ def insight_ids_with_alerts(insight_ids: Collection[int]) -> set[int]:
         return rows
     # nosemgrep: idor-lookup-without-team
     team_ids = set(Insight.objects_including_soft_deleted.filter(id__in=rest).values_list("team_id", flat=True))
-    return rows | native_source_config_values(
+    return rows | source_config_values(
         team_ids=team_ids, source_kind=SourceKind.INSIGHT, source_config_key="insight_id", values=rest
     )
 
@@ -535,7 +534,7 @@ def _snooze_native_from_slack(
     alert_id: uuid.UUID, *, user: User, duration: str | None, until: datetime | None
 ) -> SlackSnoozeOutcome:
     """`snooze_alert_from_slack` for an insight alert with no insight row, whose snooze the platform keeps."""
-    team_id = native_configuration_team_id(configuration_id=alert_id, source_kind=SourceKind.INSIGHT)
+    team_id = configuration_team_id(public_id=alert_id, source_kind=SourceKind.INSIGHT)
     if team_id is None:
         return "not_found"
     try:
@@ -551,7 +550,7 @@ def _snooze_native_from_slack(
         return "invalid_until"
     with transaction.atomic(), ActingUserContext(user):
         # Rechecked under the platform's lock, so a concurrent disable never ends up snoozed.
-        view = native_insight_alert_view(team_id, alert_id, lock=True)
+        view = rowless_insight_alert_view(team_id, alert_id, lock=True)
         if view is None:
             return "not_found"
         if not view.enabled:
@@ -560,7 +559,7 @@ def _snooze_native_from_slack(
             snoozed = update_configuration(
                 team_id=team_id,
                 source_kinds=[SourceKind.INSIGHT.value],
-                configuration_id=alert_id,
+                configuration_id=view.id,
                 change=lambda stored: stored,
                 snooze_until=snoozed_until,
                 snooze_changed=True,
@@ -570,6 +569,14 @@ def _snooze_native_from_slack(
         except InvalidPlatformAlertEdit as error:
             capture_exception(error, {"alert_id": str(alert_id)})
             return "not_snoozable"
+        if snoozed is not None and view.legacy_configuration_id is not None:
+            # Deferred: activity logging reaches this module back.
+            from products.alerts.backend.activity_logging import log_platform_alert_edit  # noqa: PLC0415
+
+            # A copy whose row is gone keeps its history where its row's edits wrote it.
+            after = shallow_copy(alert)
+            after.snoozed_until = snoozed_until
+            log_platform_alert_edit(alert, after, user=user, was_impersonated=False)
     return "snoozed" if snoozed is not None else "not_found"
 
 
@@ -839,9 +846,9 @@ def take_alert_ownership(
 
 
 def _native_alert(*, team_id: int, alert_id: uuid.UUID) -> AlertConfiguration:
-    """The insight alert with no insight row under `alert_id`, as the API presents it. Raises
-    `AlertConfiguration.DoesNotExist`, as a missing row does."""
-    view = native_insight_alert_view(team_id, alert_id)
+    """The insight alert with no insight row under the public id `alert_id`, as the API presents it.
+    Raises `AlertConfiguration.DoesNotExist`, as a missing row does."""
+    view = rowless_insight_alert_view(team_id, alert_id)
     alert = AlertConfiguration.from_platform_view(view, team_id=team_id) if view is not None else None
     if alert is None:
         raise AlertConfiguration.DoesNotExist(f"No insight alert {alert_id} in team {team_id}")

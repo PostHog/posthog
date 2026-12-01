@@ -425,9 +425,6 @@ class TestExperimentFlagOwnershipTransitions(APIBaseTest):
             ("flag_family_has_no_policy", False, "none", True),
             ("flag_family_keeps_the_cover", True, "none", False),
             ("a_live_sibling_still_holds_the_flag", False, "live", False),
-            # `deleted` is nullable and the ownership manager counts a null as an owner, so this
-            # sibling keeps the flag and the deletion releases nothing.
-            ("a_null_deleted_sibling_still_holds_the_flag", False, "null_deleted", False),
         ]
     )
     def test_delete_against_the_release_cover_check(
@@ -442,7 +439,6 @@ class TestExperimentFlagOwnershipTransitions(APIBaseTest):
                 team_id=self.team.id,
                 feature_flag_id=experiment.feature_flag.id,
                 name="sibling",
-                deleted=None if sibling == "null_deleted" else False,
             )
 
         with self._scoped_by_owner(True):

@@ -1290,7 +1290,7 @@ class TrinoPrinter(PostgresPrinter):
             binary_args = self._visit_binary_args(node)
             return f"any_match({binary_args.right}, __hogql_needle -> strpos(lower({binary_args.left}), lower(__hogql_needle)) > 0)"
         if name == "arrayelement":
-            return self._visit_binary_function(node, "element_at")
+            return self._visit_array_element_call(node)
         if name == "arraydistinct":
             return self._visit_unary_function(node, "array_distinct")
         if name == "extractall":
@@ -4907,7 +4907,20 @@ class TrinoPrinter(PostgresPrinter):
                 else "json_extract_scalar"
             )
             return f"{function}({self.visit(node.array)}, {self._json_path([self._constant_string(node.property)])})"
-        return f"element_at({self.visit(node.array)}, {self.visit(node.property)})"
+        return self._visit_element_at(node.array, node.property)
+
+    def _visit_array_element_call(self, node: ast.Call) -> str:
+        if len(node.args) != 2:
+            self._invalid_function_arguments(node, f"{node.name} expects exactly 2 arguments in Trino mode.")
+        return self._visit_element_at(node.args[0], node.args[1])
+
+    def _visit_element_at(self, container: ast.Expr, key: ast.Expr) -> str:
+        printed_container = self.visit(container)
+        printed_key = self.visit(key)
+        is_literal_index = isinstance(key, ast.Constant) and isinstance(key.value, int)
+        if isinstance(self._resolve_type(container), ast.ArrayType) and not is_literal_index:
+            printed_key = f"NULLIF({printed_key}, 0)"
+        return f"element_at({printed_container}, {printed_key})"
 
     def _constant_string(self, node: ast.Expr) -> str:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):

@@ -46,10 +46,13 @@ class EcbDataPortalSource(ResumableSource[EcbDataPortalSourceConfig, ECBResumeCo
         }
 
     def get_retryable_errors(self) -> set[str]:
-        # The source retries dropped connections and read timeouts in-process. When that budget runs out,
-        # urllib3 raises "... Max retries exceeded with url: ...". Temporal retries the activity, so the
-        # failure is transient and must not be reported as an exception.
-        return {"Max retries exceeded with url"}
+        # The source retries dropped connections, read timeouts, and 503s in-process via
+        # make_tracked_session's status_forcelist. When that budget runs out, a dropped connection
+        # surfaces as urllib3's "... Max retries exceeded with url: ...", and a persistent 503
+        # outage surfaces as requests.raise_for_status()'s bare "503 Server Error: ...". Either way,
+        # Temporal retries the activity, so the failure is transient and must not be reported as an
+        # exception.
+        return {"Max retries exceeded with url", "503 Server Error"}
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.ecb_data_portal.canonical_descriptions import CANONICAL_DESCRIPTIONS
