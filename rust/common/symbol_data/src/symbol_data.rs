@@ -38,6 +38,12 @@ impl TryFrom<u8> for Compression {
 pub trait SymbolData: Sized {
     fn from_bytes(data: Vec<u8>) -> Result<Self, Error>;
     fn into_bytes(self) -> Result<Vec<u8>, Error>;
+
+    /// Like `from_bytes`, for a type whose payload expands further when it is read. It fails with
+    /// `Error::DecompressedTooLarge` rather than produce more than `max_bytes` in total.
+    fn from_bytes_limited(data: Vec<u8>, _max_bytes: usize) -> Result<Self, Error> {
+        Self::from_bytes(data)
+    }
     fn data_type() -> SymbolDataType;
 
     /// Whether `write` compresses the payload. A type that compresses its parts itself turns it
@@ -118,6 +124,11 @@ pub fn known_decompressed_size(data: &[u8]) -> Result<Option<usize>, Error> {
             assert_at_least_as_long_as(v2_header_len(), data.len())?;
             let payload = &data[v2_header_len()..];
             match Compression::try_from(data[v2_header_len() - 1])? {
+                // A JVM bundle compresses its parts inside an uncompressed container, and a reader
+                // decompresses its mapping while it parses.
+                Compression::None if is_data_type(data, SymbolDataType::JvmBundle) => {
+                    crate::data_types::jvm::parse_size(payload)
+                }
                 Compression::None => Ok(Some(payload.len())),
                 Compression::Zstd => known_zstd_decompressed_size(payload),
             }
@@ -176,7 +187,7 @@ where
             assert_data_type_impl(data, T::data_type())?;
             let payload = &data[v1_header_len()..];
             assert_within_limit(payload.len(), max_bytes)?;
-            T::from_bytes(payload.to_vec()).map(|v| (v, payload.len()))
+            T::from_bytes_limited(payload.to_vec(), max_bytes).map(|v| (v, payload.len()))
         }
         VERSION => {
             assert_at_least_as_long_as(v2_header_len(), data.len())?;
@@ -191,7 +202,7 @@ where
                 Compression::Zstd => decompress_zstd_limited(payload, max_bytes)?,
             };
             let byte_count = decompressed.len();
-            T::from_bytes(decompressed).map(|v| (v, byte_count))
+            T::from_bytes_limited(decompressed, max_bytes).map(|v| (v, byte_count))
         }
         other => Err(Error::WrongVersion(other, VERSION)),
     }
@@ -235,6 +246,10 @@ fn assert_has_magic(buffer: &[u8]) -> Result<(), Error> {
         return Err(Error::InvalidMagic);
     }
     Ok(())
+}
+
+fn is_data_type(buffer: &[u8], data_type: SymbolDataType) -> bool {
+    assert_data_type_impl(buffer, data_type).is_ok()
 }
 
 fn assert_data_type_impl(buffer: &[u8], expected_type: SymbolDataType) -> Result<(), Error> {

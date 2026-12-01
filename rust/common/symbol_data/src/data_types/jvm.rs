@@ -65,6 +65,7 @@ pub struct IndexedJvmBundle {
     data: Vec<u8>,
     mapping: Option<Range<usize>>,
     sources: Vec<(Range<usize>, Range<usize>)>,
+    decompressed_size: usize,
 }
 
 impl IndexedJvmBundle {
@@ -76,14 +77,21 @@ impl IndexedJvmBundle {
     }
 
     pub fn source(&self, key: &str) -> Result<Option<String>, Error> {
-        let Ok(index) = self
-            .sources
-            .binary_search_by(|(key_range, _)| self.data[key_range.clone()].cmp(key.as_bytes()))
-        else {
+        let Some(index) = self.source_index(key) else {
             return Ok(None);
         };
         let content = self.sources[index].1.clone();
         decompress_text(&self.data[content], MAX_JVM_SOURCE_FILE_BYTES).map(Some)
+    }
+
+    pub fn contains_source(&self, key: &str) -> bool {
+        self.source_index(key).is_some()
+    }
+
+    fn source_index(&self, key: &str) -> Option<usize> {
+        self.sources
+            .binary_search_by(|(key_range, _)| self.data[key_range.clone()].cmp(key.as_bytes()))
+            .ok()
     }
 
     pub fn source_count(&self) -> usize {
@@ -140,6 +148,47 @@ fn compress(text: &str) -> Result<Vec<u8>, Error> {
         .map_err(|e| Error::CompressionError(e.to_string()))
 }
 
+// A reader bounds its work by the size a part declares, so each part must be exactly one zstd
+// frame that declares its size. Several frames, or one without a size, would make a reader scan or
+// decompress more than the part's compressed bytes suggest.
+fn declared_size(frame: &[u8]) -> Result<usize, Error> {
+    let frame_len = zstd::zstd_safe::find_frame_compressed_size(frame).map_err(|code| {
+        Error::CompressionError(zstd::zstd_safe::get_error_name(code).to_string())
+    })?;
+    if frame_len != frame.len() {
+        return Err(Error::CompressionError(
+            "a part holds more than one zstd frame".to_string(),
+        ));
+    }
+    let size = zstd::zstd_safe::get_frame_content_size(frame)
+        .map_err(|e| Error::CompressionError(e.to_string()))?
+        .ok_or_else(|| Error::CompressionError("a part does not declare its size".to_string()))?;
+    usize::try_from(size).map_err(|_| Error::DecompressedTooLarge(usize::MAX as u64))
+}
+
+/// The bytes a reader decompresses to parse the bundle in `payload`: the payload itself and its
+/// mapping. Source files are decompressed later, one at a time. None when the mapping does not
+/// declare its size.
+pub(crate) fn parse_size(payload: &[u8]) -> Result<Option<usize>, Error> {
+    let mut reader = Reader {
+        data: payload,
+        offset: 0,
+    };
+    let version = reader.u8()?;
+    if version != FORMAT_VERSION {
+        return Err(Error::WrongVersion(version.into(), FORMAT_VERSION.into()));
+    }
+    if reader.u8()? == 0 {
+        return Ok(Some(payload.len()));
+    }
+    let mapping = reader.bytes()?;
+    let declared = zstd::zstd_safe::get_frame_content_size(&payload[mapping])
+        .map_err(|e| Error::CompressionError(e.to_string()))?;
+    Ok(declared
+        .and_then(|size| usize::try_from(size).ok())
+        .and_then(|size| size.checked_add(payload.len())))
+}
+
 fn decompress_text(frame: &[u8], max_bytes: usize) -> Result<String, Error> {
     Ok(String::from_utf8(decompress_zstd_limited(
         frame, max_bytes,
@@ -162,6 +211,10 @@ impl SymbolData for IndexedJvmBundle {
             0 => None,
             _ => Some(reader.bytes()?),
         };
+        let mut decompressed_size = match &mapping {
+            Some(range) => declared_size(&data[range.clone()])?,
+            None => 0,
+        };
 
         let count = reader.u64()?;
         if count > MAX_JVM_BUNDLE_SOURCES as u64 {
@@ -180,6 +233,13 @@ impl SymbolData for IndexedJvmBundle {
                 }
             }
             let content = reader.bytes()?;
+            let size = declared_size(&data[content.clone()])?;
+            if size > MAX_JVM_SOURCE_FILE_BYTES {
+                return Err(Error::DecompressedTooLarge(
+                    MAX_JVM_SOURCE_FILE_BYTES as u64,
+                ));
+            }
+            decompressed_size = decompressed_size.saturating_add(size);
             sources.push((key, content));
         }
 
@@ -191,6 +251,7 @@ impl SymbolData for IndexedJvmBundle {
             data,
             mapping,
             sources,
+            decompressed_size,
         })
     }
 
@@ -209,8 +270,17 @@ impl SymbolData for IndexedJvmBundle {
 
 impl SymbolData for JvmBundle {
     fn from_bytes(data: Vec<u8>) -> Result<Self, Error> {
+        Self::from_bytes_limited(data, usize::MAX)
+    }
+
+    // The container holds every part compressed, so its own limit only covers the compressed
+    // bytes. The decompressed parts count against the limit as well.
+    fn from_bytes_limited(data: Vec<u8>, max_bytes: usize) -> Result<Self, Error> {
         let indexed = IndexedJvmBundle::from_bytes(data)?;
-        let mapping = indexed.mapping(usize::MAX)?;
+        if indexed.decompressed_size > max_bytes {
+            return Err(Error::DecompressedTooLarge(max_bytes as u64));
+        }
+        let mapping = indexed.mapping(max_bytes)?;
         let mut sources = BTreeMap::new();
         for (key, content) in &indexed.sources {
             let key = String::from_utf8(indexed.data[key.clone()].to_vec())?;
@@ -328,14 +398,78 @@ mod tests {
         let data = bundle(&[("Big.java", &"a".repeat(MAX_JVM_SOURCE_FILE_BYTES + 1))])
             .into_bytes()
             .unwrap();
-        let indexed = IndexedJvmBundle::from_bytes(data).unwrap();
 
         assert_eq!(
-            indexed.source("Big.java"),
+            IndexedJvmBundle::from_bytes(data),
             Err(Error::DecompressedTooLarge(
                 MAX_JVM_SOURCE_FILE_BYTES as u64
             ))
         );
+    }
+
+    fn bundle_with_content(content: &[u8]) -> Vec<u8> {
+        let mut data = vec![FORMAT_VERSION, 0];
+        data.extend_from_slice(&1u64.to_le_bytes());
+        push_bytes(&mut data, b"Foo.kt");
+        push_bytes(&mut data, content);
+        data
+    }
+
+    #[test]
+    fn a_part_of_many_zstd_frames_is_rejected() {
+        let mut frames = compress("class Foo").unwrap();
+        for _ in 0..1000 {
+            frames.extend(compress("").unwrap());
+        }
+
+        assert!(matches!(
+            IndexedJvmBundle::from_bytes(bundle_with_content(&frames)),
+            Err(Error::CompressionError(_))
+        ));
+    }
+
+    #[test]
+    fn a_part_that_does_not_declare_its_size_is_rejected() {
+        use std::io::Write as _;
+        let mut encoder = zstd::Encoder::new(Vec::new(), ZSTD_LEVEL).unwrap();
+        encoder.write_all(b"class Foo").unwrap();
+        let frame = encoder.finish().unwrap();
+        assert!(matches!(
+            zstd::zstd_safe::get_frame_content_size(&frame),
+            Ok(None)
+        ));
+
+        assert!(matches!(
+            IndexedJvmBundle::from_bytes(bundle_with_content(&frame)),
+            Err(Error::CompressionError(_))
+        ));
+    }
+
+    #[test]
+    fn a_limited_full_read_counts_the_decompressed_sources() {
+        let data = bundle(&[("Foo.java", &"a".repeat(100_000))])
+            .into_bytes()
+            .unwrap();
+        assert!(data.len() < 1_000);
+
+        assert_eq!(
+            JvmBundle::from_bytes_limited(data.clone(), 50_000),
+            Err(Error::DecompressedTooLarge(50_000))
+        );
+        assert!(JvmBundle::from_bytes_limited(data, 100_000).is_ok());
+    }
+
+    #[test]
+    fn the_parse_size_counts_the_mapping_but_not_the_sources() {
+        let with_mapping = JvmBundle {
+            mapping: Some("b".repeat(1_000_000)),
+            sources: [("Foo.java".to_string(), "a".repeat(1_000_000))].into(),
+        }
+        .into_bytes()
+        .unwrap();
+
+        let size = parse_size(&with_mapping).unwrap().unwrap();
+        assert_eq!(size, 1_000_000 + with_mapping.len());
     }
 
     #[test]
