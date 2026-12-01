@@ -92,6 +92,7 @@ def _parse_signal_row(row: tuple) -> SignalData:
         source_id=metadata.get("source_id", ""),
         weight=metadata.get("weight", 0.0),
         timestamp=timestamp_raw,
+        observed_at=_ensure_tz_aware(metadata["observed_at"]) if metadata.get("observed_at") else None,
         inserted_at=_ensure_tz_aware(inserted_at_raw),
         extra=metadata.get("extra", {}),
         remediation=metadata.get("remediation"),
@@ -634,6 +635,7 @@ class FetchSignalsForReportInput:
     enabled_sources_only: bool = False
     for_research: bool = False
     required_signal_id: str | None = None
+    operator_rerun: bool = False
 
 
 @frozen
@@ -716,7 +718,7 @@ async def fetch_signals_for_report_activity(input: FetchSignalsForReportInput) -
             )
         ):
             signals = await database_sync_to_async(enabled_recovery_signals, thread_sensitive=False)(
-                input.team_id, signals
+                input.team_id, signals, operator_rerun=input.operator_rerun
             )
             await SignalReport.objects.filter(
                 team_id=input.team_id, id=input.report_id, status=SignalReport.Status.IN_PROGRESS

@@ -1,6 +1,7 @@
 import copy
 import dataclasses
 from collections.abc import Iterator
+from datetime import datetime
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -487,6 +488,7 @@ async def test_signal_is_truncated_and_uses_notification_id_for_idempotency() ->
         "weight": 1.0,
         "extra": {"fingerprint": inputs.fingerprint},
         "idempotency_key": inputs.notification_id,
+        "observed_at": datetime.fromisoformat(inputs.event_timestamp),
     }
 
 

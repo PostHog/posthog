@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 
 import time_machine
@@ -6,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
@@ -19,6 +21,7 @@ from products.signals.backend.github_readiness import (
 )
 from products.signals.backend.github_readiness_tasks import resume_github_blocked_reports
 from products.signals.backend.models import SignalReport, SignalScoutConfig
+from products.signals.backend.temporal.buffer import check_signal_backlog_activity
 from products.signals.backend.temporal.types import SignalData
 from products.tasks.backend.facade.github_readiness import get_team_github_readiness
 
@@ -47,7 +50,7 @@ class TestGitHubReadiness(BaseTest):
             team=self.team,
             status=SignalReport.Status.CANDIDATE,
             research_blocked_reason="not_connected",
-            research_blocked_at=timezone.now() - timedelta(days=8),
+            research_blocked_at=timezone.now() - timedelta(hours=48),
         )
         if connected:
             Integration.objects.create(team=self.team, kind="github", integration_id="example-installation")
@@ -175,6 +178,8 @@ class TestGitHubReadiness(BaseTest):
             )
             for index, (product, extra, _) in enumerate(cases)
         ]
+        fresh = replace(signals[0], observed_at=timezone.now() - timedelta(hours=47, minutes=59))
+        stale = replace(signals[0], observed_at=timezone.now() - timedelta(hours=48))
         with (
             patch(
                 "products.signals.backend.github_readiness.SignalSourceConfig.is_source_enabled",
@@ -182,8 +187,10 @@ class TestGitHubReadiness(BaseTest):
             ),
             patch("products.signals.backend.github_readiness.signal_emitting_scanner_ids", return_value={scanner_id}),
         ):
-            assert enabled_recovery_signals(self.team.id, signals) == [
-                signal for signal, (_, _, enabled) in zip(signals, cases) if enabled
+            assert enabled_recovery_signals(self.team.id, [stale, signals[1]], operator_rerun=True) == [stale]
+            assert enabled_recovery_signals(self.team.id, [*signals, fresh, stale]) == [
+                *[signal for signal, (_, _, enabled) in zip(signals, cases) if enabled],
+                fresh,
             ]
 
     def test_verified_readiness_retries_an_unloaded_repository_cache(self) -> None:
@@ -221,6 +228,7 @@ class TestGitHubReadiness(BaseTest):
         report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.CANDIDATE)
         with patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=eligible):
             assert check_report_github_readiness(self.team.id, str(report.id)) is expected
+            assert async_to_sync(check_signal_backlog_activity)(self.team.id) is expected
         report.refresh_from_db()
         assert report.status == SignalReport.Status.CANDIDATE
         assert report.first_visible_at is None
@@ -243,7 +251,10 @@ class TestGitHubReadiness(BaseTest):
                 assert not check_report_github_readiness(self.team.id, str(report.id))
             report.refresh_from_db()
             assert report.research_blocked_at == first_blocked_at
-        with time_machine.travel("2026-10-09T12:00:00Z", tick=False):
+        with time_machine.travel("2026-10-03T11:59:59Z", tick=False):
+            assert SignalReport.objects.filter(github_blocked_reports(), id=report.id).exists()
+        with time_machine.travel("2026-10-03T12:00:00Z", tick=False):
             assert not SignalReport.objects.filter(github_blocked_reports()).exists()
+            assert not check_report_github_readiness(self.team.id, str(report.id), recovery=True)
         historical.refresh_from_db()
         assert historical.status == SignalReport.Status.PENDING_INPUT

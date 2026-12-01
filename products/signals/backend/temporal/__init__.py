@@ -79,7 +79,9 @@ from products.signals.backend.temporal.backfill_error_tracking import (
 )
 from products.signals.backend.temporal.buffer import (
     BufferSignalsWorkflow,
+    check_signal_backlog_activity,
     check_signals_quota_limited_activity,
+    enabled_backlog_signals_activity,
     flush_signals_to_s3_activity,
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
@@ -244,6 +246,8 @@ ACTIVITIES: list[ActivityDefinition] = [
     emit_eval_signal_activity,
     fetch_report_contexts_activity,
     flush_signals_to_s3_activity,
+    check_signal_backlog_activity,
+    enabled_backlog_signals_activity,
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
     fetch_signal_type_examples_activity,

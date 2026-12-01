@@ -50,8 +50,9 @@ def conversations_ticket_fetcher(
         Q(emitted_at__gte=Coalesce(OuterRef("last_message_at"), OuterRef("created_at")))
         | Q(emitted_at__gte=resnapshot_floor)
     )
-    tickets_qs = Ticket.objects.filter(team=team, created_at__gte=lookback).filter(
-        thread_is_quiet, ~Exists(snapshot_still_current)
+    recent_message = Q(last_message_at__gt=lookback) | Q(last_message_at__isnull=True, created_at__gt=lookback)
+    tickets_qs = (
+        Ticket.objects.filter(team=team).filter(recent_message).filter(thread_is_quiet, ~Exists(snapshot_still_current))
     )
     if config.where_clause:
         # nosemgrep: python.django.security.audit.query-set-extra.avoid-query-set-extra (where_clause is a hardcoded config constant, not user input)
@@ -120,4 +121,6 @@ def conversations_ticket_fetcher(
         update_fields=["emitted_at"],
         unique_fields=["team", "source_product", "source_type", "source_id"],
     )
+    for ticket in tickets:
+        ticket["_signal_observed_at"] = ticket["last_message_at"] or ticket["created_at"]
     return tickets

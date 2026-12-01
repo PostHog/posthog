@@ -158,7 +158,6 @@ CONVERSATIONS_TICKETS_CONFIG = SignalSourceTableConfig(
     fields=REQUIRED_FIELDS + EXTRA_FIELDS + ("last_message_at",),
     where_clause="status != 'resolved'",
     max_records=100,
-    first_sync_lookback_days=30,
     actionability_prompt=CONVERSATIONS_ACTIONABILITY_PROMPT,
     summarization_prompt=CONVERSATIONS_SUMMARIZATION_PROMPT,
     description_summarization_threshold_chars=2000,

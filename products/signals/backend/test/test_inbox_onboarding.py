@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from celery.exceptions import Retry
 from parameterized import parameterized
 from requests import Timeout
@@ -25,8 +26,9 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.signals.backend.facade.api import emit_signal
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
-from products.signals.backend.github_disconnect import clear_disconnect_after_reconnect
+from products.signals.backend.github_disconnect import clear_disconnect_after_reconnect, pending_github_disconnect
 from products.signals.backend.github_readiness import check_report_github_readiness
 from products.signals.backend.models import (
     SignalFirstReportNotification,
@@ -117,6 +119,37 @@ class TestInboxOnboarding(APIBaseTest):
         assert check_report_github_readiness(self.team.id, str(report.pk))
         config = SignalTeamConfig.objects.get(team=self.team)
         assert config.onboarding["github_disconnect_confirmation"]["user_id"] == self.user.pk
+
+    @patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=False)
+    def test_required_project_pauses_scouts_until_reconnect_without_a_confirmation(self, _flag):
+        integration = Integration.objects.create(team=self.team, kind="github", integration_id="removed")
+        IntegrationManager.github.oauth.delete(self.team.id, integration.id)
+        assert pending_github_disconnect(self.team.id)
+        state = self.client.get(self.url).json()
+        assert state["github_disconnect_id"] is None
+        assert not state["can_confirm_github_disconnect"]
+        assert not clear_disconnect_after_reconnect(self.team.id)
+        Integration.objects.create(team=self.team, kind="github", integration_id="replacement")
+        with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[{"full_name": "example/app"}]):
+            assert clear_disconnect_after_reconnect(self.team.id)
+        assert not pending_github_disconnect(self.team.id)
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        self.team.refresh_from_db()
+        with (
+            patch("products.signals.backend.facade.api.admit_signal") as admit,
+            patch("products.signals.backend.facade.api.async_connect") as connect,
+        ):
+            assert not async_to_sync(emit_signal)(
+                team=self.team,
+                source_product="error_tracking",
+                source_type="issue_created",
+                source_id="example-delayed",
+                description="A delayed observation",
+                observed_at=timezone.now() - timedelta(days=30),
+            )
+        admit.assert_not_called()
+        connect.assert_not_called()
 
     def test_draft_survives_reload_without_enabling_work(self) -> None:
         self.source.enabled = False

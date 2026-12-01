@@ -19,6 +19,7 @@ from products.signals.backend.emission.fetchers.data_warehouse import (
     WINDOW_END_KEY,
 )
 from products.signals.backend.emission.registry import SignalSourceTableConfig
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.source_filters import (
     FilterStateKey,
     pending_window,
@@ -65,7 +66,7 @@ def fetch_records(
         team_id=team.id, source_product=config.source_product, source_type=config.source_type, schema_id=schema_id
     )
     raw_last_synced_at: str | None = context.get("last_synced_at")
-    last_synced_at = datetime.fromisoformat(raw_last_synced_at) if raw_last_synced_at else None
+    last_synced_at = _aware(datetime.fromisoformat(raw_last_synced_at)) if raw_last_synced_at else None
     source_config = context.get("source_config")
     filtered = isinstance(source_config, dict) and HOGQL_FILTER_KEY in source_config
     filter_fingerprint = (
@@ -78,13 +79,14 @@ def fetch_records(
     tracked = filtered or pending is not None
     # A tracked first sync reads from a bound taken now, so a failure records the window it tried, not a later one.
     first_sync_start = (
-        timezone.now() - timedelta(days=config.first_sync_lookback_days) if tracked and last_synced_at is None else None
+        timezone.now() - timedelta(days=config.initial_backlog_days) if tracked and last_synced_at is None else None
     )
     window_start = replay_window_start(
         last_synced_at=last_synced_at, pending=pending, first_sync_start=first_sync_start
     )
     context = {
         **context,
+        "catching_up": last_synced_at is None or last_synced_at <= timezone.now() - SIGNAL_BACKLOG_WINDOW,
         "last_synced_at": window_start.isoformat() if window_start is not None else None,
         DRAIN_WINDOW_KEY: tracked,
         # Resume after the exact row a capped batch stopped at, when this fetch starts at that position.

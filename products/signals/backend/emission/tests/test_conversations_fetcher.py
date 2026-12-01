@@ -93,10 +93,12 @@ class TestConversationsTicketFetcherEligibility(BaseTest):
 
     def test_ticket_is_resnapshotted_once_new_messages_land(self):
         ticket = _make_ticket(self.team)
-        _backdate_ticket(ticket, hours=48)
+        _backdate_ticket(ticket, hours=47)
         assert len(conversations_ticket_fetcher(self.team, CONVERSATIONS_TICKETS_CONFIG, {})) == 1
 
+        _backdate_ticket(ticket, hours=24 * 30)
         _backdate_emission(self.team, ticket, hours=30)
+        assert conversations_ticket_fetcher(self.team, CONVERSATIONS_TICKETS_CONFIG, {}) == []
         _set_last_message_at(ticket, minutes_ago=90)
 
         resnapshot = conversations_ticket_fetcher(self.team, CONVERSATIONS_TICKETS_CONFIG, {})
@@ -106,7 +108,7 @@ class TestConversationsTicketFetcherEligibility(BaseTest):
 
     def test_new_messages_within_the_resnapshot_interval_are_not_fetched(self):
         ticket = _make_ticket(self.team)
-        _backdate_ticket(ticket, hours=48)
+        _backdate_ticket(ticket, hours=47)
         assert len(conversations_ticket_fetcher(self.team, CONVERSATIONS_TICKETS_CONFIG, {})) == 1
 
         _backdate_emission(self.team, ticket, hours=2)
@@ -116,7 +118,7 @@ class TestConversationsTicketFetcherEligibility(BaseTest):
 
     def test_automated_pr_update_does_not_resnapshot_ticket(self):
         ticket = _make_ticket(self.team)
-        _backdate_ticket(ticket, hours=48)
+        _backdate_ticket(ticket, hours=47)
         assert len(conversations_ticket_fetcher(self.team, CONVERSATIONS_TICKETS_CONFIG, {})) == 1
         _backdate_emission(self.team, ticket, hours=30)
 

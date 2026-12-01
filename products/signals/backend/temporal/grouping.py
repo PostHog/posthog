@@ -832,6 +832,7 @@ class AssignAndEmitSignalInput:
     updated_title: Optional[str] = None
     remediation: Optional[dict] = None
     sync_with_source: bool = False
+    observed_at: str | None = None
 
 
 @dataclass(frozen=False)
@@ -953,6 +954,8 @@ def _emit_signal_document(
         "remediation": input.remediation,
         "match_metadata": asdict(input.match_result.match_metadata),
     }
+    if input.observed_at:
+        metadata["observed_at"] = input.observed_at
     if deleted:
         metadata["deleted"] = True
     emit_embedding_request(
@@ -1827,6 +1830,7 @@ async def _process_signal_batch(
                     updated_title=updated_title,
                     remediation=signal.remediation,
                     sync_with_source=signal.sync_with_source,
+                    observed_at=signal.observed_at or signal.buffered_at,
                 ),
                 start_to_close_timeout=timedelta(minutes=5),
                 retry_policy=RetryPolicy(maximum_attempts=3),
