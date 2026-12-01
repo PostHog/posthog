@@ -1,7 +1,7 @@
 """One point per commit of a branch, collapsed from the latest run of each of the commit's workflows.
 
-A commit fails when any workflow decisively failed, and has no conclusion or duration until every
-workflow settles. A workflow that a re-run turned green counts as green.
+A commit fails when any workflow decisively failed, and has no conclusion or duration while any
+workflow is pending. A workflow that a re-run turned green counts as green.
 """
 
 from datetime import datetime
@@ -13,6 +13,7 @@ from products.engineering_analytics.backend.logic.queries._curated import Curate
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
     branch_filter_clause,
+    run_pending_expr,
 )
 
 # The cap counts commits, not runs. The newest commits are kept when it is hit.
@@ -23,13 +24,13 @@ _SELECT = f"""
         max(w.id) AS run_id,
         multiIf(
             countIf(w.status = 'completed' AND w.conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})) > 0, 'failure',
-            countIf(w.status != 'completed') > 0, '',
+            countIf({run_pending_expr("w.status", "w.stopped_reporting")}) > 0, '',
             countIf(w.conclusion = 'success') > 0, 'success',
             'neutral'
         ) AS conclusion,
         min(w.run_started_at) AS run_started_at,
-        if(countIf(w.status != 'completed') = 0, dateDiff('second', min(w.run_started_at), max(w.updated_at)), NULL)
-            AS duration_seconds,
+        if(countIf({run_pending_expr("w.status", "w.stopped_reporting")}) = 0,
+            dateDiff('second', min(w.run_started_at), max(w.updated_at)), NULL) AS duration_seconds,
         any(w.head_branch) AS head_branch,
         w.head_sha AS head_sha
     FROM (
@@ -39,6 +40,7 @@ _SELECT = f"""
             argMax(r.conclusion, r.run_started_at) AS conclusion,
             max(r.run_started_at) AS run_started_at,
             argMax(r.updated_at, r.run_started_at) AS updated_at,
+            argMax(r.stopped_reporting, r.run_started_at) AS stopped_reporting,
             any(r.head_branch) AS head_branch,
             r.head_sha AS head_sha
         FROM __RUNS_SOURCE__ AS r

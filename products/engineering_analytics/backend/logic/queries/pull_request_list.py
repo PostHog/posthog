@@ -29,6 +29,7 @@ from products.engineering_analytics.backend.logic.queries._curated import (
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
     NO_OP_RUN_FLAG,
+    run_pending_expr,
 )
 from products.engineering_analytics.backend.logic.queries.ci_cards import FAILING_CI_SQL, OPEN_PR_SQL, stuck_pr_sql
 from products.engineering_analytics.backend.logic.queries.pr_cost import PullRequestKey, query_pr_costs
@@ -106,7 +107,7 @@ _PUSH_ACTIVITY_SELECT = """
             min(first_start) AS started_at,
             if(countIf(last_end IS NOT NULL) = 0, NULL, dateDiff('second', min(first_work_start), max(last_end))) AS wall_seconds,
             countIf(s = 'completed' AND c IN (__DECISIVE_FAILURES__)) > 0 AS failed,
-            countIf(s IS NULL OR s != 'completed') > 0 AS pending,
+            countIf(__LATEST_RUN_PENDING__) > 0 AS pending,
             sum(rerun_runs) AS rerun_runs
         FROM (
             SELECT
@@ -116,6 +117,7 @@ _PUSH_ACTIVITY_SELECT = """
                 max(if(status = 'completed' AND NOT __NO_OP_RUN__, updated_at, NULL)) AS last_end,
                 argMax(status, run_started_at) AS s,
                 argMax(conclusion, run_started_at) AS c,
+                argMax(stopped_reporting, run_started_at) AS stopped,
                 countIf(run_attempt > 1) AS rerun_runs
             FROM __RUNS_SOURCE__ AS r
             WHERE pr_number IN {pr_numbers} AND NOT is_merge_queue
@@ -148,6 +150,7 @@ def query_pr_push_activity(
         .replace("__PUSH_HISTORY_LIMIT__", str(_PUSH_HISTORY_LIMIT))
         .replace("__DECISIVE_FAILURES__", DECISIVE_FAILURE_CONCLUSIONS_SQL)
         .replace("__NO_OP_RUN__", NO_OP_RUN_FLAG)
+        .replace("__LATEST_RUN_PENDING__", run_pending_expr("s", "stopped"))
     )
     response = curated.run(
         curated.scoped_to_pr_history(sql),

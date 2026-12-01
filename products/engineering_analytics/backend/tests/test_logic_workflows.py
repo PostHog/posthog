@@ -1165,7 +1165,10 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(9604, "Deploy", "sha-b", "completed", "success", _ago(2), _ago(2), head_branch="main"),
                 # Commit C: one workflow is still running, so the commit has no verdict or duration.
                 _run_row(9605, "CI", "sha-c", "completed", "success", _ago(1), _ago(1), head_branch="main"),
-                _run_row(9606, "Deploy", "sha-c", "in_progress", None, _ago(1), _ago(1), head_branch="main"),
+                _run_row(9606, "Deploy", "sha-c", "in_progress", None, _ago(1), _ago(0), head_branch="main"),
+                # Commit F: a run with no update for a day stopped reporting, so it holds nothing open.
+                _run_row(9609, "CI", "sha-f", "completed", "success", _ago(5), _ago(4), head_branch="main"),
+                _run_row(9610, "Deploy", "sha-f", "in_progress", None, _ago(5), _ago(5), head_branch="main"),
                 # A PR-branch commit and a commit outside the window.
                 _run_row(9607, "CI", "sha-d", "completed", "failure", _ago(1), _ago(1), head_branch="feat"),
                 _run_row(9608, "CI", "sha-e", "completed", "success", _ago(60), _ago(60), head_branch="main"),
@@ -1173,8 +1176,10 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         )
         activity = api.get_repo_run_activity(team=self.team)
         by_started = sorted(activity.points, key=lambda p: p.run_started_at)
-        assert len(activity.points) == 3
-        commit_a, commit_b, commit_c = by_started
+        assert len(activity.points) == 4
+        commit_f, commit_a, commit_b, commit_c = by_started
+        assert commit_f.conclusion == "success"
+        assert commit_f.duration_seconds is not None
         assert commit_a.conclusion == "success"
         assert commit_a.duration_seconds is not None and commit_a.duration_seconds > 0
         assert commit_b.conclusion == "failure"

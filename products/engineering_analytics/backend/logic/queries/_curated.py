@@ -40,7 +40,10 @@ from posthog.models.team import Team
 from products.engineering_analytics.backend.facade.contracts import CIDataFreshness, QueryWorkLimitExceededError
 from products.engineering_analytics.backend.logic import merge_queue
 from products.engineering_analytics.backend.logic.materialized_ci import MaterializedCI, ci_tables
-from products.engineering_analytics.backend.logic.queries._workflow_filters import DECISIVE_FAILURE_CONCLUSIONS_SQL
+from products.engineering_analytics.backend.logic.queries._workflow_filters import (
+    DECISIVE_FAILURE_CONCLUSIONS_SQL,
+    run_pending_expr,
+)
 from products.engineering_analytics.backend.logic.sources import (
     GitHubTables,
     TrunkQuarantineSource,
@@ -595,14 +598,9 @@ class CuratedGitHubSource:
                     count() AS runs,
                     countIf(s = 'completed' AND c = 'success') AS passing,
                     countIf(s = 'completed' AND c IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})) AS failing,
-                    -- s IS NULL: run_started_at parses to NULL on a bad/missing timestamp, and argMax
-                    -- over an all-NULL group returns NULL — count those as pending, not vanished.
-                    countIf(s IS NULL OR s != 'completed') AS pending,
+                    countIf({run_pending_expr("s", "stopped")}) AS pending,
                     -- Completes the partition, so an all-cancelled PR is not read as passing.
-                    countIf(
-                        s = 'completed'
-                        AND ifNull(c, '') NOT IN ('success', {DECISIVE_FAILURE_CONCLUSIONS_SQL})
-                    ) AS inconclusive,
+                    runs - passing - failing - pending AS inconclusive,
                     -- The names behind `failing`, sorted for a stable order — the UI shows what is
                     -- failing under the CI tag instead of a bare count.
                     arraySort(groupArrayIf(workflow_name, s = 'completed' AND c IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL}))) AS failing_workflows
@@ -611,7 +609,8 @@ class CuratedGitHubSource:
                         head_sha,
                         workflow_name,
                         argMax(status, run_started_at) AS s,
-                        argMax(conclusion, run_started_at) AS c
+                        argMax(conclusion, run_started_at) AS c,
+                        argMax(stopped_reporting, run_started_at) AS stopped
                     FROM runs AS r
                     WHERE head_sha IN (SELECT head_sha FROM pr_scope)
                     GROUP BY head_sha, workflow_name

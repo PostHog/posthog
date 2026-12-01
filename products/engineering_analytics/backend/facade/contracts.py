@@ -1083,8 +1083,9 @@ class CIStatusRollup:
     passing: int
     failing: int
     pending: int
-    # Completed without a verdict (cancelled, skipped, neutral, action_required). The four counts
-    # partition `runs`, so an all-cancelled PR is not mistaken for a passing one.
+    # Ended without a verdict: completed as cancelled, skipped, neutral or action_required, or stopped
+    # reporting before it completed. The four counts partition `runs`, so an all-cancelled PR is not
+    # mistaken for a passing one.
     inconclusive: int
     # The workflow names behind `failing`, sorted — what the UI names under the CI tag.
     failing_workflows: list[str] = field(default_factory=list)
@@ -1102,7 +1103,7 @@ class PushCISample:
     wall_seconds: int | None
     # Any latest-per-workflow run on this push reached a decisive failure verdict.
     failed: bool
-    # Any latest-per-workflow run on this push hasn't completed yet.
+    # Any latest-per-workflow run on this push hasn't completed yet and has not stopped reporting.
     pending: bool
 
 
