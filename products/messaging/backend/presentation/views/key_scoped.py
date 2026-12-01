@@ -70,6 +70,8 @@ class KeyScopedMessagingSendViewSet(MessagingSendViewSet):
             require_email_batch_sends(self.team)
             if parse_header_parameters(request.content_type)[0] != JSONParser.media_type:
                 raise UnsupportedMediaType(request.content_type)
+            # Parse the body before the send throttle charges, so a malformed batch spends nothing.
+            request.data  # noqa: B018
 
     def body_too_large(self) -> ExplainedRefusal:
         return batch_too_large() if self.action == "email_batch" else super().body_too_large()
