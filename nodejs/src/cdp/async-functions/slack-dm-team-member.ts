@@ -88,7 +88,11 @@ registerAsyncFunction('postHogSlackDmTeamMember', {
         if (!recipient) {
             return {
                 status: 200,
-                body: { outcome: 'skipped', detail: 'The recipient is empty, so no Slack message was sent.' },
+                body: {
+                    outcome: 'skipped',
+                    detail: 'The recipient is empty, so no Slack message was sent.',
+                    slack_user_id: null,
+                },
             }
         }
         return {

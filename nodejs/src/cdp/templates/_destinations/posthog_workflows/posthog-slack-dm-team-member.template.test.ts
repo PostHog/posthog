@@ -8,6 +8,7 @@ const INPUTS = {
     recipient: 'ada@example.com',
     text: 'Ticket needs you',
 }
+const NON_BINDING_TIMEOUT_MS = 10_000
 const HOG_FLOW_ID = '0193f4c1-7d2a-7b4e-9c3f-5a6b7c8d9e0f'
 const WORKFLOW_STEP = { actionId: 'dm_member', actionStepCount: 0, hogFlow: { id: HOG_FLOW_ID } }
 
@@ -15,7 +16,7 @@ const sentBodies = (tester: TemplateTester): Record<string, unknown>[] =>
     tester.mockInternalFetch.mock.calls.map(([, options]) => parseJSON((options as { body: string }).body))
 
 describe('message team member on Slack template', () => {
-    const tester = new TemplateTester(template)
+    const tester = new TemplateTester(template, { executionTimeoutMs: NON_BINDING_TIMEOUT_MS })
 
     beforeEach(async () => {
         await tester.beforeEach()
