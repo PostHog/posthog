@@ -9,7 +9,7 @@ use crate::metrics::consts::{
 };
 use crate::team::request_lists::BlockReason;
 use crate::utils::bot_detection::{BotCategory, BotSource};
-use crate::utils::token_log::loggable_distinct_id;
+use crate::utils::token_log::redact_secret_keys;
 use std::cell::RefCell;
 use std::future::Future;
 use std::net::IpAddr;
@@ -421,9 +421,9 @@ impl FlagsCanonicalLogLine {
             .origin_host
             .as_deref()
             .map(|host| truncate_chars(host, 512));
-        let distinct_id = self.distinct_id.as_deref().map(loggable_distinct_id);
-        let anon_distinct_id = self.anon_distinct_id.as_deref().map(loggable_distinct_id);
-        let device_id = self.device_id.as_deref().map(loggable_distinct_id);
+        let distinct_id = self.distinct_id.as_deref().map(redact_secret_keys);
+        let anon_distinct_id = self.anon_distinct_id.as_deref().map(redact_secret_keys);
+        let device_id = self.device_id.as_deref().map(redact_secret_keys);
 
         tracing::info!(
             request_id = %self.request_id,

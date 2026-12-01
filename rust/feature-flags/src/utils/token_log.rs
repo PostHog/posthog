@@ -1,6 +1,12 @@
+use regex::{Captures, Regex};
 use std::borrow::Cow;
+use std::sync::LazyLock;
 
-const SECRET_KEY_PREFIXES: [&str; 7] = ["phx_", "phs_", "pha_", "phr_", "phh_", "phe_", "phvt_"];
+// `\b` treats `_` as a word character, so IDs such as `user_phx_1` and `graphs_user` do not match.
+static SECRET_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(phx_|phs_|pha_|phr_|phh_|phe_|phvt_)([A-Za-z0-9_-]*)")
+        .expect("secret key pattern is valid")
+});
 
 /// Redacts a token for safe logging, showing only a prefix and suffix.
 pub fn redact_token(token: &str) -> String {
@@ -20,27 +26,22 @@ pub fn loggable_token(token: &str) -> Cow<'_, str> {
     }
 }
 
-/// Keeps the prefix and last 4 characters of a secret key sent as an ID, so the leaked key can be found and revoked.
-pub fn loggable_distinct_id(distinct_id: &str) -> Cow<'_, str> {
-    let key = distinct_id.trim_matches(|c: char| c.is_whitespace() || c == '"');
-    let Some(prefix) = SECRET_KEY_PREFIXES
-        .iter()
-        .find(|prefix| key.starts_with(*prefix))
-    else {
-        return Cow::Borrowed(distinct_id);
-    };
-    let rest = &key[prefix.len()..];
-    let suffix = match rest.get(rest.len().saturating_sub(4)..) {
-        Some(suffix) if rest.len() > 8 => suffix,
-        _ => "",
-    };
-    Cow::Owned(format!("{prefix}…{suffix}"))
+/// Keeps the prefix and last 4 characters of each secret key in a logged value, so a leaked key can be found and revoked.
+pub fn redact_secret_keys(value: &str) -> Cow<'_, str> {
+    SECRET_KEY.replace_all(value, |caps: &Captures| {
+        let rest = &caps[2];
+        let suffix = match rest.get(rest.len().saturating_sub(4)..) {
+            Some(suffix) if rest.len() > 8 => suffix,
+            _ => "",
+        };
+        format!("{}…{suffix}", &caps[1])
+    })
 }
 
-pub fn loggable_distinct_ids(distinct_ids: &[String]) -> Vec<Cow<'_, str>> {
-    distinct_ids
+pub fn redact_secret_keys_each(values: &[String]) -> Vec<Cow<'_, str>> {
+    values
         .iter()
-        .map(|distinct_id| loggable_distinct_id(distinct_id))
+        .map(|value| redact_secret_keys(value))
         .collect()
 }
 
@@ -70,13 +71,14 @@ mod tests {
 
     #[rstest]
     #[case("phx_abcdefghijklmnop", "phx_…mnop")]
-    #[case("phs_abcdefghijklmnop", "phs_…mnop")]
     #[case("phvt_abcdefghijklmnop", "phvt_…mnop")]
-    #[case(" \"phx_abcdefghijklmnop\"", "phx_…mnop")]
+    #[case("Bearer phx_abcdefghijklmnop", "Bearer phx_…mnop")]
+    #[case("\u{feff}\"phs_abcdefghijklmnop\"", "\u{feff}\"phs_…mnop\"")]
     #[case("phx_abc", "phx_…")]
     #[case("phc_abcdefghijklmnop", "phc_abcdefghijklmnop")]
-    #[case("user_phx_123", "user_phx_123")]
-    fn test_loggable_distinct_id(#[case] distinct_id: &str, #[case] logged: &str) {
-        assert_eq!(loggable_distinct_id(distinct_id), logged);
+    #[case("user_phx_abcdefghijklmnop", "user_phx_abcdefghijklmnop")]
+    #[case("graphs_user", "graphs_user")]
+    fn test_redact_secret_keys(#[case] distinct_id: &str, #[case] logged: &str) {
+        assert_eq!(redact_secret_keys(distinct_id), logged);
     }
 }
