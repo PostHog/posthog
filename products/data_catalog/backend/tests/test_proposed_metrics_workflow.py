@@ -11,6 +11,7 @@ import pytest_asyncio
 from temporalio import activity
 from temporalio.client import Client, ScheduleDescription, ScheduleState, ScheduleUpdate, ScheduleUpdateInput
 from temporalio.exceptions import ApplicationError
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
@@ -19,7 +20,10 @@ from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeLis
 from products.data_catalog.backend.temporal.proposed_metrics.activities import list_proposed_metrics_teams
 from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput, SuggestTeamInput
 from products.data_catalog.backend.temporal.proposed_metrics.workflows import DataCatalogProposedMetricsWorkflow
-from products.data_catalog.backend.temporal.schedule import create_data_catalog_proposed_metrics_schedule
+from products.data_catalog.backend.temporal.schedule import (
+    PROPOSED_METRICS_SCHEDULE_ID,
+    create_data_catalog_proposed_metrics_schedule,
+)
 
 QUEUE = "test-data-catalog-proposed-metrics"
 
@@ -128,11 +132,25 @@ async def test_a_deploy_keeps_an_operator_pause_of_the_proposed_metrics_schedule
 
 
 @pytest.mark.asyncio
-@override_settings(DEBUG=False, CLOUD_DEPLOYMENT=None)
-async def test_a_self_hosted_install_registers_no_proposed_metrics_schedule() -> None:
+@pytest.mark.parametrize(
+    "debug,cloud_deployment,registered",
+    [(False, None, []), (False, "US", [PROPOSED_METRICS_SCHEDULE_ID]), (True, None, [PROPOSED_METRICS_SCHEDULE_ID])],
+)
+async def test_the_proposed_metrics_schedule_registers_only_on_cloud_and_on_a_debug_install(
+    debug: bool, cloud_deployment: str | None, registered: list[str]
+) -> None:
+    created: list[str] = []
+
+    async def create_schedule(id: str, **_: object) -> None:
+        created.append(id)
+
     client = MagicMock(spec=Client)
+    client.get_schedule_handle.return_value.describe = AsyncMock(
+        side_effect=RPCError("The schedule does not exist.", RPCStatusCode.NOT_FOUND, b"")
+    )
+    client.create_schedule = AsyncMock(side_effect=create_schedule)
 
-    await create_data_catalog_proposed_metrics_schedule(client)
+    with override_settings(DEBUG=debug, CLOUD_DEPLOYMENT=cloud_deployment):
+        await create_data_catalog_proposed_metrics_schedule(client)
 
-    client.get_schedule_handle.assert_not_called()
-    client.create_schedule.assert_not_called()
+    assert created == registered
