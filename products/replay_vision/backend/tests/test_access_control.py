@@ -1,4 +1,5 @@
 import datetime as dt
+from typing import Any
 
 from unittest.mock import MagicMock, patch
 
@@ -17,7 +18,13 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
+from products.replay_vision.backend.models.replay_scanner import (
+    ReplayScanner,
+    ScannerDisabledReason,
+    ScannerType,
+    SweepPauseReason,
+)
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
@@ -294,25 +301,44 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         self.assertEqual(resp.status_code, 400, resp.json())
         self.assertEqual(resp.json()["attr"], "experiment_targeting")
 
-    def test_experiment_targeting_hidden_from_a_viewer_without_experiment_access(self) -> None:
+    @parameterized.expand(
+        [
+            ("paused", {"enabled": True}, SweepPauseReason.EXPERIMENT_NOT_RUNNING),
+            ("off", {"enabled": False, "disabled_reason": ScannerDisabledReason.EXPERIMENT_DELETED}, ""),
+        ]
+    )
+    def test_experiment_targeting_hidden_from_a_viewer_without_experiment_access(
+        self, status: str, state: dict[str, Any], pause_reason: str
+    ) -> None:
         # A scanner is viewable at a coarser grain than its targeted experiment; a viewer who can't
         # access the experiment must not learn its id or variants from the scanner payload.
         experiment = create_experiment(self.team, "hidden-flag", created_by=self.user)
         targeting = {"experiment_id": experiment.id, "variant": "test"}
         scanner = self._create_scanner(name="targeted", experiment_targeting=targeting)
+        ReplayScanner.objects.filter(id=scanner.id).update(**state)
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+            sweep_paused_until=timezone.now() + dt.timedelta(hours=1), sweep_pause_reason=pause_reason
+        )
         self._set_resource_default("replay_scanner", "viewer")
         self._set_resource_default("experiment", "none")
         self._grant_object_access(self.other_user, "experiment", str(experiment.id), "none")
+        self.team.session_recording_opt_in = True
+        self.team.save()
 
-        self.client.force_login(self.other_user)
-        resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
-        self.assertEqual(resp.status_code, 200, resp.json())
-        self.assertIsNone(resp.json()["experiment_targeting"])
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
+        ):
+            self.client.force_login(self.other_user)
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+            self.assertEqual(resp.status_code, 200, resp.json())
+            self.assertIsNone(resp.json()["experiment_targeting"])
+            self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), (status, None))
 
-        # The creator, who can view the experiment, still sees it.
-        self.client.force_login(self.user)
-        resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
-        self.assertEqual(resp.json()["experiment_targeting"], targeting)
+            # The creator, who can view the experiment, still sees it.
+            self.client.force_login(self.user)
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+            self.assertEqual(resp.json()["experiment_targeting"], targeting)
+            self.assertEqual(resp.json()["status_reason"], pause_reason or state.get("disabled_reason"))
 
     @parameterized.expand([("column",), ("config",)])
     def test_list_hides_only_the_experiments_the_viewer_cannot_access(self, location: str) -> None:

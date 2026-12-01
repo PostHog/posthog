@@ -245,6 +245,11 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         default=1,
         help_text="Increments on every config-changing save. Observations snapshot the version that produced them.",
     )
+    version_changed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When `scanner_version` last incremented. Null for a scanner not edited since this was recorded.",
+    )
     sweep_throttle_factor_override = models.PositiveSmallIntegerField(
         null=True,
         blank=True,
@@ -463,7 +468,8 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
                     extra_fields = []
                     if changed:
                         self.scanner_version = old.scanner_version + 1
-                        extra_fields.append("scanner_version")
+                        self.version_changed_at = timezone.now()
+                        extra_fields.extend(["scanner_version", "version_changed_at"])
                     estimate_stale = bool(changed & self._ESTIMATE_FIELDS)
                     if not estimate_stale and "scanner_config" in changed:
                         # The experiment type keeps its targeting in scanner_config, so a scope

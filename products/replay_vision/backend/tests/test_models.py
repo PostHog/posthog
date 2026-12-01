@@ -141,7 +141,8 @@ class TestReplayScanner(BaseTest):
         scanner.name = "renamed"
         scanner.description = "now described"
         scanner.save()
-        self.assertEqual(scanner.scanner_version, 1)
+        scanner.refresh_from_db()
+        self.assertEqual((scanner.scanner_version, scanner.version_changed_at), (1, None))
 
     def test_scanner_version_does_not_bump_on_no_change(self) -> None:
         scanner = self._create_scanner()
@@ -172,6 +173,7 @@ class TestReplayScanner(BaseTest):
         scanner.refresh_from_db()
         self.assertEqual(scanner.scanner_version, 2)
         self.assertEqual(scanner.scanner_config, {"prompt": "persisted"})
+        self.assertIsNotNone(scanner.version_changed_at)
 
     @parameterized.expand([("full_save", None), ("update_fields_save", ["enabled"])])
     def test_reenabling_resets_sweep_watermark(self, _label: str, update_fields: list[str] | None) -> None:
