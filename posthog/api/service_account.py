@@ -116,7 +116,7 @@ class ServiceAccountAPIKeySerializer(serializers.ModelSerializer):
 
 
 class ServiceAccountAPIKeyWriteSerializer(serializers.Serializer):
-    label = serializers.CharField(max_length=40, required=False, help_text="Name given to the API key.")
+    label = serializers.CharField(max_length=40, required=False, help_text="Name given to the API key.")  # type: ignore[assignment]
     description = serializers.CharField(
         max_length=1000, required=False, allow_blank=True, allow_null=True, help_text="What the key is used for."
     )
