@@ -22,7 +22,6 @@ class FirecrawlEndpointConfig:
     # so partitions don't rewrite on every sync. None for endpoints without a stable timestamp.
     partition_key: Optional[str] = None
     partition_format: PartitionFormat = "week"
-    # None when the API returns rows in no ascending order.
     sort_mode: Optional[SortMode] = "asc"
     should_sync_default: bool = True
     # monitor_checks fans out one offset-paginated request per monitor listed by /v2/monitor.
@@ -77,9 +76,8 @@ FIRECRAWL_ENDPOINTS: dict[str, FirecrawlEndpointConfig] = {
         primary_keys=["id"],
         partition_key="createdAt",
     ),
-    # Agent run history, newest first in fixed pages of 20. The body carries an absolute `next` URL
-    # (a `before` timestamp); there is no lower-bound filter, so every sync re-reads the whole history.
-    # Off by default so teams opt in to that request cost.
+    # Newest first, 20 rows per page, and no lower-bound filter, so each sync reads the full history again.
+    # Off by default so that a team opts in to that request cost.
     "agent_runs": FirecrawlEndpointConfig(
         name="agent_runs",
         path="/v2/agent",

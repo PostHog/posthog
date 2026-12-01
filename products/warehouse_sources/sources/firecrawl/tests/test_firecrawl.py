@@ -96,7 +96,6 @@ class TestNextUrlPagination:
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["run-3", "run-2", "run-1"]
         assert result.paths == ["/v2/agent", "/v2/agent", "/v2/agent"]
-        # Page size is fixed by Firecrawl, so no limit is sent; the next URL carries the `before` cursor.
         assert result.params("limit") == [None, None, None]
         assert result.params("before") == [None, "1700000000000", "1690000000000"]
         assert result.saved_states == [
@@ -117,8 +116,7 @@ class TestNextUrlPagination:
         assert len(result.requests) == 1
 
     def test_rejects_off_host_next_url(self) -> None:
-        # The bearer token rides on every page, so a next link that points away from the API host must
-        # fail the sync instead of sending the token there.
+        # Every page carries the bearer token, so an off-host next link must stop the sync unfetched.
         result = _driver().run(
             "agent_runs",
             [
@@ -131,7 +129,6 @@ class TestNextUrlPagination:
 
         assert isinstance(result.raised, ValueError)
         assert "disallowed host" in str(result.raised)
-        # Only the first page was sent: the off-host URL itself was never fetched.
         assert len(result.requests) == 1
 
 

@@ -1,7 +1,11 @@
 import dataclasses
 from typing import Any, Optional
 
-from products.warehouse_sources.sources.firecrawl.settings import FIRECRAWL_BASE_URL, FIRECRAWL_ENDPOINTS
+from products.warehouse_sources.sources.firecrawl.settings import (
+    FIRECRAWL_BASE_URL,
+    FIRECRAWL_ENDPOINTS,
+    PaginationMode,
+)
 from products.warehouse_sources.sources.sdk import (
     ClientConfig,
     Endpoint,
@@ -31,7 +35,6 @@ class FirecrawlResumeConfig:
     cursor: str | None = None
     # Offset for the offset-paginated endpoints (monitors, monitor_checks).
     offset: int | None = None
-    # agent_runs next-page URL, as returned in the response body.
     next_url: str | None = None
     # Legacy monitor_checks fan-out bookmark. Retained (with a default) so state saved by the old
     # transport still deserializes; the framework fan-out now checkpoints into `fanout_state`.
@@ -94,6 +97,17 @@ def firecrawl_source(
     )
 
 
+def _paginator(pagination: PaginationMode) -> tuple[Any, dict[str, Any]]:
+    if pagination == "cursor":
+        return JSONResponseCursorPaginator(cursor_path="cursor", cursor_param="cursor"), {"limit": PAGE_SIZE}
+    if pagination == "offset":
+        # No top-level total; termination is a short/empty page (OffsetPaginator default).
+        return OffsetPaginator(limit=PAGE_SIZE, total_path=None), {}
+    if pagination == "next_url":
+        return JSONResponsePaginator(next_url_path="next"), {}
+    return SinglePagePaginator(), {}
+
+
 def _paginated_resource(
     api_key: str,
     endpoint: str,
@@ -102,18 +116,7 @@ def _paginated_resource(
     manager: ResumableSourceManager[FirecrawlResumeConfig],
 ) -> Resource:
     cfg = FIRECRAWL_ENDPOINTS[endpoint]
-
-    params: dict[str, Any] = {}
-    if cfg.pagination == "cursor":
-        paginator: Any = JSONResponseCursorPaginator(cursor_path="cursor", cursor_param="cursor")
-        params["limit"] = PAGE_SIZE
-    elif cfg.pagination == "offset":
-        # No top-level total; termination is a short/empty page (OffsetPaginator default).
-        paginator = OffsetPaginator(limit=PAGE_SIZE, total_path=None)
-    elif cfg.pagination == "next_url":
-        paginator = JSONResponsePaginator(next_url_path="next")
-    else:
-        paginator = SinglePagePaginator()
+    paginator, params = _paginator(cfg.pagination)
 
     endpoint_config: Endpoint = {
         "path": cfg.path,
@@ -126,8 +129,8 @@ def _paginated_resource(
     }
     client = _client_config(api_key)
     if cfg.pagination == "next_url":
-        # The next link comes from the response body; pin it (and any redirect) to the API host so it
-        # can't carry the bearer token anywhere else.
+        # The next link comes from the response body, so pin it and any redirect to the API host. This
+        # stops a changed link from sending the bearer token to another host.
         client["allowed_hosts"] = []
         client["allow_redirects"] = False
     config: RESTAPIConfig = {
@@ -142,28 +145,23 @@ def _paginated_resource(
         ],
     }
 
+    # Each pagination mode is also the paginator's resume-state key and the FirecrawlResumeConfig field
+    # that stores it, so a new mode needs a field of the same name.
+    state_key = cfg.pagination
     initial_paginator_state: Optional[dict[str, Any]] = None
-    if manager.can_resume():
-        resume = manager.load_state()
-        if resume is not None:
-            if cfg.pagination == "cursor" and resume.cursor is not None:
-                initial_paginator_state = {"cursor": resume.cursor}
-            elif cfg.pagination == "offset" and resume.offset is not None:
-                initial_paginator_state = {"offset": resume.offset}
-            elif cfg.pagination == "next_url" and resume.next_url is not None:
-                initial_paginator_state = {"next_url": resume.next_url}
+    resume = manager.load_state() if manager.can_resume() else None
+    resume_value = getattr(resume, state_key, None)
+    if resume_value is not None:
+        initial_paginator_state = {state_key: resume_value}
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         # Persist only when a next page remains; save AFTER the page is yielded so a crash re-yields
         # the last page (the primary key dedupes) rather than skipping it.
-        if not state:
+        value = state.get(state_key) if state else None
+        if value is None:
             return
-        if cfg.pagination == "cursor" and state.get("cursor") is not None:
-            manager.save_state(FirecrawlResumeConfig(cursor=state["cursor"]))
-        elif cfg.pagination == "offset" and state.get("offset") is not None:
-            manager.save_state(FirecrawlResumeConfig(offset=int(state["offset"])))
-        elif cfg.pagination == "next_url" and state.get("next_url") is not None:
-            manager.save_state(FirecrawlResumeConfig(next_url=state["next_url"]))
+        fields: dict[str, Any] = {state_key: int(value) if state_key == "offset" else value}
+        manager.save_state(FirecrawlResumeConfig(**fields))
 
     return rest_api_resource(
         config,
