@@ -403,9 +403,9 @@ describe('measurements', () => {
             ],
         ],
         [
-            'marks every row incomplete when the run did not converge',
+            'counts a delivery SES throttled and never accepted, and marks every row incomplete when the run did not converge',
             [offered('run-a-1', 0)],
-            [throttledAt(1, 'run-a-1', 0), record(2, 'run-a-1', 100)],
+            [throttledAt(1, 'run-a-1', 0)],
             { converged: false },
             [
                 { key: 'total', value: 1, unit: 'requests', incomplete: true },
