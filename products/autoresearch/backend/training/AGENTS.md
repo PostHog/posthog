@@ -60,6 +60,8 @@ The other half is `../inference/`, which consumes what this package produces and
   `complete_training_run()` reads the bundle and enters the run's `team_scope()` before it opens the transaction, because the `TaskRun` safety net calls it from a worker thread with no request scope, and object-storage calls must not run under the row lock.
   The agent's `report_notebook_short_id` goes into the run summary only if that notebook exists in the run's team. A bad id or a failed check stores an empty value and never fails completion.
   The run and each iteration carry an optional `headline` for the Agent research tab. The write serializers collapse its whitespace and cut it to `HEADLINE_MAX_LENGTH` (60) characters rather than reject it, so a long or missing headline never fails a run.
+  The run also stores the agent's optional verdict on what the pipeline's research should do next: `verdict` (`continue`, `refresh_only`, `wait_for_outcomes` or `needs_attention`), `verdict_reason` and `verdict_next_run_in_days`. The `complete` serializer drops an unknown verdict, cuts the reason to `VERDICT_REASON_MAX_LENGTH` (300) characters, drops an interval below 1 and cuts one above `VERDICT_NEXT_RUN_IN_DAYS_MAX` (365), so a bad verdict never fails a run. A reason or an interval without a valid verdict is not stored. The `TaskRun` safety net completes with no verdict.
+  The verdict is evidence, like an iteration's `status` and `agent_confidence`. Nothing schedules from it yet: the research schedule and the pipeline status do not read it.
   A promoted bundle-backed model is fitted. A bundle-backed challenger is fitted only when it enters the shadow set (see `shadow_set.py`). The fit runs after commit and never changes the completion result.
   A successful challenger fit sets `metrics.model_fitted`, and a failed one only logs. A challenger without `model_fitted` stays out of the shadow set.
   After a champion fit, `check_scorability()` runs the bundle's `features.sql` against today's inference anchors under `BATCH_QUERY`. A passing check records `scorability_elapsed_s` and `scorability_rows_read` in the model metrics and sets `model_fitted`.
@@ -101,7 +103,7 @@ The agent proposes, the backend disposes.
 3. When it is satisfied it uploads the bundle and calls complete.
 4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin against the run's baseline (or the champion's stored score when the run has none), and writes the `AutoresearchModel`.
 
-The agent's `status` on an iteration and its confidence are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses.
+The agent's `status` on an iteration, its confidence and its run `verdict` are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses, and the research schedule is derived from the run history, not from the verdict.
 
 Two things routinely surprise people:
 
