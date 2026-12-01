@@ -120,7 +120,7 @@ describe('membersLogic', () => {
         ])
     })
 
-    it('isolates opt-in members through loading, searching and refreshing', async () => {
+    it('keeps service accounts out of the default member list', async () => {
         const serviceAccount = {
             ...MOCK_SECOND_ORGANIZATION_MEMBER,
             user: { ...MOCK_SECOND_ORGANIZATION_MEMBER.user, first_name: 'Automation' },
