@@ -19,8 +19,7 @@
     }
 
     .PostHogHostedSurvey.HostedSurveyPreviewFrame:not(.HostedSurveyPreviewFrame--mobile) {
-        flex: 1;
-        min-height: 0;
+        flex: 1 0 auto;
         padding: clamp(2rem, 5dvh, 4rem) clamp(1.5rem, 4vw, 2.5rem);
     }
 
@@ -186,6 +185,14 @@ textarea.inline-editable {
 
     @media (min-width: 1440px) {
         grid-template-columns: minmax(0, 1fr) 360px;
+    }
+
+    // Matches the xl breakpoint where HostedSurveyEdit caps the row height.
+    @media (min-width: 1280px) {
+        .HostedSurveyCanvasStage {
+            min-height: 0;
+            overflow-y: auto;
+        }
     }
 }
 
