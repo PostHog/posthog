@@ -1,7 +1,7 @@
 mod common;
 
 use common::{collect_chunks, consume_all, items, shared, sleep_ms};
-use ingestion_framework::{new_chunk_pipeline, ok, step};
+use ingestion_framework_node_port::{new_chunk_pipeline, ok, step};
 
 #[tokio::test(start_paused = true)]
 async fn sequentially_processes_items_one_at_a_time() {

@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{items, shared};
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     before_batch_step, chunk_step, new_batching_pipeline, ok, passthrough_after_batch_step, step,
     BatchBudget, BatchingPipelineOptions, ChunkResults, NonOk, Outcome, WithBatch,
 };
@@ -43,7 +43,7 @@ fn reasons<C>(results: &ChunkResults<V, C>) -> Vec<Option<String>> {
 fn events(
     key: &'static str,
     seqs: impl IntoIterator<Item = i64>,
-) -> Vec<ingestion_framework::OkResultWithContext<Event, ()>> {
+) -> Vec<ingestion_framework_node_port::OkResultWithContext<Event, ()>> {
     items(seqs.into_iter().map(|seq| Event { key, seq }))
 }
 
@@ -214,7 +214,7 @@ async fn returns_one_result_per_message_and_still_runs_after_batch_when_everythi
         move |b| {
             b.pipe(step(
                 "flushBatch",
-                move |input: ingestion_framework::AfterBatchInput<V, (), ()>| {
+                move |input: ingestion_framework_node_port::AfterBatchInput<V, (), ()>| {
                     *f.lock().unwrap() = input.elements.len();
                     async move { Ok(ok(input)) }
                 },

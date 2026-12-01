@@ -3,7 +3,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{items, shared};
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     chunk_step, create_ok_context, dlq, drop, new_chunk_pipeline, new_pipeline, ok, redirect, step,
     PipelineResultType, ProcessingStep,
 };

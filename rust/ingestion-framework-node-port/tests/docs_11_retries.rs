@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use common::{items, sleep_ms, within_ms};
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     chunk_step, create_ok_context, new_chunk_pipeline, new_pipeline, ok, step, PipelineError,
     PipelineResultType, RetryOptions,
 };
@@ -51,7 +51,7 @@ async fn non_retriable_errors_go_directly_to_dlq() {
             step("validationStep", move |_v: String| {
                 a.fetch_add(1, Ordering::SeqCst);
                 async move {
-                    Err::<ingestion_framework::PipelineResult<String>, _>(
+                    Err::<ingestion_framework_node_port::PipelineResult<String>, _>(
                         PipelineError::non_retriable("Validation failed - invalid format"),
                     )
                 }
@@ -79,9 +79,9 @@ async fn after_max_retries_the_error_is_rethrown() {
             step("alwaysFailsStep", move |_v: String| {
                 let n = a.fetch_add(1, Ordering::SeqCst) + 1;
                 async move {
-                    Err::<ingestion_framework::PipelineResult<String>, _>(PipelineError::retriable(
-                        format!("Attempt {n} failed"),
-                    ))
+                    Err::<ingestion_framework_node_port::PipelineResult<String>, _>(
+                        PipelineError::retriable(format!("Attempt {n} failed")),
+                    )
                 }
             }),
             opts(3, 100),
@@ -103,9 +103,9 @@ async fn errors_without_is_retriable_are_retried_then_rethrown() {
             step("unexpectedErrorStep", move |_v: String| {
                 a.fetch_add(1, Ordering::SeqCst);
                 async move {
-                    Err::<ingestion_framework::PipelineResult<String>, _>(anyhow::anyhow!(
-                        "Unexpected internal error"
-                    ))
+                    Err::<ingestion_framework_node_port::PipelineResult<String>, _>(
+                        anyhow::anyhow!("Unexpected internal error"),
+                    )
                 }
             }),
             opts(3, 100),
@@ -214,7 +214,7 @@ async fn pipe_chunk_sends_one_dlq_per_input_on_a_non_retriable_error() {
     let pipeline = new_chunk_pipeline::<i64, ()>()
         .pipe_chunk_with_retry(
             chunk_step("failingChunkStep", |_events: Vec<i64>| async move {
-                Err::<Vec<ingestion_framework::PipelineResult<i64>>, _>(
+                Err::<Vec<ingestion_framework_node_port::PipelineResult<i64>>, _>(
                     PipelineError::non_retriable("Chunk permanently invalid"),
                 )
             }),

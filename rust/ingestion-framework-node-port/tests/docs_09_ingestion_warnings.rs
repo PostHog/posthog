@@ -3,8 +3,8 @@ mod common;
 use std::sync::Arc;
 
 use common::{shared, MockOutputs, TeamCtx};
-use ingestion_framework::warning_handling::OutputsWarningEmitter;
-use ingestion_framework::{
+use ingestion_framework_node_port::warning_handling::OutputsWarningEmitter;
+use ingestion_framework_node_port::{
     chunk_step, create_ok_context, new_chunk_pipeline, ok, PipelineWarning, PromiseScheduler,
     SideEffect, SideEffectHandlingConfig, INGESTION_WARNINGS_OUTPUT,
 };

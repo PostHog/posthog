@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use common::{items, test_message, MockOutputs, MsgCtx};
 use futures::FutureExt;
-use ingestion_framework::warning_handling::serialize_ingestion_warning;
-use ingestion_framework::{
+use ingestion_framework_node_port::warning_handling::serialize_ingestion_warning;
+use ingestion_framework_node_port::{
     chunk_step, create_ok_context, dlq, new_batching_pipeline, new_chunk_pipeline, new_pipeline,
     ok, redirect_with, step, BatchingPipelineOptions, ChunkPipeline, MemoryOutputs, PipelineConfig,
     PipelineError, PipelineWarning, PromiseScheduler, RetryOptions, SideEffect,
@@ -166,13 +166,18 @@ async fn dropped_batching_next_does_not_lose_the_batch() {
     let after_runs = Arc::new(AtomicU32::new(0));
     let runs = after_runs.clone();
     let pipeline = new_batching_pipeline::<i64, _, (), (), (), ()>(
-        |b| b.pipe(ingestion_framework::before_batch_step("before", |_| ())),
+        |b| {
+            b.pipe(ingestion_framework_node_port::before_batch_step(
+                "before",
+                |_| (),
+            ))
+        },
         |b| b,
         move |b| {
             let runs = runs.clone();
             b.pipe(step(
                 "slowAfter",
-                move |input: ingestion_framework::AfterBatchInput<_, (), ()>| {
+                move |input: ingestion_framework_node_port::AfterBatchInput<_, (), ()>| {
                     runs.fetch_add(1, Ordering::SeqCst);
                     async move {
                         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -238,7 +243,7 @@ async fn wrapped_non_retriable_error_is_retried_like_node() {
             step("s", move |_v: i64| {
                 c.fetch_add(1, Ordering::SeqCst);
                 async move {
-                    Err::<ingestion_framework::PipelineResult<i64>, _>(
+                    Err::<ingestion_framework_node_port::PipelineResult<i64>, _>(
                         PipelineError::non_retriable("inner").context("outer"),
                     )
                 }
@@ -356,9 +361,9 @@ async fn fan_in_panic_keeps_the_parents_completed_before_it() {
 // A Node group processor that throws before it returns its promise rejects that group.
 #[tokio::test]
 async fn group_processor_panic_before_its_future_fails_next() {
-    let processor: ingestion_framework::grouping::GroupChunkProcessor<i64, i64, ()> =
+    let processor: ingestion_framework_node_port::grouping::GroupChunkProcessor<i64, i64, ()> =
         Arc::new(|_items| panic!("processor bug"));
-    let pipeline = ingestion_framework::grouping::ConcurrentlyGroupingChunkPipeline::new(
+    let pipeline = ingestion_framework_node_port::grouping::ConcurrentlyGroupingChunkPipeline::new(
         Arc::new(|v: &i64| *v),
         processor,
         new_chunk_pipeline::<i64, ()>().build(),
@@ -375,7 +380,7 @@ async fn group_processor_panic_before_its_future_fails_next() {
 // p-limit does not hold a slot for a caller that is gone.
 #[tokio::test]
 async fn limiter_releases_the_slot_of_a_dropped_acquire() {
-    let limiter = ingestion_framework::sync::FifoLimiter::new(1);
+    let limiter = ingestion_framework_node_port::sync::FifoLimiter::new(1);
     drop(limiter.acquire());
     let held = tokio::time::timeout(Duration::from_secs(5), limiter.acquire())
         .await
@@ -408,7 +413,7 @@ async fn retry_with_out_of_range_sleep_options_does_not_panic() {
             jitter,
             ..RetryOptions::default()
         };
-        let (result, attempts) = ingestion_framework::retry::retry_if_retriable(
+        let (result, attempts) = ingestion_framework_node_port::retry::retry_if_retriable(
             || async { Err::<(), _>(anyhow::anyhow!("retriable")) },
             &options,
         )

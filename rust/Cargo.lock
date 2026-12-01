@@ -6605,7 +6605,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ingestion-framework"
+name = "ingestion-framework-node-port"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -7704,7 +7704,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "hogvm",
- "ingestion-framework",
+ "ingestion-framework-node-port",
  "itoa",
  "lifecycle",
  "metrics",

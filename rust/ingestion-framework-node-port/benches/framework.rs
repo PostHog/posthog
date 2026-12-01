@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use criterion::{criterion_group, BenchmarkId, Criterion, Throughput};
-use ingestion_framework::{
+use ingestion_framework_node_port::{
     before_batch_step, chunk_step, create_ok_context, new_batching_pipeline, new_chunk_pipeline,
     new_pipeline, ok, passthrough_after_batch_step, per_element, step, BatchingPipelineOptions,
     ChunkProcessingStep, DynChunkPipeline, OkResultWithContext, Outcome, ProcessingStep, WithBatch,

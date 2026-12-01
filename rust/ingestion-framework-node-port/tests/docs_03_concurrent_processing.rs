@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::{consume_all_within, items, shared, sleep_ms};
-use ingestion_framework::{new_chunk_pipeline, ok, step};
+use ingestion_framework_node_port::{new_chunk_pipeline, ok, step};
 
 #[tokio::test(start_paused = true)]
 async fn concurrently_processes_items_in_parallel() {
