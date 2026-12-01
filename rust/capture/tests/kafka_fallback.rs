@@ -18,7 +18,7 @@ const FALLBACK_EVENTS_TOPIC: &str = "fallback_events";
 
 fn fallback_cluster(missing: Option<&str>) -> MockCluster<'static, DefaultProducerContext> {
     let cluster = MockCluster::new(1).expect("mock cluster");
-    let outputs = &DEFAULT_CONFIG.outputs;
+    let outputs = &DEFAULT_CONFIG.fallback_outputs;
     let topics = [
         FALLBACK_EVENTS_TOPIC,
         &outputs.analytics_overflow_topic,
@@ -58,7 +58,7 @@ fn fallback_env(
 
 fn fallback_config() -> Config {
     let mut config = DEFAULT_CONFIG.clone();
-    config.fallback_outputs.analytics_main_topic = Some(FALLBACK_EVENTS_TOPIC.to_string());
+    config.fallback_outputs.analytics_main_topic = FALLBACK_EVENTS_TOPIC.to_string();
     config
 }
 
@@ -78,7 +78,7 @@ fn v0_event(distinct_id: &str) -> String {
 )]
 async fn strict_refuses_boot_on_a_missing_idle_fallback_topic() {
     setup_tracing();
-    let fallback = fallback_cluster(Some(&DEFAULT_CONFIG.outputs.dlq_topic));
+    let fallback = fallback_cluster(Some(&DEFAULT_CONFIG.fallback_outputs.dlq_topic));
     let mut config = fallback_config();
     config.kafka_emergency_fallback_check = Some("strict".to_string());
 

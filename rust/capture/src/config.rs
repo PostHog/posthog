@@ -618,48 +618,72 @@ pub struct OutputsConfig {
     pub custom_producer: ProducerName,
 }
 
-/// The capture-analytics fallback target of each output. An unset or empty
-/// topic means the primary topic; an unset producer means `FALLBACK`.
-#[derive(Envconfig, Clone, Default)]
+/// The topics on the fallback cluster. Every output publishes through the
+/// `FALLBACK` producer, so this holds no producers.
+#[derive(Envconfig, Clone)]
 pub struct FallbackOutputsConfig {
-    #[envconfig(from = "CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC")]
-    pub analytics_main_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_PRODUCER")]
-    pub analytics_main_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_TOPIC")]
-    pub analytics_overflow_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_PRODUCER")]
-    pub analytics_overflow_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_TOPIC")]
-    pub analytics_historical_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_PRODUCER")]
-    pub analytics_historical_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC")]
-    pub heatmaps_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_HEATMAPS_FALLBACK_PRODUCER")]
-    pub heatmaps_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_TOPIC")]
-    pub client_warnings_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_PRODUCER")]
-    pub client_warnings_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_TOPIC")]
-    pub error_tracking_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_PRODUCER")]
-    pub error_tracking_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC")]
-    pub dlq_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_DLQ_FALLBACK_PRODUCER")]
-    pub dlq_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC")]
-    pub ai_main_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_AI_MAIN_FALLBACK_PRODUCER")]
-    pub ai_main_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_TOPIC")]
-    pub ai_overflow_topic: Option<String>,
-    #[envconfig(from = "CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_PRODUCER")]
-    pub ai_overflow_producer: Option<ProducerName>,
-    #[envconfig(from = "CAPTURE_OUTPUT_CUSTOM_FALLBACK_PRODUCER")]
-    pub custom_producer: Option<ProducerName>,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion"
+    )]
+    pub analytics_main_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_overflow"
+    )]
+    pub analytics_overflow_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_historical"
+    )]
+    pub analytics_historical_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_SESSION_REPLAY_MAIN_FALLBACK_TOPIC",
+        default = "session_recording_snapshot_item_events"
+    )]
+    pub session_replay_main_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_SESSION_REPLAY_OVERFLOW_FALLBACK_TOPIC",
+        default = "session_recording_snapshot_item_overflow"
+    )]
+    pub session_replay_overflow_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC",
+        default = "heatmaps_ingestion"
+    )]
+    pub heatmaps_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_TOPIC",
+        default = "ingestion-clientwarnings-main-1"
+    )]
+    pub client_warnings_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_TOPIC",
+        default = "ingestion-errortracking-main"
+    )]
+    pub error_tracking_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_dlq"
+    )]
+    pub dlq_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_ai"
+    )]
+    pub ai_main_topic: String,
+    #[envconfig(
+        from = "CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_TOPIC",
+        default = "events_plugin_ingestion_ai_overflow"
+    )]
+    pub ai_overflow_topic: String,
+}
+
+impl Default for FallbackOutputsConfig {
+    fn default() -> Self {
+        Self::init_from_hashmap(&std::collections::HashMap::new())
+            .expect("every fallback topic has a default")
+    }
 }
 
 #[derive(Envconfig, Clone)]
@@ -773,6 +797,17 @@ mod tests {
     #[case("CAPTURE_OUTPUT_DLQ_TOPIC", |c: &Config| c.outputs.dlq_topic.clone())]
     #[case("CAPTURE_OUTPUT_AI_MAIN_TOPIC", |c: &Config| c.outputs.ai_main_topic.clone())]
     #[case("CAPTURE_OUTPUT_AI_OVERFLOW_TOPIC", |c: &Config| c.outputs.ai_overflow_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.analytics_main_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.analytics_overflow_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.analytics_historical_topic.clone())]
+    #[case("CAPTURE_OUTPUT_SESSION_REPLAY_MAIN_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.session_replay_main_topic.clone())]
+    #[case("CAPTURE_OUTPUT_SESSION_REPLAY_OVERFLOW_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.session_replay_overflow_topic.clone())]
+    #[case("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.heatmaps_topic.clone())]
+    #[case("CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.client_warnings_topic.clone())]
+    #[case("CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.error_tracking_topic.clone())]
+    #[case("CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.dlq_topic.clone())]
+    #[case("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.ai_main_topic.clone())]
+    #[case("CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_TOPIC", |c: &Config| c.fallback_outputs.ai_overflow_topic.clone())]
     fn topic_env_var_binds_to_its_field(
         #[case] env_var: &str,
         #[case] field: fn(&Config) -> String,
@@ -781,45 +816,6 @@ mod tests {
         env.insert(env_var.into(), "configured_topic".into());
         let config: Config = envconfig::Envconfig::init_from_hashmap(&env).unwrap();
         assert_eq!(field(&config), "configured_topic");
-    }
-
-    fn topic(field: &Option<String>) -> Option<String> {
-        field.clone()
-    }
-
-    fn producer(field: &Option<ProducerName>) -> Option<String> {
-        field.map(|name| name.as_str().to_string())
-    }
-
-    #[rstest::rstest]
-    #[case("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.analytics_main_topic))]
-    #[case("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.analytics_main_producer))]
-    #[case("CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.analytics_overflow_topic))]
-    #[case("CAPTURE_OUTPUT_ANALYTICS_OVERFLOW_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.analytics_overflow_producer))]
-    #[case("CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.analytics_historical_topic))]
-    #[case("CAPTURE_OUTPUT_ANALYTICS_HISTORICAL_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.analytics_historical_producer))]
-    #[case("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.heatmaps_topic))]
-    #[case("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.heatmaps_producer))]
-    #[case("CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.client_warnings_topic))]
-    #[case("CAPTURE_OUTPUT_CLIENT_WARNINGS_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.client_warnings_producer))]
-    #[case("CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.error_tracking_topic))]
-    #[case("CAPTURE_OUTPUT_ERROR_TRACKING_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.error_tracking_producer))]
-    #[case("CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.dlq_topic))]
-    #[case("CAPTURE_OUTPUT_DLQ_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.dlq_producer))]
-    #[case("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.ai_main_topic))]
-    #[case("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.ai_main_producer))]
-    #[case("CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_TOPIC", "t", |c: &Config| topic(&c.fallback_outputs.ai_overflow_topic))]
-    #[case("CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.ai_overflow_producer))]
-    #[case("CAPTURE_OUTPUT_CUSTOM_FALLBACK_PRODUCER", "INGESTION", |c: &Config| producer(&c.fallback_outputs.custom_producer))]
-    fn fallback_env_var_binds_to_its_field(
-        #[case] env_var: &str,
-        #[case] value: &str,
-        #[case] field: fn(&Config) -> Option<String>,
-    ) {
-        let mut env = required_config_env();
-        env.insert(env_var.into(), value.into());
-        let config: Config = envconfig::Envconfig::init_from_hashmap(&env).unwrap();
-        assert_eq!(field(&config).as_deref(), Some(value));
     }
 
     #[rstest::rstest]

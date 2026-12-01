@@ -62,70 +62,25 @@ fn parse_check(raw: Option<&str>) -> anyhow::Result<CheckMode> {
     }
 }
 
-fn fallback_table(primary: &OutputTable, fallback_config: &FallbackOutputsConfig) -> OutputTable {
-    let target =
-        |primary: &OutputTarget, topic: &Option<String>, producer: Option<ProducerName>| {
-            OutputTarget {
-                topic: topic
-                    .as_deref()
-                    .filter(|topic| !topic.is_empty())
-                    .map(Arc::from)
-                    .unwrap_or_else(|| Arc::clone(&primary.topic)),
-                producer: producer.unwrap_or(ProducerName::Fallback),
-            }
-        };
+fn fallback_table(topics: &FallbackOutputsConfig, has_ai_overflow_lane: bool) -> OutputTable {
+    let target = |topic: &String| OutputTarget {
+        topic: Arc::from(topic.as_str()),
+        producer: ProducerName::Fallback,
+    };
     OutputTable {
-        analytics_main: target(
-            &primary.analytics_main,
-            &fallback_config.analytics_main_topic,
-            fallback_config.analytics_main_producer,
-        ),
-        analytics_overflow: target(
-            &primary.analytics_overflow,
-            &fallback_config.analytics_overflow_topic,
-            fallback_config.analytics_overflow_producer,
-        ),
-        analytics_historical: target(
-            &primary.analytics_historical,
-            &fallback_config.analytics_historical_topic,
-            fallback_config.analytics_historical_producer,
-        ),
-        session_replay_main: target(&primary.session_replay_main, &None, None),
-        session_replay_overflow: target(&primary.session_replay_overflow, &None, None),
-        client_warnings: target(
-            &primary.client_warnings,
-            &fallback_config.client_warnings_topic,
-            fallback_config.client_warnings_producer,
-        ),
-        heatmaps: target(
-            &primary.heatmaps,
-            &fallback_config.heatmaps_topic,
-            fallback_config.heatmaps_producer,
-        ),
-        dlq: target(
-            &primary.dlq,
-            &fallback_config.dlq_topic,
-            fallback_config.dlq_producer,
-        ),
-        error_tracking: target(
-            &primary.error_tracking,
-            &fallback_config.error_tracking_topic,
-            fallback_config.error_tracking_producer,
-        ),
-        ai_main: target(
-            &primary.ai_main,
-            &fallback_config.ai_main_topic,
-            fallback_config.ai_main_producer,
-        ),
-        ai_overflow: target(
-            &primary.ai_overflow,
-            &fallback_config.ai_overflow_topic,
-            fallback_config.ai_overflow_producer,
-        ),
-        has_ai_overflow_lane: primary.has_ai_overflow_lane,
-        custom_producer: fallback_config
-            .custom_producer
-            .unwrap_or(ProducerName::Fallback),
+        analytics_main: target(&topics.analytics_main_topic),
+        analytics_overflow: target(&topics.analytics_overflow_topic),
+        analytics_historical: target(&topics.analytics_historical_topic),
+        session_replay_main: target(&topics.session_replay_main_topic),
+        session_replay_overflow: target(&topics.session_replay_overflow_topic),
+        client_warnings: target(&topics.client_warnings_topic),
+        heatmaps: target(&topics.heatmaps_topic),
+        dlq: target(&topics.dlq_topic),
+        error_tracking: target(&topics.error_tracking_topic),
+        ai_main: target(&topics.ai_main_topic),
+        ai_overflow: target(&topics.ai_overflow_topic),
+        has_ai_overflow_lane,
+        custom_producer: ProducerName::Fallback,
     }
 }
 
@@ -141,30 +96,34 @@ enum Fallback {
 impl Fallback {
     fn resolve(
         config: &Config,
-        primary: &OutputTable,
         producer_configs: &HashMap<ProducerName, ProducerConfig>,
     ) -> anyhow::Result<Self> {
         let Some(settings) = FallbackSettings::from_config(config)? else {
             return Ok(Self::NotApplicable);
         };
-        if !producer_configs.contains_key(&ProducerName::Fallback) {
+        let Some(producer) = producer_configs.get(&ProducerName::Fallback) else {
             anyhow::ensure!(
                 settings.check == CheckMode::Warn,
                 "{CHECK_VAR}=strict but {FALLBACK_BROKERS_VAR} is not set"
             );
             return Ok(Self::NotConfigured);
-        }
+        };
+        // A topic check names its topic, so a producer that may auto-create
+        // topics would create a missing one and then pass.
+        anyhow::ensure!(
+            !producer.allow_auto_create_topics,
+            "the fallback topic checks could create missing topics; set \
+             KAFKA_FALLBACK_PRODUCER_ALLOW_AUTO_CREATE_TOPICS=false"
+        );
+        let table = fallback_table(
+            &config.fallback_outputs,
+            config.capture_mode.has_ai_overflow_lane(),
+        );
+        table.check_complete().context("fallback outputs")?;
         Ok(Self::Configured {
             settings,
-            table: Box::new(fallback_table(primary, &config.fallback_outputs)),
+            table: Box::new(table),
         })
-    }
-
-    fn table(&self) -> Option<&OutputTable> {
-        match self {
-            Self::Configured { table, .. } => Some(table),
-            Self::NotApplicable | Self::NotConfigured => None,
-        }
     }
 
     fn producer_configs(
@@ -179,15 +138,10 @@ impl Fallback {
         configs
     }
 
-    async fn check_at_boot(
-        &self,
-        producers: &ProducerRegistry,
-        producer_configs: &HashMap<ProducerName, ProducerConfig>,
-    ) -> anyhow::Result<()> {
+    async fn check_at_boot(&self, producers: &ProducerRegistry) -> anyhow::Result<()> {
         let Self::Configured { settings, table } = self else {
             return Ok(());
         };
-        ensure_checks_cannot_create_topics(table, producer_configs)?;
         let table = table.map_producers(|name| producers.get(*name));
         run_boot_checks(&table, *settings).await
     }
@@ -207,16 +161,14 @@ pub async fn build_kafka_output(
         info!("outputs completeness check disabled; a blank output topic will fail at first produce instead of at boot");
     }
 
-    let fallback = Fallback::resolve(config, &primary, producer_configs)?;
+    let fallback = Fallback::resolve(config, producer_configs)?;
     let producer_configs = fallback.producer_configs(producer_configs);
-    for table in std::iter::once(&primary).chain(fallback.table()) {
-        for name in table.producers() {
-            anyhow::ensure!(
-                producer_configs.contains_key(&name),
-                "an output publishes through producer {}, which is not configured",
-                name.as_str()
-            );
-        }
+    for name in primary.producers() {
+        anyhow::ensure!(
+            producer_configs.contains_key(&name),
+            "an output publishes through producer {}, which is not configured",
+            name.as_str()
+        );
     }
 
     let live_producers = primary.producers();
@@ -231,38 +183,13 @@ pub async fn build_kafka_output(
     let producers = ProducerRegistry::build(&producer_configs, liveness)
         .context("failed to start Kafka producers")?;
 
-    fallback
-        .check_at_boot(&producers, &producer_configs)
-        .await?;
+    fallback.check_at_boot(&producers).await?;
     let output = Output::single(KafkaSink::new(
         primary.map_producers(|name| producers.get(*name)),
         config.replay_envelope_compression,
     ));
     record_active_target(Target::Primary);
     Ok((output, producers))
-}
-
-/// A topic check that names a missing topic makes the broker create it when
-/// the producer allows auto-creation, and then the check passes.
-fn ensure_checks_cannot_create_topics(
-    fallback: &OutputTable,
-    producer_configs: &HashMap<ProducerName, ProducerConfig>,
-) -> anyhow::Result<()> {
-    for target in fallback.analytics_family_targets() {
-        let producer = target.producer;
-        anyhow::ensure!(
-            producer_configs
-                .get(&producer)
-                .is_some_and(|config| !config.allow_auto_create_topics),
-            "fallback topic {:?} is checked through producer {}, which allows topic \
-             auto-creation, so the check could create it; set \
-             KAFKA_{}_PRODUCER_ALLOW_AUTO_CREATE_TOPICS=false",
-            target.topic,
-            producer.as_str(),
-            producer.as_str(),
-        );
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,8 +253,8 @@ async fn check_target<P: KafkaProducer + 'static>(
 mod tests {
     use super::*;
     use crate::sinks::producer::MockKafkaProducer;
-    use crate::sinks::registry::test_outputs;
     use rstest::rstest;
+    use std::collections::HashSet;
 
     fn fallback_config(pairs: &[(&str, &str)]) -> FallbackOutputsConfig {
         envconfig::Envconfig::init_from_hashmap(&env(pairs)).unwrap()
@@ -403,6 +330,11 @@ mod tests {
         &[(FALLBACK_BROKERS_VAR, MOCK_CLUSTER), ("KAFKA_FALLBACK_PRODUCER_ALLOW_AUTO_CREATE_TOPICS", "true")],
         "ALLOW_AUTO_CREATE_TOPICS=false"
     )]
+    #[case::a_blank_fallback_topic(
+        &[("CAPTURE_OUTPUT_HEATMAPS_FALLBACK_TOPIC", "")],
+        &[(FALLBACK_BROKERS_VAR, MOCK_CLUSTER)],
+        "fallback outputs"
+    )]
     #[tokio::test]
     async fn build_kafka_output_refuses_boot(
         #[case] config_vars: &[(&str, &str)],
@@ -449,94 +381,18 @@ mod tests {
     }
 
     #[test]
-    fn fallback_targets_default_to_the_primary_topic_on_the_fallback_producer() {
-        let primary = test_outputs();
-        let fallback = fallback_table(&primary, &FallbackOutputsConfig::default());
-
-        for (p, s) in primary
-            .analytics_family_targets()
-            .into_iter()
-            .zip(fallback.analytics_family_targets())
-        {
-            assert_eq!(s.topic, p.topic);
-            assert_eq!(s.producer, ProducerName::Fallback, "{}", s.topic);
-        }
-        assert_eq!(
-            fallback.session_replay_main.topic,
-            primary.session_replay_main.topic
-        );
-        assert!(fallback
-            .producers()
-            .iter()
-            .all(|p| *p == ProducerName::Fallback));
-        assert_eq!(
-            fallback.has_ai_overflow_lane(),
-            primary.has_ai_overflow_lane()
-        );
-    }
-
-    #[test]
-    fn fallback_targets_read_their_own_variables() {
+    fn the_fallback_table_uses_only_the_fallback_producer() {
         let fallback = fallback_table(
-            &test_outputs(),
-            &fallback_config(&[
-                ("CAPTURE_OUTPUT_ANALYTICS_MAIN_FALLBACK_TOPIC", "ws_events"),
-                ("CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC", "ws_dlq"),
-                ("CAPTURE_OUTPUT_DLQ_FALLBACK_PRODUCER", "INGESTION"),
-                ("CAPTURE_OUTPUT_AI_MAIN_FALLBACK_TOPIC", ""),
-                ("CAPTURE_OUTPUT_CUSTOM_FALLBACK_PRODUCER", "INGESTION"),
-            ]),
+            &fallback_config(&[("CAPTURE_OUTPUT_DLQ_FALLBACK_TOPIC", "ws_dlq")]),
+            true,
         );
 
-        assert_eq!(&*fallback.analytics_main.topic, "ws_events");
         assert_eq!(&*fallback.dlq.topic, "ws_dlq");
-        assert_eq!(fallback.dlq.producer, ProducerName::Ingestion);
-        assert_eq!(&*fallback.ai_main.topic, "ai_events", "empty means unset");
-        assert_eq!(fallback.heatmaps.producer, ProducerName::Fallback);
-        assert_eq!(fallback.custom_producer, ProducerName::Ingestion);
-    }
-
-    #[test]
-    fn an_unknown_fallback_producer_names_its_variable() {
-        let err = <FallbackOutputsConfig as envconfig::Envconfig>::init_from_hashmap(&env(&[(
-            "CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_PRODUCER",
-            "WARPSTREAM",
-        )]))
-        .err()
-        .unwrap()
-        .to_string();
-
-        assert!(
-            err.contains("CAPTURE_OUTPUT_AI_OVERFLOW_FALLBACK_PRODUCER"),
-            "{err}"
+        assert_eq!(&*fallback.analytics_main.topic, "events_plugin_ingestion");
+        assert_eq!(
+            fallback.producers(),
+            HashSet::from([ProducerName::Fallback])
         );
-    }
-
-    #[rstest]
-    #[case::fallback_default(&[], true)]
-    #[case::fallback_output_on_ingestion(&[("CAPTURE_OUTPUT_DLQ_FALLBACK_PRODUCER", "INGESTION")], false)]
-    #[case::fallback_allows_it(&[("KAFKA_FALLBACK_PRODUCER_ALLOW_AUTO_CREATE_TOPICS", "true")], false)]
-    fn fallback_checks_refuse_a_producer_that_can_create_topics(
-        #[case] pairs: &[(&str, &str)],
-        #[case] boots: bool,
-    ) {
-        let mut env = env(pairs);
-        env.insert(FALLBACK_BROKERS_VAR.to_string(), "ws:9092".to_string());
-        let configs = crate::producers::load_all(&env).unwrap();
-        let fallback = fallback_table(
-            &test_outputs(),
-            &envconfig::Envconfig::init_from_hashmap(&env).unwrap(),
-        );
-
-        let result = ensure_checks_cannot_create_topics(&fallback, &configs);
-
-        assert_eq!(result.is_ok(), boots, "{result:?}");
-        if let Err(err) = result {
-            assert!(
-                err.to_string().contains("ALLOW_AUTO_CREATE_TOPICS=false"),
-                "{err}"
-            );
-        }
     }
 
     #[rstest]
@@ -556,8 +412,8 @@ mod tests {
     async fn check(missing_topics: &[&str], check: CheckMode) -> anyhow::Result<()> {
         let producer =
             Arc::new(MockKafkaProducer::new().with_missing_topics(missing_topics.iter().copied()));
-        let fallback = fallback_table(&test_outputs(), &FallbackOutputsConfig::default())
-            .map_producers(|_| Arc::clone(&producer));
+        let fallback =
+            fallback_table(&fallback_config(&[]), true).map_producers(|_| Arc::clone(&producer));
         run_boot_checks(&fallback, FallbackSettings { check }).await
     }
 
@@ -569,13 +425,13 @@ mod tests {
         #[case] mode: CheckMode,
         #[case] boots: bool,
     ) {
-        let result = check(&["heatmaps"], mode).await;
+        let result = check(&["heatmaps_ingestion"], mode).await;
 
         assert_eq!(result.is_ok(), boots, "{result:?}");
         if let Err(err) = result {
             let err = err.to_string();
             assert!(
-                err.contains("fallback") && err.contains("\"heatmaps\""),
+                err.contains("fallback") && err.contains("\"heatmaps_ingestion\""),
                 "{err}"
             );
         }
@@ -595,7 +451,9 @@ mod tests {
         let snapshotter = recorder.snapshotter();
         let _guard = metrics::set_default_local_recorder(&recorder);
 
-        check(&["heatmaps"], CheckMode::Warn).await.unwrap();
+        check(&["heatmaps_ingestion"], CheckMode::Warn)
+            .await
+            .unwrap();
 
         let mut not_ready: Vec<(String, f64)> = snapshotter
             .snapshot()
@@ -619,6 +477,6 @@ mod tests {
             .collect();
         not_ready.sort_by(|a, b| a.0.cmp(&b.0));
 
-        assert_eq!(not_ready, vec![("heatmaps".to_string(), 0.0)]);
+        assert_eq!(not_ready, vec![("heatmaps_ingestion".to_string(), 0.0)]);
     }
 }
