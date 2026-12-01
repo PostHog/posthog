@@ -602,8 +602,7 @@ exclude = [
 import-not-found = "ignore"
 missing-module-member = "ignore"
 
-# Django-related rules - ty doesn't support Django's metaprogramming yet
-# See: https://github.com/astral-sh/ty/issues/291
+# Rules that misfire on Django code: ty's Django support reads django-types, and we use django-stubs
 missing-attribute = "ignore"  # Django model fields, relationships, auto-generated attributes
 missing-union-attribute = "ignore"  # the same reads, when one member of a union is untyped or optional
 invalid-argument-type = "ignore"  # Django querysets, managers, form fields

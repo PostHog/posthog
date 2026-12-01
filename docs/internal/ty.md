@@ -1,39 +1,32 @@
-# Ty Type Checking
+# ty type checking
 
-ty runs in CI as an informational check to evaluate its usefulness vs mypy. If you see ty annotations on your PR:
+ty runs alongside mypy.
+mypy is the authoritative type checker, and ty is a fast second pass.
 
-- Review the feedback — ty often catches real type issues
-- Share your experience in #team-devex
-- ty warnings are informational and don't block CI
+## Where ty runs
 
-## Manual Usage
+- CI: the `code-quality` job in `ci-python.yml` runs `ty check` on the whole repo. A ty error fails the job.
+- Pre-commit: lint-staged runs `ty check` on staged Python files.
+
+Feedback on ty is welcome in #team-devex.
+
+## Manual usage
 
 ```bash
 uv run ty check path/to/file.py    # Check specific files
 uv run ty check posthog ee         # Check directories
 ```
 
-## Ty vs mypy: Fast trial vs authoritative checking
+## ty and mypy
 
-**ty** is currently in trial mode:
-
-- Extremely fast (~10-100x faster than mypy)
-- Alpha software — expect edge cases
-- Runs in CI (informational, non-blocking) and as a lint-staged pre-commit check to gather feedback
-- Uses GitHub problem matcher to show warnings inline
-
-**mypy** remains the **authoritative type checker**:
-
-- More mature and comprehensive
-- Slower but thorough
-- Final source of truth (runs in CI and blocks on errors)
-- Recommended for local deep checks
-
-This trial helps us evaluate whether ty should become a blocking check in the future.
+- mypy runs with the django-stubs plugin and is the source of truth.
+- ty does not read mypy's coded `# type: ignore[code]` comments.
+  When both checkers need a suppression, add `# ty: ignore[<rule>]` after the mypy one.
+- `unused-ignore-comment` is an error, so a `ty: ignore` that ty no longer needs fails the check.
 
 ## Configuration
 
-ty rule categories where ty disagrees with mypy on idiomatic Django/DRF code
-are suppressed in `pyproject.toml` under `[tool.ty.rules]`. This replaced the
-earlier `ty-baseline.txt` filter file (removed in #55368). Add a new
-`<rule> = "ignore"` there if CI surfaces a spurious ty category.
+ty's built-in Django support reads `django-types`, and PostHog uses `django-stubs`.
+Rules that misfire on idiomatic Django and DRF code are off under `[tool.ty.rules]` in `pyproject.toml`.
+Suppress a single false positive with `# ty: ignore[<rule>]` on that line.
+Turn a rule off only when it misfires across the codebase.
