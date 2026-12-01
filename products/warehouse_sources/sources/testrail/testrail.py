@@ -153,7 +153,9 @@ def _to_epoch(value: Any) -> int:
     wait=wait_exponential_jitter(initial=2, max=60),
     reraise=True,
 )
-def _fetch(session: requests.Session, url: str, logger: FilteringBoundLogger) -> Any:
+def _fetch(
+    session: requests.Session, url: str, logger: FilteringBoundLogger, expected_statuses: frozenset[int] = frozenset()
+) -> Any:
     response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
 
     # TestRail Cloud rate-limits (~180-300 req/min depending on plan) and answers 429 with a
@@ -162,7 +164,8 @@ def _fetch(session: requests.Session, url: str, logger: FilteringBoundLogger) ->
         raise TestrailRetryableError(f"TestRail API error (retryable): status={response.status_code}, url={url}")
 
     if not response.ok:
-        logger.error(f"TestRail API error: status={response.status_code}, body={response.text}, url={url}")
+        if response.status_code not in expected_statuses:
+            logger.error(f"TestRail API error: status={response.status_code}, body={response.text}, url={url}")
         response.raise_for_status()
 
     return response.json()
@@ -415,7 +418,12 @@ def _history_for_case(
     while True:
         params = {"limit": PAGE_SIZE, "offset": offset}
         try:
-            data = _fetch(session, _build_url(base_url, "get_history_for_case", case_id, params), logger)
+            data = _fetch(
+                session,
+                _build_url(base_url, "get_history_for_case", case_id, params),
+                logger,
+                expected_statuses=frozenset({400}),
+            )
         except requests.HTTPError as e:
             # 400 is TestRail's answer for an unknown case: it was deleted after get_cases listed it.
             if e.response is None or e.response.status_code != 400:
@@ -532,12 +540,12 @@ def get_rows(
         try:
             items = _fetch_list(session, base_url, config.method, None, {}, config.response_key, logger)
         except requests.HTTPError as e:
-            # get_case_statuses needs TestRail Enterprise 7.3 or later.
-            if e.response is None or e.response.status_code not in (400, 403, 404):
+            # get_case_statuses needs TestRail Enterprise 7.3 or later. A 403 stays a permission
+            # error, because it also means a disabled API or a missing project permission.
+            if e.response is None or e.response.status_code not in (400, 404):
                 raise
-            raise TestrailCaseStatusesUnavailableError(
-                f"{CASE_STATUSES_UNAVAILABLE} (HTTP {e.response.status_code})"
-            ) from e
+            detail = _error_message(e.response) or f"HTTP {e.response.status_code}"
+            raise TestrailCaseStatusesUnavailableError(f"{CASE_STATUSES_UNAVAILABLE}: {detail}") from e
         if items:
             yield items
         return

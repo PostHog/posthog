@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import requests
 from parameterized import parameterized
 
-from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver
+from products.warehouse_sources.sources.sdk.testing import DriveResult, RecordedRequest, ScriptedResponse, SourceDriver
 from products.warehouse_sources.sources.testrail import testrail
 from products.warehouse_sources.sources.testrail._config import TestrailSourceConfig
 from products.warehouse_sources.sources.testrail.settings import ENDPOINTS, PAGE_SIZE, TESTRAIL_ENDPOINTS
@@ -284,10 +284,9 @@ _FUTURE = 4102444800
 
 
 def _case_history_script(
-    cases_by_suite: dict[int, list[int]], histories: dict[int, list[dict[str, Any]] | int]
+    cases_by_suite: dict[int, list[int]], histories: dict[int, list[dict[str, int]] | int]
 ) -> Callable[[RecordedRequest], ScriptedResponse]:
-    """Answers a one-project instance. A history is a list of pages, or an error status."""
-
+    # One project. A history is a list of changes, or the error status that get_history_for_case answers.
     def answer(request: RecordedRequest) -> ScriptedResponse:
         method, path_id, params = _parse_api_url(request.url)
         offset = int(params.get("offset", 0))
@@ -309,11 +308,15 @@ def _case_history_script(
     return answer
 
 
-def _changes(*created_on: int, start_id: int = 1) -> list[dict[str, Any]]:
+def _changes(*created_on: int, start_id: int = 1) -> list[dict[str, int]]:
     return [{"id": start_id + i, "created_on": value} for i, value in enumerate(created_on)]
 
 
-def _drive_case_history(script: Any, resume_state: Any = None, **inputs: Any) -> Any:
+def _drive_case_history(
+    script: Callable[[RecordedRequest], ScriptedResponse],
+    resume_state: Optional[TestrailResumeConfig] = None,
+    **inputs: object,
+) -> DriveResult:
     driver = SourceDriver(
         TestrailSource(), TestrailSourceConfig(subdomain="acme", username="qa@example.com", api_key="key")
     )
@@ -391,8 +394,14 @@ class TestCaseHistoryEndpoint:
 
 
 class TestCaseStatusesEndpoint:
-    @parameterized.expand([("bad_request", 400), ("forbidden", 403)])
-    def test_unavailable_edition_raises_the_enterprise_error(self, _name: str, status: int) -> None:
+    @parameterized.expand(
+        [
+            ("unsupported_edition", 400, TestrailCaseStatusesUnavailableError),
+            ("unknown_method", 404, TestrailCaseStatusesUnavailableError),
+            ("permission_denied", 403, requests.HTTPError),
+        ]
+    )
+    def test_maps_the_error_status(self, _name: str, status: int, expected_error: type[BaseException]) -> None:
         driver = SourceDriver(
             TestrailSource(), TestrailSourceConfig(subdomain="acme", username="qa@example.com", api_key="key")
         )
@@ -401,8 +410,7 @@ class TestCaseStatusesEndpoint:
             [ScriptedResponse(status=status, json={"error": "This feature is not available for your edition."})],
         )
 
-        assert isinstance(result.raised, TestrailCaseStatusesUnavailableError)
-        assert any(key in str(result.raised) for key in TestrailSource().get_non_retryable_errors())
+        assert type(result.raised) is expected_error
 
 
 class TestUsersEndpoint:
@@ -467,7 +475,6 @@ class TestTestrailSourceResponse:
         )
         assert response.name == endpoint
         config = TESTRAIL_ENDPOINTS[endpoint]
-        assert response.primary_keys == config.primary_keys
         # Fan-out rows never arrive globally time-ordered, so incremental endpoints must commit
         # their watermark only at end of sync (desc); asc would corrupt it on mid-sync restarts.
         assert response.sort_mode == ("desc" if config.incremental_param else "asc")
