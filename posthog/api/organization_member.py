@@ -153,6 +153,26 @@ class OrganizationMemberGithubLoginSerializer(serializers.Serializer):
     )
 
 
+class MemberScopedApiKeySerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="The key's label.")
+    last_used_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the key was last used. Null when it has never been used."
+    )
+
+
+class MemberScopedApiKeysSerializer(serializers.Serializer):
+    has_keys = serializers.BooleanField(
+        help_text="Whether the member has personal API keys that can reach this organization."
+    )
+    has_keys_active_last_week = serializers.BooleanField(
+        help_text="Whether any of those keys was used in the last 7 days."
+    )
+    keys = MemberScopedApiKeySerializer(
+        many=True,
+        help_text="The member's personal API keys that are scoped to this organization, one of its projects, or everything.",
+    )
+
+
 class MemberOffboardingResourceKind(TextChoices):
     DASHBOARD = "dashboard", "Dashboard"
     INSIGHT = "insight", "Insight"
@@ -400,15 +420,8 @@ class OrganizationMemberViewSet(
         instance = cast(OrganizationMembership, self.get_object())
         return Response({"github_login": instance.user.get_github_login()})
 
+    @extend_schema(responses=MemberScopedApiKeysSerializer)
     @action(detail=True, methods=["get"])
-    def scoped_api_keys(self, request, *args, **kwargs):
-        instance = self.get_object()
-        api_keys_data = instance.get_scoped_api_keys()
-
-        return Response(
-            {
-                "has_keys": api_keys_data["has_keys"],
-                "has_keys_active_last_week": api_keys_data["has_keys_active_last_week"],
-                "keys": api_keys_data["keys"],
-            }
-        )
+    def scoped_api_keys(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        instance = cast(OrganizationMembership, self.get_object())
+        return Response(MemberScopedApiKeysSerializer(instance.get_scoped_api_keys()).data)

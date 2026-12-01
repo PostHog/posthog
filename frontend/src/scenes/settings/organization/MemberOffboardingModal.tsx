@@ -8,8 +8,6 @@ import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { fullNameOrEmail } from 'lib/utils/strings'
 import { userLogic } from 'scenes/userLogic'
 
-import { membersLogic } from '~/models/membersLogic'
-
 import { memberOffboardingLogic } from './memberOffboardingLogic'
 import { MemberOffboardingMcpSection } from './MemberOffboardingMcpSection'
 import { MemberOffboardingResourceSection } from './MemberOffboardingResourceSection'
@@ -30,9 +28,10 @@ export function MemberOffboardingModal(): JSX.Element {
         acknowledged,
         acknowledgementLabel,
         removeDisabledReason,
+        scopedApiKeys,
+        scopedApiKeysLoading,
     } = useValues(memberOffboardingLogic)
     const { close, loadResources, remove, setAcknowledged } = useActions(memberOffboardingLogic)
-    const { scopedApiKeys, scopedApiKeysLoading } = useValues(membersLogic)
     const { user } = useValues(userLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const isSelf = member?.user.uuid === user?.uuid

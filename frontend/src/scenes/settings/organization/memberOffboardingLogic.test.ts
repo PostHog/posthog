@@ -352,7 +352,7 @@ describe('memberOffboardingLogic', () => {
             },
         })
         await expectLogic(logic, () => logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)).toFinishAllListeners()
-        await expectLogic(membersLogic).toFinishAllListeners()
+        await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.acknowledgementLabel).toEqual(label)
         expect(logic.values.removeDisabledReason).toEqual(
             label ? 'Confirm you understand what will stop working' : null
@@ -386,7 +386,7 @@ describe('memberOffboardingLogic', () => {
         expect(submitted).toEqual([])
 
         releaseKeys()
-        await expectLogic(membersLogic).toDispatchActions(['loadMemberScopedApiKeysSuccess'])
+        await expectLogic(logic).toDispatchActions(['loadScopedApiKeysSuccess'])
         expect(logic.values.acknowledgementLabel).toEqual(
             'I understand the MCP connections and API keys above will stop working.'
         )
@@ -418,11 +418,9 @@ describe('memberOffboardingLogic', () => {
         })
         logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)
         logic.actions.close()
-        await expectLogic(membersLogic, () => logic.actions.open(otherMember)).toDispatchActions([
-            'loadMemberScopedApiKeysSuccess',
-        ])
+        await expectLogic(logic, () => logic.actions.open(otherMember)).toDispatchActions(['loadScopedApiKeysSuccess'])
         releaseFirstMemberKeys()
-        await expectLogic(membersLogic).toFinishAllListeners()
+        await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.acknowledgementLabel).toEqual('I understand the API keys above will stop working.')
     })
 
@@ -466,7 +464,7 @@ describe('memberOffboardingLogic', () => {
         await expectLogic(logic, () => logic.actions.open(MOCK_SECOND_ORGANIZATION_MEMBER)).toDispatchActions([
             'loadResourcesFailure',
         ])
-        await expectLogic(membersLogic).toFinishAllListeners()
+        await expectLogic(logic).toFinishAllListeners()
         logic.actions.setAcknowledged(true)
         await expectLogic(logic, () => logic.actions.remove()).toDispatchActions(['removeSuccess'])
         expect(submitted).toEqual(['remove'])

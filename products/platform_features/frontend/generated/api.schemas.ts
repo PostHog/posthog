@@ -610,6 +610,25 @@ export interface MemberOffboardingResourceApi {
     url: string | null
 }
 
+export interface MemberScopedApiKeyApi {
+    /** The key's label. */
+    name: string
+    /**
+     * When the key was last used. Null when it has never been used.
+     * @nullable
+     */
+    last_used_at: string | null
+}
+
+export interface MemberScopedApiKeysApi {
+    /** Whether the member has personal API keys that can reach this organization. */
+    has_keys: boolean
+    /** Whether any of those keys was used in the last 7 days. */
+    has_keys_active_last_week: boolean
+    /** The member's personal API keys that are scoped to this organization, one of its projects, or everything. */
+    keys: MemberScopedApiKeyApi[]
+}
+
 export interface OrganizationPersonalAPIKeyOwnerApi {
     /** First name of the key's owner. */
     readonly first_name: string

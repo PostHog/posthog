@@ -26,6 +26,7 @@ import type {
     DiagnosticReportApi,
     ListParams,
     MemberOffboardingResourceApi,
+    MemberScopedApiKeysApi,
     MembersListParams,
     OrganizationAIAccessRequestResponseApi,
     OrganizationApi,
@@ -356,8 +357,8 @@ export const membersScopedApiKeysRetrieve = async (
     organizationId: string,
     userUuid: string,
     options?: RequestInit
-): Promise<OrganizationMemberApi> => {
-    return apiMutator<OrganizationMemberApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
+): Promise<MemberScopedApiKeysApi> => {
+    return apiMutator<MemberScopedApiKeysApi>(getMembersScopedApiKeysRetrieveUrl(organizationId, userUuid), {
         ...options,
         method: 'GET',
     })

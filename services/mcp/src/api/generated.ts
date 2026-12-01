@@ -78056,6 +78056,25 @@ export namespace Schemas {
       results: MemberProjectAccess[];
     }
 
+    export interface MemberScopedApiKey {
+      /** The key's label. */
+      name: string;
+      /**
+         * When the key was last used. Null when it has never been used.
+         * @nullable
+         */
+      last_used_at: string | null;
+    }
+
+    export interface MemberScopedApiKeys {
+      /** Whether the member has personal API keys that can reach this organization. */
+      has_keys: boolean;
+      /** Whether any of those keys was used in the last 7 days. */
+      has_keys_active_last_week: boolean;
+      /** The member's personal API keys that are scoped to this organization, one of its projects, or everything. */
+      keys: MemberScopedApiKey[];
+    }
+
     export interface MergeReleases {
       /**
          * IDs of the releases to merge into this one. Their flags, broadcasts, surveys and insights move to this release, then they are deleted.

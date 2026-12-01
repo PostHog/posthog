@@ -26,8 +26,6 @@ import {
 import { TZLabel } from 'lib/components/TZLabel'
 import { QuillSettingCheckbox } from 'scenes/settings/environment/QuillSettingCheckbox'
 
-import { membersLogic } from '~/models/membersLogic'
-
 import { memberOffboardingLogic } from './memberOffboardingLogic'
 import { QuillMemberOffboardingMcpSection } from './QuillMemberOffboardingMcpSection'
 import { QuillMemberOffboardingResourceSection } from './QuillMemberOffboardingResourceSection'
@@ -55,9 +53,10 @@ export function QuillMemberOffboardingModal({
         acknowledged,
         acknowledgementLabel,
         removeDisabledReason,
+        scopedApiKeys,
+        scopedApiKeysLoading,
     } = useValues(memberOffboardingLogic)
     const { close, loadResources, remove, setAcknowledged } = useActions(memberOffboardingLogic)
-    const { scopedApiKeys, scopedApiKeysLoading } = useValues(membersLogic)
 
     return (
         <Dialog
