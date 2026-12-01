@@ -177,6 +177,11 @@ export interface DataNodeLogicProps {
 export const AUTOLOAD_INTERVAL = 30000
 const LOAD_MORE_ROWS_LIMIT = 10000
 const PERSONS_EXACT_COUNT_LIMIT = 10000
+const PERSONS_ESTIMATE_COUNT_QUERY: HogQLQuery = {
+    kind: NodeKind.HogQLQuery,
+    query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1), uniq(id) FROM raw_persons',
+}
+const PERSONS_EXACT_COUNT_QUERY: HogQLQuery = { kind: NodeKind.HogQLQuery, query: 'SELECT count(*) FROM persons' }
 
 // Backoff before each ask for a slow run's scan, holding at 30 s: the job starts with the run, so
 // the early asks are close together.
@@ -795,6 +800,9 @@ export interface dataNodeLogicActions {
             | TraceSpansQueryResponse
             | TraceSpansTreeQueryResponse
     }
+    setTotalCountIsApproximate: (approximate: boolean) => {
+        approximate: boolean
+    }
     startAutoLoad: () => {
         value: true
     }
@@ -975,7 +983,6 @@ export interface dataNodeLogicMeta {
         ) => number | null
         hasActiveFilters: (query: DataNode<Record<string, any>>) => boolean
         totalCountQuery: (query: DataNode<Record<string, any>>) => DataNode | null
-        totalCountIsApproximate: (query: DataNode<Record<string, any>>, totalCount: number | null) => boolean
         filteredCountQuery: (query: DataNode<Record<string, any>>, hasActiveFilters: boolean) => DataNode | null
         queryScan: (
             response:
@@ -1122,6 +1129,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
         setLoadingTime: (seconds: number) => ({ seconds }),
         resetLoadingTimer: true,
         setQueryLogQueryId: (queryId: string) => ({ queryId }),
+        setTotalCountIsApproximate: (approximate: boolean) => ({ approximate }),
         loadFilteredCount: true,
         pollQueryScan: true,
         setQueryScanResult: (analysis: QueryScanAnalysis, cacheKey: string) => ({ analysis, cacheKey }),
@@ -1672,8 +1680,15 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
             },
         ],
         shouldCalculateCount: [false, { loadTotalCount: () => true, loadFilteredCount: () => true }],
+        totalCountIsApproximate: [
+            false,
+            {
+                loadTotalCount: () => false,
+                setTotalCountIsApproximate: (_, { approximate }) => approximate,
+            },
+        ],
     })),
-    lazyLoaders(({ values, props }) => ({
+    lazyLoaders(({ actions, values, props }) => ({
         totalCount: [
             null as number | null,
             {
@@ -1687,8 +1702,18 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                         const response = await performQuery(query, {
                             captureQueryTelemetry: props.captureQueryTelemetry,
                         })
-                        // Extract count from first row, first column
-                        return response?.results?.[0]?.[0] || 0
+                        const [count, rawPersonIds] = response?.results?.[0] ?? []
+                        if (!isActorsQuery(values.query)) {
+                            return count || 0
+                        }
+                        if (rawPersonIds > PERSONS_EXACT_COUNT_LIMIT) {
+                            actions.setTotalCountIsApproximate(true)
+                            return count || 0
+                        }
+                        const exactResponse = await performQuery(PERSONS_EXACT_COUNT_QUERY, {
+                            captureQueryTelemetry: props.captureQueryTelemetry,
+                        })
+                        return exactResponse?.results?.[0]?.[0] || 0
                     } catch (error) {
                         if (props.captureQueryTelemetry !== false) {
                             posthog.captureException(error, { action: 'load total count in dataNodeLogic' })
@@ -2206,10 +2231,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
             (query: DataNode): DataNode | null => {
                 // Create a simplified version of the query for counting
                 if (isActorsQuery(query)) {
-                    return {
-                        kind: NodeKind.HogQLQuery,
-                        query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1) FROM raw_persons',
-                    } as HogQLQuery
+                    return PERSONS_ESTIMATE_COUNT_QUERY
                 }
 
                 if (isEventsQuery(query)) {
@@ -2253,11 +2275,6 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                 // Skip PersonsNode - it's deprecated
                 return null
             },
-        ],
-        totalCountIsApproximate: [
-            (s) => [s.query, s.totalCount],
-            (query: DataNode, totalCount: number | null): boolean =>
-                isActorsQuery(query) && totalCount !== null && totalCount > PERSONS_EXACT_COUNT_LIMIT,
         ],
         filteredCountQuery: [
             (s) => [s.query, s.hasActiveFilters],

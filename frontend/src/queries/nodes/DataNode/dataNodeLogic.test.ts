@@ -598,20 +598,18 @@ describe('dataNodeLogic', () => {
         }
     )
 
-    const personsCountQuery = {
-        kind: NodeKind.HogQLQuery,
-        query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1) FROM raw_persons',
-    }
-    const eventsCountQuery = { kind: NodeKind.EventsQuery, select: ['count(*)'] }
+    const personsExactQuery = 'SELECT count(*) FROM persons'
 
     it.each([
-        { kind: NodeKind.ActorsQuery, totalCount: 10000, approximate: false, countQuery: personsCountQuery },
-        { kind: NodeKind.ActorsQuery, totalCount: 10001, approximate: true, countQuery: personsCountQuery },
-        { kind: NodeKind.EventsQuery, totalCount: 10001, approximate: false, countQuery: eventsCountQuery },
+        { kind: NodeKind.ActorsQuery, estimate: 9990, rawIds: 10000, totalCount: 9995, approximate: false },
+        { kind: NodeKind.ActorsQuery, estimate: 9000, rawIds: 10001, totalCount: 9000, approximate: true },
+        { kind: NodeKind.EventsQuery, estimate: 10001, rawIds: undefined, totalCount: 10001, approximate: false },
     ])(
-        'marks a $kind total of $totalCount as approximate: $approximate',
-        async ({ kind, totalCount, approximate, countQuery }) => {
-            mockedQuery.mockResolvedValue({ results: [[totalCount]] })
+        'counts a $kind with $rawIds raw ids as $totalCount, approximate: $approximate',
+        async ({ kind, estimate, rawIds, totalCount, approximate }) => {
+            mockedQuery.mockImplementation(async (query: any) => ({
+                results: query.query === personsExactQuery ? [[9995]] : [[estimate, rawIds]],
+            }))
             logic = dataNodeLogic({
                 autoLoad: false,
                 key: 'approximate-count',
@@ -621,11 +619,7 @@ describe('dataNodeLogic', () => {
 
             await expectLogic(logic, () => logic.actions.loadTotalCount())
                 .toFinishAllListeners()
-                .toMatchValues({
-                    totalCountQuery: expect.objectContaining(countQuery),
-                    totalCount,
-                    totalCountIsApproximate: approximate,
-                })
+                .toMatchValues({ totalCount, totalCountIsApproximate: approximate })
         }
     )
 
