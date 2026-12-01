@@ -1,6 +1,5 @@
 """Show which recent warehouse records pass a source filter. Creates no signals, calls no AI and moves no cursor."""
 
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
@@ -29,11 +28,12 @@ from posthog.models import Team, User
 
 from products.signals.backend.emission.fetchers.data_warehouse import FILTER_SOURCE_ALIAS, scope_ids_from_source_config
 from products.signals.backend.emission.registry import (
+    PreviewRecordDisplay,
     SignalSourceTableConfig,
     get_signal_config,
+    signal_configs_for,
     warehouse_source_types_for,
 )
-from products.signals.backend.enums import SignalSourceProduct, SignalSourceType
 from products.signals.backend.filter_expression import FilterExpression, FilterValidationError
 from products.signals.backend.filter_recipes import WarehouseFilterBindings
 from products.signals.backend.models import SignalSourceConfig
@@ -55,24 +55,9 @@ _FIELD_PREFIX = "__preview_field_"
 _OLDEST = datetime.min.replace(tzinfo=UTC)
 
 
-@frozen
-class PreviewRecordColumns:
-    id: str
-    identifier: str
-    title: str
-    url: str
-
-
-# The columns that identify a record to a person. A source without an entry has no preview.
-_RECORD_COLUMNS: Mapping[tuple[str, str], PreviewRecordColumns] = {
-    (SignalSourceProduct.LINEAR, SignalSourceType.ISSUE): PreviewRecordColumns(
-        id="id", identifier="identifier", title="title", url="url"
-    ),
-}
-
-
 def preview_supported(source_product: str, source_type: str) -> bool:
-    return (source_product, source_type) in _RECORD_COLUMNS
+    configs = signal_configs_for(source_product, source_type)
+    return bool(configs) and all(config.preview_record is not None for config in configs)
 
 
 @frozen
@@ -118,6 +103,7 @@ class _EmittingSchema:
 class _PreviewTable:
     name: str
     config: SignalSourceTableConfig
+    record: PreviewRecordDisplay
 
 
 def preview_source_filter(
@@ -139,8 +125,7 @@ def preview_source_filter(
     source = writable_source(
         organization_id=str(team.organization_id), source_product=source_product, source_type=source_type
     )
-    record_columns = _RECORD_COLUMNS.get((source_product, source_type))
-    if record_columns is None:
+    if not preview_supported(source_product, source_type):
         raise FilterValidationError("not_available", "Filters cannot be previewed for this source.")
 
     def outcome(status: SourceFilterPreviewStatus, error: str | None = None) -> SourceFilterPreview:
@@ -164,10 +149,13 @@ def preview_source_filter(
     if not schemas:
         return outcome(SourceFilterPreviewStatus.NOT_CONNECTED)
     table_keys = warehouse_sources.all_queryable_table_keys(team.pk)
+    # `preview_supported` already checked that every emitting table has a display spec.
     tables = [
-        _PreviewTable(name=table_keys[schema.table_id].queryable_key, config=schema.config)
+        _PreviewTable(name=table_keys[schema.table_id].queryable_key, config=schema.config, record=record)
         for schema in schemas
-        if schema.table_id is not None and schema.table_id in table_keys
+        if schema.table_id is not None
+        and schema.table_id in table_keys
+        and (record := schema.config.preview_record) is not None
     ]
     if not tables:
         return outcome(SourceFilterPreviewStatus.NOT_SYNCED)
@@ -187,7 +175,6 @@ def preview_source_filter(
                     user,
                     database,
                     source,
-                    record_columns,
                     table,
                     expression,
                     filter_conditions,
@@ -238,7 +225,6 @@ def _preview_table(
     user: User,
     database: Database,
     source: WritableSource,
-    record_columns: PreviewRecordColumns,
     table: _PreviewTable,
     expression: str,
     filter_conditions: tuple[str, ...] | None,
@@ -324,10 +310,10 @@ def _preview_table(
     ]
     samples_query = ast.SelectQuery(
         select=[
-            ast.Call(name="toString", args=[ast.Field(chain=[record_columns.id])]),
-            ast.Field(chain=[record_columns.identifier]),
-            ast.Field(chain=[record_columns.title]),
-            ast.Field(chain=[record_columns.url]),
+            ast.Call(name="toString", args=[parse_expr(table.record.id)]),
+            parse_expr(table.record.identifier),
+            parse_expr(table.record.title),
+            parse_expr(table.record.url),
             ast.Alias(alias=_CREATED_AT, expr=parse_expr(config.partition_expression)),
             ast.Alias(alias=_PASSES, expr=clone_expr(passes)),
             ast.Alias(alias=_MALFORMED, expr=clone_expr(malformed)),
