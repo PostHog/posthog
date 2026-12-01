@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from parameterized import parameterized
@@ -689,6 +690,41 @@ class TestNoData:
             == incident
         )
         assert episode is not None and (episode.started_at, episode.ended) == (STARTED, episode_ended)
+
+    @parameterized.expand(
+        [
+            ("back_clear", CLEAR, AlertState.NOT_FIRING, NotificationAction.RESOLVE, IncidentAction.RESOLVE),
+            ("back_breaching", BREACH, AlertState.FIRING, NotificationAction.NONE, None),
+        ]
+    )  # fmt: skip
+    def test_a_firing_without_a_recorded_start_stays_open_through_no_data(
+        self,
+        _name: str,
+        check: CheckInput,
+        new_state: AlertState,
+        notification: NotificationAction,
+        incident: IncidentAction | None,
+    ) -> None:
+        firing = snapshot(
+            state=AlertState.FIRING, firing_started_at=None, last_notified_at=STARTED, cooldown=timedelta(0)
+        )
+        lost = evaluate_alert_check(firing, NO_DATA, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+        kept = decide_firing_episode(firing, lost, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+        assert kept is not None and kept.started_at is not None
+
+        without_data = replace(firing, state=AlertState.NO_DATA, firing_started_at=kept.started_at)
+        result = evaluate_alert_check(without_data, check, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
+
+        assert (result.new_state, result.notification) == (new_state, notification)
+        assert (
+            decide_incident_action(
+                AlertState.NO_DATA,
+                result.new_state,
+                policy=PLATFORM_LOGS_ALERT_POLICY,
+                firing_started_at=kept.started_at,
+            )
+            == incident
+        )
 
     def test_a_mute_holds_the_move_into_no_data_until_it_ends_so_it_is_announced(self) -> None:
         muted = evaluate_alert_check(

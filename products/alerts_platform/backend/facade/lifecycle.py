@@ -289,6 +289,11 @@ def decide_firing_episode(
         # than taking `now`, because a start later than `last_notified_at` would read as never
         # announced.
         started_at = snapshot.firing_started_at if was_firing else now
+        if started_at is None and outcome.new_state == AlertState.NO_DATA:
+            # NO_DATA marks an open firing only by a recorded start, so a firing without one would
+            # leave its incident open forever. The last announcement is a time the firing had begun
+            # by, and it keeps the firing reading as announced.
+            started_at = snapshot.last_notified_at or now
         return FiringEpisode(started_at=started_at, ended=False)
     if not was_firing:
         return None
