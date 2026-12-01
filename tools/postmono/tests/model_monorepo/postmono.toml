@@ -1,7 +1,7 @@
 # An invented repo. Its stage, unit and suite names differ from any real repo's on purpose.
 
 [admit]
-paths = ["apps/**", "libs/**", "shared/**", "build.lock", "templates/**"]
+paths = ["apps/**", "libs/**", "shared/**", "build.lock", "templates/**", "postmono.toml"]
 inert = ["**/*.md"]
 runtime = ["apps/*/prompts/**/*.md", "templates/home.md"]
 

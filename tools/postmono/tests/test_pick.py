@@ -155,6 +155,14 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
             "cannot defer",
         ),
         ('subset_from = "chooser"\nempty_ok', 'subset_from = "picker"\nempty_ok', "no selector evidence"),
+        (
+            'name = "gate"\n',
+            'name = "gate"\n\n[[stages.after_full_pass]]\ngroups = ["core"]\nkinds = ["selector_full"]\nlater = "review"\n',
+            r"gate\.after_full_pass\[0\] defers it again",
+        ),
+        ('"build.lock", "postmono.toml"]', '"build.lock", "postmono.toml", "release.sh"]', "never admits"),
+        ('path = "apps/alpha/catalog/**"', 'path = "vendor/catalog/**"', "never admits"),
+        ('triggers = ["shared/schema.json"]', 'triggers = ["schemas/*.json"]', "never admits"),
     ],
     ids=[
         "unknown-kind",
@@ -164,6 +172,10 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         "later-defers-again",
         "everything-defers",
         "unknown-selector",
+        "later-defers-again-after-full-pass",
+        "run-all-file-never-admitted",
+        "inputs-glob-never-admitted",
+        "trigger-glob-never-admitted",
     ],
 )
 def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, tmp_path: Path) -> None:
@@ -202,6 +214,14 @@ def test_bad_input_writes_no_plan(facts: dict[str, Any] | None, diff: str, tmp_p
     ]
     assert Cli().run([*argv, "--facts", str(facts_file), "--out", str(out)]) == EXIT_NO_PLAN
     assert not out.exists()
+
+
+def test_check_with_root_refuses_an_inputs_unit_with_no_directory(tmp_path: Path) -> None:
+    text = (MODEL_REPO / "postmono.toml").read_text()
+    config = tmp_path / "postmono.toml"
+    config.write_text(text.replace('units = ["gamma"]', 'units = ["omega"]', 1))
+    assert Cli().run(["check", "--root", str(MODEL_REPO)]) == 0
+    assert Cli().run(["check", "--root", str(MODEL_REPO), "--config", str(config)]) == EXIT_NO_PLAN
 
 
 def test_core_names_no_repo_and_no_stage() -> None:

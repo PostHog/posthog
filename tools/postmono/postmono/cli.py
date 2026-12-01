@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from postmono.config import ConfigError, ConfigReader
+from postmono.config import ConfigChecker, ConfigError, ConfigReader
 from postmono.inputs import ChangeReader, EvidenceReader, FactsReader, InputError, Inventory
 from postmono.planner import Planner
 
@@ -73,16 +73,23 @@ class Cli:
         pick.add_argument("--out", type=Path, required=True, help="where to write plan.json")
         pick.add_argument("--explain", action="store_true", help="print the written plan")
         check = commands.add_parser("check", help="check the policy file")
-        check.add_argument("--config", type=Path, default=Path("postmono.toml"))
+        check.add_argument("--root", type=Path, help="repository root; also checks every [[inputs]] unit exists")
+        check.add_argument("--config", type=Path, help="policy file (default: <root>/postmono.toml)")
         return parser
+
+    def _check(self, args: argparse.Namespace) -> int:
+        config_path = args.config or (args.root or Path(".")) / "postmono.toml"
+        config = ConfigReader(config_path).read()
+        if args.root is not None:
+            ConfigChecker(config).check_units(Inventory.scan(args.root, config).ids)
+        sys.stdout.write(f"{config_path}: ok\n")
+        return 0
 
     def run(self, argv: list[str]) -> int:
         args = self.parser.parse_args(argv)
         try:
             if args.command == "check":
-                ConfigReader(args.config).read()
-                sys.stdout.write(f"{args.config}: ok\n")
-                return 0
+                return self._check(args)
             return self._pick(args)
         except (ConfigError, InputError) as error:
             sys.stderr.write(f"postmono: {error}\n")
@@ -98,7 +105,7 @@ class Cli:
         else:
             changes = ChangeReader().from_file(args.diff_file)
         facts = FactsReader().from_file(args.facts) if args.facts else FactsReader().for_stage(args.stage)
-        evidence = EvidenceReader(args.evidence_dir or root).read(config)
+        evidence = EvidenceReader(args.evidence_dir or root).read(config, changes)
         plan = Planner(config, Inventory.scan(root, config), changes, evidence, facts).plan()
         args.out.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
         if args.explain:

@@ -52,13 +52,8 @@ class ObligationBuilder:
         self.unclaimed: list[str] = []
         self.triggered: dict[str, list[str]] = {}
 
-    def is_admitted(self, file: str) -> bool:
-        if self.config.runtime.match(file):
-            return True
-        return self.config.admit.match(file) and not self.config.inert.match(file)
-
     def build(self) -> Obligations:
-        self.admitted = [file for file in self.changes.files if self.is_admitted(file)]
+        self.admitted = [file for file in self.changes.files if self.config.admits(file)]
         unit_files: dict[str, list[str]] = {}
         shared_files: list[str] = []
         for file in self.admitted:

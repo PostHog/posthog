@@ -194,18 +194,67 @@ class EvidenceSet:
     reach: dict[str, ReachEvidence] = field(default_factory=dict)
 
 
+class MalformedEvidence(Exception):
+    pass
+
+
+class EvidenceFields:
+    """Typed reads from one evidence object. A wrong type raises MalformedEvidence, so the file reads as unknown.
+
+    Without the check a string where a list belongs would be read one character at a time and could narrow the plan.
+    """
+
+    def __init__(self, data: Any, where: str) -> None:
+        if not isinstance(data, dict):
+            raise MalformedEvidence(f"{where} is not an object")
+        self.data = data
+        self.where = where
+
+    def _is_strings(self, value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+    def strings(self, key: str) -> list[str]:
+        value = self.data.get(key, [])
+        if not self._is_strings(value):
+            raise MalformedEvidence(f"{self.where} {key} is not a list of strings")
+        return value
+
+    def table(self, key: str) -> dict[str, Any]:
+        value = self.data.get(key, {})
+        if not isinstance(value, dict):
+            raise MalformedEvidence(f"{self.where} {key} is not an object")
+        return value
+
+    def string_lists(self, key: str) -> dict[str, list[str]]:
+        lists: dict[str, list[str]] = {}
+        for name, value in self.table(key).items():
+            if not self._is_strings(value):
+                raise MalformedEvidence(f"{self.where} {key}.{name} is not a list of strings")
+            lists[name] = value
+        return lists
+
+
 class EvidenceReader:
-    """Reads evidence files. A missing or malformed file reads as unknown, which widens the plan."""
+    """Reads evidence files. A missing or malformed file reads as unknown, which widens the plan.
+
+    A reach file is read only when one of its triggers is among the admitted files, since nothing else uses it.
+    """
 
     FORMAT = 1
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
 
-    def read(self, config: Config) -> EvidenceSet:
+    def read(self, config: Config, changes: ChangeSet) -> EvidenceSet:
+        admitted = [file for file in changes.files if config.admits(file)]
         graph = self._graph(config)
         selectors = {source.name: self._selector(source.file) for source in config.evidence_of_kind("selector")}
-        reach = {source.name: self._reach(source.file) for source in config.evidence_of_kind("reach")}
+        reach: dict[str, ReachEvidence] = {}
+        for source in config.evidence_of_kind("reach"):
+            if any(source.triggers.match(file) for file in admitted):
+                reach[source.name] = self._reach(source.file)
+            else:
+                reach[source.name] = ReachEvidence(False, False, "not read: no trigger changed", frozenset())
         return EvidenceSet(graph=graph, selectors=selectors, reach=reach)
 
     def _load(self, file: str) -> tuple[dict[str, Any] | None, str]:
@@ -228,23 +277,24 @@ class EvidenceReader:
         data, reason = self._load(sources[0].file)
         if data is None:
             return GraphEvidence(False, False, reason, GlobSet([]), frozenset(), {}, {})
+        file = sources[0].file
         complete = data.get("complete") is True
         try:
-            units = data.get("units", {})
-            imports = data.get("imports", {})
+            fields = EvidenceFields(data, file)
+            units = {
+                unit: EvidenceFields(entry, f"{file} unit {unit}") for unit, entry in fields.table("units").items()
+            }
             return GraphEvidence(
                 present=True,
                 complete=complete,
-                reason="" if complete else f"{sources[0].file} says it is incomplete",
-                covers=GlobSet(list(data.get("covers", []))),
-                isolated=frozenset(unit for unit, entry in units.items() if entry.get("isolated") is True),
-                watched={unit: frozenset(entry.get("watched", [])) for unit, entry in units.items()},
-                imports={unit: frozenset(imported) for unit, imported in imports.items()},
+                reason="" if complete else f"{file} says it is incomplete",
+                covers=GlobSet(fields.strings("covers")),
+                isolated=frozenset(unit for unit, entry in units.items() if entry.data.get("isolated") is True),
+                watched={unit: frozenset(entry.strings("watched")) for unit, entry in units.items()},
+                imports={unit: frozenset(imported) for unit, imported in fields.string_lists("imports").items()},
             )
-        except (AttributeError, TypeError) as error:
-            return GraphEvidence(
-                False, False, f"{sources[0].file} is malformed: {error}", GlobSet([]), frozenset(), {}, {}
-            )
+        except MalformedEvidence as error:
+            return GraphEvidence(False, False, f"malformed: {error}", GlobSet([]), frozenset(), {}, {})
 
     def _selector(self, file: str) -> SelectorEvidence:
         data, reason = self._load(file)
@@ -254,26 +304,31 @@ class EvidenceReader:
         if status not in ("ok", "failed", "not_run"):
             return SelectorEvidence(True, "failed", f"{file} has status {status!r}", (), False, {}, frozenset())
         try:
+            fields = EvidenceFields(data, file)
             return SelectorEvidence(
                 present=True,
                 status=status,
                 reason=str(data.get("reason", "")),
-                full_run=tuple(sorted(data.get("full_run", []))),
+                full_run=tuple(sorted(fields.strings("full_run"))),
                 sees_cascades=data.get("sees_cascades") is True,
-                subset={variant: tuple(sorted(files)) for variant, files in data.get("subset", {}).items()},
-                units=frozenset(data.get("units", [])),
+                subset={variant: tuple(sorted(files)) for variant, files in fields.string_lists("subset").items()},
+                units=frozenset(fields.strings("units")),
             )
-        except (AttributeError, TypeError) as error:
-            return SelectorEvidence(True, "failed", f"{file} is malformed: {error}", (), False, {}, frozenset())
+        except MalformedEvidence as error:
+            return SelectorEvidence(True, "failed", f"malformed: {error}", (), False, {}, frozenset())
 
     def _reach(self, file: str) -> ReachEvidence:
         data, reason = self._load(file)
         if data is None:
             return ReachEvidence(False, False, reason, frozenset())
+        try:
+            targets = EvidenceFields(data, file).strings("targets")
+        except MalformedEvidence as error:
+            return ReachEvidence(True, False, f"malformed: {error}", frozenset())
         complete = data.get("complete") is True
         return ReachEvidence(
             present=True,
             complete=complete,
             reason="" if complete else f"{file} says it is incomplete",
-            targets=frozenset(data.get("targets", [])),
+            targets=frozenset(targets),
         )

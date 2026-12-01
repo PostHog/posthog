@@ -29,6 +29,10 @@ paths = [
   "docker-compose.dev.yml", "docker-compose.profiles.yml", "docker-compose.base.yml", "docker/clickhouse/**",
   "bin/wait-for-docker", "bin/ci-wait-for-docker",
   "postmono.toml", "tools/postmono/**",
+  # The evidence and facts producers. A change to one runs everything through [run_all].
+  "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
+  ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
+  ".github/scripts/hoglint_run.py",
 ]
 inert = ["**/*.md", "**/*.mdx", "**/owners.yaml"]
 # Read at runtime: admitted even when `inert` matches.

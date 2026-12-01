@@ -1,0 +1,11 @@
+{
+    "stage": "review",
+    "diff": ["M\tshared/schema.json"],
+    "evidence": {
+        "schema-reach.json": {
+            "format": 1,
+            "complete": true,
+            "targets": 5
+        }
+    }
+}

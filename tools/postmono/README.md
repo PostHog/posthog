@@ -5,7 +5,7 @@ PostMono applies a monorepo's test policy to the evidence about one change, and 
 ```sh
 uv run --no-project tools/postmono/run.py pick --base <sha> --head <sha> --facts facts.json --out plan.json [--explain]
 uv run --no-project tools/postmono/run.py pick --diff-file diff.txt --stage <name> --out plan.json   # local runs
-uv run --no-project tools/postmono/run.py check --config postmono.toml
+uv run --no-project tools/postmono/run.py check --root .
 ```
 
 Exit code 2 means no plan was written: the config, the facts or the diff could not be read.
@@ -44,10 +44,15 @@ The caller then runs everything.
    `after_full_pass` rows apply only when the facts say a full run passed.
    `"*"` is every kind that no other row of the stage lists for that group.
    A target whose obligations are all removed is `deferred`.
+   A target the facts skip is `skipped`, whatever its obligations, unless the stage runs everything.
+   A skip on the `later` stage also counts as running what was deferred there: the skip is the operator's call, and that stage's plan shows it with its reason.
    A suite whose only remaining kind is `selected` runs the selector's subset per variant.
    An `everything = true` stage runs every unit and every variant.
 
-`postmono check` refuses an unknown kind, group or stage, a row whose `later` is its own stage, and a row whose `later` stage would defer one of the row's kinds again.
+`postmono check` refuses an unknown kind, group or stage, a row whose `later` is its own stage, and a row whose `later` stage would defer one of the row's kinds again, with or without a full pass.
+It also refuses a `[run_all]` path, an `[[inputs]]` path or a reach trigger that `[admit]` never admits, since rules only see admitted files.
+A path without wildcards must be admitted itself; a glob must overlap an `[admit] paths` or `runtime` glob, and excludes and `inert` are not checked for it.
+With `--root`, it also refuses an `[[inputs]]` row that names a unit with no directory.
 
 ## Files
 
@@ -90,7 +95,9 @@ A unit the graph does not list counts as non-isolated.
 
 `status` is `ok`, `failed` or `not_run`. A missing file reads as `not_run`.
 
-**Reach evidence** (`kind = "reach"`, read only when a `triggers` path changed):
+A list field that is not a list of strings makes the whole file unknown, so the plan widens as if it were missing.
+
+**Reach evidence** (`kind = "reach"`, read only when an admitted file matches its `triggers`):
 
 ```json
 { "format": 1, "complete": true, "targets": ["core", "gamma"] }

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from postmono.globs import GlobSet
+from postmono.globs import GlobOverlap, GlobSet, is_literal
 
 KINDS = (
     "changed",
@@ -79,6 +79,7 @@ class Suite:
 
 @dataclass(frozen=True)
 class InputRule:
+    path: str
     paths: GlobSet
     units: tuple[str, ...]
 
@@ -123,6 +124,18 @@ class Config:
 
     def evidence_of_kind(self, kind: str) -> list[EvidenceSource]:
         return [source for source in self.evidence if source.kind == kind]
+
+    def admits(self, file: str) -> bool:
+        if self.runtime.match(file):
+            return True
+        return self.admit.match(file) and not self.inert.match(file)
+
+    def may_admit(self, pattern: str) -> bool:
+        """Whether some path the pattern matches is admitted. A glob only has to overlap an admitting glob."""
+        if is_literal(pattern):
+            return self.admits(pattern)
+        admitting = [*self.admit.include, *self.runtime.include]
+        return any(GlobOverlap(pattern, include).exists() for include in admitting)
 
 
 class ConfigReader:
@@ -200,7 +213,7 @@ class ConfigReader:
         units = self._strings(table, "units")
         if not units:
             raise ConfigError(f"[[inputs]] {path!r} names no units")
-        return InputRule(paths=GlobSet([path]), units=tuple(units))
+        return InputRule(path=path, paths=GlobSet([path]), units=tuple(units))
 
     def _evidence(self, name: str, table: dict[str, Any]) -> EvidenceSource:
         kind = table.get("kind")
@@ -251,9 +264,17 @@ class ConfigChecker:
     def check(self) -> None:
         self._check_evidence()
         self._check_suites()
+        self._check_admitted()
         self._check_stage_names()
         for stage in self.config.stages:
             self._check_stage(stage)
+
+    def check_units(self, unit_ids: list[str]) -> None:
+        """Refuses an [[inputs]] row whose units have no directory. Needs the repo, so `check --root` runs it."""
+        for rule in self.config.inputs:
+            missing = sorted(set(rule.units) - set(unit_ids))
+            if missing:
+                raise ConfigError(f"[[inputs]] {rule.path!r} names {', '.join(missing)}, which is no unit directory")
 
     def _check_evidence(self) -> None:
         if len(self.config.evidence_of_kind("graph")) > 1:
@@ -270,6 +291,19 @@ class ConfigChecker:
                 raise ConfigError(
                     f"suite {suite.id!r} takes its subset from {suite.subset_from!r}, no selector evidence"
                 )
+
+    def _check_admitted(self) -> None:
+        """A rule only sees admitted files, so a path admission never lets through is a rule that never fires."""
+        named = [("[run_all]", pattern) for pattern in self.config.run_all.include]
+        named += [("[[inputs]]", pattern) for rule in self.config.inputs for pattern in rule.paths.include]
+        named += [
+            (f"evidence {source.name!r} triggers", pattern)
+            for source in self.config.evidence
+            for pattern in source.triggers.include
+        ]
+        for where, pattern in named:
+            if not self.config.may_admit(pattern):
+                raise ConfigError(f"{where} names {pattern!r}, which [admit] never admits")
 
     def _check_stage_names(self) -> None:
         names = self.config.stage_names()
