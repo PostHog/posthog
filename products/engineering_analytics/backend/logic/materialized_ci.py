@@ -76,7 +76,6 @@ def _log_fallback(
     view: str,
     gate: Literal["build_missing_or_stale", "definition_mismatch", "catalog_table_mismatch"],
 ) -> None:
-    # A fallback read still returns correct rows, so only this event shows that the stored views stopped serving.
     logger.warning(
         "engineering_analytics_stored_ci_fallback", team_id=team.id, source_id=tables.source_id, view=view, gate=gate
     )
@@ -144,7 +143,6 @@ class MaterializedCI:
             .distinct("saved_query__name")
             if job.saved_query is not None
         }
-        # A team that never built the views is not enrolled or waits for its first build, which is no fault.
         if not newest_build:
             return None
         expected = ci_rows.build_views(sources)
@@ -182,7 +180,6 @@ class MaterializedCI:
             ):
                 _log_fallback(team, tables, name, "definition_mismatch")
                 return None
-            # A caller without access to the view reads the raw tables, which is no fault.
             if not _readable(catalog, name):
                 return None
             table = catalog.get_table(name)
