@@ -19,6 +19,7 @@ from posthog.api.test.test_team import EnvironmentToProjectRewriteClient, team_a
 from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.instance_setting import override_instance_config
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.person.util import get_person_by_uuid
@@ -85,6 +86,124 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
             {team_in_other_org.project.id},
             "Only the project belonging to the scoped organization should be listed, the other one should be excluded",
         )
+
+    @parameterized.expand(
+        [
+            ("personal_api_key",),
+            ("oauth",),
+        ]
+    )
+    def test_org_scoped_credential_accesses_root_project_routes_when_current_org_is_outside_scope(
+        self, credential_kind: str
+    ) -> None:
+        scoped_org, _, scoped_team = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+
+        if credential_kind == "personal_api_key":
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="Org-scoped key",
+                user=self.user,
+                secure_value=hash_key_value(token),
+                scoped_organizations=[str(scoped_org.id)],
+                scopes=["project:read", "project:write"],
+            )
+        else:
+            oauth_app = OAuthApplication.objects.create(
+                name="Test OAuth App",
+                client_id="test_root_project_org_scope_client_id",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+                user=self.user,
+            )
+            access_token = OAuthAccessToken.objects.create(
+                application=oauth_app,
+                user=self.user,
+                token="pha_test_root_project_org_scope_token",
+                scope="project:read project:write",
+                expires=timezone.now() + timedelta(hours=1),
+                scoped_organizations=[str(scoped_org.id)],
+            )
+            token = access_token.token
+
+        self.client.logout()
+        headers = {"authorization": f"Bearer {token}"}
+
+        list_response = self.client.get("/api/projects/", headers=headers)
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK, list_response.content)
+        self.assertEqual({project["id"] for project in list_response.json()["results"]}, {scoped_team.project.id})
+
+        retrieve_response = self.client.get(f"/api/projects/{scoped_team.project.id}/", headers=headers)
+        self.assertEqual(retrieve_response.status_code, status.HTTP_200_OK, retrieve_response.content)
+        self.assertEqual(retrieve_response.json()["id"], scoped_team.project.id)
+
+        update_response = self.client.patch(
+            f"/api/projects/{scoped_team.project.id}/",
+            {"name": "Renamed scoped project"},
+            format="json",
+            headers=headers,
+        )
+        self.assertEqual(update_response.status_code, status.HTTP_200_OK, update_response.content)
+        self.assertEqual(update_response.json()["name"], "Renamed scoped project")
+
+        out_of_scope_response = self.client.get(f"/api/projects/{self.project.id}/", headers=headers)
+        self.assertEqual(out_of_scope_response.status_code, status.HTTP_404_NOT_FOUND, out_of_scope_response.content)
+
+        create_response = self.client.post(
+            "/api/projects/",
+            {"name": "Out of scope create"},
+            format="json",
+            headers=headers,
+        )
+        self.assertEqual(create_response.status_code, status.HTTP_403_FORBIDDEN, create_response.content)
+
+    @parameterized.expand(
+        [
+            ("current_org_restricted_target_allowed", True, False, status.HTTP_200_OK),
+            ("current_org_restricted_target_restricted", True, True, status.HTTP_403_FORBIDDEN),
+            ("current_org_allowed_target_restricted", False, True, status.HTTP_403_FORBIDDEN),
+            ("current_org_allowed_target_allowed", False, False, status.HTTP_200_OK),
+        ]
+    )
+    def test_root_project_retrieve_checks_target_org_personal_api_key_policy(
+        self, _name: str, current_is_restricted: bool, target_is_restricted: bool, expected_status: int
+    ) -> None:
+        restricted_org, restricted_membership, restricted_team = Organization.objects.bootstrap(self.user)
+        assert restricted_membership is not None
+        restricted_org.available_product_features = [
+            {"key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS, "name": "organization_security_settings"}
+        ]
+        restricted_org.members_can_use_personal_api_keys = False
+        restricted_org.save(update_fields=["available_product_features", "members_can_use_personal_api_keys"])
+        restricted_membership.level = OrganizationMembership.Level.MEMBER
+        restricted_membership.save(update_fields=["level"])
+
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save(update_fields=["level"])
+
+        self.user.current_organization = restricted_org if current_is_restricted else self.organization
+        self.user.current_team = restricted_team if current_is_restricted else self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Member key",
+            user=self.user,
+            secure_value=hash_key_value(token),
+            scopes=["project:read"],
+        )
+        self.client.logout()
+
+        target_project = restricted_team.project if target_is_restricted else self.project
+        response = self.client.get(
+            f"/api/projects/{target_project.id}/",
+            headers={"authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(response.status_code, expected_status, response.content)
 
     @parameterized.expand(
         [
