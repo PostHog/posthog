@@ -109,14 +109,16 @@ describe('message team member on Slack template', () => {
     it('fails the step with the reason Django gives', async () => {
         tester.mockInternalFetchResponse({
             status: 422,
-            body: { detail: "The recipient 'ada@example.com' is not a member of this project." },
+            body: {
+                detail: "The recipient 'ada@example.com' is not a member of this project, so PostHog did not message them.",
+            },
         })
 
         let response = await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
         response = await tester.resumeInvocation(response.invocation)
 
         expect(response.error).toEqual(
-            "Could not message the team member on Slack (422): The recipient 'ada@example.com' is not a member of this project."
+            "Could not message the team member on Slack (422): The recipient 'ada@example.com' is not a member of this project, so PostHog did not message them."
         )
     })
 

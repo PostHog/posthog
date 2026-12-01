@@ -47,8 +47,7 @@ export async function callInternalApi(
         timeoutMs?: number
         /** Retry an attempt that hit timeoutMs. Turn it off when the server may still be doing costly work for that attempt. */
         retryOnTimeout?: boolean
-        /** Statuses that end the call without a retry, even when their body cannot be read. */
-        noRetryStatuses?: number[]
+        neverRetryStatuses?: number[]
     }
 ): Promise<void> {
     const {
@@ -61,7 +60,7 @@ export async function callInternalApi(
         retriableStatuses = [],
         timeoutMs,
         retryOnTimeout = true,
-        noRetryStatuses = [],
+        neverRetryStatuses = [],
     } = options
     const startedAt = performance.now()
 
@@ -111,7 +110,7 @@ export async function callInternalApi(
 
         const shouldRetry =
             status !== null &&
-            !noRetryStatuses.includes(status) &&
+            !neverRetryStatuses.includes(status) &&
             (RETRIABLE_STATUSES.includes(status) || retriableStatuses.includes(status))
         const succeeded = fetchError === null && status !== null && !shouldRetry
         if (succeeded) {
@@ -130,7 +129,7 @@ export async function callInternalApi(
         const willRetry =
             attempt < MAX_ATTEMPTS &&
             (retryOnTimeout || fetchError === null || !isTimeoutError(fetchError)) &&
-            (status === null || !noRetryStatuses.includes(status))
+            (status === null || !neverRetryStatuses.includes(status))
         result.logs.push({
             level: willRetry ? 'info' : 'error',
             timestamp: DateTime.now(),
