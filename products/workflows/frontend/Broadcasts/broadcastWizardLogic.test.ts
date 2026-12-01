@@ -1083,6 +1083,43 @@ describe('broadcastWizardLogic', () => {
         }
     })
 
+    it('removes a schedule another tab saved when the broadcast launches', async () => {
+        latest = {
+            ...savedBroadcast({ name: '', subject: 'Spring sale', updatedAt: '2026-09-24T10:00:00Z' }),
+            schedules: [{ id: 'saved-in-another-tab' } as any],
+        }
+        const deletedSchedules: string[] = []
+        useMocks({
+            get: { '/api/projects/:team_id/hog_flows/:id/batch_jobs/': { results: [] } },
+            post: { '/api/projects/:team_id/hog_flows/:id/batch_jobs/': [201, { id: 'job-1', status: 'queued' }] },
+            patch: {
+                '/api/projects/:team_id/hog_flows/:id/': async ({ request }) => {
+                    const { status } = (await request.json()) as { status?: string }
+                    return [200, { ...latest, status: status ?? latest.status }]
+                },
+            },
+            delete: {
+                '/api/projects/:team_id/hog_flows/:id/schedules/:schedule_id/': ({ params }) => {
+                    deletedSchedules.push(String(params.schedule_id))
+                    return [204]
+                },
+            },
+        })
+        router.actions.push('/broadcasts/new')
+        logic.actions.setEmail({
+            ...DEFAULT_BROADCAST_EMAIL,
+            from: { ...DEFAULT_BROADCAST_EMAIL.from, integrationId: 1 },
+            subject: 'Spring sale',
+            html: '<p>Hi</p>',
+        })
+        releaseCreate()
+        logic.actions.setStep('review')
+
+        await expectLogic(logic, () => logic.actions.launchBroadcast()).toDispatchActions(['launchBroadcastFinished'])
+
+        expect(deletedSchedules).toEqual(['saved-in-another-tab'])
+    })
+
     it('refreshes the realtime cohort status until the cohort is ready, past a failed check', async () => {
         const states = ['needs_attention', 'error', 'ready']
         let calls = 0
