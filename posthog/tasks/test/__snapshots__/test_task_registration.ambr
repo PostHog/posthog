@@ -89,6 +89,7 @@
     'posthog.tasks.email.send_workflow_email_sending_warning',
     'posthog.tasks.email.send_workload_trust_policy_changed',
     'posthog.tasks.exporter.export_asset',
+    'posthog.tasks.file_system.refresh_agent_history_task',
     'posthog.tasks.gateway_credential.drain_gateway_credential_last_used_task',
     'posthog.tasks.gateway_credential.refresh_gateway_credentials',
     'posthog.tasks.gateway_credential.reproject_team_gateway_credentials_task',
