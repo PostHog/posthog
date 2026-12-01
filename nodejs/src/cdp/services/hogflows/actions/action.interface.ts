@@ -20,7 +20,7 @@ export interface ActionHandlerOptions<T extends HogFlowAction> {
     action: T
     result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
     hogExecutorOptions?: HogExecutorExecuteAsyncOptions
-    isFirstActionInDequeue?: boolean
+    emailSentEarlierInDequeue?: boolean
 }
 
 export interface ActionHandler {

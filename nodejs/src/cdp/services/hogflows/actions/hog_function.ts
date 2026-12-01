@@ -226,7 +226,7 @@ export class HogFunctionHandler implements ActionHandler {
         action: step,
         result,
         hogExecutorOptions,
-        isFirstActionInDequeue,
+        emailSentEarlierInDequeue,
     }: ActionHandlerOptions<Action>): Promise<ActionHandlerResult> {
         const action = withSendCategory(step, invocation.state.send)
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
@@ -237,7 +237,7 @@ export class HogFunctionHandler implements ActionHandler {
         }
 
         if (
-            isFirstActionInDequeue === false &&
+            emailSentEarlierInDequeue &&
             isEmailQueue(invocation.queue) &&
             !invocation.state.currentAction?.hogFunctionState &&
             (action.type === 'function_email' ||
