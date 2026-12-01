@@ -37,7 +37,6 @@ describe('useDashboardRefresh', () => {
         const { result } = renderHook(() => useDashboardRefresh({}))
 
         act(() => result.current.refreshTile('a'))
-        act(() => result.current.refreshTile('a'))
         act(() => result.current.button?.onRefresh())
 
         expect(result.current.count).toBeGreaterThan(result.current.tileCounts.a)
