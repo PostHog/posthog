@@ -577,7 +577,8 @@ class EventDefinitionViewSet(
         verified_param = self.request.GET.get("verified") if EE_AVAILABLE else None
         names = [name for value in self.request.query_params.getlist("names") for name in value.split(",") if name]
         tags_list = self._tags_filter_from_request()
-        with_property = self.request.GET.get("with_property") or None
+        # Postgres refuses a NUL byte in a parameter, and no property name holds one.
+        with_property = (self.request.GET.get("with_property") or "").replace("\x00", "") or None
 
         # A filter that matches few rows makes `ORDER BY name LIMIT` walk most of the project in name order,
         # probing each row, before it fills a page or reaches the count cap. The recency sort and the exact

@@ -450,6 +450,16 @@ class TestEventDefinitionAPI(APIBaseTest):
             assert len(response.json()["results"]) == 1, response.json()
             assert response.json()["next"] is not None
 
+    def test_with_property_ignores_nul_bytes(self) -> None:
+        EventProperty.objects.create(
+            team=self.demo_team, project_id=self.demo_team.project_id, event="purchase", property="plan"
+        )
+
+        response = self.client.get("/api/projects/@current/event_definitions/", data={"with_property": "pl\x00an"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["name"] for row in response.json()["results"]] == ["purchase"]
+
     def test_uncapped_count_reports_the_flag_as_false(self):
         cache.clear()
         response = self.client.get("/api/projects/@current/event_definitions/")

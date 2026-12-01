@@ -17,6 +17,7 @@ export interface propertyTopEventsLogicValues {
     currentProjectId: number | string // teamLogic
     page: number
     topEvents: PaginatedEnterpriseEventDefinitionListApi | null
+    topEventsFailed: boolean
     topEventsLoading: boolean
 }
 
@@ -66,6 +67,14 @@ export const propertyTopEventsLogic = kea<propertyTopEventsLogicType>([
     }),
     reducers({
         page: [1, { setPage: (_, { page }) => page }],
+        topEventsFailed: [
+            false,
+            {
+                loadTopEvents: () => false,
+                loadTopEventsSuccess: () => false,
+                loadTopEventsFailure: () => true,
+            },
+        ],
     }),
     loaders(({ props, values }) => ({
         topEvents: [
