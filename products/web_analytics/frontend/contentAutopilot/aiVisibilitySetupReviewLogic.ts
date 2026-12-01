@@ -93,6 +93,12 @@ export interface aiVisibilitySetupReviewLogicActions {
     setJob: (job: AEOSetupJobApi | null) => {
         job: AEOSetupJobApi | null
     } // contentAutopilotSetupLogic
+    addKeywords: (text: string) => {
+        text: string
+    }
+    addKeywordsDone: (keywords: string[]) => {
+        keywords: string[]
+    }
     loadKeywords: () => any
     loadKeywordsFailure: (
         error: string,
@@ -149,12 +155,6 @@ export interface aiVisibilitySetupReviewLogicActions {
     }
     toggleKeywordDone: (keyword: string) => {
         keyword: string
-    }
-    addKeywords: (text: string) => {
-        text: string
-    }
-    addKeywordsDone: (keywords: string[]) => {
-        keywords: string[]
     }
     togglePrompt: (
         promptId: string,
