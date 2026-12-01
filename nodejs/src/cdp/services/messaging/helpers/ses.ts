@@ -116,7 +116,7 @@ export const SES_EMAIL_STATUS_TAG = 'ph_email_status'
 export type SesSentMessage = {
     teamId: string
     functionId?: string
-    actionId?: string
+    actionId: string
     messageTag: string
     sesMessageId: string
 }
@@ -822,7 +822,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                 suppressionAllowed &&
                 fromTrustedTopic &&
                 messageTag &&
-                (actionId || isTransactionalMail(rec.mail)) &&
+                actionId &&
                 SENT_MESSAGE_EVENT_TYPES.has(rec.eventType)
             ) {
                 sentMessages.push({ teamId, functionId, actionId, messageTag, sesMessageId: rec.mail.messageId })

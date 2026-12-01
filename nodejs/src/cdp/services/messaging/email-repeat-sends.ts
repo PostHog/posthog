@@ -30,7 +30,7 @@ const providerMessagesSoFar = async (redis: RedisV2, message: SesSentMessage): P
                 client.eval(
                     SENT_MESSAGES_SCRIPT,
                     1,
-                    `@posthog/email-sent-messages/{${message.teamId}:${message.messageTag}}`,
+                    `@posthog/email-sent-messages/{${message.teamId}:${message.messageTag}}:${message.actionId}`,
                     message.sesMessageId,
                     SENT_MESSAGES_TTL_SECONDS
                 ) as Promise<number>

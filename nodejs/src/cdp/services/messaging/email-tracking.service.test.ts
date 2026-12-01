@@ -1386,7 +1386,7 @@ describe('EmailTrackingService', () => {
                     ['from an allowed SNS topic', sesTopicArn, 1],
                     ['nothing when no SNS topic is allowed', '', 0],
                 ])(
-                    'counts a second provider message of a step or a transactional send once, from its Send, Delivery or Bounce, and only within its team, %s',
+                    'counts a second provider message of one workflow step, transactional runs included, once, from its Send, Delivery or Bounce, and only within its team, %s',
                     async (_desc, allowedTopics, perRepeat) => {
                         startWithAllowedTopics(allowedTopics)
                         const repeatsFrom = async (post: () => Promise<void>): Promise<number> => {
@@ -1400,8 +1400,17 @@ describe('EmailTrackingService', () => {
                         const transactionalTag = new UUIDT().toString()
                         const bouncedTag = new UUIDT().toString()
                         const destinationTag = new UUIDT().toString()
-                        const transactional = { messageTag: transactionalTag, actionId: null, transactional: true }
-                        const destination = { eventType: 'Send' as const, messageTag: destinationTag, actionId: null }
+                        const transactional = {
+                            messageTag: transactionalTag,
+                            actionId: 'email-step',
+                            transactional: true,
+                        }
+                        const destination = {
+                            eventType: 'Send' as const,
+                            messageTag: destinationTag,
+                            actionId: null,
+                            transactional: true,
+                        }
                         const untrusted = {
                             eventType: 'Send' as const,
                             messageTag: new UUIDT().toString(),
@@ -1442,11 +1451,14 @@ describe('EmailTrackingService', () => {
                                 ]) {
                                     await postProviderEvent({ ...send, sesMessageId: new UUIDT().toString() })
                                 }
-                                await postProviderEvent({
-                                    ...transactional,
-                                    eventType: 'Send',
-                                    sesMessageId: new UUIDT().toString(),
-                                })
+                                for (const actionId of ['email-step', 'other-email-step']) {
+                                    await postProviderEvent({
+                                        ...transactional,
+                                        actionId,
+                                        eventType: 'Send',
+                                        sesMessageId: new UUIDT().toString(),
+                                    })
+                                }
                                 await postProviderEvent({
                                     eventType: 'Send',
                                     messageTag: bouncedTag,
