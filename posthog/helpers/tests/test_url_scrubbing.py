@@ -392,6 +392,26 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/?token=[REDACTED]&page=2 failed",
             ),
             (
+                "invalid_port_then_at_in_query",
+                "GET https://example.com:bad/path?password=demo@placeholder failed",
+                "GET https://example.com:bad/path?password=[REDACTED] failed",
+            ),
+            (
+                "escaped_quote_in_json_credential",
+                '{"url":"https://example.com/?token=ab\\"cd","status":500}',
+                '{"url":"https://example.com/?token=[REDACTED]\\"cd","status":500}',
+            ),
+            (
+                "escaped_backslash_in_json_credential",
+                '{"url":"https://example.com/?token=ab\\\\","status":500}',
+                '{"url":"https://example.com/?token=[REDACTED]","status":500}',
+            ),
+            (
+                "encoded_url_then_comma_joined_url",
+                "next https://a.example.com/?next=https%3A%2F%2Fb.example.com%2F%3Fcode%3Dfake,https://c.example.com/about done",
+                "next https://a.example.com/?next=https%3A%2F%2Fb.example.com%2F%3Fcode%3D[REDACTED],https://c.example.com/about done",
+            ),
+            (
                 "quoted_credential_url_then_fields",
                 "url='https://example.com/?token=fake',status=failed",
                 "url='https://example.com/?token=[REDACTED]',status=failed",
@@ -455,6 +475,10 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "invalid_port_before_a_comma_joined_url_kept",
                 "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done",
             ),
+            (
+                "invalid_port_then_at_in_fragment_kept",
+                "GET https://example.com:bad/manual#contact=alice@example.com failed",
+            ),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
@@ -479,6 +503,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
         event = {
             "event": url,
             "request": OrderedDict({url: [url]}),
+            "payload": {"body": {"filters": {"callback": url, "page": 2}}},
             "target": urlsplit(url),
             "safe_target": safe_target,
             "client": client,
@@ -490,6 +515,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
         assert json.loads(json.dumps(scrubbed_event, default=str)) == {
             "event": scrubbed,
             "request": {scrubbed: [scrubbed]},
+            "payload": {"body": {"filters": {"callback": scrubbed, "page": 2}}},
             "target": scrubbed,
             "safe_target": list(safe_target),
             "client": f"client for {scrubbed}",

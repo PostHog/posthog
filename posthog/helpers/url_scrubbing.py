@@ -79,6 +79,7 @@ _JOINED_URL = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})")
 _AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
 _ANSI_RESET = "\x1b[0m"
 _MAX_NESTED_URLS = 4
+_MAX_FIELD_DEPTH = 6
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 _JSON_SCALARS = (bool, int, float, type(None))
 _URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
@@ -117,7 +118,7 @@ def scrub_log_event(
     for key in list(event_dict):
         if key == "exc_info":
             continue
-        value = _scrub_log_value(event_dict[key], depth=2)
+        value = _scrub_log_value(event_dict[key], depth=_MAX_FIELD_DEPTH)
         scrubbed_key = scrub_log_text(key)
         if scrubbed_key == key:
             event_dict[key] = value
@@ -208,10 +209,19 @@ def _scrub_urls_in_text(text: str) -> str:
                 space = _WHITESPACE.search(text, end)
                 next_space = space.start() if space is not None else len(text)
             end = next_space
+        elif text.startswith('"', end):
+            end -= _escaping_backslash(text, match.start(), end)
         parts += [text[position : match.start()], _scrub_url(text[match.start() : end], in_text=True)]
         position = end
     parts.append(text[position:])
     return "".join(parts)
+
+
+def _escaping_backslash(text: str, start: int, end: int) -> int:
+    run = end
+    while run > start and text[run - 1] == "\\":
+        run -= 1
+    return (end - run) % 2
 
 
 def _authority_cut_short(url: str) -> bool:
@@ -308,8 +318,10 @@ def _strip_user_info(text: str) -> str:
     if at < 0 and _has_invalid_port(text[start:end]):
         following = text.find("@", end)
         fragment = text.find("#", end + 1)
+        question = text.find("?", end) if text.startswith(("/", "\\"), end) else -1
         joined = following >= 0 and _JOINED_URL.search(text, start, following) is not None
-        if following >= 0 and not joined and (fragment < 0 or following < fragment):
+        crosses_query = 0 <= question < following
+        if following >= 0 and not joined and not crosses_query and (fragment < 0 or following < fragment):
             at = text.rfind("@", start, _delimiter_after(text, following, special))
     return text if at < 0 else text[:start] + text[at + 1 :]
 
@@ -348,8 +360,13 @@ def _redact_field(field: str, nesting: int, in_text: bool) -> str:
             continue
         value_start = equals + 1
         if _ENCODED_URL.match(field, value_start):
-            parts += [field[position:value_start], _scrub_encoded_url(field[value_start:], nesting)]
-            break
+            joined = _JOINED_URL.search(field, value_start) if in_text else None
+            value_end = joined.start() if joined is not None else len(field)
+            parts += [field[position:value_start], _scrub_encoded_url(field[value_start:value_end], nesting)]
+            if joined is None:
+                break
+            position = value_end
+            continue
         if question < 0:
             parts.append(field[position:])
             break
