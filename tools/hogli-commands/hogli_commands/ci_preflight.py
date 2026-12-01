@@ -447,9 +447,9 @@ DIFF_CHECKS: list[DiffCheck] = [
 ]
 
 
-# A change under these paths can fail .github/workflows/ci-depot-action-mirrors.yml, which runs
-# the same depot_mirrors check. Running it here lands the failure pre-push instead of in CI.
-DEPOT_MIRROR_TRIGGERS = [".github/actions/**", ".depot/**"]
+# A change under these paths can fail the depot_mirrors step of .github/workflows/shellcheck.yml.
+# Running it here reports the failure before the push instead of in CI.
+DEPOT_MIRROR_TRIGGERS = [".github/actions/**", ".depot/**", "tools/hogli-commands/hogli_commands/depot_mirrors.py"]
 
 
 def _has_node_modules() -> bool:
@@ -987,7 +987,7 @@ def ci_preflight(
         click.echo(f"       {depth_detail}")
 
     if depot_mirrors_triggered:
-        violations = mirror_violations(REPO_ROOT, set(files))
+        violations = mirror_violations(REPO_ROOT)
         drift_status: Status = "fail" if violations else "pass"
         drift_detail = " · ".join(violations[:3]) if violations else "depot mirrors in sync"
         failures += drift_status == "fail"

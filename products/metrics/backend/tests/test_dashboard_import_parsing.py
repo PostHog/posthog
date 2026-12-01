@@ -1,4 +1,6 @@
+import json
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -8,6 +10,8 @@ from products.metrics.backend.dashboard_import.grafana import GrafanaDashboardPa
 from products.metrics.backend.dashboard_import.grafana_variables import TemplateVariables
 from products.metrics.backend.dashboard_import.layout import RequestedBox, close_dropped_gaps, place_screenshot_boxes
 from products.metrics.backend.dashboard_import.promql_text import (
+    AGGREGATORS,
+    KEYWORDS,
     combine_targets,
     drop_match_all_matchers,
     metric_names,
@@ -430,22 +434,18 @@ def test_maps_the_time_range_to_a_date_filter(grafana_from: str, expected: str |
     assert relative_date(grafana_from) == expected
 
 
-@pytest.mark.parametrize(
-    "expr, expected",
-    [
-        ('sum by (job) (rate(http_requests_total{job="api"}[5m]))', ["http_requests_total"]),
-        ("histogram_quantile(0.9, sum by (le) (rate(latency_seconds_bucket[5m])))", ["latency_seconds_bucket"]),
-        ("errors_total / on (instance) group_left (version) build_info", ["errors_total", "build_info"]),
-        ('{"http.server.duration", "http.route"="/"}', ["http.server.duration"]),
-        ('{__name__="up", job="api"}', ["up"]),
-        ("sum(up) without (instance) offset 5m", ["up"]),
-        ('count_values("version", build_info)', ["build_info"]),
-        ('label_replace(up, "dst", "$1", "src", "(.*)")', ["up"]),
-        ("max(node_load1) > bool 3", ["node_load1"]),
-    ],
-)
+# The browser importer's promqlText.test.ts reads the same file, so both importers find the same metric names.
+PROMQL_TEXT_GOLDEN = json.loads((Path(__file__).parent / "fixtures" / "promql_text_golden.json").read_text())
+
+
+@pytest.mark.parametrize("expr, expected", [(case["query"], case["metrics"]) for case in PROMQL_TEXT_GOLDEN["cases"]])
 def test_finds_the_metric_names_of_an_expression(expr: str, expected: list[str]) -> None:
     assert metric_names(expr) == expected
+
+
+def test_reserved_words_match_the_golden_file() -> None:
+    assert sorted(AGGREGATORS) == PROMQL_TEXT_GOLDEN["aggregators"]
+    assert sorted(KEYWORDS) == PROMQL_TEXT_GOLDEN["keywords"]
 
 
 @pytest.mark.parametrize(

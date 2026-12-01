@@ -189,6 +189,7 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
         const addresses = addressesOf([...message.to, ...(message.cc ?? []), ...(message.bcc ?? [])])
         const fault = faults.takeSes(addresses, hitOf(correlation.unitId, [...addresses].sort().join(',')))
         if (fault?.answer.kind === 'ambiguous' && !fault.answer.accepted) {
+            truth.append({ kind: 'ses.send', status: 0, fault: fault.name, ...correlation, detail: {} })
             return 'drop-connection'
         }
         const silence = fault && silenceOf(fault.answer)

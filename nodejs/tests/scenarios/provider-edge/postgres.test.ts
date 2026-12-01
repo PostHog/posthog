@@ -98,6 +98,28 @@ describe('the edge in front of Cyclotron', () => {
         expect([other, enqueue]).toEqual([answer, UNDEFINED_TABLE])
     })
 
+    test('drops open connections and refuses new ones while the writer is down, and serves again once it is back', async () => {
+        const faultId = edge.addFault(ruleOf({ name: 'pg.writer_down' }))
+        client.on('error', () => undefined)
+        const connectedWhileDown = new Client({ connectionString: await edge.pgProxyOf(UPSTREAM) })
+        connectedWhileDown.on('error', () => undefined)
+
+        const open = await client.query('SELECT 1').then(() => 'answered', codeOf)
+        const fresh = await connectedWhileDown.connect().then(() => 'connected', codeOf)
+        const observed = edge.firstAppliedAt(faultId)
+        edge.removeFault(faultId)
+        const back = new Client({ connectionString: await edge.pgProxyOf(UPSTREAM) })
+        try {
+            await back.connect()
+            const answer = (await back.query('SELECT 1 AS up')).rows
+
+            expect([open, fresh, answer]).toEqual([CONNECTION_LOST, CONNECTION_LOST, [{ up: 1 }]])
+            expect(observed).toEqual(expect.any(Number))
+        } finally {
+            await back.end()
+        }
+    })
+
     test('refuses to proxy a database URL whose query names its endpoint', async () => {
         await expect(edge.pgProxyOf(`${UPSTREAM}?host=127.0.0.2`)).rejects.toThrow('names host in its query')
     })

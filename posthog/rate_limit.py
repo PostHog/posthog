@@ -572,6 +572,12 @@ class PostHogAIAccessRequestIPThrottle(IPThrottle):
     rate = "1/day"
 
 
+# Each estimate compiles HogQL and runs a Trino EXPLAIN. Unlike the default throttles, this one also counts browser sessions.
+class ManagedWarehouseEstimateThrottle(UserRateThrottle):
+    scope = "managed_warehouse_estimate"
+    rate = "30/minute"
+
+
 class CodexConnectUserThrottle(UserRateThrottle):
     scope = "codex_connect_user"
     rate = "10/hour"
@@ -996,6 +1002,19 @@ class AEOBrandDetailBurstRateThrottle(_TeamBucketRateThrottle):
 
 class AEOBrandDetailSustainedRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_brand_detail_sustained"
+    rate = "600/hour"
+
+
+# The AEO last run time is read when the report opens and again each time its numbers reload, so a person reads it
+# about once per filter click. The rates clear a reader while bounding a loop of session requests, which the
+# project-global Burst/Sustained pair does not count.
+class AEOLastRunBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_last_run_burst"
+    rate = "60/minute"
+
+
+class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_last_run_sustained"
     rate = "600/hour"
 
 
@@ -2385,6 +2404,21 @@ class TicketNoteBurstThrottle(UserRateThrottle):
 class TicketNoteSustainedThrottle(UserRateThrottle):
     scope = "ticket_note_sustained"
     rate = "60/hour"
+
+
+class TicketTagsBurstThrottle(UserRateThrottle):
+    """
+    The ticket tag list counts every caller per user. The default throttles only count personal API
+    keys, so OAuth and session callers would otherwise run its aggregate query without a budget.
+    """
+
+    scope = "ticket_tags_burst"
+    rate = "60/minute"
+
+
+class TicketTagsSustainedThrottle(UserRateThrottle):
+    scope = "ticket_tags_sustained"
+    rate = "600/hour"
 
 
 class TeamsAdminGraphThrottle(UserRateThrottle):

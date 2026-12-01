@@ -413,7 +413,7 @@ class ModalEgressProbe:
             "certificate_file": "/run/egress/relay.pem",
             "private_key_file": "/run/egress/relay-key.pem",
             "server_ca_file": "/run/egress/server-ca.pem",
-            "request_timeout_seconds": 20,
+            "request_timeout_seconds": 330,
             "shutdown_timeout_seconds": 5,
         }
         if client_ca is not None:
