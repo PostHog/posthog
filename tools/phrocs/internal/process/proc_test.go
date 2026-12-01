@@ -240,16 +240,32 @@ func TestStart_whilePendingKeepsTheFirstChild(t *testing.T) {
 	}
 }
 
-func TestStartAll_dependentSpawnsOnlyAfterDependencyIsReady(t *testing.T) {
-	cfg := &config.Config{Procs: map[string]config.ProcConfig{
-		"infra": {Shell: "read _; echo infra-up; sleep 30", ReadyPattern: "infra-up"},
-		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
-	}}
-	mgr := NewManager(cfg)
+func startAllProcs(t *testing.T, procs map[string]config.ProcConfig) *Manager {
+	t.Helper()
+	mgr := NewManager(&config.Config{Procs: procs})
 	send, _, _ := collectMsgs()
 	mgr.SetSend(send)
 	mgr.StartAll()
 	t.Cleanup(mgr.StopAll)
+	return mgr
+}
+
+func waitForSpawn(t *testing.T, p *Process, failure string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for p.PID() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s (status %s)", failure, p.Status())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestStartAll_dependentSpawnsOnlyAfterDependencyIsReady(t *testing.T) {
+	mgr := startAllProcs(t, map[string]config.ProcConfig{
+		"infra": {Shell: "read _; echo infra-up; sleep 30", ReadyPattern: "infra-up"},
+		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
+	})
 	infra, _ := mgr.Get("infra")
 	app, _ := mgr.Get("app")
 
@@ -260,26 +276,27 @@ func TestStartAll_dependentSpawnsOnlyAfterDependencyIsReady(t *testing.T) {
 	if err := infra.WriteInput([]byte("\n")); err != nil {
 		t.Skipf("cannot write to subprocess: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for app.PID() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("app never spawned after infra became ready (infra status %s)", infra.Status())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitForSpawn(t, app, "app never spawned after infra became ready")
+}
+
+func TestStartAll_removingDependencyReleasesDependent(t *testing.T) {
+	mgr := startAllProcs(t, map[string]config.ProcConfig{
+		"infra": {Shell: "sleep 30", ReadyPattern: "never-printed"},
+		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
+	})
+	app, _ := mgr.Get("app")
+
+	mgr.Remove("infra")
+
+	waitForSpawn(t, app, "app still waits on removed infra")
 }
 
 func TestStartAll_dependencyThatNeverAutostartsDoesNotHoldDependent(t *testing.T) {
 	off := false
-	cfg := &config.Config{Procs: map[string]config.ProcConfig{
+	mgr := startAllProcs(t, map[string]config.ProcConfig{
 		"infra": {Shell: "sleep 30", Autostart: &off},
 		"app":   {Shell: "sleep 30", DependsOn: []string{"infra"}},
-	}}
-	mgr := NewManager(cfg)
-	send, _, _ := collectMsgs()
-	mgr.SetSend(send)
-	mgr.StartAll()
-	t.Cleanup(mgr.StopAll)
+	})
 
 	if app, _ := mgr.Get("app"); app.PID() == 0 {
 		t.Fatalf("app waited on infra, which is not set to autostart (status %s)", app.Status())

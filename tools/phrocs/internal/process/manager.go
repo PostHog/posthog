@@ -117,10 +117,9 @@ func (m *Manager) StartAfterDeps(p *Process, send func(tea.Msg)) {
 		return
 	}
 	p.awaitDeps(deps, send)
-	go m.startWhenReady(p, deps, send)
+	go m.startWhenReady(p, send)
 }
 
-// Bounds how long a dependent stays idle after its last dependency is ready.
 const dependencyPollInterval = 250 * time.Millisecond
 
 func (m *Manager) dependencies(p *Process) []*Process {
@@ -136,12 +135,13 @@ func (m *Manager) dependencies(p *Process) []*Process {
 	return deps
 }
 
-// startWhenReady waits without a deadline: a dependency that crashes shows as
-// crashed itself, with its own output, which says more than a dependent's timeout.
-func (m *Manager) startWhenReady(p *Process, deps []*Process, send func(tea.Msg)) {
+// startWhenReady looks up the dependencies again on every tick, so a dependency
+// that is removed from the manager stops holding p. The wait has no deadline on
+// purpose; README "Startup order" gives the reason.
+func (m *Manager) startWhenReady(p *Process, send func(tea.Msg)) {
 	ticker := time.NewTicker(dependencyPollInterval)
 	defer ticker.Stop()
-	for !allReady(deps) {
+	for !allReady(m.dependencies(p)) {
 		if !p.isAwaitingDeps() {
 			return
 		}

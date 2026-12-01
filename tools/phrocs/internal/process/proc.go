@@ -527,7 +527,6 @@ type startKind int
 
 const (
 	startManual startKind = iota
-	// Keeps the running crash count.
 	startAutoRestart
 	// Spawns only if the process still waits on its dependencies, because a
 	// manual start or a stop replaces the wait.

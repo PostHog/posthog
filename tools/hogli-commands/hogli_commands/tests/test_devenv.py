@@ -8,6 +8,7 @@ import shlex
 import shutil
 import tempfile
 import subprocess
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -913,6 +914,17 @@ class TestInfoProcess:
         assert "local .env files" in shell
 
 
+def _generated_product_analytics_procs() -> dict[str, Any]:
+    registry = create_mprocs_registry()
+    resolved = IntentResolver(load_intent_map(), registry).resolve(["product_analytics"])
+    return MprocsGenerator(registry).generate(resolved).procs
+
+
+def _checked_in_e2e_procs() -> dict[str, Any]:
+    e2e = next(t for t in TRACKED_MPROCS_FILES if t.name == "bin/mprocs-e2e.yaml")
+    return yaml.safe_load(e2e.path.read_text())["procs"]
+
+
 class TestMprocsGeneratorRegression:
     """Regression tests for generator behavior with the real intent map."""
 
@@ -946,13 +958,19 @@ class TestMprocsGeneratorRegression:
         assert "property-defs-rs" in config.procs
         assert "docker-compose" in config.procs
 
-    def test_docker_gated_procs_start_after_docker_compose(self) -> None:
-        registry = create_mprocs_registry()
-        resolved = IntentResolver(load_intent_map(), registry).resolve(["product_analytics"])
-        procs = MprocsGenerator(registry).generate(resolved).procs
+    @parameterized.expand(
+        [
+            ("generated", _generated_product_analytics_procs, {"capture", "migrate-postgres", "personhog-router"}),
+            ("e2e", _checked_in_e2e_procs, {"backend", "celery-worker"}),
+        ]
+    )
+    def test_docker_gated_procs_start_after_docker_compose(
+        self, _name: str, load_procs: Callable[[], dict[str, Any]], expected_gated: set[str]
+    ) -> None:
+        procs = load_procs()
 
         gated = {name for name, proc in procs.items() if "bin/wait-for-docker" in proc["shell"]}
-        assert {"capture", "migrate-postgres", "personhog-router"} <= gated
+        assert expected_gated <= gated
         assert {name for name, proc in procs.items() if proc.get("depends_on") == ["docker-compose"]} == gated
 
 

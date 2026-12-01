@@ -154,7 +154,7 @@ The reserved value `pinned` places a process at the top without a header.
 
 A process with `depends_on: [<name>, ...]` shows as pending and does not spawn until every named process is ready (its `ready_pattern` matched) or has exited 0.
 The wait has no deadline: when a dependency crashes, the dependency shows as crashed with its own output.
-A dependency that is missing from the config, or set to `autostart: false`, does not hold anything.
+A dependency that is missing from the config, removed while others wait on it, or set to `autostart: false`, does not hold anything.
 `hogli dev:generate` adds `depends_on: [docker-compose]` to every process whose shell runs `bin/wait-for-docker`, so an image pull no longer counts against that script's timeout.
 
 ### Show all processes
