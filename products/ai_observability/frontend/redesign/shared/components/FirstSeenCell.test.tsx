@@ -2,7 +2,7 @@ import { cleanup, render } from '@testing-library/react'
 
 import { initKeaTests } from '~/test/init'
 
-import { withTimezone } from '../../shared/testTimezone'
+import { withTimezone } from '../testTimezone'
 import { FirstSeenCell } from './FirstSeenCell'
 
 describe('FirstSeenCell', () => {
