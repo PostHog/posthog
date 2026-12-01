@@ -155,10 +155,12 @@ class TestPropertyDefinitionAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_list_property_definitions_filtered_by_tag(self):
-        bulk_url = f"/api/projects/{self.team.pk}/property_definitions/bulk_update_tags/"
-        ids = [str(PropertyDefinition.objects.get(team=self.team, name=name).id) for name in ("plan", "purchase")]
-        self.client.post(bulk_url, {"ids": ids, "action": "add", "tags": ["billing"]})
-        self.client.post(bulk_url, {"ids": ids[:1], "action": "add", "tags": ["revenue"]})
+        for name, tags in (("plan", ["billing", "revenue"]), ("purchase", ["billing"])):
+            definition = PropertyDefinition.objects.get(team=self.team, name=name)
+            response = self.client.patch(
+                f"/api/projects/{self.team.pk}/property_definitions/{definition.id}/", {"tags": tags}
+            )
+            assert response.status_code == status.HTTP_200_OK, response.json()
 
         response = self.client.get(
             f"/api/projects/{self.team.pk}/property_definitions/", {"tags": '["billing", "revenue"]'}
