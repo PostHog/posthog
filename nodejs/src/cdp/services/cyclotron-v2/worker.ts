@@ -610,6 +610,10 @@ export class CyclotronV2Worker {
                     `Release write retry for job ${row.id} found no free connection before the heartbeat limit`
                 )
             }
+            if (Date.now() >= deadline) {
+                freeSlot()
+                throw new Error(`Release write retry for job ${row.id} reached the heartbeat limit before it started`)
+            }
             const msLeft = (): number => Math.max(1, Math.ceil(deadline - Date.now()))
             const client = new Client({ connectionString: dbUrl, connectionTimeoutMillis: msLeft() })
             client.on('error', () => undefined)

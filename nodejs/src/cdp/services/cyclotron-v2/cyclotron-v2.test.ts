@@ -5586,14 +5586,42 @@ describe('Cyclotron V2', () => {
                 const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
                 stops.push(() => Promise.resolve(fullBackoff.mockRestore()))
                 const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
-                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 4_000 })
 
                 proxy.failOver(Infinity)
-                const recovery = setTimeout(() => proxy.recover(), 910)
+                const recovery = setTimeout(() => proxy.recover(), 3_790)
                 stops.push(() => Promise.resolve(clearTimeout(recovery)))
 
                 await expect(job.ack()).resolves.toBeUndefined()
                 expect((await queryJob(id)).status).toBe('completed')
+            }, 10_000)
+
+            it('gives up instead of writing when a backoff wakes after the heartbeat limit', async () => {
+                const fullBackoff = jest.spyOn(Math, 'random').mockReturnValue(1)
+                stops.push(() => Promise.resolve(fullBackoff.mockRestore()))
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteHeartbeatLimitMs: 1_000 })
+
+                proxy.failOver(Infinity)
+                const stall = setTimeout(() => {
+                    fullBackoff.mockRestore()
+                    proxy.recover()
+                    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000)
+                }, 400)
+                stops.push(() => Promise.resolve(clearTimeout(stall)))
+
+                await expect(job.ack()).rejects.toThrow('reached the heartbeat limit before it started')
+                expect((await queryJob(id)).status).toBe('running')
+            }, 10_000)
+
+            it('rejects a read-only answer without retrying for a team off the allowlist', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const { proxy, job } = await dequeueBehindProxy({ releaseWriteRetryUntilLimitTeams: '2' })
+
+                proxy.demote(1)
+
+                await expect(job.ack()).rejects.toThrow()
+                expect((await queryJob(id)).status).toBe('running')
             })
 
             it('leaves the job to the janitor when a writer failover outlasts the heartbeat limit, and the next worker runs it once', async () => {
@@ -5607,6 +5635,7 @@ describe('Cyclotron V2', () => {
 
                 await expect(job.ack()).rejects.toThrow()
                 expect(Date.now() - startedAt).toBeGreaterThanOrEqual(950)
+                expect(Date.now() - startedAt).toBeLessThan(1_500)
                 expect(proxy.refusedConnections).toBeGreaterThan(1)
                 expect((await queryJob(id)).status).toBe('running')
                 expect(await janitorResets(id)).toBe(1)
