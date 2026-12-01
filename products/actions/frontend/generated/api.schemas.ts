@@ -667,7 +667,6 @@ export interface PatchedActionApi {
  * * `hog_function` - Destination
  * * `workflow` - Workflow
  * * `survey` - Survey
- * * `product_tour` - Product tour
  */
 export type ResourceReferenceTypeEnumApi =
     (typeof ResourceReferenceTypeEnumApi)[keyof typeof ResourceReferenceTypeEnumApi]
@@ -681,14 +680,13 @@ export const ResourceReferenceTypeEnumApi = {
     HogFunction: 'hog_function',
     Workflow: 'workflow',
     Survey: 'survey',
-    ProductTour: 'product_tour',
 } as const
 
 /**
  * A resource of a product that uses an action or an event. Serializes a `ResourceReference`.
  */
 export interface ResourceReferenceApi {
-    /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow, survey or product_tour.
+    /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow or survey.
      *
      * * `insight` - Insight
      * * `experiment` - Experiment
@@ -697,8 +695,7 @@ export interface ResourceReferenceApi {
      * * `cohort` - Cohort
      * * `hog_function` - Destination
      * * `workflow` - Workflow
-     * * `survey` - Survey
-     * * `product_tour` - Product tour */
+     * * `survey` - Survey */
     type: ResourceReferenceTypeEnumApi
     /** The resource's ID: an integer, a UUID, or an insight's short ID, depending on the type. */
     id: string

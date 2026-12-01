@@ -177,7 +177,7 @@ export const getEventDefinitionsReferencesListUrl = (projectId: string, id: stri
 }
 
 /**
- * The resources that use this event, directly or through an action that matches it: insights, experiments, shared metrics, actions, cohorts, hog functions, workflows, surveys and product tours. Lists 50 at most, and leaves out deleted and archived resources and the ones you can't view.
+ * The resources that use this event, directly or through an action that matches it: insights, experiments, shared metrics, actions, cohorts, hog functions, workflows and surveys. Lists 50 at most, and leaves out deleted and archived resources and the ones you can't view.
  */
 export const eventDefinitionsReferencesList = async (
     projectId: string,

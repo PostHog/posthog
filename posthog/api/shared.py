@@ -114,7 +114,7 @@ class ResourceReferenceSerializer(serializers.Serializer):
 
     type = serializers.ChoiceField(
         choices=ResourceReferenceType.choices,
-        help_text="The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow, survey or product_tour.",
+        help_text="The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow or survey.",
     )
     id = serializers.CharField(
         help_text="The resource's ID: an integer, a UUID, or an insight's short ID, depending on the type."

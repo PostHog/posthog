@@ -21,7 +21,6 @@ class ResourceReferenceType(LabeledStrEnum):
     HOG_FUNCTION = "hog_function", "Destination"
     WORKFLOW = "workflow", "Workflow"
     SURVEY = "survey", "Survey"
-    PRODUCT_TOUR = "product_tour", "Product tour"
 
 
 @frozen

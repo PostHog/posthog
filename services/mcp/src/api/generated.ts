@@ -116949,7 +116949,6 @@ export namespace Schemas {
      * * `hog_function` - Destination
      * * `workflow` - Workflow
      * * `survey` - Survey
-     * * `product_tour` - Product tour
      */
     export type ResourceReferenceTypeEnum = typeof ResourceReferenceTypeEnum[keyof typeof ResourceReferenceTypeEnum];
 
@@ -116963,14 +116962,13 @@ export namespace Schemas {
       HogFunction: 'hog_function',
       Workflow: 'workflow',
       Survey: 'survey',
-      ProductTour: 'product_tour',
     } as const;
 
     /**
      * A resource of a product that uses an action or an event. Serializes a `ResourceReference`.
      */
     export interface ResourceReference {
-      /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow, survey or product_tour.
+      /** The kind of resource: insight, experiment, shared_metric, action, cohort, hog_function, workflow or survey.
        *
        * * `insight` - Insight
        * * `experiment` - Experiment
@@ -116979,8 +116977,7 @@ export namespace Schemas {
        * * `cohort` - Cohort
        * * `hog_function` - Destination
        * * `workflow` - Workflow
-       * * `survey` - Survey
-       * * `product_tour` - Product tour */
+       * * `survey` - Survey */
       type: ResourceReferenceTypeEnum;
       /** The resource's ID: an integer, a UUID, or an insight's short ID, depending on the type. */
       id: string;

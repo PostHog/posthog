@@ -1542,7 +1542,7 @@ class EventDefinitionViewSet(
     @extend_schema(
         description=(
             "The resources that use this event, directly or through an action that matches it: insights, experiments,"
-            " shared metrics, actions, cohorts, hog functions, workflows, surveys and product tours."
+            " shared metrics, actions, cohorts, hog functions, workflows and surveys."
             f" Lists {REFERENCE_CAP} at most, and leaves out deleted and archived resources and the ones you can't view."
         ),
         responses={200: ResourceReferenceSerializer(many=True)},
