@@ -321,7 +321,7 @@ class TestAccountViews(APIBaseTest):
             team=team or self.team,
             source_type=source_type,
             access_method=ExternalDataSource.AccessMethod.DIRECT,
-            job_inputs={"host": "example.com", "database": "example"},
+            job_inputs={"host": "example.com", "database": "example", "schema": "public", "catalog": "example"},
         )
 
     def _create_sql_table(

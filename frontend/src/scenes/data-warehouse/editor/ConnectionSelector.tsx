@@ -78,6 +78,7 @@ export function ConnectionSelector({ tabId, connectionSelectorConfig }: Connecti
             className="flex-1 min-w-0"
             truncateText={{ maxWidthClass: 'max-w-full' }}
             value={connectionSelectorValue}
+            menu={{ className: restricted ? 'ph-no-capture' : undefined }}
             status={
                 displayedConnectionSelectOptions.some((group) =>
                     group.options.some((option) => option.value === connectionSelectorValue && option.disabledReason)

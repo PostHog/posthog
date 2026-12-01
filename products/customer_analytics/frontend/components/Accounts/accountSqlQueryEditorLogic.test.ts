@@ -41,6 +41,7 @@ describe('accountSqlQueryEditorLogic', () => {
         unmounts = []
         useMocks({
             get: {
+                '/api/projects/:team_id/external_data_sources/connections/': [],
                 '/api/projects/:project_id/accounts/:account_id/': ({ params }) => ({
                     id: params.account_id,
                     name: 'Example account',
