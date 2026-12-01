@@ -121,14 +121,10 @@ One `posthog:execute-sql` query shows how much a simple rule already explains.
 It splits the population by whether people did the target in the `horizon_days` before a cutoff date. Then it counts how many in each group did the target in the `horizon_days` after the cutoff.
 Replace each `{placeholder}`, and use a cutoff at least `horizon_days` in the past, so that the second window is complete.
 This shape uses an event-based population. Change the `HAVING` clause to match the model's population.
+Keep the `raw_persons` filter, because models train on identified users only.
 
 ```sql
-SELECT
-    did_before,
-    count() AS people,
-    countIf(did_after) AS did_after_people,
-    round(did_after_people / people, 3) AS rate_after
-FROM (
+WITH per_person AS (
     SELECT
         person_id,
         countIf(event = '{target_event}'
@@ -145,6 +141,19 @@ FROM (
     HAVING countIf(event = '{population_event}'
         AND timestamp >= toDateTime('{cutoff}') - toIntervalDay({population_days})
         AND timestamp < toDateTime('{cutoff}')) > 0
+)
+SELECT
+    did_before,
+    count() AS people,
+    countIf(did_after) AS did_after_people,
+    round(did_after_people / people, 3) AS rate_after
+FROM per_person
+WHERE person_id IN (
+    SELECT id
+    FROM raw_persons
+    WHERE id IN (SELECT person_id FROM per_person)
+    GROUP BY id
+    HAVING argMax(is_identified, version) = 1 AND argMax(is_deleted, version) = 0
 )
 GROUP BY did_before
 ORDER BY did_before
