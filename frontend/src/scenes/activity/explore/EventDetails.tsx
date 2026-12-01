@@ -5,6 +5,7 @@ import { ErrorEventType } from 'lib/components/Errors/types'
 import { ErrorPropertyTabEvent, EventPropertyTabs } from 'lib/components/EventPropertyTabs/EventPropertyTabs'
 import { JSONViewer } from 'lib/components/JSONViewer'
 import { PropertiesTable } from 'lib/components/PropertiesTable'
+import type { PropertiesTableAddToColumns } from 'lib/components/PropertiesTable/PropertiesTable'
 import { SurveyResponseDisplay } from 'lib/components/SurveyResponseDisplay/SurveyResponseDisplay'
 import ViewRecordingButton, { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
@@ -26,9 +27,10 @@ import { MCPEventView } from './MCPEventView'
 interface EventDetailsProps {
     event: ErrorPropertyTabEvent
     tableProps?: Partial<LemonTableProps<Record<string, any>>>
+    addToColumns?: PropertiesTableAddToColumns
 }
 
-export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Element {
+export function EventDetails({ event, tableProps, addToColumns }: EventDetailsProps): JSX.Element {
     const getEventId = (event: ErrorPropertyTabEvent): string => {
         if ('uuid' in event && event.uuid) {
             return event.uuid
@@ -132,6 +134,7 @@ export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Elem
                                     sortProperties
                                     tableProps={tableProps}
                                     collapsible
+                                    addToColumns={addToColumns}
                                 />
                             </div>
                         )
@@ -201,6 +204,8 @@ export function EventDetails({ event, tableProps }: EventDetailsProps): JSX.Elem
                                     useDetectedPropertyType={['flags', 'properties'].includes(tabKey)}
                                     tableProps={tableProps}
                                     filterable={tabKey === 'properties'}
+                                    // metadata keys are top-level event fields, not event properties
+                                    addToColumns={tabKey !== 'metadata' ? addToColumns : undefined}
                                     sortProperties
                                     // metadata is so short, that serachable is wasted space
                                     searchable={tabKey !== 'metadata'}

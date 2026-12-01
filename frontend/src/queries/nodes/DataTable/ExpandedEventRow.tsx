@@ -1,5 +1,6 @@
 import { Suspense } from 'react'
 
+import type { PropertiesTableAddToColumns } from 'lib/components/PropertiesTable/PropertiesTable'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { lazyWithRetry } from 'lib/utils/retryImport'
@@ -12,7 +13,13 @@ const EventDetails = lazyWithRetry(() =>
     import('scenes/activity/explore/EventDetails').then((m) => ({ default: m.EventDetails }))
 )
 
-export function ExpandedEventRow({ event }: { event: EventType }): JSX.Element {
+export function ExpandedEventRow({
+    event,
+    addToColumns,
+}: {
+    event: EventType
+    addToColumns?: PropertiesTableAddToColumns
+}): JSX.Element {
     return (
         // The query's ErrorBoundary is nearer than the scene's, so without this a stale chunk never
         // reloads. The fallback keeps the table if the reload already ran.
@@ -27,7 +34,7 @@ export function ExpandedEventRow({ event }: { event: EventType }): JSX.Element {
             )}
         >
             <Suspense fallback={<Spinner />}>
-                <EventDetails event={event} />
+                <EventDetails event={event} addToColumns={addToColumns} />
             </Suspense>
         </ChunkLoadErrorBoundary>
     )
