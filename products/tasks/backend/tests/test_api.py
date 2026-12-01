@@ -13191,12 +13191,25 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         self.assertEqual(run.error_message, "Stopped by user")
         self.assertFalse(run.state["cancel_fallback_cleanup_complete"])
 
+    @parameterized.expand(
+        [
+            ("user_created_task", Task.OriginProduct.USER_CREATED, TaskRun.Status.CANCELLED),
+            (
+                "task_analysis_whose_status_a_person_cannot_set",
+                Task.OriginProduct.TASK_ANALYSIS,
+                TaskRun.Status.IN_PROGRESS,
+            ),
+        ]
+    )
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
     @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="workflow_gone")
-    def test_cancel_revokes_gateway_tokens_when_workflow_gone(self, _mock_signal, _mock_send_cancel, _mock_token):
+    def test_cancel_revokes_gateway_tokens_when_workflow_gone(
+        self, _name, origin_product, status_after_cancel, _mock_signal, _mock_send_cancel, _mock_token
+    ):
         token_hash = "a" * 64
         task = self.create_task()
+        Task.objects.filter(id=task.id).update(origin_product=origin_product)
         run = self._create_run(task, state={"sandbox_id": "sandbox-123", "gateway_token_hashes": [token_hash]})
         sandbox = MagicMock()
         sandbox.stop_agent_server.return_value.exit_code = 0
@@ -13222,6 +13235,7 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
 
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         run.refresh_from_db()
+        assert run.status == status_after_cancel
         assert revoke_requests == [{"token_hashes": [token_hash]}]
         assert "gateway_token_hashes" not in run.state
 
