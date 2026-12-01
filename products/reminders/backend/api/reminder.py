@@ -27,7 +27,7 @@ from posthog.permissions import (
     VerifiedDomainEnforcementPermission,
     get_authenticator_scoped_organization_ids,
     get_authenticator_scoped_team_ids,
-    organization_refuses_personal_api_key,
+    organization_refuses_human_member_api_key,
 )
 from posthog.user_permissions import UserPermissions
 
@@ -62,7 +62,7 @@ ORGANIZATION_BOUNDARY_PERMISSIONS = (*READ_BOUNDARY_PERMISSIONS, MCPAccessPermis
 
 
 def personal_api_key_denial(request: Request, organization: Organization) -> str | None:
-    if organization_refuses_personal_api_key(request, organization):
+    if organization_refuses_human_member_api_key(request, organization):
         return (
             f"Organization '{organization.name}' does not allow using personal API keys. "
             f"Contact an admin to enable personal API keys for this organization."
