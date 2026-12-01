@@ -841,7 +841,9 @@ class BrowserlessRenderSession:
             stages.done("content")
 
             if export_pdf:
+                _reject_blocked_redirects(blocked_redirects)
                 render_dashboard_pdf(page, image_path)
+                _reject_blocked_redirects(blocked_redirects)
                 stages.done("screenshot")
                 return None
 
@@ -876,6 +878,7 @@ class BrowserlessRenderSession:
             if not read_site_style:
                 return None
             site_style = _read_site_style(page, failed_stylesheets)
+            _reject_blocked_redirects(blocked_redirects)
             stages.done("site_style")
             return site_style
         except BrowserlessUnavailable:
