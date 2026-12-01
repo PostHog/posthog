@@ -3,6 +3,8 @@
   extends: [
     'config:best-practices',
     ':dependencyDashboardApproval',
+    // Renovate titles an update of a production dependency `fix(deps)`. This repo titles every dependency PR `chore(deps)`
+    ':semanticCommitTypeAll(chore)',
   ],
   // Wednesdays from 06:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
   // The window is twice the interval between two runs of the hosted Renovate app, so that a failed run gets a second attempt.
@@ -599,7 +601,8 @@
     {
       matchDepNames: ['chrome-headless-shell'],
       matchUpdateTypes: ['minor', 'patch'],
-      schedule: ['every 2 weeks on Monday'],
+      // The first and third Monday of each month
+      schedule: ['* * 1-7,15-21 * 1'],
       commitMessageExtra: '(chrome-headless-shell)',
       labels: ['dependencies', 'recording-rasterizer'],
     },
@@ -609,10 +612,12 @@
       matchManagers: ['github-actions'],
       groupName: 'github-actions',
     },
-    // Actions, tool versions and service images in workflow files open on the schedule, in one PR
+    // Actions and tool versions in workflow files open on the schedule, in one PR.
+    // A digest update moves a pin to the commit that its tag points to now. The release age rule does not cover it,
+    // so it waits for approval
     {
       matchManagers: ['github-actions'],
-      matchUpdateTypes: ['minor', 'patch', 'digest'],
+      matchUpdateTypes: ['minor', 'patch'],
       groupName: 'ci non-major',
       dependencyDashboardApproval: false,
     },
