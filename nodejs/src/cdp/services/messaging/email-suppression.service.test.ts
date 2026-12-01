@@ -1202,6 +1202,30 @@ describe('EmailSuppressionService', () => {
                 }
             )
 
+            it('drops a write whose tries each fail just inside the budget', async () => {
+                const fake = dropping()
+                fake.postgres.query = () => {
+                    now += 13_000
+                    return dropped()
+                }
+                const sleeps = jest.spyOn(global, 'setTimeout').mockImplementation(((
+                    resolve: () => void,
+                    ms: number
+                ) => {
+                    now += ms
+                    resolve()
+                }) as unknown as typeof setTimeout)
+                const svc = new EmailSuppressionService(fake.postgres, {
+                    ...emailSuppressionConfigFromEnv(),
+                    writeRetry: { budgetMs: 15_000, initialDelayMs: 1_000 },
+                })
+
+                await svc.recordHardBounces(team.id, [email('slow-tries')])
+                sleeps.mockRestore()
+
+                expect(await stored(TEAM_LIST, email('slow-tries'))).toBe(false)
+            })
+
             it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
                 const fake = dropping()
                 const svc = service(fake)
