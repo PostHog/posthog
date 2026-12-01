@@ -41,6 +41,7 @@ The ratchet fails when a file has more findings than its baseline count, and als
 | Rule                            | Baseline                                         |
 | ------------------------------- | ------------------------------------------------ |
 | `integration-model-through-sdk` | `posthog/integrations/model_access_baseline.txt` |
+| `log-url-not-scrubbed`          | `posthog/helpers/url_scrubbing_baseline.txt`     |
 
 ## Manifest-wide rules
 

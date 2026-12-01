@@ -1,0 +1,69 @@
+rules:
+    # Severity INFO keeps this rule out of the three semgrep-devex passes, which select WARNING and
+    # ERROR. The "Logged URL ratchet" step of that job runs it on its own and compares the findings
+    # per file with posthog/helpers/url_scrubbing_baseline.txt.
+    - id: log-url-not-scrubbed
+      message: |
+          Wrap a URL in `scrub_url_for_logs` before you log it:
+
+              from posthog.helpers.url_scrubbing import scrub_url_for_logs
+
+              logger.info("webhook_failed", url=scrub_url_for_logs(url))
+
+          A URL can carry credentials: user info, an OAuth `code` or `access_token`, a presigned
+          signature, or an API key in the path. `scrub_url_for_logs` drops the user info and the
+          fragment and redacts credential query values and secret key shapes.
+
+          After you wrap the URLs in a file, lower its count in
+          `posthog/helpers/url_scrubbing_baseline.txt`, or remove the line at zero.
+      severity: INFO
+      languages: [python]
+      paths:
+          include:
+              - 'common/**/*.py'
+              - 'ee/**/*.py'
+              - 'posthog/**/*.py'
+              - 'products/**/*.py'
+          exclude:
+              - 'products/desktop/**'
+              - '**/test/**'
+              - '**/tests/**'
+              - '**/test_*.py'
+              - '**/*_test.py'
+              - '**/conftest*.py'
+              - '**/migrations/**'
+      patterns:
+          - pattern-either:
+                - pattern: $LOG.$METHOD(..., $URL, ...)
+                - pattern: $LOG.$METHOD(..., $KEY=$URL, ...)
+                - pattern: $LOG.$METHOD(..., f"...{$URL}...", ...)
+                - pattern: $LOG.$METHOD(..., $KEY=f"...{$URL}...", ...)
+          - metavariable-regex:
+                metavariable: $LOG
+                regex: ^(?i:(.*[._])?(log|logger|logging|structlog)(\(.*\))?)$
+          - metavariable-regex:
+                metavariable: $METHOD
+                regex: ^(debug|info|warning|warn|error|exception|critical|fatal|msg|bind|log)$
+          - metavariable-pattern:
+                metavariable: $URL
+                patterns:
+                    - pattern-either:
+                          - patterns:
+                                - pattern: $NAME
+                                - metavariable-regex:
+                                      metavariable: $NAME
+                                      regex: ^(?i:(\w+\.)*(\w*_)?url)$
+                          - pattern: $REQUEST.get_full_path(...)
+                          - pattern: $REQUEST.build_absolute_uri(...)
+                          - pattern: $PROPERTIES["$current_url"]
+                          - pattern: $PROPERTIES.get("$current_url", ...)
+                    - pattern-not-inside: scrub_url_for_logs(...)
+                    - pattern-not-inside: len(...)
+                    - pattern-not-inside: $PARTS.netloc
+                    - pattern-not-inside: $PARTS.hostname
+                    - pattern-not-inside: $PARTS.scheme
+                    - pattern-not-inside: $PARTS.port
+      metadata:
+          category: security
+          subcategory:
+              - audit
