@@ -63,9 +63,9 @@ Email destinations accept up to 20 arbitrary addresses, including addresses outs
 In-app destinations name up to 20 project members in `in_app_user_ids`; recipients must have Error tracking access when added and when delivery runs.
 In-app delivery uses the existing notification inbox, including its `real-time-notifications` flag and member notification preferences.
 The Alerts list shows the types of enabled destinations configured directly on each alert.
-The alert editor puts the enabled switch beside the save controls.
+New alerts are enabled by default. Enable or disable an alert from the list.
 The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.
-**Triggers and filters** groups the trigger switches, issue filters, and exception filters in one view. Configure cooldown under **Advanced options**.
+**Triggers** opens the trigger switches, and **Filters** opens the issue and exception filters. Configure cooldown under **Advanced options** next to the save controls.
 Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.

@@ -1,5 +1,3 @@
-import { pluralize } from 'lib/utils/strings'
-
 import { AnyPropertyFilter, EventPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import {
@@ -47,7 +45,8 @@ export const MAX_ALERT_NAME_LENGTH = 255
 export const MAX_ALERT_COOLDOWN = 2147483647
 
 export const ALERT_EDITOR_PAGE_TITLES = {
-    filters: 'Triggers and filters',
+    triggers: 'Triggers',
+    filters: 'Filters',
     destinations: 'Add destination',
     advanced: 'Advanced options',
 }
@@ -55,14 +54,9 @@ export type AlertEditorView = 'overview' | keyof typeof ALERT_EDITOR_PAGE_TITLES
 
 export interface ErrorTrackingAlertForm {
     name: string
-    enabled: boolean
     triggers: ErrorTrackingPlatformAlertTriggerApi[]
     properties: AnyPropertyFilter[]
     cooldownMinutes: number | undefined
-}
-
-export function alertCriteriaSummary(form: ErrorTrackingAlertForm): string {
-    return `${pluralize(form.triggers.length, 'trigger')} · ${pluralize(form.properties.length, 'filter')}`
 }
 
 export function alertTriggers(alert: PlatformAlertConfigurationApi): ErrorTrackingPlatformAlertTriggerApi[] {
@@ -75,7 +69,6 @@ export function alertFormDefaults(alert: PlatformAlertConfigurationApi | null): 
     const filters = alert?.source_config.filters as { properties?: Omit<EventPropertyFilter, 'type'>[] } | undefined
     return {
         name: alert?.name ?? '',
-        enabled: alert?.enabled ?? true,
         triggers: alert ? alertTriggers(alert) : [...ALERT_TRIGGERS],
         properties: (filters?.properties ?? []).map((filter) =>
             ISSUE_FILTER_KEYS.includes(filter.key)
@@ -132,7 +125,6 @@ export function alertEditPayload(form: ErrorTrackingAlertForm): ErrorTrackingPla
     return {
         source_kind: ERROR_TRACKING_SOURCE,
         name: form.name.trim(),
-        enabled: form.enabled,
         source_config: {
             condition: { triggers: form.triggers },
             filters: { properties: form.properties.map((filter) => ({ ...filter, type: PropertyFilterType.Event })) },
@@ -144,6 +136,7 @@ export function alertEditPayload(form: ErrorTrackingAlertForm): ErrorTrackingPla
 export function alertCreatePayload(form: ErrorTrackingAlertForm): ErrorTrackingPlatformAlertConfigurationCreateApi {
     return {
         ...alertEditPayload(form),
+        enabled: true,
         grouping: { mode: GroupingModeEnumApi.ByResultLabels, keys: ['issue_id'] },
         evaluation_periods: 1,
         datapoints_to_alarm: 1,

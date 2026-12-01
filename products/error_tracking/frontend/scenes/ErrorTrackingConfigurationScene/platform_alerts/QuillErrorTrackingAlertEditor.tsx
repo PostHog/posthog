@@ -17,7 +17,6 @@ import {
     FieldDescription,
     FieldError,
     FieldLabel,
-    FieldLegend,
     FieldSet,
     Input,
     Item,
@@ -28,6 +27,7 @@ import {
 } from '@posthog/quill'
 
 import { closesIntoLemonPopover } from 'lib/components/QuillSurface/closesIntoLemonPopover'
+import { pluralize } from 'lib/utils/strings'
 
 import { platformAlertDestinationsLogic } from 'products/alerts_platform/frontend/destinations/platformAlertDestinationsLogic'
 import { PlatformAlertNotifications } from 'products/alerts_platform/frontend/destinations/PlatformAlertNotifications'
@@ -45,7 +45,6 @@ import {
     ERROR_TRACKING_SOURCE,
     MAX_ALERT_COOLDOWN,
     MAX_ALERT_NAME_LENGTH,
-    alertCriteriaSummary,
 } from './errorTrackingAlertForm'
 
 export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTrackingAlertEditorProps): JSX.Element {
@@ -78,7 +77,6 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
     const canSubmit = view === 'overview' || !!createdAlertId
     const saveDisabledReason = busyReason ?? (alert && !alertFormChanged ? 'No changes to save' : undefined)
     const errors = showAlertFormErrors ? alertFormAllErrors : {}
-    const criteriaError = errors.triggers || errors.properties
 
     return (
         <Dialog
@@ -131,21 +129,33 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                     />
                                     <FieldError>{errors.name}</FieldError>
                                 </Field>
-                                <Field data-invalid={!!criteriaError}>
-                                    <Button
-                                        variant="outline"
-                                        className="w-full justify-between"
-                                        onClick={() => setPage('filters')}
-                                        data-attr="error-tracking-platform-alert-triggers-and-filters"
-                                    >
-                                        <span className="flex-1 text-left">{ALERT_EDITOR_PAGE_TITLES.filters}</span>
-                                        <Text size="xs" variant="muted" render={<span />}>
-                                            {alertCriteriaSummary(alertForm)}
-                                        </Text>
-                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
-                                    </Button>
-                                    <FieldError>{criteriaError}</FieldError>
-                                </Field>
+                                {(
+                                    [
+                                        ['triggers', pluralize(alertForm.triggers.length, 'trigger'), errors.triggers],
+                                        [
+                                            'filters',
+                                            pluralize(alertForm.properties.length, 'filter'),
+                                            errors.properties,
+                                        ],
+                                    ] as const
+                                ).map(([section, summary, error]) => (
+                                    <Field key={section} data-invalid={!!error}>
+                                        <Button
+                                            variant="outline"
+                                            className="w-full justify-between"
+                                            onClick={() => setPage(section)}
+                                        >
+                                            <span className="flex-1 text-left">
+                                                {ALERT_EDITOR_PAGE_TITLES[section]}
+                                            </span>
+                                            <Text size="xs" variant="muted" render={<span />}>
+                                                {summary}
+                                            </Text>
+                                            <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
+                                        </Button>
+                                        <FieldError>{error}</FieldError>
+                                    </Field>
+                                ))}
                                 <section
                                     aria-label="Destinations"
                                     className="space-y-2"
@@ -167,23 +177,6 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                         <span>Add destination</span>
                                     </Button>
                                 </section>
-                                <Field data-invalid={!!errors.cooldownMinutes} className="ml-auto w-auto items-end">
-                                    <Button
-                                        variant="default"
-                                        size="sm"
-                                        onClick={() => setPage('advanced')}
-                                        data-attr="error-tracking-platform-alert-advanced-options"
-                                    >
-                                        <span>Advanced options</span>
-                                        {cooldownMinutes > 0 && (
-                                            <Text size="xs" variant="muted" render={<span />}>
-                                                {`Cooldown: ${cooldownMinutes} min`}
-                                            </Text>
-                                        )}
-                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
-                                    </Button>
-                                    <FieldError>{errors.cooldownMinutes}</FieldError>
-                                </Field>
                             </FieldSet>
                         )}
                         {view === 'advanced' && (
@@ -216,36 +209,33 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                                 <FieldError>{errors.cooldownMinutes}</FieldError>
                             </Field>
                         )}
-                        {view === 'filters' && (
-                            <>
-                                <FieldSet className="gap-2">
-                                    <FieldLegend variant="label">Triggers</FieldLegend>
-                                    {ALERT_TRIGGERS.map((trigger) => {
-                                        const triggerId = `${formId}-${trigger}`
-                                        return (
-                                            <Field key={trigger} orientation="horizontal" className="justify-between">
-                                                <FieldLabel htmlFor={triggerId}>
-                                                    {ALERT_TRIGGER_LABELS[trigger]}
-                                                </FieldLabel>
-                                                <Switch
-                                                    id={triggerId}
-                                                    checked={alertForm.triggers.includes(trigger)}
-                                                    onCheckedChange={(checked) => setTrigger(trigger, checked)}
-                                                />
-                                            </Field>
-                                        )
-                                    })}
-                                    {errors.triggers && (
-                                        <Field data-invalid>
-                                            <FieldError>{errors.triggers}</FieldError>
+                        {view === 'triggers' && (
+                            <FieldSet aria-label="Triggers" className="gap-2">
+                                {ALERT_TRIGGERS.map((trigger) => {
+                                    const triggerId = `${formId}-${trigger}`
+                                    return (
+                                        <Field key={trigger} orientation="horizontal" className="justify-between">
+                                            <FieldLabel htmlFor={triggerId}>{ALERT_TRIGGER_LABELS[trigger]}</FieldLabel>
+                                            <Switch
+                                                id={triggerId}
+                                                checked={alertForm.triggers.includes(trigger)}
+                                                onCheckedChange={(checked) => setTrigger(trigger, checked)}
+                                            />
                                         </Field>
-                                    )}
-                                </FieldSet>
-                                <Field data-invalid={!!errors.properties}>
-                                    <ErrorTrackingAlertFilters {...props} />
-                                    <FieldError>{errors.properties}</FieldError>
-                                </Field>
-                            </>
+                                    )
+                                })}
+                                {errors.triggers && (
+                                    <Field data-invalid>
+                                        <FieldError>{errors.triggers}</FieldError>
+                                    </Field>
+                                )}
+                            </FieldSet>
+                        )}
+                        {view === 'filters' && (
+                            <Field data-invalid={!!errors.properties}>
+                                <ErrorTrackingAlertFilters {...props} />
+                                <FieldError>{errors.properties}</FieldError>
+                            </Field>
                         )}
                         {view === 'destinations' && (
                             <section
@@ -267,14 +257,23 @@ export function QuillErrorTrackingAlertEditor({ onClose, ...props }: ErrorTracki
                     {canSubmit ? (
                         <>
                             {view === 'overview' && (
-                                <Field orientation="horizontal" className="mr-auto w-auto">
-                                    <Switch
-                                        id={`${formId}-enabled`}
-                                        checked={alertForm.enabled}
-                                        onCheckedChange={(checked) => setAlertFormValue('enabled', checked)}
+                                <Field data-invalid={!!errors.cooldownMinutes} className="mr-auto w-auto">
+                                    <Button
+                                        variant="default"
+                                        size="sm"
+                                        onClick={() => setPage('advanced')}
                                         disabledReason={busyReason}
-                                    />
-                                    <FieldLabel htmlFor={`${formId}-enabled`}>Enabled</FieldLabel>
+                                        data-attr="error-tracking-platform-alert-advanced-options"
+                                    >
+                                        <span>Advanced options</span>
+                                        {cooldownMinutes > 0 && (
+                                            <Text size="xs" variant="muted" render={<span />}>
+                                                {`Cooldown: ${cooldownMinutes} min`}
+                                            </Text>
+                                        )}
+                                        <IconChevronDown className="size-3.5 -rotate-90 text-muted-foreground" />
+                                    </Button>
+                                    <FieldError>{errors.cooldownMinutes}</FieldError>
                                 </Field>
                             )}
                             <Button variant="outline" onClick={onClose} disabledReason={busyReason}>
