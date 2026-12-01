@@ -297,19 +297,26 @@ describe('Hog Executor', () => {
         })
 
         it('logs the event url through the url scrubber', async () => {
-            const fn = createHogFunction({ ...HOG_EXAMPLES.input_printer, ...HOG_INPUTS_EXAMPLES.secret_inputs })
+            const warn = jest.spyOn(logger, 'warn')
+            const fn = createHogFunction({
+                bytecode: await compileHog(
+                    `let text := 'aaaaaaaaaa'; for (let i := 0; i < 17; i := i + 1) { text := concat(text, text) }`
+                ),
+            })
             const invocation = createExampleInvocation(fn)
             invocation.state.globals.event.url =
                 'https://user:hunter2@app.example.com/api/event/?personal_api_key=phx_fake&page=2#frag'
+            const scrubbed = 'https://app.example.com/api/event/?personal_api_key=[REDACTED]&page=2'
 
             const result = await executor.execute(invocation)
 
             const completion = result.logs.map((x) => x.message).find((m) => m.startsWith('Function completed in'))
-            expect(completion).toContain(
-                `Event: 'https://app.example.com/api/event/?personal_api_key=[REDACTED]&page=2'`
-            )
-            expect(completion).not.toContain('phx_fake')
-            expect(completion).not.toContain('hunter2')
+            expect(completion).toContain(`Event: '${scrubbed}'`)
+            const memoryWarning = warn.mock.calls.find(([, message]) => String(message).includes('1MB of memory'))
+            expect(memoryWarning?.[2]).toMatchObject({ eventId: scrubbed })
+            const logged = JSON.stringify([completion, warn.mock.calls])
+            expect(logged).not.toContain('phx_fake')
+            expect(logged).not.toContain('hunter2')
         })
 
         it('collects and redacts secret values from the logs', async () => {
