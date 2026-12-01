@@ -1,11 +1,14 @@
 import re
 import inspect
+from bisect import bisect_left
 from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar, cast
 from urllib.parse import ParseResult, SplitResult, quote, unquote, unquote_plus, urlparse, urlsplit
 
 REDACTED = "[REDACTED]"
+
+_Text = TypeVar("_Text")
 
 CREDENTIAL_QUERY_PARAMS = frozenset(
     {
@@ -80,9 +83,9 @@ _DIGIT = re.compile(r"[0-9]")
 _TOKEN_PUNCTUATION = re.compile(r"[._~/=-]")
 _PERCENT_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 _CLOSING_BRACKET = {
-    "(": re.compile(r"\)(?=[\s,;]|\Z)"),
-    "[": re.compile(r"\](?=[\s,;]|\Z)"),
-    "{": re.compile(r"\}(?=[\s,;]|\Z)"),
+    "(": re.compile(r"\)(?=[\s,;]|:(?![0-9])|\Z)"),
+    "[": re.compile(r"\](?=[\s,;]|:(?![0-9])|\Z)"),
+    "{": re.compile(r"\}(?=[\s,;]|:(?![0-9])|\Z)"),
 }
 _NESTED_USER_INFO = re.compile(
     r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})(?:[^/\\?#&\s',]|,(?![A-Za-z_][A-Za-z0-9_.-]*=))*@"
@@ -95,6 +98,9 @@ _HOST_THEN_FIELD = re.compile(
 )
 _PARAM_MARK = re.compile(r"[=&]")
 _JOINED_URL = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})")
+_CREDENTIAL_END_IN_TEXT = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[A-Za-z_][A-Za-z0-9_.-]*=)")
+_REDIRECT_VALUE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}|[/\\]")
+_PATH_BEFORE_AT = re.compile(r"[/\\][^/\\]*[/\\]")
 _AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
 _ANSI_RESET = "\x1b[0m"
 _MAX_NESTED_URLS = 4
@@ -134,19 +140,19 @@ class ScrubbedSerializerOnRender(ScrubbedOnRender):
     depth: int
 
     def __structlog__(self) -> object:
-        return _scrub_log_value(self.value.__structlog__(), self.depth)  # type: ignore[attr-defined]
+        return _scrub_log_value(cast(Any, self.value).__structlog__(), self.depth)
 
 
 def scrub_url_for_logs(value: object) -> str:
     return _scrub_url(_as_text(value), in_text=False)
 
 
-def scrub_log_text(text: str) -> str:
+def scrub_log_text(text: _Text) -> _Text:
     if not isinstance(text, str):
-        return text  # type: ignore[unreachable]
+        return text
     if ":/" in text or ":\\" in text:
-        return _scrub_urls_in_text(text)
-    return _redact_prose(text)
+        return cast(_Text, _scrub_urls_in_text(text))
+    return cast(_Text, _redact_prose(text))
 
 
 def _redact_prose(text: str) -> str:
@@ -408,7 +414,10 @@ def _strip_user_info(text: str) -> str:
             and (fragment < 0 or following < fragment)
         ):
             at = text.rfind("@", start, _delimiter_after(text, following, special))
-            if at >= 0 and _PARAM_MARK.search(text, at + 1, _delimiter_after(text, at + 1, special)) is not None:
+            if at >= 0 and (
+                _PARAM_MARK.search(text, at + 1, _delimiter_after(text, at + 1, special)) is not None
+                or _PATH_BEFORE_AT.match(text, end, at) is not None
+            ):
                 at = -1
     return text if at < 0 else text[:start] + text[at + 1 :]
 
@@ -427,6 +436,9 @@ def _redact_credential_params(params: str, nesting: int, in_text: bool) -> str:
 
 
 def _redact_field(field: str, nesting: int, in_text: bool) -> str:
+    commas = in_text and "," in field
+    joined_urls = [match.start() for match in _JOINED_URL.finditer(field)] if commas else []
+    credential_ends = [match.start() for match in _CREDENTIAL_END_IN_TEXT.finditer(field)] if commas else []
     parts = []
     position = 0
     equals = field.find("=")
@@ -446,26 +458,37 @@ def _redact_field(field: str, nesting: int, in_text: bool) -> str:
         name = field[position:equals]
         if _is_credential_name(name):
             parts.append(f"{name}={REDACTED}")
-            joined = _JOINED_URL.search(field, equals + 1) if in_text else None
-            if joined is None:
+            value_end = _next_position(credential_ends, equals + 1)
+            if value_end < 0:
                 break
-            position = joined.start()
+            parts.append(",")
+            position = value_end + 1
             continue
         value_start = equals + 1
+        joined = _next_position(joined_urls, value_start)
         if _ENCODED_URL.match(field, value_start):
-            joined = _JOINED_URL.search(field, value_start) if in_text else None
-            value_end = joined.start() if joined is not None else len(field)
+            value_end = joined if joined >= 0 else len(field)
             parts += [field[position:value_start], _scrub_encoded_url(field[value_start:value_end], nesting)]
-            if joined is None:
+            if joined < 0:
                 break
             position = value_end
             continue
-        if question < 0:
+        nested = question if _REDIRECT_VALUE.match(field, value_start) else -1
+        if joined >= 0 and (nested < 0 or joined < nested):
+            parts.append(field[position:joined])
+            position = joined
+            continue
+        if nested < 0:
             parts.append(field[position:])
             break
-        parts.append(field[position : question + 1])
-        position = question + 1
+        parts.append(field[position : nested + 1])
+        position = nested + 1
     return "".join(parts)
+
+
+def _next_position(positions: list[int], start: int) -> int:
+    index = bisect_left(positions, start)
+    return positions[index] if index < len(positions) else -1
 
 
 def _is_credential_name(name: str) -> bool:

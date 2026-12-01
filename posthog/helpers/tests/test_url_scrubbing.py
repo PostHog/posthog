@@ -427,9 +427,54 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com:bad/path?password=[REDACTED] failed",
             ),
             (
-                "escaped_quote_in_json_credential",
-                '{"url":"https://example.com/?token=ab\\"cd","status":500}',
-                '{"url":"https://example.com/?token=[REDACTED]\\"cd","status":500}',
+                "json_inside_a_json_string",
+                '{"log":"{\\"url\\":\\"https://example.com/?token=fake\\",\\"status\\":500}"}',
+                '{"log":"{\\"url\\":\\"https://example.com/?token=[REDACTED]\\",\\"status\\":500}"}',
+            ),
+            (
+                "bracketed_url_then_colon_field",
+                "Fetch (https://example.com/?token=fake):status=503",
+                "Fetch (https://example.com/?token=[REDACTED]):status=503",
+            ),
+            (
+                "bracketed_url_with_ipv6_host_and_port",
+                "see [https://[::1]:8443/?token=fake] done",
+                "see [https://[::1]:8443/?token=[REDACTED]] done",
+            ),
+            (
+                "question_mark_in_search_text_kept",
+                "GET https://example.com/search?q=what?code=404 done",
+                "GET https://example.com/search?q=what?code=404 done",
+            ),
+            (
+                "slash_and_question_mark_in_search_text_kept",
+                "GET https://example.com/docs?q=why/path?code=404 done",
+                "GET https://example.com/docs?q=why/path?code=404 done",
+            ),
+            (
+                "credential_then_comma_fields",
+                "GET https://example.com/?token=fixture,status=503,attempt=2",
+                "GET https://example.com/?token=[REDACTED],status=503,attempt=2",
+            ),
+            (
+                "credential_then_comma_credential",
+                "GET https://example.com/?token=fixture,api_key=fixture done",
+                "GET https://example.com/?token=[REDACTED],api_key=[REDACTED] done",
+            ),
+            (
+                "redirect_path_with_nested_query",
+                "GET https://example.com/login?next=/cb?code=fake done",
+                "GET https://example.com/login?next=/cb?code=[REDACTED] done",
+            ),
+            (
+                "safe_value_then_comma_joined_url",
+                "GET https://a.example.com/?page=1,https://b.example.com/?token=fake done",
+                "GET https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done",
+            ),
+            (
+                "invalid_port_then_at_in_path_kept",
+                "GET https://example.com:bad/docs/@alice/profile failed",
+                "GET https://example.com:bad/docs/@alice/profile failed",
             ),
             (
                 "escaped_backslash_in_json_credential",
@@ -638,7 +683,7 @@ class TestScrubUrlForLogs(SimpleTestCase):
 
     @parameterized.expand([("none", None), ("int", 42), ("bytes", b"https://u:p@example.com")])
     def test_log_text_passes_a_non_string_through(self, _name: str, value: object) -> None:
-        assert scrub_log_text(value) is value  # type: ignore[arg-type]
+        assert scrub_log_text(value) is value
 
     def test_log_event_scrubs_keys_and_values_of_nested_mappings(self) -> None:
         url = "https://user:pw@example.com/a?api_key=abc"
