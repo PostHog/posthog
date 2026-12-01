@@ -632,6 +632,7 @@ describe('hogFlowOutputMappingLogic', () => {
                             { key: 'report_dates', result_path: 'final_message.date_range' },
                             { key: 'triage_summary', result_path: 'output.summary' },
                             { key: 'task_run_id', result_path: 'run_id' },
+                            { key: 'risk_score', result_path: 'output.details.score' },
                             { key: 'task_final_message', result_path: 'final_message' },
                         ]),
                     ],
@@ -642,6 +643,7 @@ describe('hogFlowOutputMappingLogic', () => {
                         'triage_summary',
                         'task_final_message',
                         'task_run_id',
+                        'risk_score',
                     ].map(variable) as any,
                 })
                 editorLogic.actions.setSelectedNodeId('weekly-report')
@@ -652,6 +654,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'report_dates', result_path: 'output.report_dates', spread: true },
                     { key: 'triage_summary', result_path: 'output.triage_summary' },
                     { key: 'task_run_id', result_path: 'run_id' },
+                    { key: 'risk_score', result_path: 'output.details.score' },
                     { key: 'task_final_message', result_path: 'final_message' },
                     { key: 'pr_urls_3', result_path: 'pr_urls' },
                 ])
@@ -662,6 +665,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     'triage_summary',
                     'task_final_message',
                     'task_run_id',
+                    'risk_score',
                     'pr_urls_3',
                 ])
             })

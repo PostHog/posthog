@@ -59,7 +59,9 @@ function readsRealResult(mapping: OutputMapping): boolean {
     return (
         !mapping.result_path ||
         BUILT_IN_RESULT_PATHS.has(mapping.result_path) ||
-        RESULT_FIELDS.has(mapping.result_path.split(/[.[]/)[0])
+        RESULT_FIELDS.has(mapping.result_path.split(/[.[]/)[0]) ||
+        // A path into an agent field, such as `output.details.score`, reads a value the agent returns.
+        /^output\.[^.[]+[.[]/.test(mapping.result_path)
     )
 }
 
