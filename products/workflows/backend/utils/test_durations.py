@@ -29,11 +29,8 @@ class TestDurations(SimpleTestCase):
             ("empty", ""),
             ("trailing_point", "5.d"),
             ("not_a_string", 1800),
-            # Python's `\d` matches these and float() parses them, so a permissive grammar stores a
-            # value the worker's ASCII parser rejects at runtime.
             ("arabic_indic_digits", "٥d"),
             ("fullwidth_digits", "１０d"),
-            # `$` matches before a final newline, so these reach float() unless the match is anchored.
             ("trailing_newline", "1d\n"),
             ("signed_trailing_newline", "-1d\n"),
             ("leading_newline", "\n1d"),

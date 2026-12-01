@@ -25,9 +25,6 @@ class WorkflowProposal(TeamScopedRootMixin, UUIDModel):
 
     class Meta:
         constraints = [
-            # An MCP retry or a re-emitted finding resolves to the same proposal instead of stacking
-            # duplicates in a human's queue. Only fenced when the producer named itself; a blank
-            # name is no name, so blanks never collide with each other.
             models.UniqueConstraint(
                 fields=["hog_flow", "source_id"],
                 condition=models.Q(source_id__isnull=False) & ~models.Q(source_id=""),
@@ -38,8 +35,6 @@ class WorkflowProposal(TeamScopedRootMixin, UUIDModel):
             models.Index(fields=["team", "hog_flow", "status"], name="workflow_proposal_status_idx"),
         ]
 
-    # db_constraint=False on team/resolved_by: a real FK constraint to a hot table
-    # (posthog_team, posthog_user) takes a parent-table lock on creation; enforcement stays app-level.
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     hog_flow = models.ForeignKey("workflows.HogFlow", on_delete=models.CASCADE, related_name="proposals")
 
@@ -107,7 +102,6 @@ class WorkflowProposal(TeamScopedRootMixin, UUIDModel):
     )
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        # Mirrors the workflow's team, as HogFlowRevision does: fail-closed reads filter on this row's team_id.
         self.team_id = self.hog_flow.team_id
         super().save(*args, **kwargs)
 

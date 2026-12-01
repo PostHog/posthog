@@ -17,7 +17,6 @@ class ImportProviderKey(models.TextChoices):
 
 
 def import_provider_choices() -> list[tuple[str, str | Promise]]:
-    # Callable so adding a provider doesn't generate a no-op migration.
     return list(ImportProviderKey.choices)
 
 
@@ -45,7 +44,6 @@ class ProviderImportRun(TeamScopedRootMixin, UUIDModel):
     each step, so a retried step continues from its last saved page and the UI can show progress.
     """
 
-    # db_constraint=False on these hot-table FKs so CreateModel takes no lock on posthog_team / posthog_user.
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     created_by = models.ForeignKey(
         "posthog.User", on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False, related_name="+"
@@ -55,26 +53,19 @@ class ProviderImportRun(TeamScopedRootMixin, UUIDModel):
     finished_at = models.DateTimeField(null=True, blank=True)
 
     provider = models.CharField(max_length=40, choices=import_provider_choices)
-    # The stored credentials the steps read. Null when someone deleted them, which fails the remaining steps.
     integration = models.ForeignKey(
         "posthog.Integration", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
-    # The vendor key of a provider that doesn't store one. Cleared in the transaction that ends the run.
     temporary_api_key = EncryptedTextField(null=True, blank=True)
-    # Step keys in the order they run.
     steps = models.JSONField(default=list)
-    # The choices the provider asks for when the run starts, such as a region. Setting key -> value.
     settings = models.JSONField(default=dict, db_default={})
     status = models.CharField(max_length=16, choices=ProviderImportStatus.choices, default=ProviderImportStatus.QUEUED)
-    # Step key -> {"status", "processed", "imported", "warnings", "last_error", "checkpoint", "attempt"},
-    # plus "counts" and "items" for a step that reports them.
     progress = models.JSONField(default=dict)
 
     class Meta:
         db_table = "posthog_messaging_provider_import_run"
         indexes = [models.Index(fields=["team", "-created_at"], name="pmsg_import_run_by_created")]
         constraints = [
-            # Two runs against one provider would share its API rate limit and write the same rows.
             models.UniqueConstraint(
                 fields=["team", "provider"],
                 condition=Q(status__in=["queued", "running"]),

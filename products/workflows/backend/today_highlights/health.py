@@ -19,7 +19,6 @@ MIN_FAILED_SHARE = 0.1
 
 
 def _sending_suspended() -> HighlightCandidate:
-    # Suspension stops every email step in the project, so it outranks any one workflow's problem.
     return HighlightCandidate(
         key="workflows:email-sending-suspended",
         label=HighlightLabel.RISK,

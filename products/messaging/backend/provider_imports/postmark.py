@@ -69,7 +69,6 @@ from products.messaging.backend.services.postmark_client import (
     identify_token,
 )
 
-# The token check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
 MISSING_TOKEN_MESSAGE = "Enter your Postmark token. PostHog doesn't keep it between imports."
 EXPIRED_TOKEN_MESSAGE = "PostHog deleted the Postmark token when this import ended. Start a new import."
@@ -82,23 +81,18 @@ TOO_LITTLE_ACCESS_MESSAGE = (
     "access to this server, or for the account token."
 )
 RATE_LIMITED_MESSAGE = "Postmark kept asking PostHog to slow down. Import again later."
-# Postmark's own value for testing sends. It reads no real data.
 TEST_TOKEN = "POSTMARK_API_TEST"
 IMPORT_TAG = "imported-from-postmark"
 SUPPRESSION_BATCH_SIZE = 500
-# Postmark sends each list whole, so the import holds every address at once. This keeps that within a worker's memory.
 MAX_SUPPRESSED_ADDRESSES = 500_000
 TOO_MANY_SUPPRESSIONS_MESSAGE = (
     "This Postmark account has more suppressed addresses than PostHog can import at once. Contact support to import it."
 )
-# Sending by key caps it at 256 characters, the longest tag value SES takes.
 TEMPLATE_KEY_MAX_LENGTH = 256
 TEMPLATE_KEY_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{1,{TEMPLATE_KEY_MAX_LENGTH}}}")
 CATEGORY_KEY_PREFIX = "postmark_"
-# The stream every server has for broadcasts. Mail on it is plain marketing email in PostHog, with no category.
 DEFAULT_BROADCAST_STREAM = "broadcast"
 SENDING_STREAM_TYPES = {"Transactional", "Broadcasts"}
-# The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
 MAIL_FROM_DEFAULT = "feedback"
 _REASON_RANK = {"HardBounce": 3, "SpamComplaint": 2, "ManualSuppression": 1}
 _REASON_TEXT = {
@@ -276,7 +270,6 @@ def _sending_streams(client: PostmarkClient) -> list[dict[str, Any]]:
     streams = client.get("/message-streams").get("MessageStreams")
     if not isinstance(streams, list):
         raise PostmarkAPIError("Postmark sent an unexpected response for /message-streams.")
-    # Postmark leaves archived streams out of this list by default, and an archived stream sends nothing.
     return [stream for stream in streams if stream.get("MessageStreamType") in SENDING_STREAM_TYPES]
 
 
@@ -348,7 +341,6 @@ def _save_streams(
                 key=_category_key(server.id, str(stream.get("ID"))),
                 name=str(stream.get("Name") or stream.get("ID"))[:128],
                 description=str(stream.get("Description") or ""),
-                # A stream's description is the sender's own note, so recipients don't see it.
                 public_description="",
             )
             for stream in custom_broadcasts
@@ -407,8 +399,6 @@ def _stream_notes(stream: dict[str, Any]) -> tuple[str, ...]:
 @frozen
 class _Suppression:
     address: str
-    # Each spelling Postmark has for the address. An opt-out matches the address a send names exactly, unlike a
-    # suppression row.
     original_addresses: frozenset[str]
     reason: str
     origin: str
@@ -432,7 +422,6 @@ def _dump_rows(client: PostmarkClient, stream_id: str) -> list[dict[str, Any]]:
 def _fetch_suppressions(
     client: PostmarkClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
-    # A sandbox server never delivers, so its suppressions aren't real even when someone picked it with its own token.
     importable = [server for server in _importable_servers(client).importable if server.delivery_type != "Sandbox"]
     merged: dict[str, _Suppression] = {}
     invalid = 0
@@ -493,13 +482,10 @@ def _merge(merged: dict[str, _Suppression], rows: list[dict[str, Any]], is_trans
 
 
 def _rank(reason: str, origin: str) -> int:
-    # A block someone added outranks the recipient's own unsubscribe, whichever stream lists it first.
     return _REASON_RANK[reason] * 2 + (0 if origin == "Recipient" else 1)
 
 
 def _save_suppressions(context: ImportContext, batch: list[_Suppression]) -> SavedPage:
-    # Unsubscribing is a choice a person can change later, so it lands with the other choices, not on the block list.
-    # A send with no category only checks the opt-out from everything, so a narrower opt-out could miss one.
     unsubscribed = [row for row in batch if row.reason == "ManualSuppression" and row.origin == "Recipient"]
     listed = [row for row in batch if row.reason != "ManualSuppression" or row.origin != "Recipient"]
     result = import_suppressions(context.team_id, [_to_imported(row) for row in listed], context.created_by_id)
@@ -509,7 +495,6 @@ def _save_suppressions(context: ImportContext, batch: list[_Suppression]) -> Sav
         for address in (row.address, *row.original_addresses)
     }
     changed = import_opt_outs_changed(context.team_id, opt_outs, context.created_by_id)
-    # Each spelling has its own preference row, so a recipient counts once however many of its spellings changed.
     opted_out = sum(1 for row in unsubscribed if changed & {row.address, *row.original_addresses})
     return SavedPage(
         imported=result.total_added + opted_out,
@@ -579,7 +564,6 @@ def _template_page(
     for row in page:
         if row.get("TemplateType") == "Layout":
             continue
-        # The list has no content, so each template costs one more request.
         template = _read_template(client, row.get("Alias") or row.get("TemplateId"))
         if template is None:
             missing += 1
@@ -609,7 +593,6 @@ def _read_template(client: PostmarkClient, reference: Any) -> dict[str, Any] | N
     try:
         return client.get(f"/templates/{reference}")
     except PostmarkAPIError as e:
-        # A template can go away between the list and the read, and a layout can be missing. The rest carries on.
         if e.status_code == 404 or e.error_code == TEMPLATE_NOT_FOUND_CODE:
             return None
         raise
@@ -637,7 +620,6 @@ def _template_key(template: dict[str, Any], shadowed: frozenset[int]) -> tuple[s
         return alias, ()
     key = _alias_key(alias)
     if template.get("TemplateId") in shadowed:
-        # The template whose alias is the key keeps it, whichever of the two an import reads first.
         suffix = f"-{template['TemplateId']}"
         key = _with_suffix(key, suffix)
     return key, (f"PostHog keys can't contain every character in the alias {alias}, so the key is {key}.",)
@@ -662,14 +644,12 @@ def _save_templates(
 ) -> SavedPage:
     keys = [_template_key(template, shadowed)[0] for template in templates]
     keys += [_with_suffix(key, f"-{server.id}") for key in keys]
-    # A deleted template counts too: importing again must not bring back one someone deleted.
     taken = {
         str(row.key): {item.tag.name for item in row.tagged_items.all()}
         for row in MessageTemplate.objects.filter(team_id=context.team_id, key__in=keys)
         .only("id", "key")
         .prefetch_related("tagged_items__tag")
     }
-    # A code email's key counts as someone else's, so the template is skipped and the code email keeps sending.
     for key in code_email_keys(context.team_id, keys):
         taken.setdefault(key, set())
 
@@ -885,14 +865,12 @@ def _save_webhooks(server: PostmarkServer, webhooks: list[dict[str, Any]]) -> Sa
     items: list[ImportItem] = []
     for label, webhook in zip(labels, webhooks):
         seen[label] += 1
-        # Two webhooks on one stream to one host only differ by their path or triggers, and the path stays private.
         shown = f"{label} ({seen[label]} of {totals[label]})" if totals[label] > 1 else label
         items.append(_webhook_item(shown, webhook))
     return SavedPage(imported=0, counts={"listed": len(items)}, items=tuple(items))
 
 
 def _webhook_label(server: PostmarkServer, webhook: dict[str, Any]) -> str:
-    # A webhook URL or its auth can hold a secret, so only the host reaches the run's stored progress.
     host = urlparse(str(webhook.get("Url") or "")).hostname or "unknown host"
     return f"{server.name}: {webhook.get('MessageStream') or 'all streams'} to {host}"
 

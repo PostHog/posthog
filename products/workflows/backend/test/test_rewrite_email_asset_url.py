@@ -52,7 +52,6 @@ class TestRewriteEmailAssetUrl(BaseTest):
         ]
     )
     def test_refuses_an_ambiguous_team_scope(self, _name: str, scope_args: list[str]) -> None:
-        # Without this guard a run that forgets --team-id rewrites every team's workflows.
         with self.assertRaises(CommandError):
             call_command("rewrite_email_asset_url", "--from-url", OLD, "--to-url", NEW, *scope_args)
 
@@ -62,7 +61,6 @@ class TestRewriteEmailAssetUrl(BaseTest):
 
     @parameterized.expand([("zero", "0"), ("negative", "-1")])
     def test_refuses_a_batch_size_below_one(self, _name: str, batch_size: str) -> None:
-        # 0 raises inside range() mid-run; a negative step skips every row while reporting success.
         with self.assertRaises(CommandError):
             call_command(
                 "rewrite_email_asset_url",
@@ -77,7 +75,6 @@ class TestRewriteEmailAssetUrl(BaseTest):
             )
 
     def test_a_failed_row_fails_the_command_and_leaves_the_rest_rewritten(self) -> None:
-        # A caller reading only the exit code would otherwise treat a partial rewrite as complete.
         good = self._flow(self.team, "good")
         bad = self._flow(self.team, "bad")
 

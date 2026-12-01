@@ -19,8 +19,6 @@ class EmailTemplateDesignOperation(models.TextChoices):
 
 DESIGN_OPERATION_TYPES = list(EmailTemplateDesignOperation.values)
 
-# Per-op required fields, validated in DesignOperationSerializer.validate so a malformed op is rejected
-# before any are applied (the whole batch is atomic).
 _DESIGN_OPERATION_REQUIRED_FIELDS: dict[str, list[str]] = {
     "update_content": ["id", "patch"],
     "update_column": ["id", "patch"],

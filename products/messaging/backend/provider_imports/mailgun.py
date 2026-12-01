@@ -81,7 +81,6 @@ from products.messaging.backend.services.mailgun_client import (
 from products.messaging.backend.services.message_templates import create_template, with_editor_design
 from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH
 
-# The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
 MISSING_KEY_MESSAGE = "Enter your Mailgun API key. PostHog doesn't keep it between imports."
 EXPIRED_KEY_MESSAGE = "PostHog deleted the Mailgun API key when this import ended. Start a new import."
@@ -102,13 +101,11 @@ NO_DOMAINS_MESSAGE = (
     "nothing would come across. Check which region your domains are in on Mailgun's domains page and choose it."
 )
 CONTACTS_FLAG = "workflows-mailgun-contacts-import"
-# Each list becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_CONTACT_LISTS = 500
 TOO_MANY_LISTS_MESSAGE = (
     f"This account has more than {MAX_CONTACT_LISTS} mailing lists, more than one contacts import takes. Upload the "
     "lists you need as CSV files instead."
 )
-# Mailgun ends a list with an empty page, so a full page that names no next page was cut short.
 LISTS_CUT_SHORT_MESSAGE = "Mailgun didn't return all your mailing lists. Import again in a few minutes."
 LIST_CUT_SHORT_MESSAGE = "{name}: Mailgun didn't return everything. Import again in a few minutes."
 LIST_CHANGED_MESSAGE = (
@@ -126,7 +123,6 @@ ALL_REGIONS = "both"
 ALL_VERSIONS = "all"
 ACTIVE_VERSION = "active"
 ALL_TAGS = "*"
-# The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
 MAIL_FROM_DEFAULT = "feedback"
 TEMPLATE_KEY_MAX_LENGTH = 400
 VERSIONED_TEMPLATE_PAGE_SIZE = 10
@@ -139,7 +135,6 @@ _STEPS_NEEDING_SUPPRESSION_ROLE = {step: step for step in ("bounces", "complaint
 
 
 def _position_key(region: str, owner: str, name: str) -> str:
-    # The separator sorts below every character in a name, so the key sorts field by field.
     return "\x00".join((region, owner, name))
 
 
@@ -148,7 +143,6 @@ class _Target:
     """One thing a step reads page by page. Fields sort in this order, so a checkpoint keeps its place between runs."""
 
     region: MailgunRegion
-    # The subaccount that owns it, or "" for the main account.
     owner: str
     name: str
     path: str
@@ -295,8 +289,6 @@ class MailgunImportProvider(ImportProvider):
                 ("missing_lists", "Lists Mailgun couldn't find, skipped"),
             ),
         ),
-        # Needs the opt-out steps in the same run and before it, so no imported member can be sent email they left or
-        # that bounced in Mailgun.
         ImportStepSpec(
             key="contacts",
             label="Contacts",
@@ -361,7 +353,6 @@ class MailgunImportProvider(ImportProvider):
             with _translated_errors(INVALID_KEY_MESSAGE):
                 domains = client.get("/v4/domains", {"limit": 1, "include_subaccounts": "true"}).get("items") or []
             regions_with_domains += bool(domains)
-            # Mailgun's Analyst role reads domains and templates, but not suppressions, so ask before the run starts.
             first = domains[0] if domains and isinstance(domains[0], dict) else {}
             if domain := first.get("name"):
                 for step in steps:
@@ -537,7 +528,6 @@ def _clean(value: Any) -> str:
 
 
 def _as_sentence(value: Any) -> str:
-    # Notes follow in the same paragraph, so a description without end punctuation would run into them.
     text = _clean(value).strip()
     return text if not text or text[-1] in ".!?" else f"{text}."
 
@@ -562,7 +552,6 @@ def _fetch_suppression_list(
 
 
 def _missing_opt_outs(list_name: str, target: _Target) -> SavedPage:
-    # Skipping the domain would let its members become people without the opt-outs it holds.
     raise ImportProviderUnavailable(OPT_OUTS_MISSING_MESSAGE.format(place=target.name, what=list_name))
 
 
@@ -582,7 +571,6 @@ def _save_bounces(context: ImportContext, target: _Target, items: list[dict[str,
             suppressed_at=_timestamp(item.get("created_at")),
             diagnostic=" ".join(part for part in (code, error) if part) or None,
         )
-    # A complaint row keeps its source, so removing it still asks for confirmation, and gains the hard bounce.
     result = import_suppressions(context.team_id, imported.values(), context.created_by_id)
     return SavedPage(
         imported=result.total_added,
@@ -644,7 +632,6 @@ def _save_unsubscribes(
             invalid += 1
             continue
         tags = {_clean(tag) for tag in item.get("tags") or [] if tag}
-        # Mailgun's own default for an unsubscribe with no tag is every message from the domain.
         if not tags or ALL_TAGS in tags:
             everything.add(email)
         else:
@@ -678,8 +665,6 @@ def _save_allowlist(context: ImportContext, target: _Target, items: list[dict[st
         email for item in items if item.get("type") != "domain" and (email := normalized_email(item.get("value")))
     ]
     domains = [_clean(item.get("value")) for item in items if item.get("type") == "domain"]
-    # Matching against the suppression list would let a workflow-only key learn who is suppressed, so this only points
-    # at the list.
     notes: list[str] = []
     if addresses:
         notes.append("Check your PostHog suppression list for any of these addresses you still want to email.")
@@ -747,7 +732,6 @@ def _fetch_mailing_lists(
 
 
 def _fetch_contacts(clients: Mapping[MailgunRegion, MailgunClient], context: ImportContext) -> Iterator[ImportPage]:
-    # Each list's cohort fills in one go, so the step reads every member before it saves, and a retry reads them again.
     targets: list[_Target] = []
     for target in _list_targets(clients, {}, complete=True):
         if len(targets) >= MAX_CONTACT_LISTS:
@@ -759,8 +743,6 @@ def _fetch_contacts(clients: Mapping[MailgunRegion, MailgunClient], context: Imp
     contacts = ContactCollector()
     lists: list[ContactList] = []
     left_by_list: list[tuple[_Target, list[str]]] = []
-    # By region, every member's address and whether they're still subscribed to one of its lists. A region that lists
-    # nothing has no entry, because a subaccount Mailgun temporarily can't find must not empty its cohort.
     members: dict[MailgunRegion, dict[str, bool]] = {target.region: {} for target in targets}
     read = 0
     for target in sorted(targets, key=lambda target: target.position):
@@ -781,7 +763,6 @@ def _fetch_contacts(clients: Mapping[MailgunRegion, MailgunClient], context: Imp
         lists.append(_contact_list(target, tuple(subscribed)))
         left_by_list.append((target, left))
     everyone = contacts.everyone
-    # The first list sends everyone's events, whichever region they're in.
     first, *others = sorted(members, key=lambda region: -len(members[region]))
     yield ImportPage(
         processed=read,
@@ -852,7 +833,6 @@ def _member_pages(client: MailgunClient, target: _Target) -> Iterator[list[dict[
         try:
             page = client.page(target.path, dict(target.params), after, target.on_behalf_of)
         except MailgunNotFound as e:
-            # A list deleted since it was listed is gone on the retry, and a temporary 404 has passed.
             raise ImportProviderUnavailable(incomplete) from e
         read += len(page.items)
         yield page.items
@@ -862,7 +842,6 @@ def _member_pages(client: MailgunClient, target: _Target) -> Iterator[list[dict[
     if len(page.items) >= TEMPLATE_PAGE_SIZE:
         raise ImportProviderUnavailable(incomplete)
     if read < int(target.details.get("members_count") or 0):
-        # Members can be deleted while the list is read, so the count is read again before the list counts as cut short.
         body = client.get(f"/v3/lists/{quoted(target.name)}", None, target.on_behalf_of)
         members = _as_dict(body.get("list")).get("members_count")
         if not isinstance(members, int) or read < members:
@@ -871,7 +850,6 @@ def _member_pages(client: MailgunClient, target: _Target) -> Iterator[list[dict[
 
 def _member_properties(member: Mapping[str, Any]) -> dict[str, Any]:
     variables = member.get("vars")
-    # Mailgun returns the variables as an object or as a JSON string, depending on how they were added.
     if isinstance(variables, str):
         try:
             variables = json.loads(variables)
@@ -902,7 +880,6 @@ def _save_contacts(
     left_by_list: Sequence[tuple[_Target, Sequence[str]]],
     other_spellings: Sequence[str],
 ) -> SavedPage:
-    # Someone can leave a list after the mailing list step read it, so their opt-out is stored with their person.
     categories = {target.position: _list_category(target.details, target.name) for target, left in left_by_list if left}
     ids_by_key = import_categories(context.team_id, categories.values(), context.created_by_id).ids_by_key
     opt_outs: dict[str, set[str]] = {}
@@ -928,7 +905,6 @@ def _list_category(mailing_list: Mapping[str, Any], address: str) -> ImportedCat
         key=_category_key("mailgun_list_", address),
         name=(_clean(mailing_list.get("name")) or address)[:128],
         description=f"Imported from the Mailgun list {address}. {description}".strip(),
-        # A list's description is the sender's own note, so recipients don't see it.
         public_description="",
     )
 
@@ -971,9 +947,7 @@ def _save_list_members(context: ImportContext, target: _Target, items: list[dict
 
 
 def _template_owner_targets(clients: Mapping[MailgunRegion, MailgunClient], all_versions: bool) -> list[_Target]:
-    # A page holds every version's content until it saves, so pages are smaller when every version imports.
     params = {"limit": VERSIONED_TEMPLATE_PAGE_SIZE if all_versions else TEMPLATE_PAGE_SIZE}
-    # An empty name sorts first, so account templates run before any domain's.
     account = [
         _Target(region=region, owner=owner, name="", path="/v4/templates", params=params)
         for region, client in clients.items()
@@ -999,7 +973,6 @@ def _fetch_templates(
 def _read_template_versions(
     client: MailgunClient, target: _Target, items: list[dict[str, Any]], *, all_versions: bool
 ) -> list[dict[str, Any]]:
-    # The list has no content, so each template costs more requests.
     templates: list[dict[str, Any]] = []
     for item in items:
         name = str(item.get("name") or "")
@@ -1055,14 +1028,10 @@ def _template_key(target: _Target, name: str, version_tag: str | None) -> str:
         ]
     )
     if scope or version_tag or _ENDS_IN_HASH.search(key):
-        # Joined with dashes, a US template named eu-welcome and the EU welcome read the same, as do an account template
-        # named after a domain key and that domain's template. So every key but a plain account name ends in a hash of the
-        # whole identity, and a plain name that already ends like one gets one too.
         identity = json.dumps([target.region.value, target.owner, target.name, name, version_tag])
         key = f"{key}-{hashlib.sha256(identity.encode()).hexdigest()[:10]}"
     if len(key) <= TEMPLATE_KEY_MAX_LENGTH:
         return key
-    # Cutting alone would give two keys that differ only at the end the same key, so the cut one ends in a hash.
     digest = hashlib.sha256(key.encode()).hexdigest()[:10]
     return f"{key[: TEMPLATE_KEY_MAX_LENGTH - len(digest) - 1]}-{digest}"
 
@@ -1105,7 +1074,6 @@ def _save_templates(
         for template in templates
         for version in template.get("selected", [])
     ]
-    # A deleted template counts too: importing again must not bring back one someone deleted.
     taken = set(
         MessageTemplate.objects.filter(team_id=context.team_id, key__in=keys).values_list("key", flat=True)
     ) | code_email_keys(context.team_id, keys)
@@ -1173,8 +1141,6 @@ def _save_templates(
             pending.append(_PendingTemplate(position=len(items), label=label, key=key, fields=fields, notes=notes))
             items.append(ImportItem(label=label, status="created"))
     if pending:
-        # Converting happens before the lock, so a send adding a code email key waits only for the inserts. Under it,
-        # a key a send added since the check above wins.
         with transaction.atomic():
             lock_team_keys(context.team_id)
             code_keys = code_email_keys(context.team_id, [entry.key for entry in pending])
@@ -1199,7 +1165,6 @@ def _save_templates(
 
 
 def _version_suffix(template: dict[str, Any], version: dict[str, Any]) -> str | None:
-    # The active version keeps the plain key, because that's what a send without a version gets.
     return None if version.get("active") or len(template.get("selected", [])) == 1 else _clean(version.get("tag"))
 
 

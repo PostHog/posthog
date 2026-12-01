@@ -21,21 +21,14 @@ from posthog.dataclasses import frozen
 
 PAGE_SIZE = 100
 REQUESTS_PER_SECOND = 2
-# Resend's limit is shared with the customer's live sends, so the import uses only this much of it.
 SHARE_OF_LIMIT = 0.8
-# A 429 or a full window means live sending needs more of the limit, so the import halves its share and wins it back
-# over a few hundred requests.
 MIN_SHARE_OF_LIMIT = 0.1
 SHARE_REGAINED_PER_REQUEST = 0.002
-# A request takes longer than the limit allows between requests, so the one-per-contact reads overlap.
 MAX_PARALLEL_REQUESTS = 4
-# How many pages `read_ahead` reads while the caller saves, and the most it hands over at once.
 MAX_PAGES_AHEAD = 10
-# The caller checks the import may go on each time it takes a batch, so reading never runs further past that than this.
 MAX_SECONDS_AHEAD = 15.0
 MAX_RATE_LIMIT_WAITS = 5
 MAX_RETRY_AFTER_SECONDS = 60
-# A long contact scan sees the odd timeout or 5xx. Retrying here keeps them from using up the whole step's retries.
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -72,7 +65,6 @@ R = TypeVar("R")
 @frozen
 class ResendPage:
     data: list[dict[str, Any]]
-    # The cursor of the next page, or None on the last page.
     next_after: str | None
 
 
@@ -135,7 +127,6 @@ class ResendClient:
             done, _ = wait(futures, return_when=FIRST_EXCEPTION)
             errors = [error for future in futures if future in done and (error := future.exception())]
             if errors:
-                # A rejected key or a rate limit fails every read, so the rest of the page must not keep sending.
                 pool.shutdown(cancel_futures=True)
                 raise errors[0]
             return [future.result() for future in futures]
@@ -164,7 +155,6 @@ class ResendClient:
                     retries += 1
                     self._sleep(TRANSIENT_RETRY_BASE_SECONDS**retries)
                     continue
-                # The exception text can hold the request's details, so only its type leaves this function.
                 raise ResendAPIError(f"Couldn't reach Resend ({type(e).__name__}).") from None
             self._follow_limit(response)
             if response.status_code == 429:
@@ -187,7 +177,6 @@ class ResendClient:
                 self._next_request_at = start_at + self._interval
             if start_at > now:
                 self._sleep(start_at - now)
-            # Another request can hit a full window while this one waits for its time, and then this one waits too.
             with self._lock:
                 paused_for = self._paused_until - time.monotonic()
             if paused_for <= 0:
@@ -221,11 +210,9 @@ class ResendClient:
                 if not reset or reset < 1:
                     self._interval = max(self._interval, 1 / REQUESTS_PER_SECOND)
                     return
-                # Seconds until the reset is never longer than the window, so the longest one seen is the safest guess.
                 self._longest_reset = max(self._longest_reset, reset)
                 window = float(self._longest_reset)
             now = time.monotonic()
-            # Parallel requests in one window all see the same full window, and that is one sign, not several.
             if squeezed and now - self._share_cut_at >= window:
                 self._share = max(self._share / 2, MIN_SHARE_OF_LIMIT)
                 self._share_cut_at = now
@@ -348,7 +335,6 @@ def _parse(response: requests.Response) -> dict[str, Any]:
     status = response.status_code
     if name == "restricted_api_key" and status == 401:
         raise ResendKeyCannotRead("Sending-only key.", status_code=status, name=name)
-    # Resend answers an invalid key on a read endpoint with a 400 validation_error.
     if status in (401, 403) or (status == 400 and "api key" in message.lower()):
         raise ResendKeyRejected("Resend rejected the key.", status_code=status, name=name)
     raise ResendAPIError(f"Resend returned HTTP {status}.", status_code=status, name=name)

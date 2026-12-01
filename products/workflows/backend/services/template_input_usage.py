@@ -34,7 +34,6 @@ def get_hog_flows_referencing_template_input_keys(
     single-definition lookup path) instead of building the full map.
     """
     references: dict[str, list[HogFlowReference]] = {}
-    # Project to only the columns the scanner reads — the rest (trigger, edges, draft, …) are unused.
     for flow in HogFlow.objects.filter(team_id=team_id).only("id", "name", "status", "actions"):
         ref: HogFlowReference | None = None
         for key in _referenced_keys(flow.actions or [], template_id, input_key, only_value_key=only_value_key):

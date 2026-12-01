@@ -190,7 +190,6 @@ async def test_stored_contacts_are_sent_part_by_part_before_the_next_step(failur
                 execution_timeout=timedelta(minutes=5),
             )
 
-    # A segment waits for people the first list's events create, so once those didn't go out it fills right away.
     expected = {
         None: (
             ["prefix chunk 1", "fill 7", "segment chunk 0", "fill 8"],

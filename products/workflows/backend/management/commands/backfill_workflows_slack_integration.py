@@ -11,11 +11,6 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 logger = logging.getLogger(__name__)
 
 
-# One-off backfill for team 2: the Slack integration was re-installed under a new
-# primary key (173069). 40 hogflows still reference the old integration row (54567),
-# which no longer exists, so their Slack steps fail at runtime. The UI auto-substitutes
-# on render but never writes the new id back to the stored config until the user saves.
-# Hard-coded by intent — this is not a generic remapper, just the one swap we need.
 TEAM_ID = 2
 OLD_INTEGRATION_ID = 54567
 NEW_INTEGRATION_ID = 173069
@@ -73,9 +68,6 @@ class Command(BaseCommand):
             f"swapping slack_workspace {OLD_INTEGRATION_ID} → {NEW_INTEGRATION_ID}..."
         )
 
-        # Team 2 has on the order of a few hundred hogflows. Pull them all in one go;
-        # no pagination required at this scale, and a single transaction keeps the
-        # write atomic for the team.
         flows = list(HogFlow.objects.filter(team_id=TEAM_ID).order_by("id"))
         total_count = len(flows)
         self.stdout.write(f"Found {total_count} HogFlows on team {TEAM_ID}")
@@ -115,17 +107,12 @@ class Command(BaseCommand):
                     e,
                 )
 
-        # Report planned changes before writing.
         for flow_id, actions_changed, draft_actions_changed in per_flow_changes:
             self.stdout.write(
                 f"  {flow_id}: actions={actions_changed or '[]'} draft.actions={draft_actions_changed or '[]'}"
             )
 
         if updated_flows and not dry_run:
-            # bulk_update skips post_save, which means worker reloads won't happen
-            # automatically. That's fine for a one-off backfill — workers refresh their
-            # caches on their own ticking interval, and we'd rather not spam reload
-            # signals for every flow we touch.
             with transaction.atomic():
                 HogFlow.objects.bulk_update(updated_flows, ["actions", "draft"], batch_size=200)
 

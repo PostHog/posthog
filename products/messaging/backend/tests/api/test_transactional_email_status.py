@@ -27,8 +27,6 @@ from products.messaging.backend.models.email_status_sql import (
 )
 from products.messaging.backend.services.transactional_email_status import keyed_message_id, message_created_at
 
-# The read only compares versions, so these ranks must keep the writer's order but not its values. A status only
-# moves forward, and a later status of the same rank wins by its time.
 RANK = {"scheduled": 0, "queued": 0, "failed": 2, "sent": 3, "delivered": 5, "bounced": 6, "complained": 7}
 
 
@@ -114,11 +112,8 @@ class TestTransactionalEmailStatus(ClickhouseTestMixin, APIBaseTest):
                 60,
                 "abuse",
             ),
-            # Kafka does not keep the order of a message's rows, so the highest version wins whatever arrives last.
             ("a_late_queued_row_keeps_sent", [("sent", 2, ""), ("queued", 0, "")], "sent", 2, None),
-            # The worker and the SES webhook run on different clocks, so a status never moves back by its time.
             ("a_later_sent_never_replaces_delivered", [("delivered", 5, ""), ("sent", 10, "")], "delivered", 5, None),
-            # A rerun keeps the message id, so its send replaces the attempt that failed.
             (
                 "a_rerun_sends_after_a_failed_attempt",
                 [("failed", 2, "provider_error"), ("sent", 30, "")],
@@ -151,7 +146,6 @@ class TestTransactionalEmailStatus(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_reports_the_latest_send_of_a_key_whose_id_holds_no_time(self, _flag, _name, path):
-        # A keyed send's id is a name-based UUID, so only its stored rows say when it was queued.
         self.message_id = str(keyed_message_id(self.team.id, 'order-"7"\\shipped'))
         earlier_send = self.queued_at - timedelta(days=5)
         self._status_rows([("queued", 0, ""), ("sent", 2, ""), ("delivered", 5, "")], queued_at=earlier_send)

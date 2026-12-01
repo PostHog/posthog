@@ -137,8 +137,6 @@ class TestAcceptSesEvent(SimpleTestCase):
         ]
     )
     def test_refuses_a_malformed_subscribe_url_without_raising(self, _name: str, subscribe_url: str) -> None:
-        # Raising would cost the delivery its receipt and make SNS redeliver a handshake that can
-        # never be confirmed.
         message = _subscription_confirmation(subscribe_url=subscribe_url)
 
         with patch("products.workflows.backend.services.ses_tenant_events.requests.get") as get_mock:
@@ -159,7 +157,6 @@ class TestAcceptSesEvent(SimpleTestCase):
 class TestSesTenantEventsEndpoint(TestCase):
     def setUp(self) -> None:
         self.client = Client()
-        # The dedup mark outlives a test, so a shared one would make the second delivery a no-op.
         cache.clear()
         cert = patch("posthog.ingress.verify.sns_signature._fetch_signing_cert", return_value=_CERT_PEM)
         cert.start()
@@ -208,7 +205,6 @@ class TestSesTenantEventsEndpoint(TestCase):
         [
             ("callback_succeeds", SUBSCRIBE_URL, None, 202, True),
             ("callback_fails", SUBSCRIBE_URL, requests.RequestException("boom"), 502, True),
-            # Terminal, so SNS stops: a redelivery would carry the same unusable URL.
             ("subscribe_url_is_not_aws", "https://attacker.example.com/confirm", None, 202, False),
         ]
     )

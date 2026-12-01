@@ -26,28 +26,16 @@ from products.workflows.backend.presentation.views.workflow_step_auth import Wor
 
 logger = structlog.get_logger(__name__)
 
-# Covers the whole retry window a staged fetch can span: the JWT that carries idempotency_key
-# lives 30 minutes (nodejs/src/cdp/async-functions/run-scout.ts), and this outlives that with
-# margin for engine backoff and queue lag. Temporal's own id-conflict policy only dedupes a
-# retry that lands while the original run is still open (ALLOW_DUPLICATE lets a closed run's id
-# be reused for a fresh, billable execution) — this cache is what catches a retry landing after
-# the original run has already finished.
 IDEMPOTENCY_KEY_TTL_SECONDS = 60 * 60
 
 
 def _idempotency_cache_key(hog_flow_id: uuid.UUID, idempotency_key: str) -> str:
-    # Scoped by workflow so one workflow's key can never replay another's dispatch.
     return f"workflow_scout_run_idempotency:{hog_flow_id}:{idempotency_key}"
 
 
-# Cached under an idempotency key in place of a workflow id when the fire was queued. A workflow id
-# never takes this value, so a replay can tell the two apart.
 _QUEUED_CACHE_VALUE = "queued"
 
 
-# The step only treats 409 as a graceful skip, so every backpressure kind (paused, cooldown,
-# budget, quota, run in flight) maps onto it; a scout that cannot run at all fails the step so the
-# author notices. A busy scout queues the fire instead, unless the step asked to skip it.
 _REJECTION_STATUS: dict[ScoutRunRejectionKind, int] = {
     ScoutRunRejectionKind.NOT_FOUND: status.HTTP_404_NOT_FOUND,
     ScoutRunRejectionKind.FORBIDDEN: status.HTTP_403_FORBIDDEN,
@@ -165,7 +153,6 @@ class WorkflowScoutRunViewSet(viewsets.GenericViewSet):
         summary="Run a Signals scout from a workflow",
     )
     def create(self, request: Request, **kwargs: Any) -> Response:
-        # Both from the verified token, not the URL or body.
         user = cast(InternalAPIUser, request.user)
         team_id = cast(int, user.current_team_id)
         hog_flow_id = cast(uuid.UUID, request.auth)
@@ -177,9 +164,6 @@ class WorkflowScoutRunViewSet(viewsets.GenericViewSet):
         note = serializer.validated_data.get("note") or None
         cache_key = _idempotency_cache_key(hog_flow_id, idempotency_key) if idempotency_key else None
 
-        # A replay of an already-dispatched key returns that run before any other check, same as
-        # the task-creation endpoint's origin_key — no need to re-resolve the workflow or re-run
-        # the scout's gates for a request this key has already spent.
         if cache_key is not None:
             cached = get_client().get(cache_key)
             if cached is not None:
@@ -188,8 +172,6 @@ class WorkflowScoutRunViewSet(viewsets.GenericViewSet):
                     return _queued(skill_name)
                 return _dispatched(skill_name, cached_value)
 
-        # A token outlives the workflow it was minted for (its TTL covers the whole fetch retry
-        # chain), so a deleted workflow must not still be able to spend scout runs.
         if not workflow_exists(team_id=team_id, workflow_id=hog_flow_id):
             return _rejected("Workflow no longer exists.", status.HTTP_422_UNPROCESSABLE_ENTITY)
 

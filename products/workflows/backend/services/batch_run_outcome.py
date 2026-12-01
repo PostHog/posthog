@@ -26,9 +26,7 @@ from products.workflows.backend.services.batch_jobs import get_batch_job, set_ba
 
 logger = structlog.get_logger(__name__)
 
-# The executor records run-level metrics without a step, so ClickHouse stores an empty instance_id.
 RUN_LEVEL_INSTANCE_ID = ""
-# The executor records `failed` for every action type, so only these steps count as a send that errored.
 SEND_ACTION_TYPES = frozenset({"function_email", "function_sms", "function_push"})
 
 BATCH_RUN_OUTCOMES = Counter(
@@ -40,17 +38,12 @@ BATCH_RUN_OUTCOMES = Counter(
 
 @frozen
 class BatchRunSendCounts:
-    # Child runs the resolver started: the run-level `triggered` metric.
     started: int
-    # Child runs that ended: the run-level `succeeded` and `failed` metrics, plus `canceled`.
     finished: int
-    # The highest `failed` count of any send step. With on_error set to continue, an errored run still counts
-    # as succeeded at run level. The maximum, unlike a sum, counts a run that errors at two send steps once.
     errored: int
 
     @property
     def settled(self) -> bool:
-        # No `triggered` metric yet can also mean the metrics have not reached ClickHouse, so keep checking.
         return self.started > 0 and self.finished >= self.started
 
     @property
@@ -70,7 +63,6 @@ def batch_run_send_counts_from_rows(
     errored_by_step: dict[str, int] = {}
     for instance_id, metric_name, count in rows:
         if metric_name == "canceled":
-            # A canceled run records the step it stopped at, so its instance_id is not empty.
             finished += count
         elif instance_id == RUN_LEVEL_INSTANCE_ID:
             if metric_name == "triggered":
@@ -92,8 +84,6 @@ def send_step_ids(*, team_id: int, hog_flow_id: UUID) -> frozenset[str]:
 def fetch_batch_run_send_counts(
     *, team_id: int, batch_job_id: UUID, run_created_at: datetime, send_step_ids: frozenset[str]
 ) -> BatchRunSendCounts:
-    # The table keeps one timestamp per collapsed clock hour, so the lower bound is the start of the
-    # hour the run was created in. A bound in the middle of that hour could drop the run's first rows.
     after = run_created_at.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
     with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.BATCH_RUN_OUTCOME):
         rows: Any = sync_execute(
@@ -123,7 +113,6 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
     try:
         job = get_batch_job(team_id=team_id, batch_job_id=batch_job_id)
     except WorkflowBatchJobNotFound:
-        # The run or its team was deleted, so there is nothing to check and a retry cannot help.
         return True
     if job.status != HogFlowBatchJobState.COMPLETED:
         return True
@@ -147,7 +136,6 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
             errored=counts.errored,
         )
     if outcome != HogFlowBatchJobState.COMPLETED:
-        # Conditional, so a status that something else wrote since the read above wins.
         set_batch_job_status(
             team_id=team_id,
             batch_job_id=job.id,

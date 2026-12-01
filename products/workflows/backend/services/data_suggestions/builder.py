@@ -21,13 +21,10 @@ from products.workflows.backend.services.data_suggestions.planner import (
 
 logger = structlog.get_logger(__name__)
 
-# Liquid and Hog tags in model-written copy would render against the recipient's person data.
 _TEMPLATE_TAGS = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{[^{}]*\}", re.DOTALL)
 _EXIT_ID = "exit_node"
 _DEFAULT_MAX_WAIT = "3d"
 _REPEAT_ENTRY_SECONDS = 7 * 24 * 60 * 60
-# Above this many trigger events a week, a first send would hit the team's email limits and its sender reputation,
-# so the draft starts on a random sample that brings the volume down to about this level.
 _SAMPLE_ABOVE_WEEKLY_EVENTS = 50_000
 _SAMPLE_ID = "action_sample"
 _PUSH_TITLE_LIMIT = 65
@@ -52,7 +49,6 @@ class BuildContext:
     once_per_person: bool = False
     event_properties: frozenset[str] = frozenset()
     weekly_count: int = 0
-    # Person property name to the values seen for it, the only ones a branch condition may use.
     person_properties: dict[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     push_integration_ids: tuple[int, ...] = ()
 
@@ -152,7 +148,6 @@ def build_workflow(idea: WorkflowIdea, plan: PlannedWorkflow, context: BuildCont
             "edges": edges,
             "conversion": {"filters": [], "window_minutes": None},
             "exit_condition": "exit_only_at_end",
-            # A person who repeats the trigger event would otherwise start the sequence again and get every email again.
             "trigger_masking": {
                 "hash": "{person.id}",
                 "ttl": None if context.once_per_person else _REPEAT_ENTRY_SECONDS,
@@ -179,7 +174,6 @@ def _sample_action(weekly_count: int) -> dict[str, Any]:
 
 
 def _log_rejection(reason: str, **details: Any) -> None:
-    # A rejected plan turns into a 422 for the user, so the reason is only visible here.
     logger.info("workflows.data_suggestions.plan_rejected", reason=reason, **details)
 
 
@@ -191,8 +185,6 @@ def _links(step: PlannedStep) -> list[_Link] | None:
         if not step.branches:
             return None
         branches = [_Link(target=branch.next, type="branch", index=index) for index, branch in enumerate(step.branches)]
-        # A split always takes one of its paths, so its continue edge never runs. It points at the exit, and a step
-        # reachable only through it fails the reachability check.
         fall_through = step.next if step.type == "conditional_branch" else None
         return [*branches, _Link(target=fall_through, type="continue")]
     if step.type == "wait_until_event":
@@ -201,7 +193,6 @@ def _links(step: PlannedStep) -> list[_Link] | None:
 
 
 def _is_acyclic_and_connected(first_step: str, links: dict[str, list[_Link]]) -> bool:
-    # A workflow runs forward only, and a step no path reaches would sit on the canvas doing nothing.
     incoming = dict.fromkeys(links, 0)
     for step_links in links.values():
         for link in step_links:
@@ -220,12 +211,10 @@ def _is_acyclic_and_connected(first_step: str, links: dict[str, list[_Link]]) ->
             incoming[link.target] -= 1
             if incoming[link.target] == 0:
                 queue.append(link.target)
-    # Kahn's walk visits every step only when the graph from first_step has no cycle and reaches all steps.
     return visited == set(links)
 
 
 def _with_waits_between_emails(steps: list[PlannedStep]) -> list[PlannedStep]:
-    # Two emails in a row reach the person at the same moment, so a missing wait gets the default one.
     steps_by_id = {step.id: step for step in steps}
     result: list[PlannedStep] = []
     for step in steps:
@@ -296,7 +285,6 @@ def _build_step(step: PlannedStep, action_id: str, context: BuildContext) -> dic
                 return None
             return _action(step, action_id, "delay", {"delay_duration": step.duration})
         case "wait_until_time_window":
-            # A window of any day and any time is always open, so the step would not wait at all.
             return _action(
                 step,
                 action_id,
@@ -304,8 +292,6 @@ def _build_step(step: PlannedStep, action_id: str, context: BuildContext) -> dic
                 {"timezone": None, "day": "weekday", "time": ["09:00", "17:00"]},
             )
         case "wait_until_event":
-            # A wait with no event never resolves and acts as a plain delay, and enabling does not catch it.
-            # An event the project does not send is a made-up name.
             if not step.wait_event or step.wait_event not in context.allowed_events:
                 return None
             return _action(step, action_id, "wait_until_condition", _wait_config(step))
@@ -317,7 +303,6 @@ def _build_step(step: PlannedStep, action_id: str, context: BuildContext) -> dic
             return _action(step, action_id, "conditional_branch", {"conditions": conditions})
         case "random_split":
             branches = step.branches or []
-            # A share outside 1 to 100 still sums to 100 but leaves a path that nobody reaches.
             shares = [branch.percentage or 0 for branch in branches]
             if sum(shares) != 100 or any(not 0 < share <= 100 for share in shares):
                 return None
@@ -330,8 +315,6 @@ def _build_step(step: PlannedStep, action_id: str, context: BuildContext) -> dic
 
 
 def _branch_filters(branch: PlannedBranch, context: BuildContext) -> dict[str, Any]:
-    # A property or value the project does not send leaves the filters empty, like a branch added in the editor,
-    # which rejects null filters. The step's note then asks the team to set the condition.
     values = context.person_properties.get(branch.person_property or "", ())
     if branch.property_value not in values:
         return {}
@@ -373,7 +356,6 @@ def _build_push_step(step: PlannedStep, action_id: str, context: BuildContext) -
             "template_id": "template-native-push",
             "inputs": {
                 "distinctId": {"value": "{event.distinct_id}", "templating": "hog"},
-                # Every connected app gets the send, and each person only has a device token on the apps they use.
                 "channels": {"value": list(context.push_integration_ids)},
                 "title": {"value": title, "templating": "hog"},
                 "body": {"value": body, "templating": "liquid"},
@@ -390,7 +372,6 @@ def _build_email_step(step: PlannedStep, action_id: str, context: BuildContext) 
         template = context.email_templates.get(step.email_template_id)
         if template is None:
             return None
-        # The email sender rejects a null field, so a field the template does not have stays out.
         body = {
             key: template.email[key]
             for key in ("subject", "html", "text", "design")
@@ -409,7 +390,6 @@ def _build_email_step(step: PlannedStep, action_id: str, context: BuildContext) 
             )
         )
         body = {"subject": rendered.subject, "html": rendered.html, "text": rendered.text, "design": rendered.design}
-        # The step name is cut to fit the canvas, so it takes the fallback words rather than a Liquid tag.
         name = with_variables(clean_copy(step.email_subject), frozenset())
 
     sender = context.sender
@@ -442,9 +422,7 @@ def _build_email_step(step: PlannedStep, action_id: str, context: BuildContext) 
 
 def clean_copy(text: str) -> str:
     cleaned = re.sub(r"\s*—\s*", ", ", _TEMPLATE_TAGS.sub("", text))
-    # Removing one tag can join the braces around it into a new one, so no brace may remain at all.
     cleaned = cleaned.replace("{", "").replace("}", "").strip()
-    # Sentence case starts with a capital, which the model does not always write.
     return cleaned[:1].upper() + cleaned[1:]
 
 
@@ -480,7 +458,6 @@ def missing_inputs(
 
 
 def _has_conditions(filters: Any) -> bool:
-    # The draft check compiles every condition, so an unset one still carries source and bytecode keys.
     return isinstance(filters, dict) and any(filters.get(key) for key in ("properties", "events", "actions"))
 
 

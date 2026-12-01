@@ -114,7 +114,6 @@ def publish_confirm_value(*, hog_flow_id: UUID, draft_updated_at: Optional[datet
 def _enables_on_sandbox_sender(before_update: HogFlow, validated_data: dict, *, route_to_draft: bool) -> bool:
     if before_update.status == HogFlow.State.ACTIVE or validated_data.get("status") != HogFlow.State.ACTIVE:
         return False
-    # A staged write puts the submitted steps in the draft, so the stored steps are the ones that go live.
     actions = before_update.actions if route_to_draft else validated_data.get("actions", before_update.actions)
     return any(
         isinstance(action, dict) and action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
@@ -139,11 +138,6 @@ def publish_moves_to_sandbox_sender(*, status: str, live_actions: Any, draft: An
 
 
 def _without_bytecode_contracts(node: Any) -> Any:
-    # Every recompile writes the current runtime's stamp beside each filter and input bytecode. A flow
-    # stored before stamping, or under an older runtime, gets a new stamp on its next save even when
-    # nobody changed it, so the revision comparison must not count the stamp as content. A stamp only
-    # ever sits next to a `bytecode` key, so a same-named key inside a person's own JSON value stays
-    # content and still versions the flow.
     if isinstance(node, dict):
         derived = "bytecode" in node
         return {
@@ -158,8 +152,6 @@ def _without_bytecode_contracts(node: Any) -> Any:
 
 def _parse_stamp(raw: Optional[str]) -> Optional[datetime]:
     stamp = parse_datetime(raw) if raw else None
-    # A timezone-less timestamp parses naive; comparing it to the tz-aware stored updated_at would
-    # raise TypeError (500). Assume UTC so callers can send a bare ISO string.
     if stamp is not None and timezone.is_naive(stamp):
         stamp = timezone.make_aware(stamp)
     return stamp
@@ -168,9 +160,6 @@ def _parse_stamp(raw: Optional[str]) -> Optional[datetime]:
 def _save_live(
     instance: HogFlow, validated_data: dict, template_cache: Optional[TemplateCache] = None, **overrides: object
 ) -> None:
-    # Move secret function inputs out of the live `actions` into
-    # encrypted_inputs when the write carries actions (a metadata-only update must not touch stored
-    # secrets), then save the whole row.
     data = {**validated_data, **overrides}
     if "actions" in data:
         data["encrypted_inputs"] = strip_secrets_from_content(
@@ -183,8 +172,6 @@ def _save_live(
     if instance.status == HogFlow.State.ACTIVE:
         require_sandbox_runtime(instance.actions)
     instance.save()
-    # Runs start only while a workflow is active. The outgoing goal is stamped too: runs that started under it
-    # keep it after this save replaces it or pauses the workflow.
     if was_active or instance.status == HogFlow.State.ACTIVE:
         record_conversion_goals(instance.team_id, instance.pk, [previous_conversion, instance.conversion])
 
@@ -209,8 +196,6 @@ def _fallback_click_tracking(live_configs: list[dict[str, Any]]) -> bool | None:
 
 
 def _keep_live_sensitivity(before: HogFlow, validated_data: dict) -> dict:
-    # A transactional message's protection follows its template, and only the template sync writes it.
-    # Every other write, such as publishing a restored version, keeps the live setting.
     step_type = TRANSACTIONAL_STEP_TYPES.get(before.origin_product or "")
     if step_type is None or "actions" not in validated_data:
         return validated_data
@@ -263,8 +248,6 @@ def save_validated_workflow(
 ) -> None:
     """Write a workflow's validated fields to the live row, with no draft routing, revision bump or
     follow-ups. For callers outside a request: enabling a workflow and the bytecode refresh."""
-    # The save writes every column. Lock the read so that a concurrent write, such as a staff email
-    # sending pause or template sync, either lands before validation or waits for this save.
     with transaction.atomic():
         locked = HogFlow.objects.select_for_update().get(team_id=team_id, pk=hog_flow_id)
         data = validate(to_edit_state(locked)) if validate is not None else validated_data
@@ -274,9 +257,6 @@ def save_validated_workflow(
 
 
 def _track_disabled_from_active(before: HogFlow, validated_data: dict) -> dict:
-    # Every status write goes through here, so no way of stopping a live workflow (disable or archive,
-    # from the API, MCP or a canvas) leaves later MCP content edits landing on the live config.
-    # Restoring an archived workflow keeps the mark; only going live again clears it.
     target_status = validated_data.get("status")
     if target_status is None or target_status == before.status:
         return validated_data
@@ -289,10 +269,6 @@ def _track_disabled_from_active(before: HogFlow, validated_data: dict) -> dict:
 def _derive_from_locked_graph(
     locked: HogFlow, validated_data: dict, requested_exit_condition: Optional[str] = None
 ) -> dict:
-    # HogFlowSerializer.validate derives trigger, billable_action_types and exit_condition from the
-    # actions it read before the row lock. A write without actions keeps the locked row's actions, and a
-    # concurrent graph write can change those actions before the lock. Derive these fields again from the
-    # locked actions, so that the save does not pair the new graph with fields derived from the old graph.
     if "actions" in validated_data:
         return validated_data
     actions = locked.actions or []
@@ -301,21 +277,15 @@ def _derive_from_locked_graph(
     if "trigger" in derived and trigger_action is not None:
         derived["trigger"] = trigger_action.get("config")
     if "exit_condition" in derived:
-        # validate forces exit_only_at_end when the trigger it read is row-scoped. Apply that rule to the
-        # locked trigger instead. When only the old trigger forced the value, keep the locked row's value.
         locked_type = (derived.get("trigger") or {}).get("type")
         read_type = (validated_data.get("trigger") or {}).get("type")
         if locked_type in ROW_SCOPED_TRIGGER_TYPES:
             derived["exit_condition"] = HogFlow.ExitCondition.ONLY_AT_END
         elif requested_exit_condition is not None:
-            # validate may have rewritten the value the request set for the read trigger. Apply the rule to
-            # the requested value against the locked trigger instead, so the request is not lost.
             derived["exit_condition"] = exit_condition_that_runs(locked_type, requested_exit_condition)
         elif read_type in ROW_SCOPED_TRIGGER_TYPES or (
             locked_type in RECHECKED_TRIGGER_TYPES and read_type not in RECHECKED_TRIGGER_TYPES
         ):
-            # The read trigger may have rewritten the value, and the locked trigger can run any exit
-            # condition, so keep the locked row's value instead.
             del derived["exit_condition"]
         else:
             derived["exit_condition"] = exit_condition_that_runs(locked_type, derived["exit_condition"])
@@ -327,13 +297,6 @@ def _derive_from_locked_graph(
 
 
 def _refresh_action_redirects(target: HogFlow, old: HogFlow, new_actions: Optional[list]) -> None:
-    # Skip-forward for deleted steps: refresh the redirect map whenever a live graph write is about
-    # to land, while both the old graph (`old`, the locked pre-write row) and the new actions are in
-    # hand. Must run before the save so the map persists in the same write, transaction,
-    # and worker reload as the graph it describes.
-    # No status gate: disabling a flow doesn't purge its parked runs (the worker only cancels them
-    # if they wake while the flow is still disabled), so a step deleted during a disable/re-enable
-    # window needs its redirect recorded just like one deleted live.
     if new_actions is None:
         return
     target.action_redirects = compute_action_redirects(
@@ -344,18 +307,11 @@ def _refresh_action_redirects(target: HogFlow, old: HogFlow, new_actions: Option
 def _stage_revision_bump(
     instance: HogFlow, before: HogFlow, validated_data: dict, template_cache: Optional[TemplateCache] = None
 ) -> bool:
-    # Revision history: only live-content changes get a version. Compared pre-save so the bumped
-    # version lands in the same UPDATE (and worker reload) as the content it describes. The
-    # serializer injects derived fields (trigger, billable_action_types) into every validated
-    # payload, so a status/metadata-only write compares equal here and stays unversioned.
     raw_old = snapshot_flow_content(before)
     raw_new = {
         **raw_old,
         **{field: validated_data[field] for field in DRAFT_CONTENT_FIELDS if field in validated_data},
     }
-    # Compare secret-free on both sides. `raw_new` still carries the plaintext secrets validation
-    # recovered into `actions` (stripping happens later in the save), while `before` is the persisted
-    # stripped snapshot; without this a secret-bearing flow would bump on every actions-carrying save.
     if template_cache is None:
         template_cache = {}
     old_content = _without_bytecode_contracts(strip_content_secrets(raw_old, template_cache))
@@ -373,9 +329,6 @@ def _append_revisions(
     before: HogFlow,
     template_cache: Optional[TemplateCache] = None,
 ) -> None:
-    # Must run inside the same transaction as the content write it snapshots. On the first
-    # tracked write, also snapshot the outgoing live content so the state before any tracked
-    # change is always available to roll back to (there's no backfill).
     if not HogFlowRevision.objects.filter(team_id=team_id, hog_flow=instance).exists():
         HogFlowRevision.objects.create(
             team_id=team_id,
@@ -394,16 +347,11 @@ def _append_revisions(
 
 
 def _write_draft(instance: HogFlow, locked: HogFlow, validated_data: dict) -> None:
-    # The draft is always a full content snapshot (live config as the base, staged draft on top,
-    # this edit's validated fields last) so publish is a plain copy with no merge logic.
     draft = {**snapshot_flow_content(locked), **(locked.draft or {})}
     for field in DRAFT_CONTENT_FIELDS:
         if field in validated_data:
             draft[field] = validated_data[field]
 
-    # Keep secrets out of the draft snapshot too. When this edit carried the full action set (its
-    # secrets recovered in-place), split them into the draft's own encrypted column and strip the
-    # snapshot; otherwise the draft's secrets are unchanged. Publish/restore re-attach from here.
     draft_encrypted_inputs = locked.draft_encrypted_inputs
     if "actions" in validated_data:
         draft_encrypted_inputs = strip_secrets_from_content(draft, template_cache={})
@@ -413,7 +361,6 @@ def _write_draft(instance: HogFlow, locked: HogFlow, validated_data: dict) -> No
     instance.draft_encrypted_inputs = draft_encrypted_inputs
     instance.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs"])
 
-    # An edit over an approved draft may undo the suggestion, and publish reads approved as shipped.
     unstage_workflow_proposals(team_id=instance.team_id, hog_flow_id=instance.pk)
 
 
@@ -433,10 +380,6 @@ def _reschedule_timing_edits(team_id: int, before: HogFlow, after: HogFlow) -> N
     if after.status != HogFlow.State.ACTIVE:
         return
     if before.status != HogFlow.State.ACTIVE:
-        # Re-enable: runs parked during the prior active period survive a disable (cancelled
-        # lazily, at wake, only while the flow is inactive), and timing edits made while
-        # inactive never swept - so converge every timing step rather than diffing against a
-        # baseline that may predate any number of unswept edits.
         action_ids = get_all_timing_action_ids(after.actions)
     else:
         action_ids = get_timing_reschedule_action_ids(before.actions, after.actions)
@@ -510,20 +453,12 @@ def update_workflow(
     before_write: Optional[Callable[[], None]] = None,
     sandbox_sender_warned: Optional[bool] = None,
 ) -> WorkflowWriteResult:
-    # Optimistic concurrency: a client may send the `updated_at` it last loaded as `base_updated_at`.
-    # If the stored row is strictly newer, another channel (a second UI tab, MCP, or the API) wrote in
-    # between, so we reject with 409 rather than silently clobbering it. Strictly-newer (not equality)
-    # avoids false positives from timestamp round-tripping - equal means the client is already current.
-    # Callers that omit `base_updated_at` keep the previous last-writer-wins behavior.
     base_stamp = _parse_stamp(base_updated_at)
-    # Tags are metadata on their own rows: they apply live, never to the draft, and never version the workflow.
     validated_data = dict(validated_data)
     tags = validated_data.pop("tags", None)
 
     with transaction.atomic():
         before_update = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
-        # Validation ran before this lock, and a draft validates leniently. If the status or the draft
-        # protection moved since and the payload does not set it, content would land on a live workflow.
         if "status" not in validated_data and (
             before_update.status != validated_status
             or (
@@ -532,7 +467,6 @@ def update_workflow(
             )
         ):
             raise WorkflowStale()
-        # A batch launched since validation may have taken a raised cap from the stored rate limit.
         if "email_sending_rate_limit" in validated_data and rate_limit_change_unpaces_batch(
             team_id=team_id,
             hog_flow_id=hog_flow_id,
@@ -540,19 +474,12 @@ def update_workflow(
             new=validated_data["email_sending_rate_limit"],
         ):
             raise WorkflowStale()
-        # The write target is a second read, so `before_update` keeps the pre-write state.
         instance = HogFlow.objects.get(pk=hog_flow_id, team_id=team_id)
-        # The editor sends the tags with every save, so only write them when they change.
         tags_changed = tags is not None and {tagify(tag) for tag in tags} != current_tag_names(before_update)
 
-        # Draft edits race against other draft edits, not against the live row (which they don't
-        # touch), so the staleness baseline is the draft's own timestamp once a draft exists.
         guard_timestamp = before_update.updated_at
         if route_to_draft and before_update.draft_updated_at:
             guard_timestamp = before_update.draft_updated_at
-        # The web builder sends "includes_staged_draft" (raw body, like "stage_draft") when a save on
-        # a non-active workflow carries the staged draft merged into it. The draft is only cleared on
-        # that explicit signal, so an API caller that resends live content never loses a draft.
         clears_staged_draft = (
             not route_to_draft
             and before_update.status != HogFlow.State.ACTIVE
@@ -560,15 +487,12 @@ def update_workflow(
             and includes_staged_draft
         )
         if clears_staged_draft:
-            # A revision restore writes the draft without moving the live stamp, so fence on the newer one.
             if before_update.draft_updated_at and (
                 guard_timestamp is None or before_update.draft_updated_at > guard_timestamp
             ):
                 guard_timestamp = before_update.draft_updated_at
         if base_stamp and guard_timestamp and guard_timestamp > base_stamp:
             raise WorkflowStale()
-        # The caller checked the steps before it asked, and showed no test sender warning. Steps that
-        # moved onto the test sender since then must not go live behind that check.
         if sandbox_sender_warned is False and _enables_on_sandbox_sender(
             before_update, validated_data, route_to_draft=route_to_draft
         ):
@@ -578,20 +502,12 @@ def update_workflow(
 
         if route_to_draft:
             _write_draft(instance, before_update, validated_data)
-            # Metadata in the same payload still applies live. Content (and the fields validate()
-            # derives from it - trigger, billable_action_types) must not leak onto the live row:
-            # they were computed from the draft's graph.
             remaining = {
                 k: v
                 for k, v in validated_data.items()
                 if k not in DRAFT_CONTENT_FIELDS and k != "billable_action_types"
             }
-            # A tag change is a live metadata write too, so it takes the same fence and advances the live stamp.
             if remaining or tags_changed:
-                # The draft-stamp guard above doesn't protect this live write: a concurrent
-                # live-metadata edit bumps updated_at but not draft_updated_at, so a staged save
-                # would silently overwrite it. Clients that write metadata alongside a staged
-                # draft send the live stamp they loaded as a second fence.
                 base_live = _parse_stamp(base_live_updated_at)
                 if base_live and before_update.updated_at and before_update.updated_at > base_live:
                     raise WorkflowStale()
@@ -643,10 +559,6 @@ def edit_workflow_content(
             locked.status == HogFlow.State.ACTIVE or locked.disabled_from_active is True
         )
 
-        # Optimistic concurrency, mirroring update_workflow: the surgical endpoints are the only MCP
-        # paths that write graph content, so they carry the base_updated_at staleness contract.
-        # Draft edits race against other draft edits, so the baseline is the draft's timestamp
-        # once one exists.
         base_stamp = _parse_stamp(base_updated_at)
         guard_timestamp = locked.updated_at
         if route_to_draft and locked.draft_updated_at:
@@ -654,7 +566,6 @@ def edit_workflow_content(
         if base_stamp and guard_timestamp and guard_timestamp > base_stamp:
             raise WorkflowStale()
 
-        # Draft edits compose on the staged draft, not on live - a second patch must see the first.
         if route_to_draft and locked.draft:
             base_actions = list(locked.draft.get("actions") or [])
             base_edges = list(locked.draft.get("edges") or [])
@@ -669,7 +580,6 @@ def edit_workflow_content(
         if route_to_draft:
             _write_draft(locked, locked, validated_data)
         else:
-            # An email edit can't delete steps or change timing config, so only graph edits refresh redirects.
             if changes_graph:
                 _refresh_action_redirects(locked, before_update, validated_data.get("actions"))
             bump = _stage_revision_bump(locked, before_update, validated_data)
@@ -718,7 +628,6 @@ def apply_email_utm_defaults(
             locked.save(update_fields=["draft", "draft_updated_at"])
             unstage_workflow_proposals(team_id=team_id, hog_flow_id=locked.pk)
         if plan.actions is not None:
-            # Stored actions carry no secrets, and a lenient validation would save them without any.
             actions = rehydrate_flow_secrets(plan.actions, locked.encrypted_inputs or {})
             validated_data = validate_live(to_edit_state(locked), actions)
             bump = _stage_revision_bump(locked, before_update, validated_data, template_cache)
@@ -750,22 +659,15 @@ def publish_draft(
             raise WorkflowHasNoDraft()
         if previewed_value != publish_confirm_value(hog_flow_id=locked.id, draft_updated_at=locked.draft_updated_at):
             raise WorkflowStale()
-        # A live write since the preview can turn a publish that warned of nothing into one that moves steps
-        # onto the test sender, so the rule runs again on the locked row.
         if sandbox_sender_warned is False and publish_moves_to_sandbox_sender(
             status=locked.status, live_actions=locked.actions, draft=locked.draft
         ):
             raise WorkflowStale()
 
         before_update = HogFlow.objects.get(pk=hog_flow_id, team_id=team_id)
-        # The draft goes back through the normal serializer so publish revalidates strictly and
-        # recompiles bytecode - a stored blob is never trusted to be execution-ready.
         validated_data = _keep_live_sensitivity(before_update, validate(to_edit_state(locked), dict(locked.draft)))
         _refresh_action_redirects(locked, before_update, validated_data.get("actions"))
         bump = _stage_revision_bump(locked, before_update, validated_data)
-        # Validation recovered the draft's secrets (from the merged live+draft encrypted maps), and
-        # the save re-splits them into the live encrypted_inputs column. The draft's own secret
-        # column is then cleared alongside the draft.
         _save_live(locked, validated_data)
         if bump:
             _append_revisions(team_id, user_id, locked, before_update)
@@ -791,11 +693,6 @@ def discard_draft(*, team_id: int, hog_flow_id: UUID) -> WorkflowWriteResult:
         locked.draft = None
         locked.draft_updated_at = None
         locked.draft_encrypted_inputs = None
-        # updated_at (auto_now) is deliberately bumped: without a fresh live stamp the
-        # resource_edited broadcast carries the old updated_at - older than the draft stamp
-        # concurrent editors loaded, so they'd ignore the discard, and their next draft save
-        # would pass the staleness guard (which falls back to the live stamp once the draft is
-        # gone) and silently resurrect the discarded draft.
         locked.save(update_fields=["draft", "draft_updated_at", "draft_encrypted_inputs", "updated_at"])
         unstage_workflow_proposals(team_id=locked.team_id, hog_flow_id=locked.pk)
     return WorkflowWriteResult(previous=field_values(before_update), current=field_values(locked))

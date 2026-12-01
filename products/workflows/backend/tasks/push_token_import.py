@@ -41,7 +41,6 @@ def run_push_token_import(self: Task, *, team_id: int, import_id: str) -> None:
         run_push_token_import.delay(team_id=team_id, import_id=import_id)
 
 
-# A check that dies does not schedule the next one, so an error has to retry it rather than end the chain.
 @shared_task(
     ignore_result=True,
     queue=CeleryQueue.DEFAULT.value,

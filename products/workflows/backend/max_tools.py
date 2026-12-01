@@ -61,7 +61,6 @@ Return ONLY the JSON object. Do not add any other text or explanation.
                 loader = WebBaseLoader(url)
                 docs = loader.load()
                 page_content = " ".join([doc.page_content for doc in docs])
-                # Truncate to avoid excessive length
                 page_content = page_content[:10000]
 
                 user_content_with_context = f"""
@@ -73,7 +72,6 @@ Now, create a template for these instructions: {instructions}
 """
                 messages.append(HumanMessage(content=user_content_with_context))
             except Exception:
-                # If fetching fails, just use the original instructions
                 messages.append(HumanMessage(content=user_content))
         else:
             messages.append(HumanMessage(content=user_content))

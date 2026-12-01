@@ -56,14 +56,12 @@ STAGED_CONTACTS_CLEANUP_FAILED = Counter(
     "Times the hourly sweep couldn't delete the contacts a provider import stored.",
 )
 
-# A run still active after the workflow's execution timeout has no workflow left to finish it.
 STALE_RUN_AGE = RUN_EXECUTION_TIMEOUT + timedelta(hours=1)
 MAX_STEP_WARNINGS = 50
 MAX_STEP_ITEMS = 200
 UNEXPECTED_ERROR_MESSAGE = "An unexpected error interrupted this step."
 PEOPLE_IMPORT_FAILED_MESSAGE = "Some contacts couldn't become people or join their cohort. Import again to finish."
 PEOPLE_IMPORT_FAILED_CLASS = "PeopleImportFailed"
-# The class a failed step reports when nothing raised, because its workflow ended before the step finished.
 STEP_NOT_FINISHED_CLASS = "StepNotFinished"
 
 
@@ -139,8 +137,6 @@ def start_run(
         _continue_failed_steps(team_id, provider.key, progress, resolved_settings, _key_id(credentials.api_key), fresh)
     try:
         with transaction.atomic():
-            # Create the run before storing the credentials. A concurrent start then waits on the active-run index
-            # and fails, so only the request that owns the run stores its key.
             run = _runs(team_id).create(
                 team_id=team_id,
                 provider=provider.key,
@@ -160,8 +156,6 @@ def start_run(
     try:
         start_provider_import_workflow(team_id=team_id, run_id=run.id, steps=ordered_steps)
     except Exception:
-        # A queued run without a workflow would block every later import until it goes stale. If Temporal started
-        # the workflow but the response got lost, its steps find the run closed and import nothing.
         _close_run(team_id, run.id)
         raise
     return run
@@ -203,7 +197,6 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
                 if page.checkpoint is None:
                     return _people_imports(team_id, run_id, step)
         finally:
-            # Closed on a failed save too, so a provider reading ahead stops sending requests before the step retries.
             if isinstance(pages, Generator):
                 pages.close()
         _update_owned_step(team_id, run_id, step, attempt, _mark_completed)
@@ -229,7 +222,6 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
 
 
 def _template_images(provider: ImportProvider, run: ProviderImportRun, step: str) -> TemplateImages:
-    # A run an older release started has no image access stored, and copies nothing.
     access = run.progress.get(step, {}).get("images")
     if access is None or provider.image_source is None:
         return TemplateImages()
@@ -242,7 +234,6 @@ def _template_images(provider: ImportProvider, run: ProviderImportRun, step: str
 
 
 def _check_creator_access(team_id: int, created_by_id: int | None) -> None:
-    # The run writes in the background, so the person who started it may have lost access since.
     if not can_edit_workflows(team_id=team_id, user_id=created_by_id):
         raise ImportAccessLost(
             "The person who started this import can't edit workflows in this project anymore, so it stopped."
@@ -265,8 +256,6 @@ def _check_required_steps(provider: ImportProvider, run: ProviderImportRun, step
 
 def finish_run(team_id: int, run_id: UUID) -> None:
     """Fail the steps that did not complete, and set the run's final status. A run that already ended stays as it is."""
-    # Before the run closes, so a storage error retries the finish. It also removes what a save that rolled back, or
-    # a step that failed, stored.
     discard_staged_contacts(team_id, str(run_id))
     _close_run(team_id, run_id)
 
@@ -284,7 +273,6 @@ def record_people_import(team_id: int, run_id: UUID, step: str, outcome: Mapping
         if (sent := outcome.get("sent")) is not None:
             counts = progress.setdefault("counts", {})
             if "people_to_send" not in counts:
-                # Stored before this count existed: its contacts sit in `people`, and its parts don't say who is new.
                 counts["people_to_send"] = counts.get("people", 0)
             else:
                 counts["new_people"] = outcome.get("new_people") or 0
@@ -306,7 +294,6 @@ def record_people_import(team_id: int, run_id: UUID, step: str, outcome: Mapping
             )
         run.save(update_fields=["progress"])
     if already_recorded:
-        # Temporal ran this again after it saved, and the counter adds each contact once.
         return
     _count_contacts(run.provider, step, progress)
 
@@ -323,7 +310,6 @@ def _people_imports(team_id: int, run_id: UUID, step: str) -> list[PeopleImportP
 
 
 def _stored_plan(plan: PeopleImportPlan) -> dict[str, Any]:
-    # A worker on the previous release can't load a plan with keys it doesn't know, so the labels stay out.
     return {key: value for key, value in asdict(plan).items() if key not in ("provider", "step")}
 
 
@@ -341,8 +327,6 @@ def close_stale_runs() -> int:
 
 
 def _discard_contacts_of_ended_runs() -> None:
-    # Every hour until the delete succeeds, whatever state the run is in or even when it no longer exists. Only a
-    # run that can still be importing keeps its contacts.
     try:
         staged = staged_contact_imports()
     except Exception:
@@ -431,12 +415,10 @@ def _continue_failed_steps(
     for step_progress in progress.values():
         step_progress["key_id"] = key_id
     latest = _runs(team_id).filter(provider=provider_key).order_by("-created_at").first()
-    # A checkpoint only makes sense for the settings that wrote it, such as the region it was reading.
     if latest is None or latest.status != ProviderImportStatus.FAILED or latest.settings != settings:
         return
     for step, step_progress in progress.items():
         previous = latest.progress.get(step, {})
-        # A cursor from another key can point into another account, so a new key starts the step over.
         if previous.get("key_id") == key_id and step not in fresh:
             step_progress["checkpoint"] = previous.get("checkpoint")
 
@@ -461,7 +443,6 @@ def _close_stale_run(team_id: int, run_id: UUID) -> None:
     try:
         discard_staged_contacts(team_id, str(run_id))
     except Exception:
-        # A run that never closes would block every later import, so it closes anyway.
         logger.exception("Failed to delete the contacts a provider import stored", extra={"run_id": str(run_id)})
     _close_run(team_id, run_id)
 
@@ -475,7 +456,6 @@ def _close_run(team_id: int, run_id: UUID) -> None:
         for step in run.steps:
             progress = run.progress.setdefault(step, _new_step_progress())
             if progress.get("people_imports") and "people_import" not in progress:
-                # The workflow ended before it sent the step's contacts, so their cohorts can't finish.
                 unreported_steps.append(step)
                 for plan in progress["people_imports"]:
                     fail_contacts_cohort(team_id, plan["cohort_id"])
@@ -508,8 +488,6 @@ def _claim_step(team_id: int, run_id: UUID, step: str, attempt: int) -> _StepCla
         if progress["status"] == ImportStepStatus.COMPLETED:
             return _StepClaim(completed=True, checkpoint=None)
         if progress.get("checkpoint") and not progress["processed"]:
-            # Continued from an earlier run, which read the records before the checkpoint, so this run's count can't
-            # say how many there are.
             progress["continued"] = True
         progress.update(
             status=ImportStepStatus.RUNNING.value,
@@ -606,7 +584,6 @@ def _new_step_progress() -> dict[str, Any]:
 
 def _mark_failed_attempt(progress: dict[str, Any], last_error: str, error_class: str) -> None:
     progress.update(last_error=last_error, error_class=error_class)
-    # Waiting for the retry reads nothing, so the pace so far can't say how long is left. The next attempt starts anew.
     progress.pop("reading_since", None)
 
 
@@ -635,7 +612,6 @@ def _step_outcomes(progress: Mapping[str, Any]) -> dict[str, int]:
                 "failed": people_import["people"] - people_import["found"],
             }
     if progress.get("people_imports"):
-        # The contacts were stored, but sending them never reported back.
         to_send = counts.get("people_to_send", 0)
         return {"imported": 0, "skipped": max(progress.get("processed", 0) - to_send, 0), "failed": to_send}
     imported, failed = progress.get("imported", 0), counts.get("failed", 0)
@@ -688,7 +664,6 @@ def _report_finished(run: ProviderImportRun) -> None:
         if user is None or not user.distinct_id:
             report_team_action(team, "workflows import run", properties)
         else:
-            # The starter may have switched to another organization since.
             report_user_action(user, "workflows import run", properties, team=team, organization=team.organization)
     except Exception:
         logger.exception("Failed to report the provider import outcome")

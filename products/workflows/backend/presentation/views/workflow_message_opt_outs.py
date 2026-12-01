@@ -86,7 +86,6 @@ class WorkflowMessageOptOutViewSet(viewsets.GenericViewSet):
         summary="Opt a workflow recipient out of a message category",
     )
     def create(self, request: Request, **kwargs: Any) -> Response:
-        # Both come from the verified token, not the URL or body.
         team_id = cast(int, cast(InternalAPIUser, request.user).current_team_id)
         hog_flow_id = cast(uuid.UUID, request.auth)
         serializer = WorkflowMessageOptOutRequestSerializer(data=request.data)
@@ -148,7 +147,6 @@ def _opt_out(
             category = get_category(team_id, category_id)
         except MessageCategoryMissing:
             raise unusable
-        # Transactional sends ignore opt-outs, so an opt-out there would report success and change nothing.
         if category.category_type != "marketing":
             raise unusable
         category_key, preference_id, label = category.key, str(category.id), category.name
@@ -158,7 +156,6 @@ def _opt_out(
         already_opted_out = preference_status(preferences, preference_id) == PreferenceStatus.OPTED_OUT
     except ValueError:
         already_opted_out = False
-    # Opt out even when already opted out, so a retry after a failed Customer.io sync queues that sync again.
     try:
         add_opt_out(team_id, identifier, category_key, created_by_id=None)
     except MessageCategoryNotFound:

@@ -36,9 +36,6 @@ def get_email_sending_state(team_id: int) -> EmailSendingState | None:
 def suspend_email_sending(
     team_id: int, reason: str, *, user_id: int | None = None, was_impersonated: bool = False
 ) -> EmailSendingSuspensionChange:
-    # Row-lock the config while checking + flipping so two concurrent submits (retried POST,
-    # two open admin tabs) can't both pass the idempotency check and both dispatch the
-    # customer email + notification. Side effects stay with the caller, outside the atomic block.
     team = ensure_workflows_config(team_id)
     with transaction.atomic():
         config = TeamWorkflowsConfig.objects.select_for_update().get(team_id=team_id)
@@ -51,16 +48,8 @@ def suspend_email_sending(
         suspended_at = timezone.now()
         config.email_sending_suspended_at = suspended_at
         config.email_sending_suspension_reason = reason
-        # Drop the trust tier now, in the same locked transaction, rather than at the next
-        # daily sweep: a suspension is the strongest signal there is, and the tier sets how
-        # fast the team may send once reinstated. A suspension always maps to the lowest
-        # tier, and that mapping needs no metrics, so write it here instead of through the
-        # recompute. This does not depend on ClickHouse and it also covers pinned teams,
-        # which the periodic sweep skips.
         config.email_sending_tier = MIN_EMAIL_SENDING_TIER
         config.email_sending_tier_updated_at = suspended_at
-        # Counts as a demotion even when the team was already at the lowest tier, so the sends from
-        # before the suspension cannot lift it straight back to the trusted floor once reinstated.
         config.email_sending_tier_demoted_at = suspended_at
         config.save(
             update_fields=[
@@ -84,8 +73,6 @@ def suspend_email_sending(
 
 
 def unsuspend_email_sending(team_id: int) -> EmailSendingSuspensionChange:
-    # Symmetric to suspend: lock the row, re-check, flip inside the transaction so racing
-    # submits can't both fire the re-enable side effects.
     with transaction.atomic():
         config = TeamWorkflowsConfig.objects.select_for_update().filter(team_id=team_id).first()
         if not config or config.email_sending_suspended_at is None:
@@ -109,8 +96,6 @@ def set_email_sending_tier(
         config.email_sending_tier = tier
         config.email_sending_tier_pinned = pinned
         if tier != previous_tier:
-            # Only a real tier change restarts the dwell clock. Toggling the pin alone must not
-            # push the next earned promotion out by the full dwell.
             config.email_sending_tier_updated_at = timezone.now()
         config.save(
             update_fields=[

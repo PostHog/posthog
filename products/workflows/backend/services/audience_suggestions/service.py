@@ -42,10 +42,7 @@ FAILURE_CACHE_TTL_SECONDS = 5 * 60
 _GENERATION_LOCK_SECONDS = 15 * 60
 MAX_SUGGESTIONS = 3
 _MAX_IDEAS = 4
-# A smaller audience is better written to one by one than broadcast to.
 MIN_REACHABLE = 10
-# Broadcast audiences often come from feature use, which busy telemetry events push down a volume ranking, so the
-# model sees far more events than the workflow ideas do. Names are short, so the prompt stays small.
 _PROMPT_EVENTS_LIMIT = 300
 _LIFECYCLE_EVENTS_LIMIT = 60
 _COUNT_ERRORS = (InternalCHQueryError, ClickHouseQueryTimeOut, ClickHouseQueryMemoryLimitExceeded, *CH_TRANSIENT_ERRORS)
@@ -91,7 +88,6 @@ def start_audience_suggestions(
 
 def run_audience_suggestions(*, team_id: int, user_id: int, lock_token: str) -> None:
     try:
-        # A task the queue held past the lock's lifetime lost its run to a newer one, so it does no work.
         if cache.get(_lock_key(team_id)) != lock_token:
             return
         team = Team.objects.select_related("organization").get(id=team_id)
@@ -106,11 +102,9 @@ def run_audience_suggestions(*, team_id: int, user_id: int, lock_token: str) -> 
             logger.warning("workflows.audience_suggestions.query_failed", team_id=team_id, exc_info=True)
             result = _UNAVAILABLE
         except Exception:
-            # Without a cached failure, the next request would rerun the queries and the model at once.
             logger.exception("workflows.audience_suggestions.generation_failed", team_id=team_id)
             result = _UNAVAILABLE
         complete = result.status == "ready" and all(item.reachable_count is not None for item in result.suggestions)
-        # A failed refresh keeps the working cards, so a click on one still finds it.
         if not complete and previous is not None and previous.status == "ready":
             return
         ttl = CACHE_TTL_SECONDS if complete and result.suggestions else FAILURE_CACHE_TTL_SECONDS
@@ -143,7 +137,6 @@ def _suggest(*, team: Team, user: User, lock_token: str, analytics_client: Any) 
     drafts = [draft for idea in ideas if (draft := _draft(idea, counts)) is not None][:_MAX_IDEAS]
     if not drafts:
         return AudienceSuggestionsResult(status="ready", suggestions=())
-    # The cards are worth showing while the count runs. A click on one needs only its rule.
     if cache.get(_lock_key(team.id)) == lock_token:
         cache.set(
             _in_progress_key(team.id),
@@ -153,7 +146,6 @@ def _suggest(*, team: Team, user: User, lock_token: str, analytics_client: Any) 
     try:
         sizes = reachable_counts(team, drafts, denominator=sample_denominator(drafts, counts), user=user)
     except _COUNT_ERRORS:
-        # The cards are still good ideas without a number, and the broadcast counts its audience when it is made.
         logger.warning("workflows.audience_suggestions.count_failed", team_id=team.id, exc_info=True)
         return AudienceSuggestionsResult(status="ready", suggestions=_pick(drafts))
     sized = [
@@ -163,7 +155,6 @@ def _suggest(*, team: Team, user: User, lock_token: str, analytics_client: Any) 
 
 
 def _activity_counts_or_empty(team: Team, user: User) -> dict[str, int]:
-    # A busy project's pageviews can exceed the scan limits, and its own events still make good audiences.
     try:
         return activity_counts(team, user)
     except _COUNT_ERRORS:
@@ -189,7 +180,6 @@ def prompt_events(counts: dict[str, int]) -> tuple[tuple[str, int], ...]:
 
 
 def _draft(idea: AudienceIdea, counts: dict[str, int]) -> AudienceSuggestion | None:
-    # The schema limits the names to the listed events. The checks below catch a plan that does not fit its kind.
     if idea.event not in counts:
         return None
     missing_event = idea.missing_event if idea.kind == "not_yet" else None
@@ -215,7 +205,6 @@ def _draft(idea: AudienceIdea, counts: dict[str, int]) -> AudienceSuggestion | N
 
 
 def _pick(suggestions: list[AudienceSuggestion]) -> tuple[AudienceSuggestion, ...]:
-    # One card per kind first, in the model's order, so the cards show different reasons to send.
     picked: list[AudienceSuggestion] = []
     for suggestion in suggestions:
         if suggestion.kind not in {item.kind for item in picked}:
@@ -238,7 +227,6 @@ def _unavailable_reason(team: Team) -> AudienceSuggestionsResult | None:
 
 @contextmanager
 def _analytics_client() -> Iterator[Any]:
-    # Traces go to the deployment's own region, and a Celery task cannot rely on a background flush.
     client = get_client(get_instance_region() or "US") if is_cloud() else None
     try:
         yield client

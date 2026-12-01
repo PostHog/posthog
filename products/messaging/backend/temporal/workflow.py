@@ -29,12 +29,9 @@ with temporalio.workflow.unsafe.imports_passed_through():
         RecordPeopleImportInputs,
     )
 
-# A step pages through a whole provider list, which can run for days. The heartbeat timeout finds a dead worker
-# quickly, and the step continues from its last saved page on the next attempt.
 STEP_TIMEOUT = timedelta(days=2)
 STEP_HEARTBEAT_TIMEOUT = timedelta(minutes=2)
 STEP_RETRY_POLICY = RetryPolicy(
-    # Each attempt continues from the last saved page, so a step that outlives several worker restarts still finishes.
     maximum_attempts=20,
     initial_interval=timedelta(seconds=10),
     backoff_coefficient=2.0,
@@ -54,14 +51,12 @@ STEP_RETRY_POLICY = RetryPolicy(
 FINISH_RETRY_POLICY = RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5))
 CONTACTS_IMPORT_PATCH = "provider-contacts-import-2026-11"
 STAGED_CONTACTS_CLEANUP_PATCH = "provider-import-staged-contacts-cleanup-2026-11"
-# The hourly sweep deletes whatever this leaves behind, so it gives up after about two hours.
 CLEANUP_RETRY_POLICY = RetryPolicy(
     maximum_attempts=20,
     initial_interval=timedelta(seconds=10),
     backoff_coefficient=2.0,
     maximum_interval=timedelta(minutes=10),
 )
-# A part sends its events and then waits up to 10 minutes for ingestion to create its people.
 CHUNK_TIMEOUT = timedelta(minutes=30)
 CHUNK_HEARTBEAT_TIMEOUT = timedelta(minutes=2)
 CHUNK_RETRY_POLICY = RetryPolicy(
@@ -86,8 +81,6 @@ class ProviderImportWorkflow(PostHogWorkflow):
         try:
             await self._run_steps(inputs)
         finally:
-            # Also on failure and cancellation. Closing the run first stops a step that is still running from storing
-            # more contacts after they are deleted.
             try:
                 await self._finish(inputs)
             finally:
@@ -111,11 +104,9 @@ class ProviderImportWorkflow(PostHogWorkflow):
             except ActivityError as error:
                 if is_cancelled_exception(error) and workflow.patched(STAGED_CONTACTS_CLEANUP_PATCH):
                     raise
-                # The steps import independent data, so one failed step does not stop the others.
                 workflow.logger.warning("Provider import step failed", extra={"run_id": inputs.run_id, "step": step})
                 continue
             if workflow.patched(CONTACTS_IMPORT_PATCH) and result is not None and result.people_imports:
-                # Later steps, such as contact properties, expect these people to exist.
                 await self._import_contacts(inputs, step, result)
 
     async def _finish(self, inputs: ProviderImportWorkflowInputs) -> None:
@@ -135,7 +126,6 @@ class ProviderImportWorkflow(PostHogWorkflow):
                 ProviderContactsImportInputs(
                     team_id=inputs.team_id, run_id=inputs.run_id, people_imports=result.people_imports
                 ),
-                # One per run and step, so a step that runs again can't send its contacts twice.
                 id=f"{CONTACTS_IMPORT_WORKFLOW}-{inputs.run_id}-{step}",
                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
             )
@@ -182,7 +172,6 @@ class ProviderContactsImportWorkflow(PostHogWorkflow):
                             chunk=chunk,
                             send_events=plan.send_events,
                             created_by_id=plan.created_by_id,
-                            # The people this list waits for won't come, so it fills with the ones who exist.
                             wait_for_people=not people_not_sent,
                             provider=plan.provider,
                             step=plan.step,
@@ -206,7 +195,6 @@ class ProviderContactsImportWorkflow(PostHogWorkflow):
                     retry_policy=CHUNK_RETRY_POLICY,
                 )
             except ActivityError as error:
-                # The lists fill separate cohorts, so one that fails does not stop the others.
                 workflow.logger.warning("Contact list import failed", extra={"cohort_id": plan.cohort_id})
                 failed_lists += 1
                 cause = error.cause
@@ -215,7 +203,6 @@ class ProviderContactsImportWorkflow(PostHogWorkflow):
                     acknowledged = int(cause.details[0])
                     sent_people += acknowledged
                     new_people += int(cause.details[1])
-                # Lists below still wait for people from a part capture took some of.
                 people_not_sent = people_not_sent or (sending and plan.send_events and not acknowledged)
                 await workflow.execute_activity(
                     fail_contacts_cohort_activity,

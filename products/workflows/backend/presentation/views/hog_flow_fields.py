@@ -7,9 +7,6 @@ from products.cdp.backend.presentation.hog_functions import generate_template_by
 from products.cdp.backend.presentation.serializers import HogFunctionFiltersSerializer
 from products.workflows.backend.facade.workflows import SUPPORTED_ACTION_TYPES, TRIGGER_TYPES
 
-# Caps both the variable definitions on a workflow and the variable values a single run passes,
-# so the two share one number instead of drifting. The runtime also checks dynamically set
-# variables against this same limit; each cap here front-runs that check with a clearer error.
 HOG_FLOW_VARIABLES_MAX_BYTES = 5120
 
 
@@ -20,14 +17,10 @@ class HogFlowVariableSerializer(serializers.ListSerializer):
     )
 
     def validate(self, attrs):
-        # Make sure the keys are unique
         keys = [item.get("key") for item in attrs]
         if len(keys) != len(set(keys)):
             raise serializers.ValidationError("Variable keys must be unique")
 
-        # Make sure entire variables definition is less than 5KB
-        # This is just a check for massive keys / default values, we also have a check for dynamically
-        # set variables during execution
         total_size = sum(len(json.dumps(item)) for item in attrs)
         if total_size > HOG_FLOW_VARIABLES_MAX_BYTES:
             raise serializers.ValidationError("Total size of variables definition must be less than 5KB")
@@ -74,9 +67,6 @@ class HogFlowActionTypeField(serializers.ChoiceField):
     """
 
     def to_internal_value(self, data: Any) -> str:
-        # isinstance before the membership test: self.choices is a dict, so `data in self.choices`
-        # raises TypeError on an unhashable JSON object/array, which escapes DRF's validation stack
-        # (it only catches ValidationError) and 500s the endpoint.
         if isinstance(data, str) and data in self.choices:
             return super().to_internal_value(data)
         raise serializers.ValidationError(
@@ -88,8 +78,6 @@ class HogFlowActionTypeField(serializers.ChoiceField):
 
     @staticmethod
     def _hint(data: Any) -> str:
-        # The types actually seen in stored workflows cluster into a few mistakes, so point at the
-        # step the caller was reaching for rather than repeating one example to everyone.
         if not isinstance(data, str):
             return ""
         lowered = data.lower()
@@ -112,9 +100,6 @@ class HogFlowActionTypeField(serializers.ChoiceField):
 
     @staticmethod
     def _describe(data: Any) -> str:
-        # Echo the value back only when it's a short string. A non-string type is a malformed
-        # payload, and interpolating a whole nested object into the message would put it in the
-        # response and the logs behind it.
         if not isinstance(data, str):
             return f"(expected a string, got {type(data).__name__})"
         return f'"{data[:100]}"' if len(data) > 100 else f'"{data}"'
@@ -145,7 +130,6 @@ class PropertyFiltersOrGroupField(serializers.Field):
 
 
 class HogFlowConditionFiltersSerializer(HogFunctionFiltersSerializer):
-    # DRF lets a subclass replace a declared field; mypy reads it as reassigning the base's ListField.
     properties = PropertyFiltersOrGroupField(  # type: ignore[assignment]
         required=False,
         help_text=(

@@ -84,7 +84,6 @@ class WorkflowSendingRulesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @current.mapping.patch
     def update_current(self, request: Request, **kwargs: Any) -> Response:
-        # Matches the admin-only rule on workflows_config in project settings.
         level = self.user_permissions.team(self.team).effective_membership_level
         if level is None or level < OrganizationMembership.Level.ADMIN:
             raise PermissionDenied("Only project admins can change sending rules.")
@@ -104,7 +103,6 @@ class WorkflowSendingRulesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return Response(self._rules())
 
     def _rules(self) -> dict[str, Any]:
-        # Read the row fresh: `Team.workflows_config` is a cached_property and can hold values from before an update.
         config = TeamWorkflowsConfig.objects.filter(team_id=self.team.id).first() or TeamWorkflowsConfig(
             team_id=self.team.id
         )

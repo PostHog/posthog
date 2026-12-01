@@ -76,7 +76,6 @@ def set_tier(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpR
 
 
 def recompute_tier(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
-    # The sweep skips a team without a config row, and a team that only sent through the API may have none yet.
     ensure_workflows_config(obj.pk)
     try:
         decision = recompute_email_sending_tier(
@@ -233,7 +232,6 @@ class EmailSendingPanel(Panel):
         ]
 
 
-# Old Django admin URLs of team actions that moved. Staff keep bookmarks to them, query parameters included.
 for old, target in {
     "set-email-sending-tier": "email-sending/set-tier/",
     "recompute-email-sending-tier": "#panel-email-sending",

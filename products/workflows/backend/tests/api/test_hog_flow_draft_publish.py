@@ -83,8 +83,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         return payload
 
     def _patch_actions_via_mcp(self, flow_id: str, url: str = "https://changed.example.com"):
-        # Graph content edits over MCP go through the surgical graph endpoint (a plain update
-        # rejects actions/edges outright), so drafts are staged the way real agents stage them.
         return self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/graph",
             {
@@ -98,8 +96,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
             },
             HTTP_X_POSTHOG_CLIENT="mcp",
         )
-
-    # ── Draft routing ────────────────────────────────────────────────
 
     @parameterized.expand(
         [
@@ -149,7 +145,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert flow.disabled_from_active is bool(moves)
         draft_urls = [a["config"]["inputs"]["url"]["value"] for a in flow.draft["actions"] if a["type"] == "function"]
         assert draft_urls == ["https://changed.example.com"]
-        # The response surfaces the draft so callers can see what they staged
         assert response.json()["draft"] is not None
 
     def test_mcp_content_update_on_disabled_flow_routes_to_draft(self) -> None:
@@ -230,9 +225,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert flow.updated_at > live_stamp_before
 
     def test_web_stage_draft_saves_incomplete_content_leniently(self):
-        # The builder auto-saves mid-edit, so a staged draft must accept a step whose required
-        # inputs aren't filled in yet; strict validation would 400 every auto-save while the
-        # user iterates. Publish still revalidates strictly (see the companion test below).
         flow_id = self._create_active_flow()
         live_actions_before = HogFlow.objects.get(pk=flow_id).actions
 
@@ -249,8 +241,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert flow.draft is not None
 
     def test_web_deploy_on_save_of_incomplete_content_stays_strict(self):
-        # Without stage_draft a web PATCH on an active workflow deploys immediately, so the
-        # lenient staged-draft path must not leak into it.
         flow_id = self._create_active_flow()
 
         incomplete = _webhook_action()
@@ -279,15 +269,11 @@ class TestHogFlowDraftPublish(APIBaseTest):
         )
         assert confirm.status_code == 400, confirm.json()
         assert confirm.json()["detail"].startswith("Can't publish these changes. Step 'action_1': "), confirm.json()
-        # The failed publish must leave both the live config and the draft untouched.
         flow = HogFlow.objects.get(pk=flow_id)
         assert flow.draft is not None
         assert all(a["config"].get("inputs") for a in flow.actions if a["type"] == "function")
 
     def test_discard_bumps_live_stamp_so_stale_draft_saves_get_409(self):
-        # Without the bump, a concurrent editor holding the discarded draft's stamp would pass the
-        # staleness guard (which falls back to the live stamp once the draft is gone) and silently
-        # resurrect the draft it never learned was discarded.
         flow_id = self._create_active_flow()
         staged = self._patch_actions_via_mcp(flow_id)
         assert staged.status_code == 200, staged.json()
@@ -313,7 +299,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
 
     def test_restore_with_stale_expected_draft_stamp_is_rejected_with_409(self):
         flow_id = self._create_active_flow()
-        # Revisions only snapshot live-content changes, so make one to have a version to restore.
         live_edit = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
             {"actions": [_trigger_action(), _webhook_action(url="https://live-v2.example.com")]},
@@ -404,7 +389,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert HogFlow.objects.get(pk=flow_id).draft is not None
 
     def test_mcp_content_edit_on_inactive_flow_applies_live(self):
-        # Disabled/draft-status workflows edit in place — the draft cycle protects in-flight runs only
         hog_flow = {"name": "Test Flow", "actions": [_trigger_action(), _webhook_action()]}
         create = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
         flow_id = create.json()["id"]
@@ -459,8 +443,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         )
         assert response.status_code == 409, response.json()
 
-    # ── Graph patch routing ──────────────────────────────────────────
-
     def test_mcp_graph_patch_on_active_flow_lands_in_draft(self):
         flow_id = self._create_active_flow()
         live_actions_before = HogFlow.objects.get(pk=flow_id).actions
@@ -487,7 +469,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert draft_urls == ["https://patched.example.com"]
 
     def test_mcp_graph_patch_composes_on_existing_draft(self):
-        # A second surgical patch must apply against the staged draft, not reset it from live
         flow_id = self._create_active_flow()
         first = self._patch_actions_via_mcp(flow_id, url="https://draft-v1.example.com")
         assert first.status_code == 200, first.json()
@@ -511,8 +492,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert flow.draft is not None
         draft_urls = {a["config"]["inputs"]["url"]["value"] for a in flow.draft["actions"] if a["type"] == "function"}
         assert draft_urls == {"https://draft-v1.example.com", "https://added.example.com"}
-
-    # ── Publish ──────────────────────────────────────────────────────
 
     def _stage_draft(self, flow_id: str) -> HogFlow:
         response = self._patch_actions_via_mcp(flow_id)
@@ -543,7 +522,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert response.json()["in_flight_runs"] == 42
         assert response.json()["draft_updated_at"] is not None
         assert response.json()["confirm_token"]
-        # Content-only edit: impact present but empty — nothing to warn about
         assert response.json()["impact"] == {
             "deleted_steps": [],
             "position_unknown": 0,
@@ -589,7 +567,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert response.json()["confirm_token"]
         assert response.json()["in_flight_runs"] == in_flight_runs
         assert response.json()["impact"]["position_unknown"] == position_unknown
-        # Graph-derived impact still renders; only the counts degrade
         assert response.json()["impact"]["deleted_steps"] == [
             {
                 "action_id": "action_1",
@@ -643,11 +620,9 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert live_urls == ["https://changed.example.com"]
         assert flow.draft is None
         assert flow.draft_updated_at is None
-        # Bytecode is recompiled through the normal serializer path on publish
         trigger = next(a for a in flow.actions if a["type"] == "trigger")
         assert trigger["config"]["filters"].get("bytecode"), "publish must compile trigger filter bytecode"
 
-        # Publish must stay distinguishable from a plain edit in the audit trail
         entry = ActivityLog.objects.filter(scope="HogFlow", item_id=flow_id).order_by("-created_at").first()
         assert entry is not None and entry.activity == "published"
 
@@ -656,7 +631,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         flow_id = self._create_active_flow()
         self._stage_draft(flow_id)
         confirm_token = self._publish_preview(flow_id).json()["confirm_token"]
-        # The draft changes between preview and confirm — the token no longer matches what's staged
         if change == "reedited":
             changed = self._patch_actions_via_mcp(flow_id, url="https://reedited.example.com")
         else:
@@ -699,14 +673,10 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert response.status_code == 400, response.json()
 
     def test_publish_validates_draft_strictly(self):
-        # A draft written by some future lenient path must not promote unvalidated: publish is defensive
-        # regardless of who wrote the blob
         flow_id = self._create_active_flow()
         flow = self._stage_draft(flow_id)
         assert flow.draft is not None
         confirm_token = self._publish_preview(flow_id).json()["confirm_token"]
-        # Tampering via the ORM leaves draft_updated_at untouched, so the token stays valid —
-        # strict revalidation is what must catch the bad blob
         flow.draft = {**flow.draft, "actions": [{"id": "bad", "type": "function", "config": {}}]}
         flow.save(update_fields=["draft"])
 
@@ -719,8 +689,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         flow.refresh_from_db()
         live_urls = [a["config"]["inputs"]["url"]["value"] for a in flow.actions if a["type"] == "function"]
         assert live_urls == ["https://example.com"], "a failed publish must leave the live config untouched"
-
-    # ── Discard ──────────────────────────────────────────────────────
 
     def test_discard_draft_clears_it(self):
         flow_id = self._create_active_flow()
@@ -735,8 +703,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
 
         entry = ActivityLog.objects.filter(scope="HogFlow", item_id=flow_id).order_by("-created_at").first()
         assert entry is not None and entry.activity == "draft_discarded"
-
-    # ── Test-run from draft ──────────────────────────────────────────
 
     @patch("products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test")
     def test_invocation_with_use_draft_sends_draft_as_configuration(self, mock_invoke):
@@ -766,8 +732,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         )
         assert response.status_code == 400, response.json()
 
-    # ── Serializer exposure ──────────────────────────────────────────
-
     def test_get_surfaces_open_draft(self):
         flow_id = self._create_active_flow()
         self._stage_draft(flow_id)
@@ -776,10 +740,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert response.json()["draft"] is not None
         assert response.json()["draft_updated_at"] is not None
-
-    # ── Skip-forward redirects (deleted steps) ───────────────────────
-    # The redirect-walk matrix lives in test_action_redirects.py; these guard the viewset wiring —
-    # that each live-graph write path actually computes and persists the map before saving.
 
     def _create_active_three_step_flow(self) -> str:
         hog_flow = {
@@ -819,8 +779,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
             {"confirm": True, "confirm_token": confirm_token},
         )
         assert response.status_code == 200, response.json()
-        # Re-fetch rather than refresh_from_db: the is-None assert above narrows the attribute
-        # type, and mypy doesn't un-narrow on refresh, flagging the asserts below as unreachable
         flow = HogFlow.objects.get(pk=flow_id)
         assert flow.action_redirects == {"action_1": "action_2"}
         assert response.json()["workflow"]["action_redirects"] == {"action_1": "action_2"}
@@ -833,8 +791,6 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert flow.action_redirects == {"action_1": "action_2"}
 
     def test_edit_while_disabled_still_persists_its_redirect(self):
-        # Disabling a flow doesn't purge its parked runs — a step deleted during a disable/re-enable
-        # window must still get a redirect, or those runs strand on re-activation.
         flow_id = self._create_active_three_step_flow()
         disable = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "draft"})
         assert disable.status_code == 200, disable.json()
@@ -865,7 +821,5 @@ class TestHogFlowDraftPublish(APIBaseTest):
         draft_changes = [c for c in detail["changes"] if c["field"] == "draft"]
         assert draft_changes, detail["changes"]
         for change in draft_changes:
-            # Draft snapshots carry action inputs (auth headers, API keys) — contents must never
-            # land in team-readable activity rows, only the fact that the draft changed.
             assert change.get("before") in (None, "masked")
             assert change.get("after") in (None, "masked")

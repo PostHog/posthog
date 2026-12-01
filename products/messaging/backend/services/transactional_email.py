@@ -184,7 +184,6 @@ def transactional_email_stage(stage: TransactionalEmailStage) -> Iterator[None]:
 
 
 def _cdp_error_result(error: Exception) -> str:
-    # ConnectTimeout is both a Timeout and a ConnectionError, so the timeout check goes first.
     if isinstance(error, requests.Timeout):
         return "timeout"
     if isinstance(error, requests.ConnectionError):
@@ -197,7 +196,6 @@ def _cdp_response_result(status_code: int) -> str:
 
 
 def _observe_cdp_call(seconds: float) -> None:
-    # Both histograms get the same value, so the stage breakdown and the CDP request metric can't disagree.
     CDP_SEND_DURATION.observe(seconds)
     observe_transactional_email_stage("cdp_call", seconds)
 
@@ -212,8 +210,6 @@ SANDBOX_MARKETING_UNSUPPORTED = (
     "can't send marketing email. Verify a sending domain at {setup_url}, then send it again."
 )
 
-# The CDP service names the reason it refused a send in the body's `error`. A retry of the same request gets the
-# same refusal, so each of these reaches the caller as a 4xx and not as a retryable 503.
 PIPELINE_REFUSALS: dict[str, tuple[type[TransactionalEmailError], str]] = {
     "quota_limited": (QuotaLimited, "The project is over its email quota."),
     "idempotency_key_in_flight": (
@@ -354,9 +350,7 @@ def check_sendable(team_id: int, *, template_type: str, content: dict, message_c
     else:
         _check_email_sendable(template_type, content)
     if message_category_id:
-        # A deleted category still classifies the template, and the category field accepts one.
         category = MessageCategory.objects.filter(team_id=team_id, id=message_category_id).first()
-        # Transactional sends skip opt-outs, so a marketing template must never go out this way.
         if category and category.category_type == MessageCategoryType.MARKETING:
             raise MarketingTemplate(
                 "The template is in a marketing category. Only transactional templates can be sent."
@@ -381,9 +375,7 @@ def _check_push_sendable(content: dict) -> None:
         raise TemplateNotSendable("The template has no push channel. Choose a Firebase or APNs app to send through.")
 
 
-# An address longer than this can't be delivered, and the bound keeps the pattern below fast.
 SENDER_ADDRESS_MAX_LENGTH = 254
-# Matches the send path, which ignores a custom address that fails these checks and sends from the sender's own.
 SENDER_ADDRESS_PATTERN = re.compile(r'^[^\s@"<>,;]+@[^\s@"<>,;]+\.[^\s@"<>,;]+$')
 PIPELINE_ADDRESS_PATTERN = re.compile(
     r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+)*"
@@ -402,7 +394,6 @@ def sender_address_error(team_id: int, sender: dict[str, Any]) -> str | None:
     if not SENDER_ADDRESS_PATTERN.match(address):
         return "Enter one email address, like hello@example.com."
     integration_id = sender.get("integrationId")
-    # Without a sender there is no domain to check against. The sender field rejects that case on its own.
     if integration_id is None:
         return None
     try:
@@ -416,7 +407,6 @@ def sender_address_error(team_id: int, sender: dict[str, Any]) -> str | None:
 
 
 def _template_sender(email: dict[str, Any]) -> dict[str, Any]:
-    # Templates saved before senders existed hold an empty string here.
     sender = email.get("from")
     return sender if isinstance(sender, dict) else {}
 
@@ -431,7 +421,6 @@ def _content(template: MessageTemplate) -> TransactionalEmailContent:
         preheader=email.get("preheader") or "",
         html=email.get("html") or "",
         text=email.get("text") or "",
-        # Templates made transactional before they stored a sender keep their workflow's sender.
         from_integration_id=sender.get("integrationId"),
         message_category_id=template.message_category_id,
         sensitive=template.sensitive,
@@ -464,7 +453,6 @@ def make_transactional(
     """Create the template's workflow and link it, and return the workflow's id. A template that is already
     transactional keeps the workflow it has."""
     with transaction.atomic():
-        # The row lock keeps two concurrent calls from creating two workflows.
         template = MessageTemplate.objects.select_for_update().get(team_id=team_id, id=template_id, deleted=False)
         if template.transactional_hog_flow_id and _workflow_exists(team_id, template.transactional_hog_flow_id):
             return template.transactional_hog_flow_id
@@ -482,11 +470,8 @@ def make_transactional(
         email = template.content["email"]
         sender = _template_sender(email)
         try:
-            # The template keeps the sender it is made transactional with, so the editor shows it and later
-            # saves send from it.
             sender_id = resolve_transactional_email_sender(team_id, from_integration_id or sender.get("integrationId"))
             sender = {**sender, "integrationId": sender_id}
-            # A custom address set for one sender can't send from a sender on another domain.
             if address_error := sender_address_error(team_id, sender):
                 raise TemplateNotSendable(address_error)
             template.content = {**template.content, "email": {**email, "from": sender}}
@@ -536,7 +521,6 @@ def check_transactional_update(template_id: UUID, team_id: int, fields: dict[str
     template = MessageTemplate.objects.get(team_id=team_id, id=template_id)
     if not template.transactional_hog_flow_id or fields.get("deleted"):
         return
-    # A link to a deleted workflow no longer restricts the template. The sync after the update clears it.
     if not _workflow_exists(team_id, template.transactional_hog_flow_id):
         return
     if fields.get("type", template.type) != template.type:
@@ -556,7 +540,6 @@ def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int
         return
     hog_flow_id = template.transactional_hog_flow_id
     if not _workflow_exists(team_id, hog_flow_id):
-        # Someone deleted the workflow. The template stops being transactional and can be made so again.
         MessageTemplate.objects.filter(team_id=team_id, id=template_id).update(transactional_hog_flow_id=None)
         return
     try:
@@ -572,7 +555,6 @@ def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int
                 content=_content(template),
             )
     except WorkflowNotFound:
-        # Deleted between the check above and the update.
         MessageTemplate.objects.filter(team_id=team_id, id=template_id).update(transactional_hog_flow_id=None)
     except TransactionalEmailContentInvalid as e:
         raise TemplateNotSendable("The template needs a subject and a body to send.") from e
@@ -614,7 +596,6 @@ def _sendable_workflow_id(team_id: int, template: TransactionalTemplate) -> UUID
         raise TemplateNotSendable("The template isn't an email template. Send it with the push API instead.")
     if not template.transactional_hog_flow_id:
         raise TemplateNotTransactional("The template isn't transactional. Make it transactional to send it.")
-    # A category's type can change after the template was made transactional.
     check_sendable(
         team_id,
         template_type=template.type,
@@ -697,8 +678,6 @@ def _key_workflow_id(team_id: int, key: str) -> UUID | None:
 
 
 def _queue_source_detection(team_id: int, key_id: str) -> None:
-    # After commit and local-only, so a send never waits on the flag service while it holds the team's key lock.
-    # Publishing only while the flag is on keeps the task off the queue until workers that know it are live.
     if source_detection_enabled(team_id, only_locally=True):
         detect_code_email_source_task.apply_async(args=(team_id, key_id), retry=False)
 
@@ -752,7 +731,6 @@ def send_transactional_email(
 ) -> QueuedEmail:
     _check_send_request(to, idempotency_key)
     with transactional_email_stage("workflow_lookup"):
-        # A template passed in must be one of the team's templates that is not deleted, as this lookup returns.
         if isinstance(template, UUID):
             model = MessageTemplate.objects.get(team_id=team.id, id=template, deleted=False)
             hog_flow_id = _transactional_workflow_id(team.id, model)
@@ -843,7 +821,6 @@ def _check_send_request(to: str, idempotency_key: str | None, copies: tuple[str,
         raise InvalidIdempotencyKey(
             "The Idempotency-Key header must be 1 to 255 visible ASCII characters, with no spaces."
         )
-    # Defense in depth: the workflow reads the recipient from an event property, which Liquid outputs as typed.
     if "{" in to or "}" in to:
         raise InvalidRecipient("The recipient address can't contain { or }.")
     if any("{" in address or "}" in address for address in copies):
@@ -860,12 +837,10 @@ def _send_payload(
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "to": to,
-        # The recipient is the person the send is tracked against. Without a distinct_id, the address is one.
         "distinct_id": distinct_id or to,
         "variables": message_data,
     }
     if idempotency_key is not None:
-        # The CDP service holds the key, because only it knows whether the email was queued.
         payload["idempotency_key"] = idempotency_key
     if scheduled_at is not None:
         payload["scheduled_at"] = scheduled_at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")

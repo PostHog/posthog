@@ -90,7 +90,6 @@ from products.workflows.backend.facade.workflow_imports import (
 )
 from products.workflows.backend.facade.writes import defer_hog_flow_reloads
 
-# The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit or retry.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
 MISSING_KEY_MESSAGE = "Enter your Resend API key. PostHog doesn't keep it between imports."
 EXPIRED_KEY_MESSAGE = "PostHog deleted the Resend API key when this import ended. Start a new import."
@@ -102,17 +101,14 @@ SENDING_ONLY_KEY_MESSAGE = (
     "This Resend API key can only send email, so it can't read your data. Create a key with full access and try again."
 )
 RATE_LIMITED_MESSAGE = "Resend kept asking PostHog to slow down. Import again later."
-# Each segment becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_SEGMENTS = 500
 TOO_MANY_SEGMENTS_MESSAGE = (
     f"This account has more than {MAX_SEGMENTS} segments, more than one import takes. Upload the segments you need "
     "as CSV files instead."
 )
 TOPIC_KEY_PREFIX = "resend_"
-# Sending by key caps it at 256 characters, the longest tag value SES takes.
 TEMPLATE_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,256}")
 IMPORT_TAG = "imported-from-resend"
-# The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
 MAIL_FROM_DEFAULT = "feedback"
 
 _SUPPRESSION_ORIGINS: dict[str, tuple[SuppressionSource, str]] = {
@@ -233,8 +229,6 @@ class ResendImportProvider(ImportProvider):
             count_labels=(("opted_out", "People with a new topic opt-out"), ("contacts", "Contacts checked")),
             total_from=("opt_outs",),
         ),
-        # Needs the opt-out steps in the same run and after them, so no imported contact can be sent marketing email
-        # they left in Resend.
         ImportStepSpec(
             key="contacts",
             label="Contacts",
@@ -250,7 +244,6 @@ class ResendImportProvider(ImportProvider):
             counts_as_events=True,
         ),
         new_people_step("Resend"),
-        # Last, because its slow scan can outlast the run, and the next import picks it up where it stopped.
         ImportStepSpec(
             key="contact_properties",
             label="Contact properties",
@@ -361,7 +354,6 @@ def _fetch_topics(
 
 
 def _save_topics(context: ImportContext, topics: list[dict[str, Any]]) -> SavedPage:
-    # The PostHog preferences page lists every category, so a private topic would show to every recipient.
     private = [topic for topic in topics if topic.get("visibility") == "private"]
     public = [topic for topic in topics if topic.get("visibility") != "private"]
     categories = [category for category in map(_to_category, public) if category]
@@ -419,7 +411,6 @@ def _save_suppressions(context: ImportContext, entries: list[dict[str, Any]]) ->
             invalid += 1
             continue
         source, reason = origin
-        # A hard bounce outranks another entry for the same address, because only a bounce blocks transactional email.
         if email in imported and imported[email].source == SuppressionSource.BOUNCE:
             continue
         imported[email] = ImportedSuppression(
@@ -446,7 +437,6 @@ def _timestamp(value: Any) -> datetime | None:
 
 
 def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[ImportPage]:
-    # Each list's cohort fills in one go, so the step reads every contact before it saves, and a retry reads them again.
     contacts = ContactCollector()
     unsubscribed: set[str] = set()
     read = 0
@@ -458,9 +448,7 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
             for contact in page.data
             if contact.get("unsubscribed") is True and (email := exact_email(contact.get("email")))
         )
-    # Read before the segments, whose contacts are all repeats of contacts already read.
     repeats_merged, invalid_skipped = contacts.repeats_merged, contacts.invalid_skipped
-    # The opt-out steps saw only these contacts, so a contact added to Resend later waits for the next import.
     scanned = {row["email"].lower() for row in contacts.everyone}
     segments: list[ContactList] = []
     for page in client.pages("/segments"):
@@ -493,7 +481,6 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
                 )
             )
     everyone = contacts.everyone
-    # One shared set, so a large opt-out list isn't copied once per segment.
     non_members = frozenset(unsubscribed)
     yield ImportPage(
         processed=read,
@@ -506,7 +493,6 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
                 repeats_merged=repeats_merged,
                 invalid_skipped=invalid_skipped,
             ),
-            # Unsubscribed contacts stay out of every cohort, as they do for the cohort of all contacts.
             [replace(segment, non_members=non_members) for segment in segments],
             contacts.other_spellings,
         ),
@@ -514,7 +500,6 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
 
 
 def _property_value(value: Any) -> Any:
-    # A contact's record wraps each property as {"value": ..., "type": ...}.
     return value.get("value") if isinstance(value, dict) else value
 
 
@@ -530,13 +515,9 @@ def _everyone(rows: tuple[dict[str, str], ...]) -> ContactList:
 def _fetch_contact_properties(
     client: ResendClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
-    # Only a contact's own record holds its properties, so each contact costs one request, and an account that
-    # defines none shouldn't read its whole contact list.
     if "contacts" not in context.steps or not any(page.data for page in client.pages("/contact-properties")):
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0))
         return
-    # Saving looks up each contact's person, which can take longer than reading the next page, so the reads go on
-    # meanwhile and the next save takes every page read since.
     for batch in read_ahead(
         client, client.pages("/contacts", _after(checkpoint)), partial(_read_page_properties, client)
     ):
@@ -566,7 +547,6 @@ def _read_properties(client: ResendClient, contact: dict[str, Any]) -> dict[str,
     try:
         properties = client.get(f"/contacts/{_path_part(contact['id'])}").get("properties")
     except ResendAPIError as e:
-        # The contact was deleted after the page listed it.
         if e.status_code == 404:
             return None
         raise
@@ -615,13 +595,10 @@ def _fetch_topic_opt_outs(
     client: ResendClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
     topics = [topic for page in client.pages("/topics") for topic in page.data]
-    # A contact's topic list doesn't say which topics are private, and the topics step leaves those out.
     private = {str(topic.get("id")) for topic in topics if topic.get("visibility") == "private"}
-    # Each contact costs one request, so an account without public topics shouldn't read its whole contact list.
     if all(str(topic.get("id")) in private for topic in topics):
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0))
         return
-    # A contact's topic list may leave out the name and description, so categories come from the topic itself.
     topics_by_id = {str(topic.get("id")): topic for topic in topics if topic.get("id")}
     for page in client.pages("/contacts", _after(checkpoint)):
         opted_out_of_all = _emails_opted_out_of_all(context.team_id, page.data)
@@ -651,7 +628,6 @@ def _read_topic_choices(client: ResendClient, contact: dict[str, Any]) -> list[d
     try:
         return [topic for page in client.pages(f"/contacts/{_path_part(contact['id'])}/topics") for topic in page.data]
     except ResendAPIError as e:
-        # The contact was deleted after the page listed it, so it has no choices left to import.
         if e.status_code == 404:
             return None
         raise
@@ -696,7 +672,6 @@ def _fetch_templates(
     client: ResendClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
     for page in client.pages("/templates", _after(checkpoint)):
-        # The list has no content, so each template costs one more request.
         templates = [
             client.get(f"/templates/{_path_part(template['id'])}") for template in page.data if template.get("id")
         ]
@@ -853,7 +828,6 @@ def _email_content(
 def _fetch_automations(
     client: ResendClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
-    # Automations often share templates, and each read costs one request against the customer's rate limit.
     templates: dict[str, dict[str, Any] | None] = {}
     segments: dict[str, str | None] = {}
     for page in client.pages("/automations", _after(checkpoint)):
@@ -901,7 +875,6 @@ def _template_references(automation: dict[str, Any]) -> set[str]:
 
 
 def _path_part(value: object) -> str:
-    # Resend ids go into request paths, so `/` and a bare `.` or `..` must not move the request to another endpoint.
     part = quote(str(value), safe="")
     return part.replace(".", "%2E") if part in {".", ".."} else part
 
@@ -921,7 +894,6 @@ def _read_segment_name(client: ResendClient, segment_id: str) -> str | None:
     try:
         return str(client.get(f"/segments/{_path_part(segment_id)}").get("name") or segment_id)
     except ResendAPIError as e:
-        # A step can name a deleted segment. Its draft gets a note, and the rest of the import carries on.
         if e.status_code == 404:
             return None
         raise
@@ -931,7 +903,6 @@ def _read_template(client: ResendClient, reference: str) -> dict[str, Any] | Non
     try:
         return client.get(f"/templates/{_path_part(reference)}")
     except ResendAPIError as e:
-        # A step can name a deleted template. Its draft gets a note, and the rest of the import carries on.
         if e.status_code == 404:
             return None
         raise
@@ -959,7 +930,6 @@ def _save_automations(
                 emails,
                 step_emails=_step_emails(automation, senders),
                 segments={segment_id: segments[segment_id] for segment_id in _segment_references(automation)},
-                # Automations run before the slow contact steps, so the contacts step fills the cohorts afterwards.
                 segment_members_imported="contacts" in context.steps,
             )
             counts["already_present" if result.status == "skipped" else result.status] += 1

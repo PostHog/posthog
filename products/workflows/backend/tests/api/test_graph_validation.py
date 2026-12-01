@@ -92,7 +92,7 @@ class TestValidateGraph(TestCase):
             _edge("t", "c"),
             _edge("c", "a", "branch", index=0),
             _edge("c", "b", "branch", index=1),
-            _edge("c", "x"),  # no-match fall-through
+            _edge("c", "x"),
             _edge("a", "x"),
             _edge("b", "x"),
         ]
@@ -129,7 +129,7 @@ class TestApplyGraphOperations(TestCase):
         new_actions, _ = apply_graph_operations(actions, [], ops)
         a = next(x for x in new_actions if x["id"] == "a")
         assert a["config"]["inputs"]["url"]["value"] == "new"
-        assert a["config"]["inputs"]["keep"]["value"] == "v"  # untouched sibling preserved
+        assert a["config"]["inputs"]["keep"]["value"] == "v"
 
     def test_update_action_null_leaf_deletes_key(self):
         actions = [TRIGGER, {"id": "a", "name": "a", "type": "function", "config": {"x": 1, "y": 2}}]
@@ -166,7 +166,6 @@ class TestApplyGraphOperations(TestCase):
         assert "missing an 'id'" in str(exc.value.detail)
 
     def test_remove_action_reroutes_incoming_to_first_outgoer(self):
-        # t -> a -> x ; removing a should reconnect t -> x
         actions = [TRIGGER, _fn("a"), EXIT]
         edges = [_edge("t", "a"), _edge("a", "x")]
         new_actions, new_edges = apply_graph_operations(actions, edges, [{"op": "remove_action", "id": "a"}])
@@ -195,8 +194,6 @@ class TestApplyGraphOperations(TestCase):
         assert "no matching edge" in str(exc.value.detail)
 
     def test_replace_action_edges_swaps_outgoing_and_preserves_incoming(self):
-        # c has old outgoing branch edges; replace with a fresh set. The incoming t->c edge is left intact
-        # so editing a node's branches can't orphan it when the caller only sends outgoing edges.
         actions = [TRIGGER, _cond("c", 2), _fn("a"), _fn("b"), EXIT]
         edges = [_edge("t", "c"), _edge("c", "a", "branch", index=0), _edge("c", "x")]
         ops = [
@@ -207,9 +204,7 @@ class TestApplyGraphOperations(TestCase):
             }
         ]
         _, new_edges = apply_graph_operations(actions, edges, ops)
-        # incoming edge preserved
         assert _edge("t", "c") in new_edges
-        # old outgoing replaced by the new set
         assert _edge("c", "x") not in new_edges
         assert _edge("c", "b", "branch", index=1) in new_edges
 
@@ -219,7 +214,6 @@ class TestApplyGraphOperations(TestCase):
         assert "not found" in str(exc.value.detail)
 
     def test_operations_apply_in_order(self):
-        # add an action, then update it in the same batch
         ops = [
             {"op": "add_action", "action": _fn("a")},
             {"op": "update_action", "id": "a", "patch": {"name": "renamed"}},
@@ -231,4 +225,4 @@ class TestApplyGraphOperations(TestCase):
         actions = [TRIGGER, _fn("a")]
         edges = [_edge("t", "a")]
         apply_graph_operations(actions, edges, [{"op": "update_action", "id": "a", "patch": {"name": "x"}}])
-        assert actions[1]["name"] == "a"  # original untouched
+        assert actions[1]["name"] == "a"

@@ -21,7 +21,6 @@ from products.messaging.backend.models.message_suppression import MessageSuppres
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 
-# Postgres takes at most 65,535 values in one query, so a large list is looked up and written in parts.
 LOOKUP_CHUNK_SIZE = 10_000
 
 
@@ -30,7 +29,6 @@ class ImportedSuppression:
     identifier: str
     source: SuppressionSource
     reason: str
-    # When the other tool suppressed the address, or None when it doesn't say.
     suppressed_at: datetime | None = None
     diagnostic: str | None = None
 
@@ -50,13 +48,11 @@ class ImportedCategory:
     key: str
     name: str
     description: str = ""
-    # What the preferences page shows recipients. None shows `description`, for tools that show it to recipients too.
     public_description: str | None = None
 
 
 @frozen
 class CategoryImportResult:
-    # The category id for every key, new or not. A category someone deleted is left out, so nothing opts out of it.
     ids_by_key: Mapping[str, str]
     created: int
     already_present: int
@@ -72,12 +68,10 @@ def import_suppressions(
     hard-bounce list: one team's list must not block addresses for every other team. A row someone removed stays
     removed.
     """
-    # bulk_create skips the save() that moves a child environment's rows to its parent project.
     effective_team_id = resolve_effective_team_id(team_id)
     by_identifier = {record.identifier: record for record in imported}
     suppressions = MessageSuppression.objects.for_team(effective_team_id, canonical=True)
     with transaction.atomic():
-        # The lock stops a bounce PostHog records meanwhile from being overwritten with what this read saw.
         existing = {
             row.identifier: row
             for row in suppressions.filter(identifier__in=list(by_identifier))
@@ -98,11 +92,9 @@ def import_suppressions(
                 hard_bounced_at=(record.suppressed_at or now) if record.source == SuppressionSource.BOUNCE else None,
                 created_by_id=created_by_id,
             )
-            # Sorted so concurrent imports take the unique-index locks in the same order and can't deadlock.
             for identifier, record in sorted(by_identifier.items())
             if identifier not in existing
         ]
-        # ignore_conflicts covers an address the bounce feedback inserts between the read above and this write.
         suppressions.bulk_create(new_rows, batch_size=500, ignore_conflicts=True)
         inserted = set(suppressions.filter(pk__in=[row.pk for row in new_rows]).values_list("identifier", flat=True))
 
@@ -110,7 +102,6 @@ def import_suppressions(
         newly_suppressed: list[str] = []
         for identifier, row in existing.items():
             record = by_identifier[identifier]
-            # Someone removed the address, or added it by hand and owns that row.
             if row.deleted or (row.suppressed and row.source == SuppressionSource.MANUAL):
                 continue
             bounced_at = record.suppressed_at or now
@@ -122,8 +113,6 @@ def import_suppressions(
                 newly_suppressed.append(identifier)
             elif row.reason == record.reason and not row.last_bounce_diagnostic and record.suppressed_at:
                 row.suppressed_at = record.suppressed_at
-            # A complaint row keeps its source and reason, but a bounce still stops transactional email to it, as it does
-            # when PostHog sees the bounce itself.
             elif not (record.source == SuppressionSource.BOUNCE and row.hard_bounced_at is None):
                 continue
             if record.source == SuppressionSource.BOUNCE:
@@ -185,7 +174,6 @@ def _import_opt_out_chunk(team_id: int, patches: Mapping[str, dict[str, str]], c
             for identifier, patch in sorted(patches.items())
             if identifier not in stored
         ]
-        # ignore_conflicts covers a row another request inserts after the read above. The merge below still reaches it.
         MessageRecipientPreference.objects.bulk_create(new_rows, batch_size=500, ignore_conflicts=True)
         inserted = set(preferences.filter(pk__in=[row.pk for row in new_rows]).values_list("identifier", flat=True))
 
@@ -196,7 +184,6 @@ def _import_opt_out_chunk(team_id: int, patches: Mapping[str, dict[str, str]], c
             patch = patches[row.identifier]
             if row.deleted or all(key in current for key in patch):
                 continue
-            # The stored side wins, so a choice already made here is kept.
             row.preferences = {**patch, **current}
             row.updated_at = now
             merged.append(row)

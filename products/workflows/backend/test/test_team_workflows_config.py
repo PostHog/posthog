@@ -138,13 +138,9 @@ class TestTeamWorkflowsConfig(APIBaseTest):
             self.url, {"workflows_config": {"capture_workflows_engagement_events": "yes please"}}
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        # DRF nested-serializer validation surfaces the inner field path, not the parent name.
         assert response.json()["attr"] == "workflows_config__capture_workflows_engagement_events"
 
     def test_patch_ignores_unknown_keys_in_workflows_config(self) -> None:
-        # ModelSerializer silently drops fields not in Meta.fields — this regression-tests that
-        # behaviour so we notice if a future serializer change starts rejecting unknown keys
-        # (which would break clients that send forward-compatible payloads).
         response = self.client.patch(
             self.url, {"workflows_config": {"capture_workflows_engagement_events": True, "future_flag": "ignored"}}
         )

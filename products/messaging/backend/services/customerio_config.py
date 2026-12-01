@@ -68,10 +68,8 @@ def import_from_customerio(team_id: int, app_api_key: str | None, created_by_id:
     save_app_integration(team_id, api_key, created_by_id)
     config = OptOutSyncConfig.objects.get(team_id=team_id)
 
-    # Run import synchronously
     result = CustomerIOImportService(team_id=team_id, api_key=api_key, created_by_id=created_by_id).import_api_data()
 
-    # Persist import result (success or failure)
     if result.get("status") == "completed":
         config.app_import_result = {
             "status": "completed",
@@ -231,7 +229,6 @@ def remove_track_config(team_id: int) -> None:
 
 
 def import_preferences_csv(team_id: int, csv_file: IO[bytes], created_by_id: int | None) -> dict[str, Any]:
-    # Process CSV synchronously (should be fast enough for reasonable file sizes)
     result = CustomerIOImportService(
         team_id=team_id, api_key=None, created_by_id=created_by_id
     ).process_preferences_csv(csv_file)

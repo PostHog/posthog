@@ -30,9 +30,6 @@ import jwt
 PUSH_IDENTITY_TOKEN_AUDIENCE = "posthog:push_identity"
 _ASYMMETRIC_ALGORITHM = "ES256"
 
-# Short TTL: the token only needs to survive the round trip from the customer's backend, through the
-# app, to the registration call. Keeping it small bounds the replay window (a replay can only re-assert
-# the same (distinct_id, app_id) binding the legitimate user already holds, so the value is low anyway).
 DEFAULT_TTL = timedelta(minutes=5)
 
 
@@ -86,13 +83,8 @@ def _decode_matches(token: str, key: str, distinct_id: str, app_id: str) -> bool
             key,
             algorithms=[_ASYMMETRIC_ALGORITHM],
             audience=PUSH_IDENTITY_TOKEN_AUDIENCE,
-            # Require exp explicitly: PyJWT only checks expiry when the claim is present, so without
-            # this a token minted (by an external signer) with no exp would never expire.
             options={"require": ["exp"]},
         )
     except jwt.PyJWTError:
-        # PyJWTError covers both InvalidTokenError (bad/expired/wrong-signature token) and InvalidKeyError
-        # (the key can't be used with this algorithm, e.g. a non-P-256 EC key against ES256). Treat every
-        # such case as "not verified" and fail closed, rather than letting InvalidKeyError 500 the endpoint.
         return False
     return payload.get("sub") == distinct_id and payload.get("app_id") == app_id

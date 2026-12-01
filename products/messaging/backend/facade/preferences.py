@@ -40,7 +40,6 @@ class RecipientPreferences:
     id: UUID
     identifier: str
     updated_at: datetime
-    # Category id (or the reserved `$all` key) to OPTED_IN, OPTED_OUT or NO_PREFERENCE.
     preferences: dict[str, Any]
 
 
@@ -115,9 +114,7 @@ class TopicsNotFound(Exception):
 @frozen
 class TopicPreferences:
     identifier: str
-    # True when the recipient opted back in to all marketing, False when opted out, None when never set.
     all_marketing: bool | None
-    # Topic key to True (opted in) or False (opted out), for every live topic with a stored choice.
     topics: dict[str, bool]
 
 

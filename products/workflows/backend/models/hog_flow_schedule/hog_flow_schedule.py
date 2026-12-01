@@ -4,7 +4,6 @@ from posthog.models.utils import RootTeamMixin, UUIDTModel
 
 from products.workflows.backend.facade.enums import HogFlowScheduleStatus
 
-# Trigger types that use HogFlowSchedule for recurring execution
 SCHEDULED_TRIGGER_TYPES = ("batch", "schedule")
 
 
@@ -22,7 +21,7 @@ class HogFlowSchedule(RootTeamMixin, UUIDTModel):
     rrule = models.TextField()
     starts_at = models.DateTimeField()
     timezone = models.CharField(max_length=64, default="UTC")
-    variables = models.JSONField(default=dict)  # {key: value} overrides, merged with HogFlow defaults at execution
+    variables = models.JSONField(default=dict)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE.value)
     next_run_at = models.DateTimeField(null=True, blank=True, db_index=True)
 

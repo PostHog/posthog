@@ -23,7 +23,6 @@ class WorkflowIdea(TeamScopedRootMixin, UUIDModel):
 
     class Meta:
         constraints = [
-            # Suggesting the same idea twice to one project would undo a dismissal.
             models.UniqueConstraint(fields=["team", "key"], name="unique_workflow_idea_key"),
             models.CheckConstraint(condition=~models.Q(key=""), name="workflow_idea_key_not_blank"),
         ]
@@ -31,7 +30,6 @@ class WorkflowIdea(TeamScopedRootMixin, UUIDModel):
             models.Index(fields=["team", "status"], name="workflow_idea_status_idx"),
         ]
 
-    # db_constraint=False: a real FK constraint to a hot table takes a parent-table lock on creation.
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
 
     key = models.CharField(max_length=200, help_text="Stable name of the idea within the project.")
@@ -80,5 +78,4 @@ class WorkflowIdea(TeamScopedRootMixin, UUIDModel):
 
 
 def _project_id(team: "Team") -> int:
-    # The idea's team is rewritten to the parent on save, while the workflow keeps its environment.
     return team.parent_team_id or team.id

@@ -35,8 +35,6 @@ def fold_email_totals_by_flow(
     plain string.
     """
     source_ids = [source_id for source_id in totals_by_source if looks_like_uuid(source_id)]
-    # Only names are needed and HogFlow rows are wide (full step graphs in edges/actions/draft), so
-    # don't hydrate model instances for an uncapped id list.
     names_by_flow_id = {
         str(flow_id): name or "" for flow_id, name in flows.filter(id__in=source_ids).values_list("id", "name")
     }

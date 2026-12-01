@@ -17,8 +17,6 @@ logger = logging.getLogger(__name__)
 LOOKUP_TIMEOUT_SECONDS = 3
 CACHE_SECONDS = 60 * 60
 
-# Matched as substrings of SPF include targets and DKIM CNAME targets. Customer.io sends through
-# Mailgun, so its domains often show up as Mailgun here.
 _TOOLS_BY_TARGET_MARKER: tuple[tuple[str, str], ...] = (
     ("customeriomail.com", "Customer.io"),
     ("mcsv.net", "Mailchimp"),
@@ -45,8 +43,6 @@ def detect_existing_email_tools(
     return list(dict.fromkeys(tools))
 
 
-# An empty p= tag carries no key. It revokes a key, and domains that send no mail publish one for every
-# selector under a wildcard *._domainkey name, so its presence alone does not mean Resend signs for the domain.
 def _has_dkim_key(record: str) -> bool:
     for tag in record.split(";"):
         name, _, value = tag.partition("=")
@@ -65,14 +61,12 @@ def lookup_existing_email_tools(root_domain: str) -> list[str]:
     return _lookup(root_domain).tools
 
 
-# A lookup without an answer cannot tell "no tool" from "unknown", so this answers None for it.
 def lookup_existing_email_tools_when_answered(root_domain: str) -> list[str] | None:
     lookup = _lookup(root_domain)
     return lookup.tools if lookup.every_lookup_answered else None
 
 
 def _lookup(root_domain: str) -> _ToolLookup:
-    # Versioned so that a change to the detection rules is not answered from an entry the old rules cached.
     cache_key = f"existing_email_tools:v2:{root_domain}"
     cached = cache.get(cache_key)
     if cached is not None:
@@ -80,8 +74,6 @@ def _lookup(root_domain: str) -> _ToolLookup:
 
     if is_cloud() and (oob_domain := matched_oob_domain(root_domain)) is not None:
         logger.info("security.oob_domain_seen domain=%s guard=existing_email_tools", oob_domain)
-        # The lookup alone confirms the path to whoever runs the collaborator, so the name is
-        # refused rather than resolved. No tool is reported for it.
         return _ToolLookup(tools=[], every_lookup_answered=False)
     resolver = dns.resolver.Resolver()
     resolver.lifetime = LOOKUP_TIMEOUT_SECONDS
@@ -98,7 +90,6 @@ def _lookup(root_domain: str) -> _ToolLookup:
         resend_dkim_records=_txt_values(answers[_RESEND_DKIM_SELECTOR]),
     )
     every_lookup_answered = all(answer is not None for answer in answers.values())
-    # A lookup without an answer says nothing about the domain, so the next check asks again.
     if every_lookup_answered:
         cache.set(cache_key, tools, CACHE_SECONDS)
     return _ToolLookup(tools=tools, every_lookup_answered=every_lookup_answered)

@@ -142,7 +142,6 @@ class TestConversionGoalsRecordedOnSave(APIBaseTest):
             flow_id = self._create(self._event_goal("purchase"))
         assert sorted(self._goals(flow_id)) == ["purchase"]
         assert self._goals(flow_id)["purchase"].event_names == ["purchase"]
-        # A workflow saved before goals were recorded: the edit still keeps the goal its runs hold.
         HogFlowConversionGoal.objects.unscoped().filter(hog_flow_id=flow_id).delete()
 
         with time_machine.travel("2026-11-02T10:00:00Z", tick=False):
@@ -157,7 +156,6 @@ class TestConversionGoalsRecordedOnSave(APIBaseTest):
         assert goals["signup"].last_live_at.isoformat() == "2026-11-03T10:00:00+00:00"
         assert goals["purchase"].last_live_at.isoformat() == "2026-11-02T10:00:00+00:00"
 
-        # Paused, the workflow starts no runs, so a goal edited in now is not one a run can hold.
         self._patch(flow_id, {"conversion": self._event_goal("trial")})
         assert sorted(self._goals(flow_id)) == ["purchase", "signup"]
 
@@ -210,7 +208,6 @@ class TestConversionGoalsRecordedOnSave(APIBaseTest):
             for _ in range(2):
                 call_command("backfill_hog_flow_conversion_goals", "--live-run", stdout=StringIO())
                 active_goals, paused_goals = self._goals(active_id), self._goals(paused_id)
-                # The current goal of an active workflow is live now; any other goal stopped by its last change.
                 assert {name: goal.last_live_at.isoformat() for name, goal in active_goals.items()} == {
                     "signup": "2026-11-20T00:00:00+00:00",
                     "purchase": "2026-06-01T00:00:00+00:00",

@@ -83,7 +83,6 @@ class TestWorkflowClassificationsAPI(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN
         decide.assert_not_called()
 
-    # The step sends a null model when the author never opened the picker.
     @parameterized.expand(
         [
             ("model_omitted", {}, DEFAULT_DECISION_MODEL),
@@ -107,7 +106,6 @@ class TestWorkflowClassificationsAPI(APIBaseTest):
         assert sent.team_id == self.team.id
         assert sent.privacy_mode is True
         assert sent.model == expected_model
-        # User text stays in the state, never in the instructions.
         assert sent.state == {"subject": "Buy SEO"}
         assert sent.questions == {
             "category": DecisionQuestion(

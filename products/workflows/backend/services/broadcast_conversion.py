@@ -120,7 +120,6 @@ def list_broadcast_conversion_candidates(
         offset += len(page)
         page = [flow for flow in page if _joins_in_order(flow, flow._trigger_id, flow._email_id, flow._exit_id)]
         if user_access_control is not None:
-            # Converting needs editor access, so a workflow the caller can only view is not offered.
             user_access_control.preload_object_access_controls(cast("list[models.Model]", page))
             page = [
                 flow
@@ -140,8 +139,6 @@ def convert_workflow_to_broadcast(*, team_id: int, hog_flow_id: UUID, actor: Wor
         before = field_values(flow)
         flow.origin_product = HogFlow.OriginProduct.BROADCASTS
         flow.updated_at = timezone.now()
-        # A queryset update skips the worker reload that save() sends, since the owner does not change how
-        # the workflow runs.
         HogFlow.objects.filter(team_id=team_id, pk=hog_flow_id).update(
             origin_product=flow.origin_product, updated_at=flow.updated_at
         )

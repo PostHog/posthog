@@ -22,13 +22,10 @@ import requests
 from posthog.dataclasses import frozen
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
 
-# SendGrid's documented maximum for the suppression lists.
 SUPPRESSION_PAGE_SIZE = 500
 TEMPLATE_PAGE_SIZE = 200
-# Each endpoint has its own limit that SendGrid doesn't publish, and the customer's live sending shares the account.
 REQUESTS_PER_SECOND = 2
 MAX_RATE_LIMIT_WAITS = 5
-# A long import sees the odd timeout or 5xx. Retrying here keeps them from using up the whole step's retries.
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
 MAX_RATE_LIMIT_WAIT_SECONDS = 120
@@ -38,9 +35,7 @@ DEFAULT_TIMEOUT_SECONDS = 30
 MAX_RESPONSE_BYTES = 100 * 1024 * 1024
 RESPONSE_CHUNK_BYTES = 1024 * 1024
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
-# An export holds a few hundred bytes per contact, so this fits more contacts than one import takes.
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
-# Each read of a download has the request timeout, so a server that trickles bytes needs a total limit too.
 MAX_DOWNLOAD_SECONDS = 30 * 60
 DOWNLOAD_TOO_LARGE_MESSAGE = (
     "SendGrid's contact export is larger than one import takes. Upload your people as a CSV file instead."
@@ -84,7 +79,6 @@ class SendGridRateLimited(SendGridAPIError):
 @frozen
 class SendGridPage:
     data: list[Any]
-    # Where the next page starts, or None on the last page. An int for offset paging, a string for token paging.
     next_position: str | int | None
 
 
@@ -134,7 +128,6 @@ class SendGridClient:
                 query["page_token"] = token
             body = self.get(path, query)
             data = body.get("result") if isinstance(body, dict) else None
-            # An account with nothing of a kind, such as no Single Sends, gets `"result": null` instead of `[]`.
             if data is None and isinstance(body, dict) and "result" in body:
                 data = []
             if not isinstance(data, list):
@@ -157,7 +150,6 @@ class SendGridClient:
     @contextmanager
     def download(self, url: str) -> Iterator[IO[bytes]]:
         """A file SendGrid links to, unpacked, as a temporary file. The API key never goes with it."""
-        # SendGrid's links are https. A stand-in for SendGrid in development serves its files from the API's own host.
         local = (settings.DEBUG or settings.TEST) and url.startswith(f"{self._base_url}/")
         try:
             scheme = urlparse(url).scheme
@@ -180,7 +172,6 @@ class SendGridClient:
 
     def _save_file(self, url: str, file: IO[bytes], pinned: bool) -> None:
         deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
-        # The link itself grants access to the contacts, so no message or chained exception holds it.
         try:
             with pinned_session(url) if pinned else requests.Session() as session:
                 with session.get(
@@ -192,16 +183,11 @@ class SendGridClient:
                 ) as response:
                     if response.status_code >= 500:
                         raise SendGridDownloadIncomplete(f"SendGrid's file returned HTTP {response.status_code}.")
-                    # A redirect isn't followed, and its body isn't the file.
                     if not 200 <= response.status_code < 300:
                         raise SendGridAPIError(
                             f"SendGrid's file returned HTTP {response.status_code}.", status_code=response.status_code
                         )
                     size = 0
-                    # The bytes as sent, because requests neither limits what it unpacks nor notices a body that ends
-                    # before its stated length.
-                    # urllib3 waits for a whole chunk. The standard library's read1 returns what has arrived, so a server
-                    # that trickles bytes still meets the deadline.
                     while chunk := response.raw._original_response.read1(DOWNLOAD_CHUNK_BYTES):
                         size += len(chunk)
                         if size > MAX_DOWNLOAD_BYTES:
@@ -224,7 +210,6 @@ class SendGridClient:
         self, method: str, path: str, params: dict[str, Any] | None = None, body: dict[str, Any] | None = None
     ) -> Any:
         waits = 0
-        # A client that doesn't wait out a rate limit, like the key check, doesn't retry either.
         retries_left = MAX_TRANSIENT_RETRIES if self._max_rate_limit_waits else 0
         while True:
             self._pace()
@@ -248,10 +233,8 @@ class SendGridClient:
                     time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (MAX_TRANSIENT_RETRIES - retries_left + 1))
                     retries_left -= 1
                     continue
-                # The exception text can hold the request's details, so only its type leaves this function.
                 raise SendGridAPIError(f"Couldn't reach SendGrid ({type(e).__name__}).") from None
             if response.status_code == 429 or (response.status_code >= 500 and retries_left):
-                # A response that is retried is never read, so its connection goes back now.
                 response.close()
             if response.status_code == 429:
                 if waits >= self._max_rate_limit_waits:
@@ -267,7 +250,6 @@ class SendGridClient:
             try:
                 return _parse(response, path)
             except requests.RequestException as e:
-                # The body arrives after the headers, so a connection that drops while it streams is retried too.
                 if retries_left:
                     time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (MAX_TRANSIENT_RETRIES - retries_left + 1))
                     retries_left -= 1
@@ -321,7 +303,6 @@ def _unpacked(packed: IO[bytes], unpacked: IO[bytes]) -> IO[bytes]:
 
 
 def _next_page_token(body: dict[str, Any]) -> str | None:
-    # Only the token leaves the response. PostHog never requests a URL SendGrid sends, because the key would go with it.
     next_url = (body.get("_metadata") or {}).get("next")
     if not isinstance(next_url, str) or not next_url:
         return None
@@ -336,9 +317,7 @@ def _seconds_until_reset(response: requests.Response) -> float:
         reset = float(response.headers.get("X-RateLimit-Reset", ""))
     except ValueError:
         return DEFAULT_RATE_LIMIT_WAIT_SECONDS
-    # Most endpoints send a Unix time, and the suppression lists send the seconds left in the window.
     wait = reset if reset < RELATIVE_RESET_LIMIT_SECONDS else reset - time.time()
-    # A reset already in the past means the clocks disagree, so wait a moment rather than not at all.
     return min(max(wait, 1.0), MAX_RATE_LIMIT_WAIT_SECONDS)
 
 
@@ -351,7 +330,6 @@ def _parse(response: requests.Response, path: str) -> Any:
     if not response.ok:
         raise SendGridAPIError(f"SendGrid returned HTTP {status}.", status_code=status)
     body = bytearray()
-    # A group's unsubscribes come in one response with no paging, so its size is capped while it downloads.
     for chunk in response.iter_content(RESPONSE_CHUNK_BYTES):
         body += chunk
         if len(body) > MAX_RESPONSE_BYTES:

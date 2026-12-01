@@ -40,7 +40,6 @@ class Command(BaseCommand):
         waiting = waiting_premade_count(team.id)
         if waiting:
             return f"skipped, {waiting} ideas already waiting"
-        # The draft check reads team-scoped rows, and a command has no request to set the team.
         with team_scope(team.id):
             result = prepare_premade_ideas(
                 team=team,

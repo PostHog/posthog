@@ -38,7 +38,6 @@ def _signed_headers(
     return {
         "webhook-id": webhook_id,
         "webhook-timestamp": timestamp,
-        # Supabase joins the signatures with ", ".
         "webhook-signature": ", ".join(signatures),
     }
 
@@ -128,7 +127,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
                 [("current@example.com", "123456", "hash-plain")],
             ),
             (
-                # Secure email change: Supabase swaps the hashes, so the current address gets the `_new` one.
                 "secure_email_change",
                 _payload("email_change", token_new="654321", token_hash_new="hash-new"),
                 [("current@example.com", "123456", "hash-new"), ("new@example.com", "654321", "hash-plain")],
@@ -138,17 +136,13 @@ class TestSupabaseAuthEmails(APIBaseTest):
                 _payload("email_change"),
                 [("new@example.com", "123456", "hash-plain")],
             ),
-            # Reauthentication has no verify link, only the code.
             ("reauthentication", _payload("reauthentication"), [("current@example.com", "123456", "hash-plain")]),
-            # An unmapped notification is skipped rather than failing the user's request.
             ("unmapped_notification", _payload("password_changed_notification"), []),
-            # The alert goes to the replaced address, so the owner hears about a takeover.
             (
                 "email_changed_notification",
                 _payload("email_changed_notification", user_email="new@example.com", old_email="current@example.com"),
                 [("current@example.com", "123456", "hash-plain")],
             ),
-            # A phone-only user adding an email has no current address.
             (
                 "phone_only_email_change",
                 _payload("email_change", user_email=""),
@@ -160,7 +154,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
         mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "invocation-1"})
 
         response = self._post_hook(payload)
-        # Supabase retries with a new webhook id, so the sends must still share their idempotency keys.
         retry = self._post_hook(payload, webhook_id="msg_2")
 
         assert response.status_code == retry.status_code == status.HTTP_200_OK, response.json()
@@ -169,7 +162,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
         sent, resent = calls[: len(expected)], calls[len(expected) :]
         assert [(s["to"], s["variables"]["token"], s["variables"]["token_hash"]) for s in sent] == expected
         assert [s["idempotency_key"] for s in resent] == [s["idempotency_key"] for s in sent]
-        # Supabase drops the hook after 5 seconds, so no send may wait longer than the shared budget.
         assert all(call.kwargs["timeout"] <= SEND_BUDGET_SECONDS for call in mock_post.call_args_list)
         action = payload["email_data"]["email_action_type"]
         for index, (send, (_to, _token, token_hash)) in enumerate(zip(sent, expected)):
@@ -182,7 +174,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
                 "&redirect_to=https%3A%2F%2Fapp.example.com%2Fwelcome%3Ffrom%3Demail"
             )
             assert send["variables"]["user_metadata"] == {"first_name": "Jane"}
-        # Only failures are tracked, so the event volume doesn't grow with the customer's traffic.
         assert not any(c.kwargs.get("event") == "supabase auth email hook" for c in capture.call_args_list)
 
     @parameterized.expand(
@@ -213,7 +204,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
             ("wrong_secret", "signup", {"key": b"x" * 32}, {}, None, 401, "other"),
             ("no_template_for_the_email", "signup", {}, {"templates": {}}, None, 400, "signup"),
             ("no_project_url", "signup", {}, {"supabase_url": ""}, None, 400, "signup"),
-            # The payload names the email type, so an unknown one is reported as "other".
             ("unknown_email_type", "made_up_type", {}, {}, None, 400, "other"),
             ("over_quota", "signup", {}, {}, 429, 429, "signup"),
             ("pipeline_down", "signup", {}, {}, 500, 503, "signup"),
@@ -242,7 +232,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
 
         response = self._post_hook(_payload(action), **sign_with)
 
-        # Supabase only passes our message on when it comes with a 200. An unverified request still gets a 401.
         assert response.status_code == (401 if expected_code == 401 else 200)
         assert response.json()["error"]["http_code"] == expected_code
         assert response.json()["error"]["message"]
@@ -252,7 +241,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
             for c in capture.call_args_list
             if c.kwargs.get("event") == "supabase auth email hook"
         ]
-        # An unverified request could come from anyone, so it records no usage for the team.
         assert [(e["status"], e["email_action_type"]) for e in hook_events] == (
             [] if expected_code == 401 else [(expected_code, reported_action)]
         )
@@ -299,7 +287,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
             "reauthentication",
             "email_changed_notification",
         }
-        # Mapped types keep their template.
         assert templates["signup"] == str(self.template.id)
         created = MessageTemplate.objects.filter(team=self.team, name__startswith="Supabase: ")
         assert created.count() == 3
@@ -307,7 +294,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
         for template in created:
             design = template.content["email"]["design"]
             assert validate_design(design) == []
-            # Native blocks, so each part opens on its own in the editor rather than as one raw HTML block.
             block_types = [c["type"] for c in design["body"]["rows"][0]["columns"][0]["contents"]]
             assert "html" not in block_types and "heading" in block_types
 
@@ -319,11 +305,9 @@ class TestSupabaseAuthEmails(APIBaseTest):
             {"name": AvailableFeature.ACCESS_CONTROL, "key": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        # Admins bypass object-level access, so the check needs a plain member.
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         restricted = self._template("Supabase invite")
-        # The creator of a workflow keeps access to it, so another user creates this one.
         make_transactional(self.team.id, restricted.id, user_id=None, from_integration_id=None)
         restricted.refresh_from_db()
         AccessControl.objects.create(
@@ -337,7 +321,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
         denied_mapping = self.client.patch(self.settings_url, {"templates": mapped}, format="json")
         self.config.templates = mapped
         self.config.save()
-        # Once an admin maps it, a new secret would let the member sign hook calls that send it.
         denied_secret = self.client.patch(self.settings_url, {"hook_secret": HOOK_SECRET}, format="json")
 
         assert denied_mapping.status_code == status.HTTP_403_FORBIDDEN, denied_mapping.json()
@@ -351,7 +334,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
         flag_calls = [c for c in flag.call_args_list if c.args[0] == SUPABASE_AUTH_EMAILS_FLAG]
         assert [c.args[1] for c in flag_calls] == [str(self.user.distinct_id)]
         assert flag_calls[0].kwargs["person_properties"]["organization_id"] == str(self.team.organization_id)
-        # A connected project's sign-ups must not break when the flag rolls back.
         assert self._post_hook(_payload("signup")).json() == {}
         assert mock_post.called
 
@@ -395,7 +377,6 @@ class TestSupabaseAuthEmails(APIBaseTest):
         assert starter.status_code == status.HTTP_200_OK, starter.json()
         assert starter.json()["templates"]["signup"] != str(self.template.id)
 
-    # While a secret rotates, Supabase signs with each one, so the stored secret can sign either position.
     @parameterized.expand([("stored_secret_last", True), ("stored_secret_first", False)])
     def test_accepts_a_header_signed_with_an_old_and_a_new_secret(self, mock_post, _flag, _capture, _name, other_first):
         mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "invocation-1"})

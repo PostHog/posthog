@@ -34,14 +34,11 @@ class TestSESProvider(TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # Patch boto3.client for all tests in this class. addClassCleanup ensures the patch
-        # is stopped after the class finishes, so it doesn't leak into other test classes.
         patcher = patch("products.workflows.backend.providers.ses.boto3.client")
         cls.boto3_client_patcher = patcher
         cls.mock_boto3_client = patcher.start()
         cls.addClassCleanup(patcher.stop)
 
-        # These tests fake DNS by replacing `Resolver`, which the zone lookup behind the apex SPF check cannot run against.
         spf_patcher = patch(
             "products.workflows.backend.providers.ses.find_published_records",
             return_value=PublishedRecords(records=frozenset()),
@@ -49,7 +46,6 @@ class TestSESProvider(TestCase):
         spf_patcher.start()
         cls.addClassCleanup(spf_patcher.stop)
 
-        # Set up a default mock client with safe return values
         mock_client_instance = cls.mock_boto3_client.return_value
         mock_client_instance.list_identities.return_value = {"Identities": []}
         mock_client_instance.delete_identity.return_value = None
@@ -60,7 +56,6 @@ class TestSESProvider(TestCase):
         mock_client_instance.get_caller_identity.return_value = {"Account": "123456789012"}
 
     def setUp(self):
-        # Remove all domains from SES (mocked)
         ses_provider = SESProvider()
         if TEST_DOMAIN in ses_provider.ses_client.list_identities()["Identities"]:
             ses_provider.delete_identity(TEST_DOMAIN)
@@ -82,12 +77,10 @@ class TestSESProvider(TestCase):
         mock_resolver_cls.return_value.resolve.side_effect = dns.resolver.NXDOMAIN()
         provider = SESProvider()
 
-        # Mock the SES and SESv2 clients on the provider instance
         with (
             patch.object(provider, "ses_client") as mock_ses_client,
             patch.object(provider, "ses_v2_client") as mock_ses_v2_client,
         ):
-            # Mock the verification attributes to return a success status
             mock_ses_client.get_identity_verification_attributes.return_value = {
                 "VerificationAttributes": {
                     TEST_DOMAIN: {
@@ -97,24 +90,19 @@ class TestSESProvider(TestCase):
                 }
             }
 
-            # Mock DKIM attributes to return a success status
             mock_ses_client.get_identity_dkim_attributes.return_value = {
                 "DkimAttributes": {TEST_DOMAIN: {"DkimVerificationStatus": "Success"}}
             }
 
-            # Mock the domain verification and DKIM setup calls
             mock_ses_client.verify_domain_identity.return_value = {"VerificationToken": "test-token-123"}
             mock_ses_client.verify_domain_dkim.return_value = {"DkimTokens": ["token1", "token2", "token3"]}
 
-            # Mock tenant client methods
             mock_ses_v2_client.create_tenant.return_value = {}
             mock_ses_v2_client.get_caller_identity.return_value = {"Account": "123456789012"}
             mock_ses_v2_client.create_tenant_resource_association.return_value = {}
 
             provider.create_email_domain(TEST_DOMAIN, mail_from_subdomain="mail", team_id=1)
 
-            # Attributed sends fail unless every referenced resource is tenant-associated, so the
-            # configuration set must be associated alongside the identity.
             associated = {
                 call.kwargs["ResourceArn"]
                 for call in mock_ses_v2_client.create_tenant_resource_association.call_args_list
@@ -126,8 +114,6 @@ class TestSESProvider(TestCase):
                 EmailIdentity=TEST_DOMAIN, EmailForwardingEnabled=False
             )
 
-            # An unprovisioned config set must not fail the customer's add-domain request —
-            # only the identity association (self-created above) is allowed to raise.
             def fail_config_set_associations(TenantName: str, ResourceArn: str) -> dict:
                 if "configuration-set" in ResourceArn:
                     raise ClientError({"Error": {"Code": "NotFoundException"}}, "CreateTenantResourceAssociation")
@@ -136,7 +122,6 @@ class TestSESProvider(TestCase):
             mock_ses_v2_client.create_tenant_resource_association.side_effect = fail_config_set_associations
             provider.create_email_domain(TEST_DOMAIN, mail_from_subdomain="mail", team_id=1)
 
-            # The configuration sets already report bounces, so a forwarding failure must not fail it either.
             mock_ses_v2_client.put_email_identity_feedback_attributes.side_effect = ClientError(
                 {"Error": {"Code": "TooManyRequestsException"}}, "PutEmailIdentityFeedbackAttributes"
             )
@@ -157,36 +142,27 @@ class TestSESProvider(TestCase):
         mock_resolver_cls.return_value.resolve.side_effect = dns.resolver.NXDOMAIN()
         provider = SESProvider()
 
-        # Mock the SES client on the provider instance
         with (
             patch.object(provider, "ses_client") as mock_ses_client,
         ):
-            # Mock the verification attributes to return a non-success status
             mock_ses_client.get_identity_verification_attributes.return_value = {
                 "VerificationAttributes": {
                     TEST_DOMAIN: {
-                        "VerificationStatus": "Pending",  # Non-success status
+                        "VerificationStatus": "Pending",
                         "VerificationToken": "test-token-123",
                     }
                 }
             }
 
-            # Mock DKIM attributes to return a non-success status
             mock_ses_client.get_identity_dkim_attributes.return_value = {
-                "DkimAttributes": {
-                    TEST_DOMAIN: {
-                        "DkimVerificationStatus": "Pending"  # Non-success status
-                    }
-                }
+                "DkimAttributes": {TEST_DOMAIN: {"DkimVerificationStatus": "Pending"}}
             }
 
-            # Mock the domain verification and DKIM setup calls
             mock_ses_client.verify_domain_identity.return_value = {"VerificationToken": "test-token-123"}
             mock_ses_client.verify_domain_dkim.return_value = {"DkimTokens": ["token1", "token2", "token3"]}
 
             result = provider.verify_email_domain(TEST_DOMAIN, mail_from_subdomain="mail", team_id=1)
 
-        # Should return pending status with DNS records
         assert result == {
             "status": "pending",
             "dnsRecords": [
@@ -284,7 +260,6 @@ class TestSESProvider(TestCase):
         if dmarc:
             dns_zone.publish_txt(f"_dmarc.{TEST_DOMAIN}", *dmarc)
 
-        # Patch the SES client to return 'Success' for both verification and DKIM
         with (
             patch("products.workflows.backend.providers.ses.find_published_records", find_published_records),
             dns_zone.installed(),
@@ -361,7 +336,6 @@ class TestSESProvider(TestCase):
 
             result = provider.verify_email_domain(TEST_DOMAIN, mail_from_subdomain="mail", team_id=1)
 
-        # DkimVerificationStatus=Failed always produces overall "failed", regardless of per-record DNS state
         assert result["status"] == "failed"
         dkim_records = [r for r in result["dnsRecords"] if r["type"] == "dkim"]
         assert len(dkim_records) == 3
@@ -428,7 +402,7 @@ class TestSESResponseShapeContract(TestCase):
                 "ResourceTenants": [
                     {"TenantName": "team-1", "TenantId": "t1", "ResourceArn": "arn"},
                     {"TenantName": "team-2", "TenantId": "t2", "ResourceArn": "arn"},
-                    {"TenantId": "t3", "ResourceArn": "arn"},  # TenantName is NotRequired in the SDK
+                    {"TenantId": "t3", "ResourceArn": "arn"},
                 ],
                 "ResponseMetadata": {},
             }
@@ -436,8 +410,6 @@ class TestSESResponseShapeContract(TestCase):
         assert tenants == {"team-1", "team-2"}
 
     def test_delete_identity_removes_tenant_associations_first(self):
-        # SES rejects DeleteIdentity while tenant associations exist, so the
-        # associations must be removed before the identity delete is attempted.
         provider = SESProvider()
         with (
             override_settings(SES_REGION="us-east-1"),
@@ -501,7 +473,6 @@ class TestGetTenantReputation(TestCase):
         self.mock_client.get_reputation_entity.return_value = {
             "ReputationEntity": {
                 "ReputationImpact": "HIGH",
-                # The aggregate folds in customer-managed pauses, so it must win over GetTenant's status
                 "SendingStatusAggregate": "DISABLED",
             }
         }
@@ -509,8 +480,6 @@ class TestGetTenantReputation(TestCase):
             {
                 "Recommendations": [
                     {"Type": "BOUNCE", "Impact": "HIGH", "Description": "Bounce rate too high", "Status": "OPEN"},
-                    # Resolved findings come back too (STATUS can't be combined with RESOURCE_ARN
-                    # in the AWS-side filter) and must be dropped locally
                     {"Type": "SPF", "Impact": "LOW", "Description": "Fixed already", "Status": "FIXED"},
                 ],
                 "NextToken": "page-2",
@@ -527,7 +496,6 @@ class TestGetTenantReputation(TestCase):
             ("BOUNCE", "HIGH", "Bounce rate too high"),
             ("DKIM", "LOW", "Set up DKIM"),
         ]
-        # Both pages were requested, scoped to this tenant's ARN (OPEN is filtered locally)
         first_call, second_call = self.mock_client.list_recommendations.call_args_list
         assert first_call.kwargs["Filter"] == {"RESOURCE_ARN": self.TENANT_ARN}
         assert second_call.kwargs["NextToken"] == "page-2"
@@ -582,7 +550,6 @@ class TestGetAccountReputation(TestCase):
             ("DMARC", "HIGH", "identity"),
             ("COMPLAINT", "HIGH", "account"),
         ]
-        # The listing must be account-wide with OPEN filtered server-side, and walk every page
         first_call, second_call = self.mock_client.list_recommendations.call_args_list
         assert first_call.kwargs["Filter"] == {"STATUS": "OPEN"}
         assert first_call.kwargs["PageSize"] == 100
@@ -659,9 +626,6 @@ class TestGetIdentityIspMetrics(TestCase):
         assert rows[0].delivery_rate == 0.7
 
     def test_a_partial_query_failure_leaves_the_other_metrics_intact(self):
-        # SES reports per-query failures in Errors while still returning Results. Logging one used
-        # to raise KeyError, because "message" is reserved on LogRecord, so a single failed query
-        # took down the whole breakdown instead of understating one metric.
         def respond(Queries):
             return {
                 "Results": [
@@ -678,18 +642,12 @@ class TestGetIdentityIspMetrics(TestCase):
 
         self.mock_client.batch_get_metric_data.side_effect = lambda Queries: respond(Queries)
 
-        # assertLogs raises the level so the record is actually built. Without it the warning is
-        # gated out under pytest and never reaches makeRecord, which is how the reserved-key crash
-        # stayed invisible in tests while failing in production, where WARNING is enabled.
         with self.assertLogs("products.workflows.backend.providers.ses", level="WARNING") as logs:
             rows = self.provider.get_identity_isp_metrics([TEST_DOMAIN], window_days=30, isps=["Gmail"])
 
         assert any("SES metric query failed" in line for line in logs.output)
         assert [row.isp for row in rows] == ["Gmail"]
         assert rows[0].emails_sent == 100
-        # The provider stays, because SEND answered and its volume is known. The rates behind the
-        # failed queries are reported as missing: zero would read as a real measurement, and a 0%
-        # complaint rate is the most reassuring number this table can show.
         assert rows[0].delivery_rate is None
         assert rows[0].bounce_rate is None
         assert rows[0].complaint_rate is None
@@ -697,10 +655,6 @@ class TestGetIdentityIspMetrics(TestCase):
         assert set(rows[0].unavailable) == {"delivery", "bounce", "transient_bounce", "complaint"}
 
     def test_a_provider_ses_rejects_does_not_take_its_batch_mates_with_it(self):
-        # SES validates dimension values per request, so a name it will not accept fails every
-        # query sent with it. A subject is keyed by provider and metric with no domain, so failing
-        # the batch dropped a good provider from every domain rather than from the one request.
-        # Six metrics do not divide the ten-query batch, so a rejected name also straddles two.
         def respond(Queries):
             if any(_isp_of(query) == "Mail.ru" for query in Queries):
                 raise ClientError({"Error": {"Code": "BadRequestException"}}, "BatchGetMetricData")
@@ -714,7 +668,6 @@ class TestGetIdentityIspMetrics(TestCase):
         self.mock_client.batch_get_metric_data.side_effect = lambda Queries: respond(Queries)
 
         with self.assertLogs("products.workflows.backend.providers.ses", level="WARNING") as logs:
-            # Gmail shares the first batch with the name SES refuses; Yahoo sits in the second.
             rows = self.provider.get_identity_isp_metrics(
                 [TEST_DOMAIN], window_days=30, isps=["Gmail", "Mail.ru", "Yahoo"]
             )
@@ -724,11 +677,7 @@ class TestGetIdentityIspMetrics(TestCase):
 
     @parameterized.expand(
         [
-            # A provider that reports complaints: the rate is complaints over the deliveries it
-            # reports them for, NOT over everything we sent it.
             ("reporting_provider", 40, 4, 0.1),
-            # SES excludes recipients at providers it has no feedback-loop agreement with from
-            # DELIVERY_COMPLAINT. A zero base means unmeasurable, which must not read as 0%.
             ("provider_without_a_feedback_loop", 0, 0, None),
         ]
     )
@@ -747,8 +696,6 @@ class TestGetIdentityIspMetrics(TestCase):
         rows = self.provider.get_identity_isp_metrics([TEST_DOMAIN], window_days=30, isps=["Gmail"])
 
         assert [row.complaint_rate for row in rows] == [expected]
-        # The base travels with the rate: a caller weighing whether the rate rests on enough
-        # volume has to use it, since emails_sent is far larger and would clear any floor.
         assert [row.complaint_base for row in rows] == [delivery_complaint]
 
     def test_soft_rejections_are_reported_apart_from_permanent_bounces(self):
@@ -767,8 +714,6 @@ class TestGetIdentityIspMetrics(TestCase):
         assert rows[0].transient_bounce_rate == 0.07
 
     def test_counts_are_summed_across_the_projects_sending_domains(self):
-        # Each domain is queried separately because EMAIL_IDENTITY is per verified domain, but a
-        # project's rates are project-wide, so the two domains' counts have to add up.
         self._serve({("Gmail", "SEND"): 50, ("Gmail", "DELIVERY"): 40, ("Gmail", "PERMANENT_BOUNCE"): 5})
 
         rows = self.provider.get_identity_isp_metrics(
@@ -786,16 +731,11 @@ class TestGetIdentityIspMetrics(TestCase):
         self.provider.get_identity_isp_metrics([TEST_DOMAIN], window_days=30, isps=["Gmail", "Yahoo", "Outlook"])
 
         batches = [kwargs["Queries"] for _, kwargs in self.mock_client.batch_get_metric_data.call_args_list]
-        # 3 providers plus the identity-wide totals, times 6 metrics, is 24 queries. SES rejects a
-        # batch of more than ten.
         assert [len(batch) for batch in batches] == [10, 10, 4]
         sent = {(_isp_of(query), query["Metric"]) for batch in batches for query in batch}
         assert len(sent) == 24
 
     def test_the_domain_cap_keeps_the_domains_that_actually_sent(self):
-        # The cap used to take the first few domains in id order, which is the order they were
-        # verified in — so a project that added its current sending domain last had the only domain
-        # with traffic dropped, while the breakdown still read as project-wide.
         def respond(Queries):
             results = []
             for query in Queries:
@@ -824,9 +764,6 @@ class TestGetIdentityIspMetrics(TestCase):
         assert set(per_provider) == {"busy.test"}
 
     def test_slow_ses_cannot_hold_the_request_past_the_budget(self):
-        # The budget used to start after domain ranking and to be checked only against the clock,
-        # so ranking ran outside it and the last call could still start with the budget nearly
-        # spent — holding a web worker well past the ceiling the constant advertises.
         clock = iter(count(start=0.0, step=6.0))
 
         def respond(Queries):
@@ -849,8 +786,6 @@ class TestGetIdentityIspMetrics(TestCase):
         assert elapsed <= METRIC_QUERY_BUDGET_SECONDS
 
     def test_ranking_that_runs_out_of_budget_keeps_the_first_domains(self):
-        # Ranking shares the budget, so it stops rather than spending all of it deciding which
-        # domains to spend it on. Losing the ranking is the old unconditional slice, not an error.
         clock = iter(count(start=0.0, step=8.0))
         self.mock_client.batch_get_metric_data.side_effect = lambda Queries: {
             "Results": [
@@ -870,13 +805,9 @@ class TestGetIdentityIspMetrics(TestCase):
             for _, kwargs in self.mock_client.batch_get_metric_data.call_args_list
             if all("ISP" not in query["Dimensions"] for query in kwargs["Queries"])
         ]
-        # Eleven domains rank in two batches; the second would have started with less budget left
-        # than one call can take.
         assert len(ranking_calls) == 1
 
     def test_providers_that_received_nothing_are_omitted(self):
-        # Without this a silent provider divides by zero; a row of zeros would also read as a
-        # delivery problem rather than as "we never mailed anyone here".
         self._serve({("Gmail", "SEND"): 10, ("Gmail", "DELIVERY"): 10})
 
         rows = self.provider.get_identity_isp_metrics([TEST_DOMAIN], window_days=30, isps=["Gmail", "Yahoo"])
@@ -884,9 +815,6 @@ class TestGetIdentityIspMetrics(TestCase):
         assert [row.isp for row in rows] == ["Gmail"]
 
     def test_volume_no_named_provider_accounts_for_is_reported(self):
-        # SES rejects the name of its own catch-all bucket, so the unnamed remainder can only be
-        # derived. On posthog.com it was 91 of 108 sends, and the table dropped every one of them
-        # without saying so.
         self._serve(
             {
                 (ISP_IDENTITY_TOTAL, "SEND"): 108,
@@ -921,8 +849,6 @@ class TestGetIdentityIspMetrics(TestCase):
         ]
 
     def test_no_remainder_row_when_a_named_provider_did_not_answer(self):
-        # A provider whose SEND query failed has no counts to subtract, so its volume would show up
-        # as unattributed. Reporting nothing beats moving one provider's mail into another row.
         def respond(Queries):
             return {
                 "Results": [

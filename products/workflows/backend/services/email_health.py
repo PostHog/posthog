@@ -50,10 +50,6 @@ logger = structlog.get_logger(__name__)
 
 
 def fetch_email_totals_by_source(team_id: int, window_days: int) -> dict[str, dict[str, int]]:
-    # Cached briefly: the UI reloads per search keystroke, but search filters in Python - the
-    # ClickHouse totals are search-independent. Session-authenticated requests bypass the
-    # default (personal-API-key-only) ClickHouse throttles, so without this a member could
-    # re-run the 30-day aggregation on every request.
     totals_cache_key = f"workflows_email_reputation_totals_{team_id}"
     totals_by_source = cache.get(totals_cache_key)
     if totals_by_source is None:
@@ -87,7 +83,6 @@ def team_email_sending_allowance(team_id: int) -> EmailSendingAllowance:
     what the rest of this page reports. Cached briefly because the endpoint reloads on every search
     keystroke while these reads do not depend on the search.
     """
-    # Entries are pickles: bump the version when EmailSendingAllowance changes module or shape.
     cache_key = f"workflows_email_sending_allowance_v6_{team_id}"
     cached = cache.get(cache_key)
     if cached is not None:
@@ -151,7 +146,6 @@ def _next_tier_and_recent_rates(
     daily_target = math.ceil(
         get_email_sending_tier_limits(tier).per_day * settings.WORKFLOWS_EMAIL_TIER_MIN_DAILY_USE_RATIO
     )
-    # The anchor day holds sends from before the change, so the daily check never counts it.
     anchor_day = anchor.strftime("%Y-%m-%d")
     daily_sends = windows.window.get(team_id, empty).daily_sends
     days_reached = sum(1 for day, sent in daily_sends.items() if day > anchor_day and sent >= daily_target)
@@ -170,7 +164,6 @@ RECENT_ALLOWANCE_CHANGES_LIMIT = 5
 
 
 def _recent_allowance_changes(team_id: int, now: datetime) -> tuple[EmailSendingAllowanceChange, ...]:
-    # A row can record only a pin change, which moves no allowance.
     rows = ActivityLog.objects.filter(
         team_id=team_id,
         scope="Team",
@@ -181,7 +174,6 @@ def _recent_allowance_changes(team_id: int, now: datetime) -> tuple[EmailSending
     ).order_by("-created_at")[:RECENT_ALLOWANCE_CHANGES_LIMIT]
     changes: list[EmailSendingAllowanceChange] = []
     for row in rows:
-        # The filter above only matches rows with a detail.
         detail = row.detail or {}
         tier_change = next(change for change in detail["changes"] if change["field"] == "email_sending_tier")
         changes.append(
@@ -203,8 +195,6 @@ def _team_email_sends_since(team_id: int, after: datetime) -> int:
 
 
 AWS_TENANT_REPUTATION_CACHE_SECONDS = 5 * 60
-# Failures cache too, but far shorter than successes: long enough that an unreachable SES isn't
-# re-dialled on every request, short enough that a just-fixed config recovers within a minute.
 AWS_TENANT_REPUTATION_ERROR_CACHE_SECONDS = 60
 
 
@@ -252,20 +242,9 @@ def fetch_aws_tenant_reputation(team_id: int) -> dict[str, Any] | None:
     return value
 
 
-# VDM aggregates by whole day and the window ends at the last UTC midnight, so these numbers move
-# at most once a day. A five-minute TTL bought nothing and cost a full fan-out on every expiry.
-# One refresh of five domains is 150 queries across 15 sequential BatchGetMetricData calls, and the
-# endpoint reloads on every search keystroke, so this is what keeps typing a workflow name from
-# costing a fan-out per character.
 ISP_METRICS_CACHE_SECONDS = 30 * 60
-# A failure is cached too, briefly: without it an unreachable SES is retried in full per keystroke.
 ISP_METRICS_ERROR_CACHE_SECONDS = 60
-# Held while one request does the fan-out so a cold key admits one, not all of them. Typing races
-# concurrent misses through the same key, and each miss can hold a worker for the whole query
-# budget. Longer than that budget, so the holder always outlives its own work.
 ISP_METRICS_REFRESH_LOCK_SECONDS = 30
-# Bounds the BatchGetMetricData fan-out: every extra domain costs one query per provider per
-# metric. A project with more sending domains gets a breakdown over its first few.
 ISP_METRICS_MAX_DOMAINS = 5
 
 
@@ -279,16 +258,12 @@ def fetch_isp_metrics(team_id: int, window_days: int, domains: list[str]) -> lis
     """
     if not domains:
         return []
-    # The domain set depends on what the caller may see, so it belongs in the key: two members of
-    # one project can be entitled to different domains, and one must not be served the other's.
     domain_key = hashlib.sha256("|".join(domains).encode()).hexdigest()[:12]
     cache_key = f"workflows_ses_isp_metrics_{team_id}_{window_days}_{domain_key}"
     cached = cache.get(cache_key)
     if cached is not None:
         return cached["value"]
 
-    # Losers show no breakdown rather than queueing behind the holder: the rates above are what the
-    # page is for, and a second fan-out would buy a number the next reload gets from cache anyway.
     if not cache.add(f"{cache_key}_refreshing", True, ISP_METRICS_REFRESH_LOCK_SECONDS):
         return []
 
@@ -333,7 +308,6 @@ def email_infrastructure_health_enabled(team: Team) -> bool:
                     "project": {"id": str(team.id)},
                 },
                 send_feature_flag_events=False,
-                # The reputation request must not wait on a remote flag call.
                 only_evaluate_locally=True,
             )
         )
@@ -341,7 +315,6 @@ def email_infrastructure_health_enabled(team: Team) -> bool:
         return False
 
 
-# VDM counts whole days, so the numbers move once a day; refreshing every few hours is plenty.
 INFRASTRUCTURE_HEALTH_CACHE_SECONDS = 6 * 60 * 60
 INFRASTRUCTURE_HEALTH_ERROR_CACHE_SECONDS = 60
 INFRASTRUCTURE_HEALTH_REFRESH_LOCK_SECONDS = 30
@@ -369,7 +342,6 @@ def fetch_email_infrastructure_health(window_days: int) -> EmailInfrastructureHe
         health_cache.set(cache_key, {"value": None}, INFRASTRUCTURE_HEALTH_ERROR_CACHE_SECONDS)
         return None
 
-    # SES reports a failed query as a missing rate rather than an exception, so retry it soon.
     if metrics is None or metrics.bounce_rate is None or metrics.complaint_rate is None:
         health_cache.set(cache_key, {"value": None}, INFRASTRUCTURE_HEALTH_ERROR_CACHE_SECONDS)
         return None

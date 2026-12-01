@@ -10,9 +10,6 @@ from posthog.models.utils import UUIDTModel
 
 ALL_MESSAGE_PREFERENCE_CATEGORY_ID = "$all"
 
-# Reserved preference key for open/click tracking consent (CNIL/ePrivacy). Distinct from the
-# '$all' unsubscribe: a recipient can keep receiving emails while refusing open/click tracking.
-# Mirrored in nodejs/src/cdp/services/managers/recipients-manager.service.ts.
 EMAIL_TRACKING_PREFERENCE_ID = "$email_tracking"
 
 
@@ -38,7 +35,6 @@ class MessageRecipientPreference(UUIDTModel):
         )
         db_table = "posthog_messagerecipientpreference"
         indexes = [
-            # Sends and imports look an address up in any case.
             models.Index(F("team"), Lower("identifier"), name="msg_pref_team_lower_ident"),
         ]
 
@@ -50,8 +46,6 @@ class MessageRecipientPreference(UUIDTModel):
         if not isinstance(status, PreferenceStatus):
             raise ValueError(f"Status must be a PreferenceStatus enum, got {type(status)}")
 
-        # Merge the one key in the database. Saving the whole column would drop a category that another request
-        # set after this row was read.
         type(self).objects.filter(pk=self.pk, team_id=self.team_id).update(
             preferences=CombinedExpression(
                 Coalesce(F("preferences"), Value({}, output_field=models.JSONField())),

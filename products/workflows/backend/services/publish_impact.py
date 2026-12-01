@@ -3,24 +3,11 @@ from typing import Any, Optional
 
 from products.workflows.backend.services.action_redirects import compute_action_redirects
 
-# Publish-time impact summary: what applying a staged draft will do to people already in the flow.
-# Pure functions over the two graphs plus externally-fetched counts, so the matrix is unit-testable
-# without a DB — mirrors the worker's runtime variable scan (hogflow-variable-usage.ts), which
-# observes the same misses per-run at execution time.
-
-# Both templating modes reference workflow variables textually: `{variables.foo}` (hog) and
-# `{{ variables.foo }}` (liquid), plus the bracket form `variables['my-var']`.
 _DOT_REFERENCE_REGEX = re.compile(r"\bvariables\.([A-Za-z_$][A-Za-z0-9_$]*)")
 _BRACKET_REFERENCE_REGEX = re.compile(r"\bvariables\s*\[\s*['\"]([^'\"\]]+)['\"]\s*\]")
 
-# Compiled hog output carried alongside the template strings — never scanned, matching the worker:
-# references there are separate string constants, and a template embedded verbatim as a bytecode
-# constant would be a false positive.
 _SKIPPED_KEYS = {"bytecode", "transpiled"}
 
-# Draft configs are user-controlled JSON: a ~6 KB payload nested ~1000 deep parses fine at write
-# time but would RecursionError this scan. Legitimate configs nest a handful of levels; anything
-# deeper is ignored rather than crashing the preview (same posture as integration_usage.py).
 _MAX_CONFIG_DEPTH = 20
 
 
@@ -90,10 +77,6 @@ def build_publish_impact(
             }
         )
 
-    # A variable produced only by something new in the draft may render empty for runs already past
-    # its producer: an output_variable key this draft adds (on a new action, or newly added to a
-    # surviving one), or a workflow variable declared by this draft (declared variables are seeded
-    # at run start, so pre-existing runs never had it).
     producers: dict[str, Optional[str]] = {}
     live_variable_keys = {variable.get("key") for variable in live_variables}
     for variable in draft_variables:
@@ -117,8 +100,6 @@ def build_publish_impact(
             if not action_id:
                 continue
             config = action.get("config") or {}
-            # Only inputs/mappings — the worker renders templates from those two fields alone, so a
-            # variables-shaped string anywhere else in the config never renders and must not warn.
             for key in find_variable_references([config.get("inputs"), config.get("mappings")]):
                 if key in references and action_id != producers[key]:
                     references[key].append(action_id)

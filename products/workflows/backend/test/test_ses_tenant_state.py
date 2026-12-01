@@ -42,11 +42,8 @@ class TestApplySesTenantState(BaseTest):
 
     @parameterized.expand(
         [
-            # A healthy or low-impact baseline is silent (rollout must not mass-email)...
             ("healthy", "ENABLED", None, None),
             ("low_findings", "ENABLED", "LOW", None),
-            # ...but a tenant that is already paused or already critical is exactly who this
-            # feature exists to tell — the first sync must not swallow that.
             ("already_paused", "DISABLED", "HIGH", "suspended"),
             ("already_critical", "ENABLED", "HIGH", "finding"),
         ]
@@ -72,19 +69,15 @@ class TestApplySesTenantState(BaseTest):
 
     @parameterized.expand(
         [
-            # (previous_status, previous_impact, new_status, new_impact, expected_email)
             ("pause", "ENABLED", "", "DISABLED", "HIGH", "suspended"),
             ("pause_from_reinstated", "REINSTATED", "LOW", "DISABLED", "HIGH", "suspended"),
             ("unpause", "DISABLED", "HIGH", "ENABLED", "", "unsuspended"),
             ("reinstate", "DISABLED", "HIGH", "REINSTATED", "HIGH", "unsuspended"),
             ("first_finding", "ENABLED", "", "ENABLED", "LOW", "finding"),
-            # AWS reports "NONE" rather than an empty impact, so the healthy-to-finding and
-            # finding-to-resolved transitions really look like these two rows in production.
             ("first_finding_from_none", "ENABLED", "NONE", "ENABLED", "LOW", "finding"),
             ("finding_resolved_to_none", "ENABLED", "HIGH", "ENABLED", "NONE", None),
             ("escalation", "ENABLED", "LOW", "ENABLED", "HIGH", "finding"),
             ("deescalation", "ENABLED", "HIGH", "ENABLED", "LOW", None),
-            # Impact escalating while already paused: the suspension email already covers it
             ("escalation_while_paused", "DISABLED", "LOW", "DISABLED", "HIGH", None),
             ("finding_resolved", "ENABLED", "LOW", "ENABLED", "", None),
         ]
@@ -106,9 +99,6 @@ class TestApplySesTenantState(BaseTest):
             assert mock.called == (kind == expected_email), f"{kind} called={mock.called}"
 
     def test_restore_is_silent_while_staff_kill_switch_still_blocks_sending(self) -> None:
-        # AWS reinstating the tenant does not restore delivery while the staff kill switch is set,
-        # so a "re-enabled" email would tell admins something false. The admin unsuspend action
-        # sends that email when the switch clears.
         TeamWorkflowsConfig.objects.update_or_create(
             team=self.team,
             defaults={"ses_tenant_sending_status": "DISABLED", "email_sending_suspended_at": timezone.now()},
@@ -179,8 +169,6 @@ class TestApplySesTenantState(BaseTest):
 
 class TestSyncSesTenantState(BaseTest):
     def test_unknown_team_is_skipped_without_calling_ses(self) -> None:
-        # SES keeps tenants for deleted projects, and the webhook trusts AWS for the team id. A
-        # write here would fail the config row's FK and retry forever.
         provider = MagicMock()
 
         sync_ses_tenant_state(self.team.id + 99_999, provider=provider)

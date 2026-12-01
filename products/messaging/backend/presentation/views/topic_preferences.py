@@ -22,7 +22,6 @@ logger = structlog.get_logger(__name__)
 
 
 class SetPreferencesSerializer(serializers.Serializer):
-    # Workflows looks the recipient up by the untrimmed address, so a trimmed one would save consent elsewhere.
     identifier = serializers.CharField(
         max_length=512,
         trim_whitespace=False,
@@ -86,7 +85,6 @@ class TopicPreferencesTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottle)
 @extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class TopicPreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     schema_docs_order = MessagingDocsOrder.PREFERENCES
-    # LEGACY_SCOPE_FALLBACKS lets `hog_flow:write` satisfy this scope too, with no end date.
     scope_object = "messaging_preference"
     permission_classes = [IsAuthenticated]
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
@@ -123,8 +121,6 @@ class TopicPreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         ),
     )
     def create(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
-        # The routing mixin adds session and personal API key authentication to every route. Preferences change
-        # from the customer's server, so only its project secret API key can change them here.
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
         require_transactional_email_api(self.team)

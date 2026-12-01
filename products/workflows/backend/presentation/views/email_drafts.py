@@ -21,7 +21,6 @@ from products.workflows.backend.facade.email_drafts import (
     write_email_draft,
 )
 
-# The draft is written from the source entity, so reading it needs the same access as opening it.
 _SOURCE_RESOURCE: dict[EmailDraftSource, APIScopeObject] = {
     EmailDraftSource.ERROR_TRACKING: "error_tracking",
     EmailDraftSource.EARLY_ACCESS: "early_access_feature",
@@ -64,7 +63,6 @@ class WorkflowEmailDraftViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
     serializer_class = EmailDraftRequestSerializer
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
-        # A scoped token must also be able to read the source, since the draft carries its text.
         source = request.data.get("source") if isinstance(request.data, dict) else None
         if self.action != "create" or source not in EmailDraftSource.values:
             return None

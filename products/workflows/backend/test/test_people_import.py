@@ -154,7 +154,6 @@ class TestPeopleImport(_StorageMixin, ClickhouseTestMixin, BaseTest):
                 raise RuntimeError("a later list failed")
 
         self.dispatch.assert_not_called()
-        # The stall check deletes the stored rows once the hour is up, because nothing else will.
         assert self.stall_check.call_args.kwargs["countdown"] == 3600
 
     @parameterized.expand(
@@ -294,9 +293,7 @@ class TestProviderContacts(_StorageMixin, ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            # Cy left the list and Bea unsubscribed.
             ("first_try", ["ada", "bea"], False, ["ada"]),
-            # A retry must still find the members to remove, so Postgres can't drop them before ClickHouse does.
             ("after_a_clickhouse_failure", ["ada", "bea"], True, ["ada"]),
             ("list_emptied", [], False, []),
         ]
@@ -315,7 +312,6 @@ class TestProviderContacts(_StorageMixin, ClickhouseTestMixin, BaseTest):
         assert first.cohort_id is not None
         add_cohort_members(Cohort.objects.get(id=first.cohort_id), list(people.values()))
 
-        # One person per part, so the cohort fills from several.
         with patch.object(provider_contacts, "CONTACT_CHUNK_SIZE", 1):
             again = self._stage([f"{name}@example.com" for name in still_listed], non_members={"bea@example.com"})
         assert again.cohort_id == first.cohort_id
@@ -380,7 +376,6 @@ class TestProviderContacts(_StorageMixin, ClickhouseTestMixin, BaseTest):
         live = get_cohort_ref(team_id=self.team.id, cohort_id=staged.cohort_id)
         Cohort.objects.filter(id=staged.cohort_id).update(deleted=True)
 
-        # The cohort is deleted between the check and the write.
         with (
             patch.object(provider_contacts, "get_cohort_ref", return_value=live),
             self.assertRaises(Cohort.DoesNotExist),
@@ -398,7 +393,6 @@ class TestProviderContacts(_StorageMixin, ClickhouseTestMixin, BaseTest):
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save(update_fields=["available_product_features"])
-        # Someone else owns the cohort now and made it read-only for the project.
         Cohort.objects.filter(id=staged.cohort_id).update(created_by=None)
         AccessControl.objects.create(
             team=self.team, resource="cohort", resource_id=str(staged.cohort_id), access_level="viewer"

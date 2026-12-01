@@ -101,7 +101,6 @@ MAIL_FROM_DEFAULT = "feedback"
 OPT_OUT_PAGE_SIZE = 500
 MAX_SAMPLE_DATA_LENGTH = 2000
 CONTACTS_FLAG = "workflows-sendgrid-contacts-import"
-# Each list becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_LISTS = 500
 TOO_MANY_LISTS_MESSAGE = (
     f"This account has more than {MAX_LISTS} lists, more than one import takes. Upload the ones you need as "
@@ -109,14 +108,11 @@ TOO_MANY_LISTS_MESSAGE = (
 )
 EXPORT_POLL_SECONDS = 5
 EXPORT_TIMEOUT_SECONDS = 60 * 60
-# The export of every contact, next to the exports named by their list's ID.
 ALL_CONTACTS = "all"
 NO_CONTACTS_NOTE = "SendGrid has no contacts to import, so every cohort stays as it was."
 EMPTY_LIST_REASON = "The list is empty in SendGrid."
-# SendGrid doesn't say how far its counts lag, so only a difference that no lag explains stops an import.
 COUNT_SLACK = 10
 UNREADABLE_EXPORT_MESSAGE = "SendGrid's contact export isn't a file PostHog can read. Import again later."
-# SendGrid's own fields, which an export names in capitals. Any other column is one of the account's custom fields.
 CONTACT_FIELDS = frozenset(
     {
         "first_name",
@@ -134,7 +130,6 @@ CONTACT_FIELDS = frozenset(
         "country",
     }
 )
-# Columns that identify a contact inside SendGrid, or describe its record there.
 _RECORD_FIELDS = frozenset(
     {
         "email",
@@ -157,10 +152,6 @@ _RECORD_FIELDS = frozenset(
     }
 )
 
-# A step's scopes, as SendGrid enforces them. A tuple means any one of them is enough. SendGrid refuses the suppression
-# lists and group members to a key with only the per-list scopes its docs name, so these need suppression.read. Verified
-# senders are missing because no restricted scope reads them, so a key that can't read those fails on the step itself
-# with a message naming it.
 STEP_SCOPES: dict[str, tuple[tuple[str, ...], ...]] = {
     "suppression_groups": (("asm.groups.read",),),
     "suppressions": (("suppression.read",),),
@@ -168,19 +159,12 @@ STEP_SCOPES: dict[str, tuple[tuple[str, ...], ...]] = {
     "group_unsubscribes": (("asm.groups.read",), ("suppression.read",)),
     "templates": (("templates.read",), ("templates.versions.read",)),
     "designs": (("design_library.read",),),
-    # A Single Send built from a design reads that design.
     "single_sends": (("marketing.read",), ("design_library.read",)),
     "lists": (("marketing.read",),),
-    # Reads every suppression and unsubscribe again, once the exports are in.
     "contacts": (("marketing.read",), ("suppression.read",), ("asm.groups.read",), ("user.username.read",)),
     "domains": (("whitelabel.read",),),
 }
-# SendGrid grants no marketing scope at all to a key on an account without Marketing Campaigns, even with full access.
-# A key that was given none on purpose looks the same, so these steps skip with a note instead of refusing the key.
-# New people only adds to what contacts reads, so it skips with it.
 MARKETING_STEPS = ("single_sends", "lists", "contacts", NEW_PEOPLE_STEP)
-# With contacts, a new run reads these from the start. Continuing a failed run would skip who opted out since then, and
-# those contacts could get marketing email.
 OPT_OUT_STEPS = ("suppressions", "global_unsubscribes", "group_unsubscribes")
 NO_MARKETING_CAMPAIGNS_NOTE = (
     "Skipped, because this key can't read Marketing Campaigns. Accounts without a Marketing Campaigns plan have "
@@ -188,7 +172,6 @@ NO_MARKETING_CAMPAIGNS_NOTE = (
     "import again."
 )
 SUPPRESSION_LISTS: tuple[tuple[str, str, SuppressionSource, str], ...] = (
-    # Bounces go first because the first row for an address stays, and only a bounce blocks transactional email.
     ("bounces", "/v3/suppression/bounces", SuppressionSource.BOUNCE, "Imported from SendGrid (bounced)"),
     ("invalid", "/v3/suppression/invalid_emails", SuppressionSource.BOUNCE, "Imported from SendGrid (invalid address)"),
     ("spam", "/v3/suppression/spam_reports", SuppressionSource.COMPLAINT, "Imported from SendGrid (spam report)"),
@@ -204,7 +187,6 @@ class SendGridImportProvider(ImportProvider):
     image_source = EmailImageSource(
         key="sendgrid",
         label="SendGrid",
-        # The second one served images before SendGrid moved to the first, and older templates still name it.
         hosts=("cdn.mcauto-images-production.sendgrid.net", "marketing-image-production.s3.amazonaws.com"),
     )
     api_key_label = "SendGrid API key"
@@ -335,8 +317,6 @@ class SendGridImportProvider(ImportProvider):
             ),
             count_labels=(("ready", "Ready to send from PostHog"), ("needs_setup", "Need new DNS records")),
         ),
-        # Needs the opt-out steps in the same run and after them, so no imported contact can be sent marketing email
-        # they left in SendGrid.
         ImportStepSpec(
             key="contacts",
             label="Contacts",
@@ -382,7 +362,6 @@ class SendGridImportProvider(ImportProvider):
         fingerprint = _key_fingerprint(context.api_key)
         if step == "contacts" or (step in OPT_OUT_STEPS and "contacts" in context.steps):
             fingerprint = f"{fingerprint}/{context.run_id}"
-        # A failed run can leave a position in another account's list, and a new key means another account.
         resume = checkpoint if checkpoint and checkpoint.get("key") == fingerprint else None
         with _translated_errors():
             client, scopes = connect(context.api_key)
@@ -495,7 +474,6 @@ def _key_fingerprint(api_key: str) -> str:
 
 
 def _timestamp(value: Any) -> datetime | None:
-    # SendGrid writes these as Unix seconds. A value out of range or of another type says nothing useful.
     if not isinstance(value, int | float) or isinstance(value, bool):
         return None
     try:
@@ -525,7 +503,6 @@ def _groups_page(client: SendGridClient, context: ImportContext) -> ImportPage:
 
 
 def _read_unless_deleted(client: SendGridClient, path: str) -> Any:
-    # Something listed a moment ago can be gone by now, and that shouldn't fail the rest of the step.
     try:
         return client.get(path)
     except SendGridAPIError as e:
@@ -575,7 +552,6 @@ def _list_rows(client: SendGridClient, path: str, offset: int, end_time: int) ->
 
 
 def _offset_after(client: SendGridClient, path: str, position: int, last: str, end_time: int) -> tuple[int, str | None]:
-    # A deleted entry only moves later ones back, so the last row read is somewhere before where it was.
     while position > 0:
         start = max(position - SUPPRESSION_PAGE_SIZE, 0)
         rows = _list_rows(client, path, start, end_time)
@@ -583,14 +559,12 @@ def _offset_after(client: SendGridClient, path: str, position: int, last: str, e
             if _list_email(row) == last:
                 return start + index + 1, last
         position = start
-    # It was deleted too. Saving an address twice changes nothing, so read the list again from the start.
     return 0, None
 
 
 @frozen
 class _ListPage:
     rows: list[Any]
-    # Where to continue: the offset after these rows, and the email of the last one.
     offset: int
     last: str | None
 
@@ -698,8 +672,6 @@ def _fetch_group_unsubscribes(
         group_id = int(group["id"])
         if start_group is not None and group_id < start_group:
             continue
-        # This endpoint has no paging, so the whole group arrives at once. A retry continues after the last saved
-        # address, which still holds when members join or leave between attempts.
         emails = sorted(
             str(email) for email in _read_unless_deleted(client, f"/v3/asm/groups/{group_id}/suppressions") or []
         )
@@ -719,11 +691,9 @@ def _fetch_group_unsubscribes(
 
 
 def _save_group_unsubscribes(context: ImportContext, category: ImportedCategory | None, emails: list[str]) -> SavedPage:
-    # A step's selection doesn't have to include the groups step, so the category may not exist yet.
     ids_by_key = import_categories(context.team_id, [category] if category else [], context.created_by_id).ids_by_key
     category_id = ids_by_key.get(category.key) if category else None
     valid = {address for address in map(exact_email, emails) if address}
-    # A category someone deleted in PostHog has no id here, and stays deleted.
     changed = import_opt_outs(
         context.team_id, {address: [category_id] for address in valid} if category_id else {}, context.created_by_id
     )
@@ -733,7 +703,6 @@ def _save_group_unsubscribes(context: ImportContext, category: ImportedCategory 
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:
-    # A send matches an opt-out by exact address, and SendGrid keeps the case the address arrived in.
     carry_opt_outs(
         context.team_id,
         [spelling for address in addresses for spelling in (address, address.lower())],
@@ -764,7 +733,6 @@ def _fetch_templates(
 
 
 def _read_active_version(client: SendGridClient, template: dict[str, Any]) -> dict[str, Any] | None:
-    # The list holds a version's details, and only reading the version is documented to give its content and test data.
     version = _chosen_version(template)
     if version is None:
         return None
@@ -782,7 +750,6 @@ def _chosen_version(template: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _save_templates(context: ImportContext, templates: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> SavedPage:
-    # A deleted template counts too: importing again must not bring back one someone deleted.
     taken = taken_template_keys(context.team_id, [str(template.get("id")) for template, _ in templates])
     counts: Counter[str] = Counter()
     items: list[ImportItem] = []
@@ -936,7 +903,6 @@ def _fetch_single_sends(
             if not single_send:
                 continue
             config = single_send.get("email_config") or {}
-            # A design replaces whichever of the content fields it holds.
             design = (
                 _read_unless_deleted(client, f"/v3/designs/{config['design_id']}") if config.get("design_id") else None
             )
@@ -1167,7 +1133,6 @@ def _fetch_contacts(
     custom_fields = _read_custom_fields(client)
     skipped: dict[str, str] = json.loads(str(resume["skipped"])) if resume and "skipped" in resume else {}
     audiences = {key: audience for key, audience in audiences.items() if key not in skipped}
-    # Lists come first, so only segments pass the limit.
     for extra in list(audiences.values())[MAX_LISTS:]:
         del audiences[extra.id]
         skipped[extra.id] = _skipped_note(extra, f"This account has more than {MAX_LISTS} lists and segments.")
@@ -1185,7 +1150,6 @@ def _fetch_contacts(
 
     list_counts = [audience.contact_count for audience in audiences.values() if audience.kind == "list"]
     counts = [count.get("contact_count") if isinstance(count, dict) else None, *list_counts]
-    # The account's own count can lag behind its lists, and reading no contacts would empty every cohort.
     known_counts = [value for value in counts if isinstance(value, int)]
     everyone_count = max(known_counts, default=None)
     if everyone_count == 0 and len(known_counts) < len(counts):
@@ -1197,7 +1161,6 @@ def _fetch_contacts(
         audience = audiences.get(target)
         is_segment = audience is not None and audience.kind == "segment"
         if is_segment and segments_deadline is None:
-            # They're prepared at the same time, so one that SendGrid never finishes holds the import up only once.
             segments_deadline = time.monotonic() + EXPORT_TIMEOUT_SECONDS
             for segment in [row for row in audiences.values() if row.kind == "segment" and row.id not in exports]:
                 with suppress(_ExportUnusable):
@@ -1205,7 +1168,6 @@ def _fetch_contacts(
             yield progress_page()
         rows: list[_Row] = []
         failure: _ExportGone | None = None
-        # An export can have expired since an earlier attempt, or its download can fail, and a new one then works.
         for _ in range(2):
             try:
                 if target not in exports:
@@ -1230,8 +1192,6 @@ def _fetch_contacts(
                 if isinstance(e, _ExportUnusable | _NoEmails):
                     break
         if failure is not None:
-            # SendGrid doesn't say how it exports nothing, so a segment, or what it counts as empty, can't stop
-            # the import. Contacts can have a phone number only, so a list without an email address can't either.
             may_be_empty = isinstance(failure, _ExportUnusable) and (contact_count == 0 or is_segment)
             if audience is None and may_be_empty:
                 yield ImportPage(processed=0, save=lambda: SavedPage(imported=0, warnings=(NO_CONTACTS_NOTE,)))
@@ -1246,7 +1206,6 @@ def _fetch_contacts(
                 continue
             yield progress_page()
             raise ImportProviderUnavailable(str(failure)) from failure
-        # Only an export that passed every check adds people.
         members = [member for row in rows if (member := contacts.add(row.email, row.properties))]
         memberships += len(members)
         if target == ALL_CONTACTS:
@@ -1255,8 +1214,6 @@ def _fetch_contacts(
         else:
             audience_members[target] = members
 
-    # The opt-out steps read these before SendGrid prepared the exports, which can take hours. Someone who left in
-    # between is in the exports, so every opt-out is read again here, and global unsubscribes stay out of the cohorts.
     for page in chain(
         _fetch_suppressions(client, context, None, fingerprint),
         _fetch_group_unsubscribes(client, context, None, fingerprint),
@@ -1323,9 +1280,7 @@ class _Audience:
     kind: Literal["list", "segment"]
     id: str
     name: str
-    # None when SendGrid doesn't say, or says so too late to rely on.
     contact_count: int | None
-    # A segment's count, up to a day old.
     lagging_count: int | None = None
 
     @property
@@ -1345,7 +1300,6 @@ def _read_audiences(client: SendGridClient) -> Iterator[_Audience]:
                     name=str(row.get("name") or row["id"]),
                     contact_count=count if isinstance(count, int) else None,
                 )
-    # SendGrid doesn't say whether either list has the other's segments.
     segments = {
         str(row["id"]): row
         for path in ("/v3/marketing/segments", "/v3/marketing/segments/2.0")
@@ -1353,7 +1307,6 @@ def _read_audiences(client: SendGridClient) -> Iterator[_Audience]:
         if isinstance(row, dict) and row.get("id")
     }
     for segment_id, row in segments.items():
-        # SendGrid counts a segment up to a day late, so the count can't say whether it's empty.
         count = row.get("contacts_count")
         yield _Audience(
             kind="segment",
@@ -1368,7 +1321,6 @@ def _read_segments(client: SendGridClient, path: str) -> list[Any]:
     try:
         body = client.get(path)
     except SendGridAPIError as e:
-        # SendGrid replaced the first version, so an account may not have it.
         if path == "/v3/marketing/segments" and e.status_code in (404, 410):
             return []
         raise
@@ -1395,7 +1347,6 @@ def _read_account(client: SendGridClient) -> _Account:
 
 
 def _save_without_counts(save: Callable[[], SavedPage]) -> SavedPage:
-    # The opt-out steps show these counts already.
     return replace(save(), imported=0, counts={})
 
 
@@ -1468,18 +1419,15 @@ def _check_export_size(
         raise _ExportUnusable(f"SendGrid's contact export holds {of}.")
     has_own_count = isinstance(export.get("contact_count"), int)
     if contact_count is None:
-        # An export of one list that holds the whole account can mean SendGrid ignored which list PostHog asked for.
         if everyone is not None and (exported >= everyone or not has_own_count):
             raise _ExportGone(
                 "SendGrid doesn't count a list or its export, so PostHog can't tell if it's the right one."
             )
         return
     if everyone is None:
-        # Nothing but the account's count can show that contacts on no list are missing.
         is_wrong = contact_count > 1.02 * exported + 5 or exported > 2 * contact_count + COUNT_SLACK
     else:
         is_everyone = exported >= everyone and exported > 1.1 * contact_count + 1
-        # An export that counts itself is complete, so only a count far off says it's another list's.
         factor, slack = (2, COUNT_SLACK) if has_own_count else (1.1, 1)
         is_wrong = is_everyone or contact_count > factor * exported + slack or exported > factor * contact_count + slack
     if is_wrong:
@@ -1507,16 +1455,13 @@ def _read_rows(client: SendGridClient, export: Mapping[str, Any], custom_fields:
 
 
 def _check_segment_size(audience: _Audience, export: Mapping[str, Any], exported: int, everyone: int) -> None:
-    # Only a count of zero from SendGrid says that a segment is empty.
     if not exported and export.get("contact_count") != 0:
         raise _ExportUnusable("SendGrid's contact export holds no contacts.")
     lagging = audience.lagging_count or 0
     is_everyone = exported >= everyone and exported > 1.1 * lagging + 1
-    # A contact deleted since the account's own export leaves this one just below it.
     is_nearly_everyone = exported >= 0.9 * everyone and exported > 2 * lagging + COUNT_SLACK
     if is_everyone or is_nearly_everyone:
         raise _ExportUnusable("SendGrid's export of a segment holds every contact, more than SendGrid counts in it.")
-    # Nothing else shows that no contact is missing.
     if export.get("contact_count") is None and (audience.lagging_count or 0) > 2 * exported + COUNT_SLACK:
         raise _ExportUnusable("SendGrid's export of a segment holds far fewer contacts than SendGrid counts in it.")
 
@@ -1538,7 +1483,6 @@ def _exported_contacts(client: SendGridClient, export: Mapping[str, Any]) -> Ite
         except SendGridDownloadIncomplete as e:
             raise _ExportGone(str(e)) from e
         except SendGridAPIError as e:
-            # The link expires, and only a new export has a new one.
             if e.status_code in (400, 403, 404, 410):
                 raise _ExportGone("SendGrid's contact export expired. PostHog asks for a new one.") from e
             raise
@@ -1593,7 +1537,6 @@ def _csv_rows(file: IO[bytes], names: list[str]) -> Iterator[dict[str, str | Non
                 continue
             if len(row) != len(names):
                 raise _ExportUnreadable(UNREADABLE_EXPORT_MESSAGE)
-            # The first column with a name counts, so a custom field can't stand in for SendGrid's own.
             yield dict(zip(reversed(names), reversed(row)))
     except (csv.Error, UnicodeDecodeError) as e:
         raise _ExportUnreadable(UNREADABLE_EXPORT_MESSAGE) from e
@@ -1611,7 +1554,6 @@ def _fetch_senders(
         try:
             body = client.get("/v3/verified_senders", params)
         except SendGridScopeMissing:
-            # No restricted scope reads verified senders, so a key made for this import usually can't.
             yield ImportPage(
                 processed=0, save=lambda: SavedPage(imported=0, warnings=(SENDERS_NEED_FULL_ACCESS,), skipped=True)
             )
@@ -1711,5 +1653,4 @@ def _dns_hosts(domain: dict[str, Any]) -> list[str]:
     if not isinstance(dns, dict):
         return []
     hosts = [str(record["host"]) for record in dns.values() if isinstance(record, dict) and record.get("host")]
-    # A custom SPF record and the mail server record share a host.
     return list(dict.fromkeys(hosts))

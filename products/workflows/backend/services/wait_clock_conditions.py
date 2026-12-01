@@ -17,8 +17,6 @@ from typing import Optional
 from posthog.hogql import ast
 from posthog.hogql.visitor import TraversingVisitor
 
-# Zero-argument functions whose value advances with wall-clock time. A condition built on one of
-# these changes truth value without anything happening, which is exactly what no stream can report.
 CLOCK_FUNCTIONS = {"now", "today"}
 
 
@@ -39,15 +37,12 @@ def find_clock_function(condition_expr: ast.Expr) -> Optional[str]:
     return finder.found
 
 
-# The matcher keys its streams on person and distinct_id only, so a group change carries nothing it
-# can look a parked job up by.
 GROUP_FIELD_RE = re.compile(r"^group_\d+$")
 
 
 class _GroupFieldFinder(TraversingVisitor):
     def __init__(self) -> None:
         self.found: Optional[str] = None
-        # A lambda argument can shadow a group name, as in arrayExists(group_0 -> group_0 = 'pro', xs).
         self.bound: set[str] = set()
 
     def visit_lambda(self, node: ast.Lambda) -> None:
@@ -59,8 +54,6 @@ class _GroupFieldFinder(TraversingVisitor):
             self.bound -= added
 
     def visit_field(self, node: ast.Field) -> None:
-        # Any unbound group root is group data the matcher cannot observe: a property, the key, or
-        # the whole group passed into another expression. Bracket access wraps the same bare field.
         root = str(node.chain[0])
         if self.found is None and root not in self.bound and GROUP_FIELD_RE.match(root):
             self.found = root

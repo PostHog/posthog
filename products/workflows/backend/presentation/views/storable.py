@@ -10,7 +10,6 @@ def storable(value: Any) -> Any:
     """`value` with U+FFFD, what a browser shows, for each character Postgres refuses. One such character in one email
     would otherwise stop the whole import, with every other automation in it."""
     result = _copied(value)
-    # A stack rather than recursion, so no nesting the JSON parser took is too deep.
     stack = [result]
     while stack:
         container = stack.pop()

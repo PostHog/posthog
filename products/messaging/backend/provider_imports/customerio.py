@@ -63,14 +63,11 @@ from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENG
 logger = logging.getLogger(__name__)
 
 SUPPRESSION_TYPE_ORDER = tuple(CUSTOMERIO_SUPPRESSION_TYPES)
-# The key check runs on the request path and tries both regions, so it gets a shorter timeout than the import steps.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
 CONTACTS_FLAG = "workflows-customerio-contacts-import"
 CONTACT_OPT_OUT_STEPS = ("categories", "suppressions", "opt_outs")
 MAX_SEGMENTS = 500
-# Each membership is stored again for its segment's cohort.
 MAX_SEGMENT_MEMBERSHIPS = MAX_CONTACT_MEMBERSHIPS
-# Customer.io's own columns of an export. Any other column is an attribute of the workspace's people.
 CUSTOMERIO_COLUMNS = frozenset({"email", "id", "cio_id", "unsubscribed", "cio_subscription_preferences"})
 CUSTOMERIO_COLUMN_PREFIXES = ("_cio_", "_created_in_customerio_at", "_last_visit")
 NO_EXPORT_ACCESS_MESSAGE = (
@@ -117,8 +114,6 @@ class CustomerIOImportProvider(ImportProvider):
             label="Global unsubscribes",
             description="Opts people who unsubscribed from all Customer.io messages out of all marketing messages.",
         ),
-        # Needs the opt-out steps in the same run and before it, so no imported person can be sent email they left or
-        # that bounced in Customer.io.
         ImportStepSpec(
             key="contacts",
             label="Contacts",
@@ -263,7 +258,6 @@ def _save_categories(service: CustomerIOImportService, topics: list[dict]) -> Sa
     warnings = _opt_in_warnings(topics)
     if not errors:
         return SavedPage(imported=service.progress["categories_created"], warnings=warnings)
-    # The service's errors hold raw exception text, which stays in the server log.
     logger.warning("Customer.io topics failed to import", extra={"team_id": service.team_id, "errors": errors})
     return SavedPage(
         imported=service.progress["categories_created"],
@@ -340,7 +334,6 @@ def _fetch_contacts(
     try:
         people = _read_people(client, context, wait_for_people_export(client, export_id), segments)
     except ExportGone as e:
-        # The next try starts a new export.
         yield _progress_page(None)
         raise ImportProviderUnavailable(str(e)) from e
     yield ImportPage(processed=people.read, save=partial(_save_contacts, context, people))
@@ -355,7 +348,6 @@ class _Segment:
     id: str
     name: str
     is_manual: bool
-    # Why the segment can't be imported, or an empty string.
     problem: str = ""
 
 
@@ -411,7 +403,6 @@ def _read_people(
             left = {categories[topic] for topic in choices.left_topics if topic in categories}
             topic_opt_outs += bool(left)
             if choices.left_everything:
-                # Two people can share an address, and one of them leaving is enough.
                 non_members.add(row["email"].lower())
                 left.add(ALL_MESSAGE_PREFERENCE_CATEGORY_ID)
             if left:
@@ -452,7 +443,6 @@ class _SegmentMembers:
 
     def add(self, row: dict[str, str], segment_ids: Iterable[str]) -> None:
         for segment_id in segment_ids:
-            # Two people who share an address share a row.
             if (rows := self._members.get(segment_id)) is None or id(row) in rows:
                 continue
             rows[id(row)] = row
@@ -526,7 +516,6 @@ def _choices(person: ExportedPerson) -> _Choices:
         else (None, None)
     )
     if not isinstance(topics, dict) or not isinstance(channels, dict):
-        # What they left can't be known, so they get no marketing email.
         return _Choices(left_everything=True, unreadable=True)
     return _Choices(
         left_everything=left_everything or _is_off(channels.get("email")),
@@ -543,7 +532,6 @@ def _topic_categories(client: CustomerIOClient, team_id: int) -> dict[str, str]:
     category someone deleted is left out."""
     topics = client.get_subscription_topics()
     keys: dict[str, str] = {}
-    # Customer.io keys a choice by `topic_<id>`, so that name wins over another topic's identifier or bare id.
     for alias in (lambda t: f"topic_{t.get('id')}", topic_name_in_preferences, lambda t: str(t.get("id"))):
         for topic in topics:
             keys.setdefault(alias(topic), topic_category_key(topic))
@@ -558,7 +546,6 @@ def _properties(person: ExportedPerson) -> dict[str, str]:
         for name, value in person.values.items()
         if name not in CUSTOMERIO_COLUMNS and not name.startswith(CUSTOMERIO_COLUMN_PREFIXES)
     }
-    # PostHog matches people by email, so the ID only stays as a property.
     if customer_id := person.values.get("id", "").strip():
         properties["customerio_id"] = customer_id
     return properties

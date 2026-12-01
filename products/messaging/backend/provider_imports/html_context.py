@@ -15,22 +15,14 @@ class Place:
     closing: bool = False
     raw_element: str = ""
     partial: str = ""
-    # Text fed but not read yet, such as the tail kept back while a closing tag is looked for. Restoring it means
-    # the next branch is read from where this place was, not after what another branch fed.
     unread: str = field(default="", compare=False, repr=False)
-    # The end of `unread` that could still be the start of the closing `-->` or `</name`, or of a script's `<!--`. Two
-    # branches that differ here can read the same next text differently, so they count as different places.
     unread_end: str = ""
 
 
-# Elements whose content isn't page text, so a value inside one is escaped some other way.
 _RAW_ELEMENTS = frozenset(
     {"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext"}
 )
-# HTML separates attributes only by these. Python's isspace() also matches characters such as U+00A0, which a browser
-# reads as part of a name or an unquoted value.
 _HTML_SPACE = frozenset("\t\n\f\r ")
-# Long enough to hold the longest closing tag or comment end that a search could split.
 _SEARCH_OVERLAP = 16
 
 
@@ -45,10 +37,8 @@ class HtmlContext:
         self.tag_name = ""
         self.closing = False
         self.raw_element = ""
-        # Nothing after this point is trusted, such as after a script whose end a comment in it can hide.
         self.untrusted = False
         self._after_foreign = False
-        # A `<` at the end of what was fed, with what follows it so far. The next text decides whether it opens a tag.
         self.partial = ""
 
     def snapshot(self) -> "Place":
@@ -87,8 +77,6 @@ class HtmlContext:
     def where(self) -> str:
         if self.partial:
             return "tag"
-        # A title is text with entities and no tags, so an escaped value can't leave it. A value that could complete a
-        # closing tag the text already started isn't one of those.
         if self.state == "raw" and self.raw_element == "title":
             return "raw" if _closer_start(self.text[self.position :], "</title") else "title"
         return {"dq": "value", "sq": "value", "text": "text", "raw": "raw", "comment": "comment"}.get(self.state, "tag")
@@ -163,7 +151,6 @@ class HtmlContext:
             opened_raw = not self.closing and self.tag_name in _RAW_ELEMENTS
             self.state = "raw" if opened_raw else "text"
             self.raw_element = self.tag_name if opened_raw else ""
-            # Inside these a title, script or style can read as markup, so its end is somewhere else.
             self._after_foreign = self._after_foreign or self.tag_name in ("svg", "math", "select")
             self.untrusted = self.untrusted or (self._after_foreign and opened_raw)
             return

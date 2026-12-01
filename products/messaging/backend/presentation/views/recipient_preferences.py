@@ -49,8 +49,6 @@ def report_workflows_email_unsubscribed(
         if not team.workflows_config.capture_workflows_engagement_events:
             return
 
-        # The form POST accepts arbitrary category id strings; only emit for the team's real
-        # categories (or "$all") so a token bearer can't inject junk property values
         known_category_ids: set[str] = set()
         if any(category_id != ALL_MESSAGE_PREFERENCE_CATEGORY_ID for category_id in category_ids):
             known_category_ids = team_category_ids(team_id)
@@ -58,7 +56,6 @@ def report_workflows_email_unsubscribed(
         capture_exception(e)
         return
 
-    # Each category is independently best-effort: one failed capture must not skip the rest
     for category_id in category_ids:
         if category_id != ALL_MESSAGE_PREFERENCE_CATEGORY_ID and category_id not in known_category_ids:
             continue
@@ -145,22 +142,16 @@ def preferences_page(request: HttpRequest, token: str) -> HttpResponse:
     is_one_click_unsubscribe = (
         request.GET.get("one_click_unsubscribe") == "1" or request.POST.get("one_click_unsubscribe") == "1"
     )
-    # Link scanners and prefetchers GET this URL without a person behind them, so only a POST
-    # unsubscribes, as RFC 8058 requires. A GET asks the person to confirm.
     if is_one_click_unsubscribe and request.method == "GET":
         return render(request, "message_preferences/one_click_unsubscribe_confirm.html", {"recipient": recipient})
 
     if is_one_click_unsubscribe:
 
         def opt_out_of_everything(stored: dict[str, Any]) -> dict[str, Any]:
-            # If one-click unsubscribe, set all preferences to opted out
             opted_out = {str(cat.id): PreferenceStatus.OPTED_OUT.value for cat in categories}
 
-            # Also set the "$all" preference
             opted_out[ALL_MESSAGE_PREFERENCE_CATEGORY_ID] = PreferenceStatus.OPTED_OUT.value
 
-            # Unsubscribing is about which emails arrive, not how they're measured — a stored
-            # tracking-consent answer must survive the wholesale rebuild
             tracking_pref = stored.get(EMAIL_TRACKING_PREFERENCE_ID)
             if tracking_pref is not None:
                 opted_out[EMAIL_TRACKING_PREFERENCE_ID] = tracking_pref
@@ -175,7 +166,6 @@ def preferences_page(request: HttpRequest, token: str) -> HttpResponse:
 
         sync_to_customerio(team_id, identifier, preferences_dict)
 
-        # Only a genuine transition emits, so token replays and scanner prefetches don't inflate events
         if not was_fully_opted_out:
             record_unsubscribe_metric(team_id, data, [ALL_MESSAGE_PREFERENCE_CATEGORY_ID])
             report_workflows_email_unsubscribed(
@@ -186,11 +176,9 @@ def preferences_page(request: HttpRequest, token: str) -> HttpResponse:
                 email_send_reference(data),
             )
 
-        # A mail client's unsubscribe button gets an empty 200. The confirm form gets the success page.
         if request.POST.get("List-Unsubscribe") == "One-Click":
             return HttpResponse(status=200)
 
-    # Only fetch active categories and their preferences
     preferences = all_preference_statuses(current_preferences)
 
     categories_templating = [
@@ -203,8 +191,6 @@ def preferences_page(request: HttpRequest, token: str) -> HttpResponse:
         for cat in categories
     ]
 
-    # Only surface the tracking-consent toggle when the team actually enforces consent —
-    # in "off" mode a stored preference would have no effect on sends
     tracking_consent_mode = Team.objects.get(id=team_id).workflows_config.email_tracking_consent_mode
     tracking_status = preferences.get(EMAIL_TRACKING_PREFERENCE_ID, PreferenceStatus.NO_PREFERENCE)
     all_marketing_status = preferences.get(ALL_MESSAGE_PREFERENCE_CATEGORY_ID, PreferenceStatus.NO_PREFERENCE)
@@ -221,7 +207,6 @@ def preferences_page(request: HttpRequest, token: str) -> HttpResponse:
         "all_marketing_opted_out": all_marketing_status == PreferenceStatus.OPTED_OUT,
         "token": token,
         "email_tracking_consent_enabled": tracking_consent_mode != EmailTrackingConsentMode.OFF,
-        # No stored answer falls back to the mode's default: tracked under opt-out, untracked under opt-in
         "email_tracking_allowed": (
             tracking_status == PreferenceStatus.OPTED_IN
             if tracking_consent_mode == EmailTrackingConsentMode.OPT_IN
@@ -262,9 +247,7 @@ def update_preferences(request: HttpRequest) -> JsonResponse:
 
     try:
         preferences = request.POST.getlist("preferences[]")
-        # The form accepts any category id string, so unknown ids are dropped before they can derive "$all"
         known_ids = team_category_ids(team_id) | {ALL_MESSAGE_PREFERENCE_CATEGORY_ID, EMAIL_TRACKING_PREFERENCE_ID}
-        # Convert to dict of category_id: status
         submitted: dict[str, str] = {}
 
         for pref in preferences:
@@ -280,21 +263,14 @@ def update_preferences(request: HttpRequest) -> JsonResponse:
 
         def apply_submitted(stored: dict[str, Any]) -> dict[str, Any]:
             updated = dict(submitted)
-            # $email_tracking is a measurement consent, not a subscription — it must neither
-            # block nor trigger the "unsubscribed from everything" $all computation
             subscription_prefs = {k: v for k, v in updated.items() if k != EMAIL_TRACKING_PREFERENCE_ID}
 
-            # If all preferences are opted out, add the "$all" preference
             if subscription_prefs and all(v == PreferenceStatus.OPTED_OUT.value for v in subscription_prefs.values()):
                 updated[ALL_MESSAGE_PREFERENCE_CATEGORY_ID] = PreferenceStatus.OPTED_OUT.value
 
-            # A save that doesn't include the tracking toggle (e.g. consent mode is off) must
-            # not erase a stored consent answer in the wholesale rebuild
             if EMAIL_TRACKING_PREFERENCE_ID not in updated and EMAIL_TRACKING_PREFERENCE_ID in stored:
                 updated[EMAIL_TRACKING_PREFERENCE_ID] = stored[EMAIL_TRACKING_PREFERENCE_ID]
 
-            # A tracking-only save (no category toggles rendered, e.g. a team without marketing
-            # categories) must not rebuild subscription state - it would drop a stored $all opt-out
             if not subscription_prefs:
                 updated = {**stored, **updated}
             return updated
@@ -304,7 +280,6 @@ def update_preferences(request: HttpRequest) -> JsonResponse:
 
         sync_to_customerio(team_id, identifier, preferences_dict)
 
-        # Only genuine opt-out transitions count, so repeated saves don't double-emit
         newly_opted_out = [
             category_id
             for category_id, status in preferences_dict.items()

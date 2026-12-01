@@ -218,8 +218,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     serializer_class = _FallbackSerializer
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
-        # A run's counts say whether an address was already suppressed or opted out, which the suppression list
-        # guards with person:read, so starting a run and reading one need it too.
         if self.action in ("list", "retrieve"):
             return ["hog_flow:read", "person:read"]
         if self.action == "create":
@@ -261,11 +259,9 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
         data = request.validated_data
         if {"automations", "transactional"} & set(data["steps"]):
-            # Both create workflows, so they need the property access that editing a workflow needs.
             permission = CDPPropertyAccessPermission()
             if not permission.has_permission(request, self):
                 raise PermissionDenied(permission.message)
-        # The import runs in the background without this request, so the key's scopes are checked here.
         scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
         if (
             "automations" in data["steps"]
@@ -278,7 +274,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 "Leave out Automations, or use a key that has it."
             )
         if CONTACT_STEPS & set(data["steps"]):
-            # Contacts create people and fill cohorts, like the people upload, so they need the same rights.
             if (
                 scopes is not None
                 and "*" not in scopes
@@ -290,14 +285,12 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 )
             if not self.user_access_control.check_access_level_for_resource("person", "editor"):
                 raise PermissionDenied("You need edit access to persons to import contacts.")
-            # The Customer.io key stays stored for the project, so anyone else could read every profile with it.
             if data["provider"] == CUSTOMERIO_PROVIDER:
                 if not authorization.check(resource=Resource.project(self.team.id), action=Action.EDIT):
                     raise PermissionDenied("Only project admins can import Customer.io contacts.")
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
-        # A step whose feature flag is off isn't offered. `start_provider_import` doesn't know the flags.
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
         try:
@@ -349,7 +342,5 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return list_import_providers(str(self.team.uuid), str(self.team.organization_id))
 
     def _require_project_access(self, level: Literal["viewer", "editor"]) -> None:
-        # Runs cover the whole project, not one workflow. Without this check, access to a single workflow would be
-        # enough to read or start every import.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", level):
             raise PermissionDenied(f"You need project-wide workflow {level} access to use messaging imports.")

@@ -48,10 +48,8 @@ class Command(BaseCommand):
 
         self.stdout.write("Starting HogFlow billable_action_types backfill...")
 
-        # Build queryset - process all HogFlows
         queryset = HogFlow.objects.all()
 
-        # Apply filters
         if hog_flow_id:
             queryset = queryset.filter(id=hog_flow_id)
             self.stdout.write(f"Processing single HogFlow: {hog_flow_id}")
@@ -82,8 +80,6 @@ class Command(BaseCommand):
             for hogflow in page.object_list:
                 try:
                     if hogflow.actions:
-                        # Extract unique billable action types from the actions list
-                        # Using centralized BILLABLE_ACTION_TYPES constant
                         billable_action_types = sorted(
                             {
                                 action.get("type", "")
@@ -92,10 +88,8 @@ class Command(BaseCommand):
                             }
                         )
                     else:
-                        # Set to empty list if no actions
                         billable_action_types = []
 
-                    # Only update if the computed value differs from the current value (compare as sets since order doesn't matter)
                     if set(hogflow.billable_action_types or []) != set(billable_action_types):
                         hogflow.billable_action_types = billable_action_types
                         flows_to_update.append(hogflow)
@@ -107,7 +101,6 @@ class Command(BaseCommand):
                         exc_info=True,
                     )
 
-            # Bulk update for better performance
             if flows_to_update and not dry_run:
                 with transaction.atomic():
                     HogFlow.objects.bulk_update(flows_to_update, ["billable_action_types"], batch_size=page_size)
@@ -119,7 +112,6 @@ class Command(BaseCommand):
             if updated_count > 0 and updated_count % 1000 == 0:
                 self.stdout.write(self.style.SUCCESS(f"Progress: {updated_count} HogFlows updated..."))
 
-        # Output summary
         duration = time.time() - start_time
 
         if dry_run:

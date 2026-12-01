@@ -80,7 +80,6 @@ class BroadcastAudienceSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
     scope_object_write_actions = ["generate"]
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
-        # The cards carry the project's event names and audience sizes, so a key also needs the scope that reads them.
         access = "read" if self.action in self.scope_object_read_actions else "write"
         return [f"hog_flow:{access}", "query:read"]
 
@@ -118,8 +117,6 @@ class BroadcastAudienceSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
         user = request.user
         if not isinstance(user, User):
             raise PermissionDenied("This feature is not available.")
-        # The cards are shared by the whole project and count people by email, so they stay hidden from anyone
-        # whose access hides email addresses.
         if not can_read_email(user, self.team.id):
             raise PermissionDenied("Audience ideas need access to people's email addresses.")
         return user

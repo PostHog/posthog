@@ -29,7 +29,6 @@ class Workspace:
     people: list[dict[str, Any]] = field(default_factory=list)
     topics: list[dict[str, Any]] = field(default_factory=list)
     segments: list[dict[str, Any]] = field(default_factory=list)
-    # The cio_ids in each segment, by segment ID.
     members: dict[str, set[str]] = field(default_factory=dict)
     suppressions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
@@ -39,11 +38,8 @@ class FakeCustomerIO:
         self.workspace = Workspace()
         self.exports: list[dict[str, Any]] = []
         self.requests: list[tuple[str, str, str]] = []
-        # Responses to send instead, by a pattern of the path. Each is used once.
         self.failures: list[tuple[str, int, dict[str, str]]] = []
-        # How many status checks an export stays pending for.
         self.pending_checks = 0
-        # Changes a file's bytes, or the headers that describe it, on its way out.
         self.cut_file_to: int | None = None
         self.stated_total: int | None = None
         self.state_length = True
@@ -76,7 +72,6 @@ class FakeCustomerIO:
                 del self.failures[index]
                 return status, headers, b"{}"
         if path.startswith("/us/"):
-            # Customer.io sends a key to its own region.
             return 301, {"Location": f"{self.url}{path.removeprefix('/us')}"}, b"{}"
         if match := re.fullmatch(r"/files/(\d+)/(\d+)\.csv", path):
             return self._file(int(match[2]))
@@ -142,7 +137,6 @@ class FakeCustomerIO:
         value = person.get(attribute["field"])
         if attribute["operator"] == "exists":
             return value is not None
-        # Customer.io compares values as text, without case, and true doesn't equal 1.
         return value is not None and _text(value).lower() == _text(attribute["value"]).lower()
 
     def _start_export(self, filters: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:

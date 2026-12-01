@@ -18,7 +18,6 @@ ANALYST_KEY = "analyst-role-key"
 EMPTY_KEY = "empty-account-key"
 EU_ONLY_KEY = "eu-only-key"
 
-# Every read the importer may make. A request outside this list answers 404 and lands in `undocumented`.
 DOCUMENTED_PATHS = (
     r"/v4/domains",
     r"/v4/domains/[^/]+",
@@ -46,20 +45,17 @@ class Failure:
     status: int
     times: int = 1
     headers: dict[str, str] = field(default_factory=dict)
-    # Only fail a later page, so the first page of the same list still answers.
     only_later_pages: bool = False
 
 
 class FakeMailgun:
     def __init__(self, hosts: dict[str, str], data: dict[str, Any] | None = None) -> None:
-        # Base URL -> region, so a request can only be answered by the region it was sent to.
         self.hosts = hosts
         self.data = data if data is not None else json.loads(json.dumps(FIXTURES))
         self.keys = {FULL_KEY, ANALYST_KEY, EMPTY_KEY, EU_ONLY_KEY}
         self.calls: list[dict[str, Any]] = []
         self.undocumented: list[str] = []
         self.failures: list[Failure] = []
-        # Where `paging.next` points, to prove a wrong host in a response gets no key.
         self.paging_host: str | None = None
 
     def handle(
@@ -166,7 +162,6 @@ class FakeMailgun:
         if query.get("page") == "next" and "address" in query:
             ordered = [row for row in ordered if row[pivot] > query["address"]]
         page = ordered[:limit]
-        # Mailgun's last page still names a next page, which comes back empty.
         last = page[-1][pivot] if page else query.get("address", "")
         return (
             200,
@@ -216,7 +211,6 @@ class FakeMailgun:
                 return 404, {"message": "version not found"}, {}
             return 200, {"template": {**summary, "version": version}}, {}
         if versions_part:
-            # The list leaves the content out, the way Mailgun's example does, so reading it needs another request.
             listed = [] if query.get("page") == "next" else [{**row, "template": ""} for row in versions]
             paging = self._paging(base_url, path, {"page": "next", "p": "end", "limit": limit})
             return 200, {"template": {**summary, "versions": listed}, "paging": paging}, {}

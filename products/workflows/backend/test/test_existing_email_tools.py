@@ -50,7 +50,6 @@ class TestDetectExistingEmailTools(SimpleTestCase):
 
 
 class TestOOBDomainGuard(SimpleTestCase):
-    # A host per case, because the lookup caches its answer per domain.
     @parameterized.expand([("on_cloud", True, "cloud.oast.live"), ("off_cloud", False, "selfhosted.oast.live")])
     def test_a_listed_domain_is_refused_on_cloud_only(self, _name: str, cloud: bool, domain: str) -> None:
         module = "products.workflows.backend.services.existing_email_tools"

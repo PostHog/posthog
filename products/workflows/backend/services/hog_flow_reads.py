@@ -186,9 +186,7 @@ def _checked_flow(
     try:
         flow = queryset.get(team_id=team_id, pk=workflow_id)
     except (HogFlow.DoesNotExist, ValidationError, ValueError):
-        # ValidationError and ValueError fire when the id is not a parseable UUID.
         raise WorkflowNotFound()
-    # The same check AccessControlPermission.has_object_permission runs on a model viewset's object.
     if (
         user_access_control is not None
         and required_level is not None
@@ -200,7 +198,6 @@ def _checked_flow(
     return flow
 
 
-# The query parameters the field filter set reads. The view passes these through as they arrived.
 WORKFLOW_FIELD_FILTER_PARAMS: Final[tuple[str, ...]] = (
     "id",
     "created_at",
@@ -259,7 +256,6 @@ def _list_queryset(
         HogFlow.objects.filter(team_id=team_id)
         .exclude(origin_product__in=HIDDEN_ORIGIN_PRODUCTS)
         .select_related("created_by")
-        # _to_workflow reads prefetched_tags, so a page costs one tag query rather than one per row.
         .prefetch_related(
             Prefetch("tagged_items", queryset=TaggedItem.objects.select_related("tag"), to_attr="prefetched_tags")
         )
@@ -276,11 +272,6 @@ def _list_queryset(
         pending_suggestions=Coalesce(Subquery(pending), 0),
         suggestions_enabled=Coalesce(F("optimization__enabled"), Value(False)),
     )
-    # A suggestion waits on a person, so the page that shows them sorts it above recency. Every
-    # other reader of this list — the MCP tool, any other surface — keeps recency, or a stale
-    # workflow with one suggestion would push a fresh one off their first page.
-    # `id` breaks ties so LIMIT/OFFSET paging stays stable: rows sharing an updated_at can
-    # otherwise repeat on one page and never appear on another.
     if query.suggestions_first:
         queryset = queryset.order_by("-pending_suggestions", "-updated_at", "-id")
     elif query.latest_send_first:
@@ -310,8 +301,6 @@ def _list_queryset(
     if query.broadcast_statuses:
         queryset = filter_by_broadcast_status(queryset, query.broadcast_statuses)
 
-    # `?type=loop` and `?type=broadcast` return the same rows, but Desktop's Loops list sends
-    # this param and ships on its own release cadence, so installed builds keep sending it.
     if query.origin_product:
         queryset = queryset.filter(origin_product=query.origin_product)
 
@@ -332,8 +321,6 @@ def _list_queryset(
 
     filterset = _WorkflowFilterSet(data=query.field_filters, queryset=queryset)
     if not filterset.is_valid():
-        # Format each message and keep each code the way DjangoFilterBackend does, so that this 400 body
-        # matches the body of every other filtered list endpoint.
         raise WorkflowListFiltersInvalid(
             {
                 name: [
@@ -345,18 +332,10 @@ def _list_queryset(
         )
     queryset = filterset.qs
 
-    # Search runs after the field filters so the tier decision below sees the same rows the response
-    # will: a name match that the `status` filter then drops must not stop the step search from running.
     if not query.search:
         return queryset
-    # Escape regex metacharacters, then let spaces match any run of space/dash/underscore
-    # so "welcome email" also matches "welcome-email" — same approach as feature flag search.
     regex_pattern = re.escape(query.search).replace(r"\ ", r"[\s\-_]*")
 
-    # Name, description and tags are small, while the step search has to read every workflow's `actions`
-    # JSON (tens of KB per email step). Only fall through to the step content when nothing matched by
-    # name, so the common search stays cheap and a subject line or body text, which rarely appears in a
-    # workflow name, is still found.
     by_name = (
         Q(name__iregex=regex_pattern)
         | Q(description__iregex=regex_pattern)
@@ -428,11 +407,6 @@ def _to_workflow(
     )
 
 
-# A workflow's type is what owns it, else what it does. `loop` and `broadcast` name the surfaces that
-# have their own page, and the behavioural values exclude them: a flow those surfaces own is tagged
-# by surface in the UI (see WorkflowTypeTag), so returning it under `messaging` would contradict the
-# tag on the row. Accepting several lets a list say which surfaces it covers, which is how the
-# workflows page asks for everything except the ones that moved out.
 WORKFLOW_TYPES: Final[tuple[str, ...]] = (
     "messaging",
     "automation",
@@ -470,8 +444,6 @@ BROADCAST_ALLOWED_ACTION_TYPES = frozenset({"trigger", "function_email", "exit"}
 
 
 def _json_path(path: str) -> models.Func:
-    # A jsonpath bind parameter. Postgres types a plain parameter as text and the jsonb_path_*
-    # functions take jsonpath, so the cast has to be spelled out.
     return models.Func(models.Value(path), template="%(expressions)s::jsonpath", output_field=models.TextField())
 
 
@@ -485,11 +457,6 @@ def _jsonb_path_exists(path: str) -> models.Func:
 
 
 def annotate_broadcast_shape(queryset: QuerySet) -> QuerySet:
-    # Whether a workflow has the shape the broadcasts UI renders: a batch trigger and one email step,
-    # evaluated in Postgres so a list can filter on the graph without loading every row's actions.
-    # The trigger comes from the trigger action, where mask_trigger_config reads it: the `trigger`
-    # column is a legacy copy and rows exist where the two disagree. jsonpath runs in lax mode, so a
-    # row whose `actions` is not an array yields no matches rather than an error.
     other_step = " && ".join(f'@.type != "{action_type}"' for action_type in sorted(BROADCAST_ALLOWED_ACTION_TYPES))
     return queryset.annotate(
         _has_batch_trigger=_jsonb_path_exists(
@@ -513,7 +480,6 @@ BROADCAST_STATUSES = ("draft", "scheduled", "sending", "sent", "partially_sent",
 
 
 class _WorkflowFilterSet(FilterSet):
-    # A producer's work list, so an agent need not read every workflow to find the few it may look at.
     optimization_enabled = BooleanFilter(
         method="filter_optimization_enabled",
         label="Only workflows someone turned suggestions on for.",
@@ -526,23 +492,14 @@ class _WorkflowFilterSet(FilterSet):
 
     class Meta:
         model = HogFlow
-        # `created_by` is filtered by uuid in _list_queryset (the list UI's member picker keys on
-        # uuid, not pk), so it's deliberately not an exact-match field here.
         fields = ["id", "created_at", "updated_at", "status", "origin_product", "source_record"]
 
     def filter_optimization_enabled(self, queryset, name: str, value: bool):
-        # Off keeps its row, so "on" is a row still enabled. Archived workflows drop out: nothing runs there.
         if not value:
             return queryset.exclude(optimization__enabled=True)
         return queryset.filter(optimization__enabled=True, status=HogFlow.State.ACTIVE)
 
 
-# The email body as a person reads it: the editor's plain-text export when it exists, otherwise the HTML
-# with style and script blocks and tags removed, so CSS, script and markup never match a search term.
-# The block patterns start with a non-greedy quantifier because Postgres gives a whole regex the
-# greediness of its first quantifier. The tag pattern skips over quoted attribute values, so a '>' inside
-# one (a liquid comparison, say) does not end the tag early and leak the rest of the attribute into the
-# searchable text. Mirrored by emailBodyText in the frontend's workflowSearchMatches.ts.
 _EMAIL_BODY_TEXT_SQL = (
     "COALESCE(NULLIF(action #>> '{config,inputs,email,value,text}', ''), "
     "regexp_replace(regexp_replace(regexp_replace(action #>> '{config,inputs,email,value,html}', "
@@ -550,7 +507,6 @@ _EMAIL_BODY_TEXT_SQL = (
     "'<[^>\"'']*((\"[^\"]*\"|''[^'']*'')[^>\"'']*)*>', ' ', 'g'))"
 )
 
-# What a person remembers about a message they received or authored.
 _ACTION_SEARCH_TEXT_SQL = (
     "action ->> 'name'",
     "action #>> '{config,inputs,email,value,subject}'",
@@ -565,8 +521,6 @@ def _action_content_matches(regex_pattern: str) -> RawSQL:
     step_matches = " OR ".join(f"{text} ~* %s" for text in _ACTION_SEARCH_TEXT_SQL)
     clauses = []
     for source in (f'"{table}"."actions"', f'"{table}"."draft" -> \'actions\''):
-        # `actions` defaults to {} on a workflow that never got a graph, and jsonb_array_elements raises on
-        # anything but an array, so guard the source rather than let one such row fail the whole list.
         clauses.append(
             "EXISTS (SELECT 1 FROM jsonb_array_elements("
             f"CASE WHEN jsonb_typeof({source}) = 'array' THEN {source} ELSE '[]'::jsonb END"

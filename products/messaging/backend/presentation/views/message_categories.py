@@ -93,7 +93,6 @@ class MessageCategorySerializer(serializers.Serializer):
 
     def validate(self, data):
         if self.instance is None:
-            # Ensure key is unique per team for new instances
             if category_key_in_use(self.context["team_id"], data["key"]):
                 raise serializers.ValidationError({"key": "A message category with this key already exists."})
         else:
@@ -144,18 +143,11 @@ class MessageCategoryViewSet(
     viewsets.ModelViewSet,
 ):
     scope_object = "hog_flow"
-    # Categories are team-wide and belong to no single workflow. Without this, a member with access
-    # to one workflow could read and rewrite every category, because the permission falls back to
-    # "has access to any hog_flow object".
     requires_resource_level_access = True
-    # The default read and write actions cover the category CRUD. The Customer.io actions below are
-    # in neither list, so API keys can't call them and they stay session-only: they store and
-    # remove third-party credentials.
 
     serializer_class = MessageCategorySerializer
 
     def _category(self) -> MessageCategoryRow:
-        # Categories have no object-level access rules, so a team-scoped lookup is the whole check.
         try:
             return get_category(self.team_id, self.kwargs["pk"])
         except MessageCategoryMissing:
@@ -163,7 +155,6 @@ class MessageCategoryViewSet(
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         categories = list_categories(self.team_id)
-        # The paginator only needs len() and slicing, which the facade's sequence provides.
         page = self.paginate_queryset(categories)
         if page is not None:
             return self.get_paginated_response(self.get_serializer(page, many=True).data)
@@ -201,7 +192,6 @@ class MessageCategoryViewSet(
         except CustomerIOConfigConflict as e:
             return Response({"error": str(e)}, status=status.HTTP_409_CONFLICT)
 
-        # Return the result directly
         return Response(result, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=["get"])
@@ -288,11 +278,9 @@ class MessageCategoryViewSet(
         if not csv_file:
             return Response({"error": "No file provided"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Validate file type
         if not csv_file.name.endswith(".csv"):
             return Response({"error": "File must be a CSV"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Size limit (10MB)
         max_size = 10 * 1024 * 1024
         if csv_file.size > max_size:
             return Response(

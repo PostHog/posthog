@@ -63,14 +63,10 @@ def get_dedupe_audience_count_v2(
     times more likely to land in the sample, and the estimate would drift back toward a
     person count. Hashing the group gives every group the same chance.
     """
-    # Defence-in-depth against a new dedupe key slipping past the endpoint's allowlist: a new
-    # supported key must be taught to this function too, instead of silently getting the email grouping.
     if dedupe_key != EMAIL_DEDUPE_KEY:
         raise ValueError(f"Unsupported dedupe_key: {dedupe_key!r} (supported: {SUPPORTED_DEDUPE_KEYS})")
 
     if not (can_read_email(user, team.pk) and can_read_email(None, team.pk)):
-        # A masked email makes every person their own dedupe group. The send runs without a user, so a count
-        # that reads email the send cannot read would be smaller than the send.
         raise ValidationError({"dedupe_key": "Sizing a deduplicated audience needs access to the email property."})
 
     with unevaluable_filters_as_validation_errors():
@@ -99,7 +95,6 @@ def _run_dedupe_count(
         user=user,
         settings=count_settings(sample_modulus),
     )
-    # uniqCombined over a nullable expression returns NULL rather than 0 when no person matches.
     return (response.results[0][0] if response.results else None) or 0
 
 
@@ -112,8 +107,6 @@ def build_dedupe_count_query(team: Team, prop_group: PropertyGroup, sample_modul
         )
     ]
     if sample_modulus is not None:
-        # A fresh group expr per use: the resolver annotates AST nodes in place, so the
-        # WHERE and SELECT must not share one instance.
         where_exprs.append(sample_predicate(email_dedupe_group_expr(), sample_modulus))
     if len(prop_group.flat) > 0:
         where_exprs.append(property_to_expr(prop_group, team, scope="person"))

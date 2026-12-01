@@ -26,13 +26,11 @@ from products.messaging.backend.models.email_status_sql import (
     EMAIL_STATUS_TABLE,
 )
 
-# The Node API stamps the send's ID with its own clock, which can run ahead of this one.
 _CLOCK_SKEW = timedelta(minutes=5)
 _RETENTION = timedelta(days=EMAIL_STATUS_RETENTION_DAYS)
 _CONSUMER_LAG = timedelta(hours=2)
 _KEYED_RUN_ID_NAMESPACE = UUID("c2b7f0a4-4c3e-4b8e-9d4f-6a1f3e5d2b90")
 _TRANSACTIONAL_EMAIL_RUN_SCOPE = "transactional-email"
-# Every row of a message carries the message's own created_at, so the window prunes to its partition.
 _EMAIL_STATUS_QUERY = f"""
 SELECT argMax(status, version), argMax(status_at, version), argMax({EMAIL_STATUS_SHOWN_REASON}, version)
 FROM {EMAIL_STATUS_TABLE}
@@ -44,9 +42,6 @@ GROUP BY message_id
 """
 
 
-# A keyed send's ID holds no time, so its own rows say when it was queued. email_status's sort key starts with the
-# team and the message, so this reads one message's rows in each partition the retention keeps. A refused send claims
-# no key, so a later retry under the same key is a newer attempt with the same ID, and the newest one is the send.
 _KEYED_CREATED_AT_QUERY = """
 SELECT created_at
 FROM {table}
@@ -72,7 +67,6 @@ def keyed_message_id(team_id: int, idempotency_key: str) -> UUID:
     return uuid5(_KEYED_RUN_ID_NAMESPACE, name)
 
 
-# The events cluster has no email_status table, so a project that reads events_json still looks a send up here.
 @events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
 def message_created_at(
     team_id: int, message_id: UUID, workload: Workload, lag_fallback_table: str | None = None
@@ -87,8 +81,6 @@ def message_created_at(
     now = datetime.now(UTC)
     found = _keyed_created_at(team_id, message_id, workload, EMAIL_STATUS_TABLE, since=now - _RETENTION)
     if found is None and lag_fallback_table is not None:
-        # The fallback table's sort key leads with created_at, so a miss scans every row it reads. Consumer lag is
-        # minutes, so a short window keeps a missing ID cheap.
         found = _keyed_created_at(team_id, message_id, workload, lag_fallback_table, since=now - _CONSUMER_LAG)
     return found
 
@@ -111,8 +103,6 @@ def _keyed_created_at(
 
 def queued_at(message_id: UUID) -> datetime | None:
     """When the send with this UUIDT was queued, or None when no send the table still keeps can have this ID."""
-    # The first 6 bytes of a UUIDT are the Unix time in milliseconds. They are compared as a number first, because a
-    # made-up ID can name a time far past the last year a datetime holds.
     queued_ms = int.from_bytes(message_id.bytes[:6], "big")
     now = datetime.now(UTC)
     if not (now - _RETENTION).timestamp() * 1000 <= queued_ms <= (now + _CLOCK_SKEW).timestamp() * 1000:
@@ -137,7 +127,6 @@ def get_email_status(team_id: int, message_id: UUID) -> EmailStatus | None:
                 "start": created_at - _CLOCK_SKEW,
                 "end": created_at + _CLOCK_SKEW,
             },
-            # A server holding a project secret API key polls this. No person waits on screen.
             workload=Workload.OFFLINE,
             team_id=team_id,
         ),
@@ -156,14 +145,10 @@ def get_email_status(team_id: int, message_id: UUID) -> EmailStatus | None:
     )
 
 
-# Anyone can send these headers, and each extra id weakens the bloom index. References lists the newest ids last, and
-# those name the reply's parent, so only the last few of each header are read.
 _MAX_WIRE_IDS_PER_HEADER = 10
-# A reply needs In-Reply-To and References, and References keeps its newest ids at the end.
 _MAX_HEADERS = 2
 _MAX_HEADER_CHARS = 10_000
 
-# SES writes `<MessageId@email.amazonses.com>` or `@<region>.amazonses.com`, and the sent row keeps only the MessageId.
 _SES_WIRE_MESSAGE_ID = re.compile(r"<([^<>@\s]+)@[a-z0-9-]+\.amazonses\.com>", re.IGNORECASE)
 _SENT_MESSAGE_QUERY = f"""
 SELECT provider_message_id, any(message_id)
@@ -215,7 +200,6 @@ def match_sent_message_ids(team_id: int, headers: Sequence[str]) -> tuple[SentMe
         sync_execute(
             _SENT_MESSAGE_QUERY,
             {"team_id": team_id, "provider_message_ids": list(wire_ids)},
-            # Without the index this reads every row the team sent in 31 days, so refuse to run rather than scan.
             settings={"force_data_skipping_indices": "provider_message_id_idx"},
             workload=Workload.OFFLINE,
             team_id=team_id,

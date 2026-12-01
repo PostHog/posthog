@@ -38,7 +38,6 @@ _DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(second|sec|minute|min|hour|hr|d
 _UNIT_SECONDS = {"second": 1, "sec": 1, "minute": 60, "min": 60, "hour": 3600, "hr": 3600, "day": 86400, "week": 604800}
 _DEFAULT_WAIT_SECONDS = 86400
 _UNFILLED_VARIABLE = re.compile(r"\bvariables\.([\w-]+)")
-# The email renderer treats these differently inside a quoted value from how Resend prints them.
 _UNSAFE_IN_LITERAL = re.compile(r"\\|\{\{|\}\}|\{%|%\}|&(?:\w+|#\d+|#[xX][0-9a-fA-F]+);")
 _OPERATORS = {
     "eq": "exact",
@@ -54,12 +53,9 @@ _OPERATORS = {
 _UNARY = {"is_set", "is_not_set"}
 _COMPARISONS = {"eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 _NUMERIC_COMPARISONS = {"gt", "gte", "lt", "lte"}
-# Resend keeps these on the contact itself, and they don't match a PostHog person property of the same name.
 _CONTACT_ONLY_FIELDS = {"id", "unsubscribed", "created_at"}
 _CONTACT_VARIABLE_PROPERTIES = {"FIRST_NAME": "first_name", "LAST_NAME": "last_name", "EMAIL": "email"}
-# An "or" inside an "and" multiplies paths, and past this the editor can't show the step usefully.
 _MAX_CONDITION_PATHS = 20
-# Liquid reads only ASCII names, so any other name goes in brackets.
 _LIQUID_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
 
@@ -77,7 +73,6 @@ class TranslationContext:
     step_emails: Mapping[str, ImportedStepEmail] = dataclass_field(default_factory=dict)
     segment_cohorts: Mapping[str, SegmentCohort] = dataclass_field(default_factory=dict)
     segment_members_imported: bool = False
-    # Pre-release steps this team can't enable yet.
     unavailable_templates: frozenset[str] = frozenset()
 
 
@@ -102,14 +97,12 @@ class _Builder:
         self.context = context
         self.notes: list[ImportNote] = []
         self.condition_paths: dict[str, int] = {}
-        # A contact update that also unsubscribes becomes two steps, and this names the second one.
         self.second_steps: dict[str, str] = {}
         steps = {
             str(step["key"]): step
             for step in automation.get("steps") or []
             if isinstance(step, dict) and step.get("key") is not None
         }
-        # A source key may equal an id this translator adds, and a graph can't hold the same id twice.
         renamed = _rename_reserved_keys(steps)
         self.steps = {renamed.get(key, key): step for key, step in steps.items()}
         self.links: dict[str, list[tuple[str, str]]] = {}
@@ -122,7 +115,6 @@ class _Builder:
 
     def note(self, level: NoteLevel, message: str, step_key: str | None = None) -> None:
         note = ImportNote(level=level, message=message, step_id=step_key, step_name=step_key)
-        # An email's subject, HTML and text each read the same variables.
         if note not in self.notes:
             self.notes.append(note)
 
@@ -297,13 +289,11 @@ class _Builder:
             **base,
             "name": f"Opt out of messages ({key})"[:400],
             "type": "function",
-            # A failed opt-out must not continue to a message step.
             "on_error": "abort",
             "config": {
                 "template_id": OPT_OUT_OF_MESSAGES_TEMPLATE_ID,
                 "inputs": {
                     "category_id": {"value": "$all"},
-                    # Liquid inputs come out HTML-escaped, which would turn `a&b@` into `a&amp;b@` and opt out the wrong address.
                     "identifier": {"value": "{person.properties.email}", "templating": "hog"},
                 },
             },
@@ -442,7 +432,6 @@ class _Builder:
         self, key: str, text: str, variables: Mapping[str, Any], contact_variables: tuple[str, ...]
     ) -> str:
         replacements = {name: self._variable_source(key, name, source) for name, source in variables.items()}
-        # Resend fills these from the contact when a step doesn't, and a person's properties do the same job here.
         for name in contact_variables:
             if name not in variables:
                 replacements[name] = _liquid_path(f"person.properties.{_CONTACT_VARIABLE_PROPERTIES.get(name, name)}")
@@ -506,7 +495,6 @@ class _Builder:
         if kind == "rule":
             return self._rule_groups(key, config, in_wait)
         rules = [rule for rule in config.get("rules") or [] if isinstance(rule, dict)]
-        # One group past the limit is enough to know the caller must cut, and keeps nested rules from growing.
         limit = _MAX_CONDITION_PATHS + 1
         if kind == "or":
             alternatives: list[list[dict[str, Any]]] = []
@@ -539,7 +527,6 @@ class _Builder:
             return [[comparison]] if comparison else []
         base = {"key": name, "type": property_type}
         if operator == "is_empty":
-            # Resend's docs don't say whether "empty" means missing or blank, so either one counts.
             return [[{**base, "operator": "is_not_set"}], [{**base, "operator": "exact", "value": ""}]]
         if operator == "exists":
             return [[{**base, "operator": "is_set"}]]
@@ -587,7 +574,6 @@ class _Builder:
         right = _hogql_property(*_split_readable(readable))
         if operator in _NUMERIC_COMPARISONS:
             left, right = f"toFloat({left})", f"toFloat({right})"
-        # Resend says a value that points at missing data never matches, and "!=" would match it.
         return {"key": f"{right} IS NOT NULL AND {left} {symbol} {right}", "type": "hogql"}
 
     def _wait(self, key: str, config: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
@@ -691,7 +677,6 @@ class _Builder:
         self._note_extra_paths(key, [link for link in links if link not in used])
         matched = self._next_kept(match_target, actions) if match_target else _EXIT_ID
         other = self._next_kept(other_target, actions) if other_target else _EXIT_ID
-        # A condition with "or" rules becomes several conditions, and PostHog gives each one its own path.
         return [
             *({"from": key, "to": matched, "type": "branch", "index": index} for index in range(max(branches, 1))),
             {"from": key, "to": other, "type": "continue"},
@@ -711,7 +696,6 @@ def _fill_variables(text: str, replacements: Mapping[str, str]) -> str:
     reference = re.compile(rf"\bvariables\.({names})(?![\w-])")
 
     def fill_tag(tag: re.Match[str]) -> str:
-        # Odd parts are string literals. A callable keeps a backslash in the replacement from reading as an escape.
         parts = _LIQUID_STRING.split(tag.group(0))
         return "".join(
             part if index % 2 else reference.sub(lambda match: replacements[match.group(1)], part)
@@ -766,7 +750,6 @@ def _unreadable_message(name: str, path: str) -> str:
 
 
 def _hog_path(path: str) -> str:
-    # Hog reads only plain ASCII names and reserves words like `null`, so every property name is a quoted string.
     scope, properties, *names = path.split(".")
     return f"{scope}.{properties}" + "".join(f"[{escape_hogql_string(name)}]" for name in names)
 

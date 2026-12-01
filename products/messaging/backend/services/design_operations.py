@@ -4,18 +4,6 @@ from typing import Any, NoReturn, Optional
 
 from rest_framework import serializers
 
-# Surgical, id-addressed edits to an Unlayer email design (the content.email.design tree). The caller
-# sends a small, ordered list of operations instead of re-transmitting the whole design; these are
-# applied to the stored design and the result is validated + re-rendered to HTML by the serializer.
-# Pure functions here — no DB, no HTML rendering — so they're cheap to unit-test exhaustively.
-#
-# The design tree is body.rows[].columns[].contents[]; every row, column, and content item carries a
-# stable string `id`, which is how operations address them (indexes shift when blocks are added or
-# removed; ids don't). For add_* operations the caller may omit the bookkeeping fields (`id`, and the
-# `_meta.htmlID` / `counters` numbering Unlayer tracks per element type) — they're filled in here so a
-# caller never has to compute them.
-
-
 EMAIL_DOCUMENT_DESIGN_KEY = "emailDocument"
 
 
@@ -37,13 +25,10 @@ def _fail(message: str) -> NoReturn:
 
 
 def _new_id() -> str:
-    # Unlayer ids are arbitrary unique strings; the editor uses ~10-char tokens. uuid4 keeps collisions
-    # astronomically unlikely without needing to scan the existing tree.
     return uuid.uuid4().hex[:10]
 
 
 def _counter_key(node_kind: str, content_type: Optional[str] = None) -> str:
-    # Counter/htmlID prefixes mirror what the Unlayer editor emits: u_row, u_column, u_content_<type>.
     if node_kind == "content":
         return f"u_content_{content_type or 'text'}"
     return f"u_{node_kind}"

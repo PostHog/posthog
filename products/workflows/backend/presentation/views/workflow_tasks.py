@@ -228,7 +228,6 @@ class WorkflowTaskViewSet(viewsets.GenericViewSet):
         summary="Create an AI task from a workflow",
     )
     def create(self, request: Request, **kwargs: Any) -> Response:
-        # Both from the verified token, not the URL or body.
         user = cast(InternalAPIUser, request.user)
         team_id = cast(int, user.current_team_id)
         hog_flow_id = cast(uuid.UUID, request.auth)

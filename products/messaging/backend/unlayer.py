@@ -7,14 +7,8 @@ import requests
 
 from products.messaging.backend.facade.contracts import UnlayerNotConfiguredError, UnlayerRenderError
 
-# Unlayer renders synchronously; exports of large designs take a few seconds.
 EXPORT_TIMEOUT_SECONDS = 30
 
-# Custom block types come from tools the visual editor registers in its customJS
-# (frontend/src/scenes/hog-functions/email-templater/custom-tools/). The export API has no access to
-# that registration, so it replaces every custom block with a "Missing" placeholder. Each entry maps
-# a tool's slug to the option holding the html its editor-side exporter returns, so the block can be
-# expanded before the export call. Keep in sync with the registered tools.
 CUSTOM_TOOL_HTML_OPTIONS = {"unsubscribe_link": "unsubscribe_link_content"}
 
 

@@ -24,11 +24,9 @@ class TestHogFlowTemplateAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
 
-        # Create slack template in DB
         sync_template_to_db(template_slack)
         sync_template_to_db(webhook_template)
 
-        # Create a template with default inputs for testing
         self.template_with_defaults = HogFunctionTemplate.objects.create(
             template_id="template-test-defaults",
             sha="1.0.0",
@@ -131,7 +129,6 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         template = HogFlowTemplate.objects.get(pk=response.json()["id"])
         function_action = next(action for action in template.actions if action["type"] == "function")
 
-        # Verify inputs are preserved - only url was provided in custom_inputs
         assert function_action["config"]["inputs"] == {"url": {"value": "https://custom.example.com"}}
 
     @parameterized.expand(
@@ -352,7 +349,6 @@ class TestHogFlowTemplateAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("missing_template", "function", "missing", "actions__1__template_id", "Template not found"),
-            # A trigger kind sent as a step type skipped both the template check and secret stripping.
             ("trigger_kind_as_step_type", "webhook", "template-test-defaults", "actions__1__type", "Unsupported"),
             (
                 "sandbox_email_step",
@@ -387,7 +383,6 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         template = HogFlowTemplate.objects.get(pk=response.json()["id"])
         assert template.scope == "team"
 
-        # Even staff users cannot create global templates in the database
         self.user.is_staff = True
         self.user.save()
         hog_flow_data["scope"] = "global"
@@ -440,7 +435,6 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         assert response.status_code == 201
         team_template_id = response.json()["id"]
 
-        # Load file-based global templates
         clear_template_cache()
         file_templates = load_global_templates()
         assert len(file_templates) > 0, "No global templates loaded from files"
@@ -461,11 +455,9 @@ class TestHogFlowTemplateAPI(APIBaseTest):
 
         template_ids = [t["id"] for t in response.json()["results"]]
 
-        # Should include team template and file-based global templates
         assert team_template_id in template_ids
         assert file_template_id in template_ids
 
-        # Should not include other team's templates
         assert str(other_team_template.id) not in template_ids
 
     def test_template_filtering_global_templates_visible_to_all_teams(self):
@@ -606,7 +598,7 @@ class TestHogFlowTemplateAPI(APIBaseTest):
 
         template.refresh_from_db()
         assert template.scope == "team"
-        assert template.name != "Updated Name"  # Update should have failed completely
+        assert template.name != "Updated Name"
 
     def test_staff_cannot_create_global_templates_in_database(self):
         """Test that even staff users cannot create global templates in database (must use code files)"""
@@ -624,25 +616,20 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         clear_template_cache()
         file_order = [template["id"] for template in load_global_templates()]
 
-        # Log out to test unauthenticated access
         self.client.logout()
         response = self.client.get("/api/public_hog_flow_templates/")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        # The public list sorts its own copy, so the cached order the authenticated list serves stays put.
         assert [template["id"] for template in load_global_templates()] == file_order
 
-        # Should return file-based templates
         results = response.json()["results"]
         assert len(results) > 0, "No templates returned from public endpoint"
 
-        # All returned templates should have scope='global'
         for template in results:
             assert template["scope"] == "global", f"Public endpoint returned non-global template: {template['id']}"
 
     def test_loads_templates_from_template_files(self):
         """Test that the API loads global templates from products/workflows/backend/templates/*.template.py"""
-        # Clear cache to ensure we load fresh
         clear_template_cache()
 
         file_templates = load_global_templates()
@@ -659,7 +646,6 @@ class TestHogFlowTemplateAPI(APIBaseTest):
         api_template_ids = {t["id"] for t in api_results}
         api_template_names = {t["name"] for t in api_results}
 
-        # All file-based templates should be present in API response
         for template_id in file_template_ids:
             assert template_id in api_template_ids, f"Template {template_id} from files not found in API response"
 
@@ -668,7 +654,6 @@ class TestHogFlowTemplateAPI(APIBaseTest):
                 f"Template '{template_name}' from files not found in API response"
             )
 
-        # Verify that file templates have scope='global'
         for template in api_results:
             if template["id"] in file_template_ids:
                 assert template["scope"] == "global", f"Template {template['id']} from files should have scope='global'"
@@ -680,11 +665,9 @@ class TestHogFlowTemplateAPI(APIBaseTest):
 
         assert len(file_templates) > 0, "No templates loaded from template files"
 
-        # Get the first template ID
         template_id = file_templates[0]["id"]
         template_name = file_templates[0]["name"]
 
-        # Retrieve it via the API
         response = self.client.get(f"/api/projects/{self.team.id}/hog_flow_templates/{template_id}")
         assert response.status_code == 200, f"Failed to retrieve template {template_id}"
 
@@ -714,13 +697,11 @@ class TestHogFlowTemplateAPI(APIBaseTest):
 
         template_id = file_templates[0]["id"]
 
-        # Try to update - returns 404 because file-based templates aren't in the DB queryset
         update_data = {"name": "Updated Template Name", "description": "Updated description"}
 
         response = self.client.patch(f"/api/projects/{self.team.id}/hog_flow_templates/{template_id}", update_data)
         assert response.status_code == 404
 
-        # Try to delete - also returns 404 for the same reason
         response = self.client.delete(f"/api/projects/{self.team.id}/hog_flow_templates/{template_id}")
         assert response.status_code == 404
 

@@ -78,8 +78,6 @@ def history(
 
 
 def clean_days(count: int, sent_per_day: int, *, days_ago: int = 0) -> dict[str, int]:
-    # Relative to today, because only days after the team's tier_updated_at count toward the use
-    # bar. Absolute dates would drift out of every window as wall-clock time moves past them.
     today = timezone.now().date()
     return {(today - timedelta(days=offset + days_ago)).strftime("%Y-%m-%d"): sent_per_day for offset in range(count)}
 
@@ -114,8 +112,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         assert decision.new_tier == 0
         assert decision.reason == "too_soon"
 
-    # Tier 0 allows 1,000/day and the bar is half of it, so 900 clears the volume but one day is
-    # short of the two-day minimum, and 400 misses the volume however many days it runs for.
     @parameterized.expand(
         [
             ("nothing sent", 0, 0),
@@ -160,9 +156,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         )
         assert decision.new_tier == 0
 
-    # The cooldown must be armed only by a prior rate demotion: with the cooldown at the window
-    # length, one incident demotes exactly once, and a fresh promotion must not shield a team from
-    # its first real demotion.
     @parameterized.expand(
         [
             ("a recent rate demotion holds further demotion", 1, None, "", 2, "demotion_cooldown"),
@@ -186,7 +179,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         decision = decide_tier(
             history=history(sent=10_000, complained=50),
             current_tier=2,
-            # A fresh tier write (a promotion or a staff change) must not block the demotion.
             tier_updated_at=timezone.now() - timedelta(days=1),
             last_rate_demotion_at=demoted_at,
             demotion_window_start=(
@@ -209,9 +201,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
     def test_delayed_complaints_count_even_when_the_window_has_no_sends(
         self, _name: str, complained: int, expected_tier: int, expected_reason: str
     ) -> None:
-        # Feedback lags sends, so a window can hold the complaints from sends made just before it
-        # opened. Zero sends must not make those complaints invisible. The anchor stays inside the
-        # inactivity decay period so the clean case is not demoted for dormancy instead.
         decision = decide_tier(
             history=history(sent=0, complained=complained),
             current_tier=2,
@@ -221,8 +210,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         assert decision.new_tier == expected_tier
         assert decision.reason == expected_reason
 
-    # Demotion reads the short recent window and promotion the full window, so an aged-out
-    # incident stops demoting but still blocks the climb until the full window is clean.
     @parameterized.expand(
         [
             ("recent incident demotes despite a clean full window", 50, 0, 1, "rates_above_threshold"),
@@ -243,9 +230,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         assert decision.new_tier == expected_tier
         assert decision.reason == expected_reason
 
-    # AWS measures the complaint rate against FBL-domain sends only, while our rate divides by all
-    # sends and reads lower. The tenant verdict must therefore override a clean internal history:
-    # a paused tenant restarts at the bottom, HIGH impact demotes, LOW blocks the climb.
     @parameterized.expand(
         [
             ("aws paused tenant drops to the bottom", "DISABLED", "", 0, "ses_tenant_paused"),
@@ -268,9 +252,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         assert decision.new_tier == expected_tier
         assert decision.reason == expected_reason
 
-    # At the 0.1% threshold one complaint per 1,000 sends is exactly the line, so a small window
-    # must not turn a single complaint into a demotion, while the absolute backstop still catches
-    # an egregious small sender.
     @parameterized.expand(
         [
             ("one complaint under the denominator floor stays clean", 900, 0, 1, 2),
@@ -289,8 +270,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         )
         assert decision.new_tier == expected_tier
 
-    # A dormant allowance is no longer earned: mailbox providers keep about 30 days of reputation
-    # history, and a comeback blast from a stale list is what the caps exist to prevent.
     @parameterized.expand(
         [
             ("dormant past the decay period drops one tier", 3, 40, 2, "inactive"),
@@ -343,9 +322,6 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         assert decision.new_tier == 2
         assert decision.reason == "workflow_auto_paused"
 
-    # An established sender must land on its real tier at once, but only recent volume counts:
-    # two high-volume days months ago must not grant a dormant team an allowance the inactivity
-    # decay exists to remove, with a freshly stamped decay clock on top.
     @parameterized.expand(
         [
             ("recent volume earns the real tier", 0, 4),
@@ -367,13 +343,8 @@ class TestEmailSendingTierDecision(SimpleTestCase):
         assert decision.new_tier == expected_tier
 
     def test_sends_before_a_midday_tier_change_do_not_count(self) -> None:
-        # The tier change stamps a mid-day anchor, but metrics are day-grained. The anchor day's
-        # pre-change volume must not count toward the new tier, so a team demoted mid-day cannot
-        # re-promote on one real day at the new tier plus the anchor day it was demoted on.
         now = timezone.now().replace(hour=12, minute=0, second=0, microsecond=0)
-        anchor = now - timedelta(days=4)  # past the 3-day dwell, so promotion is considered
-        # Tier 0 allows 1,000/day and the bar is half of it, so 900 qualifies. Only the anchor day
-        # and one later day clear the bar, so counting the anchor day would reach the two-day minimum.
+        anchor = now - timedelta(days=4)
         daily_sends = {anchor.strftime("%Y-%m-%d"): 900, now.strftime("%Y-%m-%d"): 900}
         decision = decide_tier(
             history=history(sent=sum(daily_sends.values()), daily_sends=daily_sends),
@@ -477,8 +448,6 @@ class TestRecomputeEmailSendingTiers(BaseTest):
             recompute_email_sending_tiers()
 
     def test_returns_a_held_decision_with_its_reason(self) -> None:
-        # The admin recompute action reports why a team did not move, so the sweep must return
-        # holds with their reason rather than only the applied changes.
         self._config(email_sending_tier=2, email_sending_tier_updated_at=timezone.now() - timedelta(days=10))
         with patch(
             "products.workflows.backend.services.email_sending_tier.build_sending_history_windows",
@@ -653,8 +622,6 @@ class TestRecomputeEmailSendingTiers(BaseTest):
 
     @parameterized.expand([("pinned_after_snapshot", "pin"), ("tier_set_after_snapshot", "retier")])
     def test_stale_decision_does_not_overwrite_a_concurrent_staff_change(self, _name: str, change: str) -> None:
-        # The sweep read the row at tier 1 and decided to promote to 2. Staff then pinned or re-set
-        # the tier before the write. The stale decision must not clobber the staff change.
         config = self._config(email_sending_tier=1, email_sending_tier_pinned=False)
         if change == "pin":
             TeamWorkflowsConfig.objects.filter(team=self.team).update(email_sending_tier_pinned=True)
@@ -742,17 +709,13 @@ class TestBackfillEmailSendingTiers(BaseTest):
         used = clean_days(5, TIER_DAILY_CAPS[3])
         histories = {self.team.id: history(team_id=self.team.id, sent=sum(used.values()), daily_sends=used)}
 
-        # Control: the same history promotes when the team is not suspended.
         TeamWorkflowsConfig.objects.update_or_create(team=self.team, defaults={"email_sending_tier": 0})
         assert BackfillCommand()._decide(histories=histories, team_ids=[self.team.id]) != []
 
-        # A staff suspension keeps the backfill at tier 0, so reinstatement does not restore a high tier.
         TeamWorkflowsConfig.objects.filter(team=self.team).update(email_sending_suspended_at=timezone.now())
         assert BackfillCommand()._decide(histories=histories, team_ids=[self.team.id]) == []
 
     def test_suspended_team_with_no_window_history_is_reset_to_tier_zero(self) -> None:
-        # A suspended team that sent nothing in the window must still be evaluated, or the backfill
-        # would leave its stored elevated tier in place for reinstatement.
         TeamWorkflowsConfig.objects.update_or_create(
             team=self.team,
             defaults={"email_sending_tier": 4, "email_sending_suspended_at": timezone.now()},
@@ -762,8 +725,6 @@ class TestBackfillEmailSendingTiers(BaseTest):
 
     @parameterized.expand([("unchanged_row", False, 4), ("pinned_by_staff_during_scan", True, 1)])
     def test_apply_audits_only_the_writes_it_makes(self, _name: str, pinned: bool, expected_tier: int) -> None:
-        # The fleet scan computes decisions before it writes. A staff pin landing in that gap must
-        # win over the stale decision, matching the daily sweep's compare-and-set.
         TeamWorkflowsConfig.objects.update_or_create(
             team=self.team, defaults={"email_sending_tier": 1, "email_sending_tier_pinned": pinned}
         )
@@ -777,8 +738,6 @@ class TestBackfillEmailSendingTiers(BaseTest):
         )
 
     def test_history_for_a_deleted_team_is_dropped(self) -> None:
-        # app_metrics2 in ClickHouse outlives a team deleted from Postgres, so its history can name a
-        # team that no longer exists. It must not reach the distribution or the write count.
         ghost_id = self.team.id + 10_000
         histories = {
             self.team.id: history(team_id=self.team.id),

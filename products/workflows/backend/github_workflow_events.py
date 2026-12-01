@@ -27,20 +27,12 @@ logger = structlog.get_logger(__name__)
 
 GITHUB_EVENT_RECEIVED_EVENT = "$github_event_received"
 
-# Event types a workflow can be triggered by. The fan-out delivers more than these to other
-# handlers, so the registration in posthog/urls.py is the real list; this mirrors it for the
-# trigger UI's sake.
 GITHUB_TRIGGER_EVENT_TYPES = ("issues", "issue_comment", "pull_request", "pull_request_review", "push")
 
 _GITHUB_EVENT_NAMESPACE = uuid.UUID("2c9f5d71-8e4a-4b6d-9f13-7a5e0c2b8d64")
 
-# Kafka's default message.max.bytes is ~1 MiB and produce_internal_event does not truncate, so an
-# oversized delivery is dropped at the broker with the run lost. Cap the serialized properties
-# below that, leaving headroom for the event envelope. Mirrors posthog/tasks/usage_report.py.
 _MAX_EVENT_PAYLOAD_BYTES = 900_000
 
-# Associations that mean the actor has, or is granted, write access to the repository. Anyone can
-# open an issue on a public repo, so this is what separates a maintainer from a passer-by.
 TRUSTED_AUTHOR_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
@@ -124,50 +116,27 @@ def _event_properties(event_type: str, payload: dict[str, Any], *, integration_i
     is_private = repository.get("private")
 
     properties: dict[str, Any] = {
-        # The PostHog GitHub connection this copy belongs to, so a step can resolve back to it.
         "integration_id": integration_id,
         "event_type": event_type,
         "action": payload.get("action"),
-        # Lowercased on both sides of the match (the API lowercases a repository filter on save), so
-        # "PostHog/posthog" and "posthog/posthog" name the same repository like they do on GitHub.
         "repository": (repository.get("full_name") or "").lower() or None,
-        # A string, not a boolean: GitHub deliveries never reach ClickHouse, so a filter has no
-        # stored property definition to coerce "true"/"false" back into a real boolean, and an
-        # exact match against a raw boolean here would never match.
         "repository_visibility": ("private" if is_private else "public") if is_private is not None else None,
         "sender": sender.get("login"),
-        # Nullable rather than a boolean, so a filter can use is_set / is_not_set. Comparing a real
-        # boolean against a filter's string value never matches.
         "bot_sender": sender.get("login") if sender.get("type") == "Bot" else None,
-        # Checked at eligibility rather than baked into a trigger's filters (see the CDP consumer's
-        # `isOwnGithubEvent`), so a workflow created through the API or MCP without a matching
-        # filter still can't retrigger on PostHog's own write.
         "own_app": _is_own_app_sender(sender),
         "author_association": subject.get("author_association"),
-        # Precomputed for the same reason: a property filter compares against a constant, so
-        # "trusted, or a push, which is write-gated anyway" is unexpressible from the raw fields.
         "actor_access": "write" if _actor_has_write_access(event_type, subject) else "read",
-        # title and number live on the issue or pull request, never on the comment or review that
-        # a comment/review delivery's other fields are read from.
         "title": target.get("title"),
         "body": subject.get("body"),
-        # Only a pull_request_review delivery carries this: approved, changes_requested or
-        # commented. Without it, a workflow can't tell an approval from a block request.
         "review_state": subject.get("state") if event_type == "pull_request_review" else None,
         "number": target.get("number"),
         "url": subject.get("html_url"),
         "ref": ref,
-        # Push events name the ref, everything else names the PR's head branch.
         "branch": ref.removeprefix("refs/heads/") or (payload.get("pull_request") or {}).get("head", {}).get("ref"),
         "installation_id": (payload.get("installation") or {}).get("id"),
-        # Anything a step wants that the flat fields above don't cover.
         "github_event": _redacted_github_event(event_type, payload),
     }
 
-    # A push's commits array grows without bound, so the embedded payload can push the message past
-    # Kafka's limit; a silent broker drop is unrecoverable here because the fan-out's dedup mark
-    # already blocks GitHub's redelivery. Drop the raw-payload escape hatch when the message would
-    # blow the budget - the flat fields above, which filters and most steps read, still deliver.
     if len(json.dumps(properties, default=str).encode("utf-8")) > _MAX_EVENT_PAYLOAD_BYTES:
         properties["github_event"] = {"truncated": True}
 

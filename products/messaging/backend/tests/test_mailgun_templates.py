@@ -331,7 +331,6 @@ class TestMailgunTemplateConversion(SimpleTestCase):
         [
             ("many_values", "handlebars", "<p>{{x}}</p>" * 60_000),
             ("long_in_liquid_units", "handlebars", "🧾" * 2_500_001),
-            # The converted body fits, and the setup before it doesn't.
             ("long_after_go_setup", "go", "🧾" * 2_499_723 + "{{.x}}"),
         ]
     )

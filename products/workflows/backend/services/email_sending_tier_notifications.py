@@ -31,23 +31,17 @@ def notify_email_sending_tier_changes(decisions: list[TierDecision]) -> None:
     for decision in decisions:
         if not decision.changed:
             continue
-        # A notification failure must not fail the sweep or the other teams' notifications: the
-        # tier writes are already applied, and the Reputation tab shows the same state.
         try:
             if decision.new_tier < decision.previous_tier and decision.reason in RATE_DEMOTION_REASONS:
                 _notify_demotion(decision)
             elif decision.new_tier > decision.previous_tier and decision.reason == "clean_and_used":
                 _notify_promotion(decision)
-            # Decay ("inactive") and suspension drops stay silent: a dormant team gains nothing
-            # from a limit email, and the suspension flow sends its own notifications.
         except Exception:
             logger.exception("workflows_email_tier_change_notification_failed", team_id=decision.team_id)
 
 
 def _notify_demotion(decision: TierDecision) -> None:
     limits = get_email_sending_tier_limits(decision.new_tier)
-    # The email goes first and each channel gets its own guard: the email reaches the admins who
-    # can act on the demotion, so an in-app publish failure must not take it down with it.
     try:
         send_email_sending_tier_demoted.delay(
             team_id=decision.team_id,

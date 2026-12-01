@@ -7,7 +7,6 @@ from rest_framework import serializers
 
 logger = structlog.get_logger(__name__)
 
-# List of all template JSON files - update this when adding new templates
 TEMPLATE_FILES = [
     "welcome_email_sequence_template.json",
     "support-ticket-notification.json",
@@ -22,7 +21,6 @@ TEMPLATE_FILES = [
     "replay-vision-survey-context.json",
     "replay-vision-support-ticket-context.json",
     "replay-vision-onboarding-friction.json",
-    # Support tickets: lifecycle, CSAT, SLAs, then routing
     "support-ticket-acknowledge.json",
     "support-ticket-reopen-on-reply.json",
     "support-ticket-auto-resolve.json",
@@ -64,14 +62,12 @@ class SimpleHogFlowTemplateActionSerializer(serializers.Serializer):
     output_variable = serializers.JSONField(required=False, allow_null=True)
 
     def validate(self, data):
-        # Basic validation without context
         if data.get("type") == "trigger":
             config = data.get("config", {})
             trigger_type = config.get("type")
             if trigger_type not in ["webhook", "manual", "tracking_pixel", "schedule", "event", "internal-event"]:
                 raise serializers.ValidationError({"config": f"Invalid trigger type: {trigger_type}"})
 
-        # Validate that conditions don't have both 'conditions' and 'condition'
         config = data.get("config", {})
         if config.get("conditions") and config.get("condition"):
             raise serializers.ValidationError({"config": "Cannot specify both 'conditions' and 'condition' fields"})
@@ -104,23 +100,19 @@ class SimpleHogFlowTemplateSerializer(serializers.Serializer):
     variables = serializers.JSONField(required=False, allow_null=True)
 
     def validate(self, data):
-        # Name must not be empty
         name = data.get("name", "")
         if not name.strip():
             raise serializers.ValidationError({"name": "Name cannot be empty"})
 
-        # Scope must be global for code-stored templates
         if data.get("scope") != "global":
             raise serializers.ValidationError(
                 {"scope": f"Code-stored templates must have scope='global', got '{data.get('scope')}'"}
             )
 
-        # Must have actions
         actions = data.get("actions", [])
         if not actions:
             raise serializers.ValidationError({"actions": "Template must have at least one action"})
 
-        # Exactly one trigger action required
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
         if len(trigger_actions) != 1:
             raise serializers.ValidationError(
@@ -154,7 +146,6 @@ def load_global_templates() -> list[dict]:
             with open(template_path, encoding="utf-8") as f:
                 data = json.load(f)
 
-            # Validate the template using the simplified serializer
             try:
                 serializer = SimpleHogFlowTemplateSerializer(data=data)
                 if serializer.is_valid():

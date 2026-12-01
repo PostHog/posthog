@@ -21,9 +21,7 @@ class PushTokenImport(TeamScopedRootMixin, UUIDModel):
             )
         ]
 
-    # db_constraint=False: a real FK constraint to a hot table takes a parent-table lock on creation.
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
-    # Integration rows are read through the integrations SDK, which hands out ids, not model instances.
     integration_id = models.BigIntegerField()
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.RUNNING.value)
     create_missing_persons = models.BooleanField(default=False)
@@ -43,9 +41,7 @@ class PushTokenImport(TeamScopedRootMixin, UUIDModel):
         help_text="Every line whose distinct ID had no person, so those devices can be imported again.",
     )
     error = models.TextField(blank=True, default="")
-    # Times the stall check queued the task again after a worker stopped mid-import.
     resumed_times = models.PositiveSmallIntegerField(default=0)
-    # The encrypted devices in object storage. Cleared once nothing can read them again.
     storage_key = models.CharField(max_length=400, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

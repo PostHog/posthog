@@ -15,7 +15,6 @@ EMAIL_SENDING_TIER_CHANGED_EVENT = "workflows email sending tier changed"
 
 @dataclasses.dataclass(frozen=True)
 class EmailSendingTierActivityContext(ActivityContextBase):
-    # The decision reason for a computed change, or staff_set for a tier staff set by hand.
     reason: str
 
 

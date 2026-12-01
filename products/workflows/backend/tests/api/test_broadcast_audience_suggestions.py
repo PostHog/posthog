@@ -82,7 +82,6 @@ class TestBroadcastAudienceSuggestions(ClickhouseTestMixin, APIBaseTest):
         self.organization.save()
         now = datetime.now(UTC)
         window_start = (now - timedelta(days=14)).replace(hour=0, minute=0, second=0, microsecond=0)
-        # 12 recent sign-ups without a project, one with a project, and two without a usable email address.
         for index in range(12):
             self._person(f"new-{index}", [("signed_up", now - timedelta(days=2))])
         self._person(
@@ -90,14 +89,11 @@ class TestBroadcastAudienceSuggestions(ClickhouseTestMixin, APIBaseTest):
         )
         self._person("no-email", [("signed_up", now - timedelta(days=2))], email=None)
         self._person("empty-email", [("signed_up", now - timedelta(days=2))], email="")
-        # The window starts at the start of the day, like the cohort's relative dates.
         self._person("first-day", [("signed_up", window_start + timedelta(hours=1))])
         self._person("day-before", [("signed_up", window_start - timedelta(hours=1))])
-        # 11 regulars with 3 pageviews this week, and 11 people last seen 40 days ago.
         for index in range(11):
             self._person(f"regular-{index}", [("$pageview", now - timedelta(days=day)) for day in (1, 2, 3)])
             self._person(f"lapsed-{index}", [("$pageview", now - timedelta(days=40))])
-        # A regulars window is rolling and ends now, so the third view of each reader falls outside it.
         window_edge = now - timedelta(days=7)
         edge_day_start = window_edge.replace(hour=0, minute=0, second=0, microsecond=0)
         self._person("steady-reader", [("report_viewed", now - timedelta(days=day)) for day in (1, 2, 3)])
@@ -131,7 +127,6 @@ class TestBroadcastAudienceSuggestions(ClickhouseTestMixin, APIBaseTest):
 
     def _list(self) -> dict:
         url = f"/api/projects/{self.team.id}/broadcast_audience_suggestions/"
-        # Celery runs eagerly in tests, so the run that generate starts has finished when it returns.
         started = self.client.post(f"{url}generate/", {}, format="json")
         assert started.status_code == 200, started.json()
         response = self.client.get(f"{url}current/")
@@ -184,7 +179,6 @@ class TestBroadcastAudienceSuggestions(ClickhouseTestMixin, APIBaseTest):
             _idea("not_yet", "signed_up", "project_created"),
             _idea("not_yet", "made_up_event", "project_created"),
             _idea("not_yet", "signed_up", "signed_up"),
-            # Fewer than 10 people with an email address.
             _idea("regulars", "project_created", window_days=7, min_count=3),
             _idea("lapsed", "$pageview", window_days=30),
             _idea("not_yet", "$pageview", "project_created"),

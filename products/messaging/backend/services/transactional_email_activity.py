@@ -27,7 +27,6 @@ ACTIVITY_BEFORE_LIMIT = 50
 ACTIVITY_AFTER_LIMIT = 100
 MAX_DISTINCT_IDS = 100
 
-# Events that describe the SDK rather than something the person did.
 HIDDEN_EVENTS = (
     "$feature_flag_called",
     "$identify",
@@ -43,7 +42,6 @@ HIDDEN_EVENTS = (
     "$feature_view",
     "$feature_interaction",
     "$snapshot",
-    # The send's own timeline already covers these.
     "$workflows_email_sent",
     "$workflows_email_failed",
     "$workflows_email_delivered",
@@ -114,11 +112,9 @@ def get_email_activity(
 
 
 def _recipient_match(team_id: int, distinct_id: str) -> ast.Expr:
-    # A recipient without a person profile still has events under the send's own distinct ID.
     person = get_person_by_distinct_id(team_id, distinct_id, distinct_id_limit=MAX_DISTINCT_IDS)
     distinct_ids = person.distinct_ids if person else []
     if len(distinct_ids) >= MAX_DISTINCT_IDS:
-        # The list may be cut short, so match every ID of the person instead.
         return parse_expr(
             "person_id IN (SELECT person_id FROM person_distinct_ids WHERE distinct_id = {distinct_id})",
             placeholders={"distinct_id": ast.Constant(value=distinct_id)},
@@ -139,7 +135,6 @@ def _events(
     newest_first: bool,
     limit: int,
 ) -> list[TransactionalEmailActivityEvent]:
-    # One row past the limit tells the caller there is more.
     response = execute_hogql_query(
         f"""
         SELECT uuid, event, timestamp, properties.$current_url, properties.$pathname, properties.$session_id,
@@ -187,7 +182,6 @@ def _sessions_with_events_in(
     end: datetime,
     session_ids: set[str],
 ) -> set[str]:
-    # The shown events leave out hidden events and anything past the cap, so they can't say when a session started.
     if not session_ids:
         return set()
     response = execute_hogql_query(

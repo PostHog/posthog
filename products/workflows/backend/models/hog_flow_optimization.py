@@ -19,8 +19,6 @@ class HogFlowOptimization(TeamScopedRootMixin, UUIDModel):
     and "when did it last look" belong to whoever schedules the producer, a Signals scout today.
     """
 
-    # db_constraint=False on team: a real FK to a hot table takes a parent-table lock on creation;
-    # enforcement stays app-level, as it does on WorkflowProposal.
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     hog_flow = models.OneToOneField("workflows.HogFlow", on_delete=models.CASCADE, related_name="optimization")
 
@@ -28,7 +26,6 @@ class HogFlowOptimization(TeamScopedRootMixin, UUIDModel):
     created_at = models.DateTimeField(auto_now_add=True, help_text="When this workflow was first opted in.")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        # Mirrors the workflow's team, as WorkflowProposal does.
         self.team_id = self.hog_flow.team_id
         super().save(*args, **kwargs)
 

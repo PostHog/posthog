@@ -34,10 +34,6 @@ def add_manual_suppression(team_id: int, identifier: str, created_by_id: int | N
     )
 
     if not created:
-        # Re-suppress (and un-delete) an existing row, e.g. one that had only been counting
-        # bounces or was previously removed. Coalesce lets Postgres preserve an existing
-        # suppressed_at atomically, so two concurrent add_suppression calls can't both compute
-        # their own now() and overwrite each other.
         MessageSuppression.objects.for_team(team_id).filter(pk=suppression.pk).update(
             suppressed=True,
             suppressed_at=Coalesce(F("suppressed_at"), Now()),
@@ -108,7 +104,6 @@ def bulk_add_suppressions(
     or a row the bounce feedback already manages. A bounce still makes a row nobody removed block transactional email,
     see `block_transactional_for_hard_bounces`.
     """
-    # bulk_create skips the save() that moves a child environment's rows to its parent project.
     team_id = resolve_effective_team_id(team_id)
     suppressions = MessageSuppression.objects.for_team(team_id, canonical=True)
     existing = set(suppressions.filter(identifier__in=list(sources_by_identifier)).values_list("identifier", flat=True))
@@ -121,15 +116,12 @@ def bulk_add_suppressions(
             reason=IMPORTED_SUPPRESSION_REASONS[source],
             suppressed=True,
             suppressed_at=now,
-            # A provider lists a bounce only for an address that can't receive mail, so it blocks transactional email.
             hard_bounced_at=now if source == SuppressionSource.BOUNCE else None,
             created_by_id=created_by_id,
         )
-        # Sorted so concurrent imports take the unique-index locks in the same order and can't deadlock.
         for identifier, source in sorted(sources_by_identifier.items())
         if identifier not in existing
     ]
-    # ignore_conflicts skips an address inserted after the read above, and the count by pk leaves it out.
     suppressions.bulk_create(new_rows, ignore_conflicts=True)
     block_transactional_for_hard_bounces(
         team_id,
@@ -152,8 +144,6 @@ def remove_suppressions(team_id: int, identifiers: list[str], confirm_complaints
     """
     with transaction.atomic():
         rows = MessageSuppression.objects.for_team(team_id)
-        # The lock stops a complaint that lands during the check from being removed unconfirmed. A row inserted after
-        # the lock is not checked, so only the locked rows are removed.
         locked = list(
             rows.filter(identifier__in=identifiers, suppressed=True, deleted=False)
             .order_by("identifier")
@@ -168,13 +158,6 @@ def remove_suppressions(team_id: int, identifiers: list[str], confirm_complaints
 
 
 def _remove(rows: QuerySet[MessageSuppression]) -> None:
-    # Soft-delete and un-suppress. Reset the bounce counter and the hard-bounce mark so a
-    # previously-dead address that a user deliberately re-enables starts from a clean slate. The reason is cleared too,
-    # because the node writes treat a BOUNCE row with a legacy hard-bounce reason as hard-bounced, and the next soft
-    # bounce or complaint would set the mark again. `source` is reset to BOUNCE so
-    # a future auto-suppression can re-suppress this row — the node upserts skip rows with
-    # source='MANUAL' (to protect user-managed entries), so a removed MANUAL row would otherwise
-    # be permanently invisible to the bounce-driven write path.
     rows.update(
         suppressed=False,
         deleted=True,
@@ -190,15 +173,11 @@ def add_global_hard_bounces(emails: list[str]) -> None:
     """Hold each address on the global hard-bounce list, which every team's sends skip, for the longest hold from now."""
     identifiers = sorted({email.strip().lower() for email in emails if email.strip()})
     now = timezone.now()
-    # The source list keeps no bounce history, so each address gets the longest hold rather than the one-day hold of a
-    # single bounce.
     first_bounced_at = now - GLOBAL_HARD_BOUNCE_MAX_HOLD
     EmailHardBounce.objects.bulk_create(
         [EmailHardBounce(email=email, first_bounced_at=first_bounced_at, last_bounced_at=now) for email in identifiers],
         ignore_conflicts=True,
     )
-    # An existing row can have a lapsed hold, and the source list still blocks the address, so renew it. LEAST and
-    # GREATEST keep times that are already earlier or later, like the upsert in the Node `EmailSuppressionService`.
     EmailHardBounce.objects.filter(email__in=identifiers).update(
         first_bounced_at=Least(F("first_bounced_at"), Value(first_bounced_at)),
         last_bounced_at=Greatest(F("last_bounced_at"), Value(now)),

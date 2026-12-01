@@ -30,12 +30,9 @@ APP_SOURCE = "hog_flow"
 
 SENT_METRIC = "email_sent"
 HARD_BOUNCE_METRIC = "email_bounced_hard"
-# SES complaint events are recorded under this name (see the SES webhook handler in the email
-# worker), so a complaint rate reads `email_blocked`, not a metric called "complaint".
 COMPLAINT_METRIC = "email_blocked"
 
 
-# Decision reasons that count as a rate-driven demotion and therefore arm the demotion cooldown.
 RATE_DEMOTION_REASONS = frozenset({"rates_above_threshold", "workflow_auto_paused", "ses_reputation_high"})
 
 
@@ -48,8 +45,6 @@ class TeamSendingHistory:
     hard_bounced: int
     complained: int
     auto_paused: bool
-    # Sends per calendar day, keyed "YYYY-MM-DD". Used to tell steady use of a tier apart from one
-    # burst of the same total.
     daily_sends: dict[str, int]
 
     @property
@@ -63,15 +58,7 @@ class TeamSendingHistory:
     @property
     def complaints_are_clean(self) -> bool:
         if self.sent == 0:
-            # Nothing sent means no rate to measure, and callers pair this with the volume bar,
-            # which a team that sent nothing cannot clear. Complaints still count through the
-            # absolute backstop: feedback lags sends by hours or days, so a window can hold the
-            # complaints from sends that happened just before it opened.
             return self.complained < settings.WORKFLOWS_EMAIL_TIER_COMPLAINT_COUNT_BACKSTOP
-        # A rate needs a denominator to mean anything: at the 0.1% complaint threshold, one
-        # complaint per 1,000 sends is exactly the line, so on a smaller window a single complaint
-        # would read as dirty. Below the floor, complaints only count through the absolute
-        # backstop, and the bounce rate does not count at all.
         return not (
             self.complaint_rate > settings.WORKFLOWS_EMAIL_TIER_MAX_COMPLAINT_RATE
             and (
@@ -93,9 +80,6 @@ class TeamSendingHistory:
 
     @property
     def observed_rates_are_clean(self) -> bool:
-        # The trusted floor skips the volume bar, so it cannot lean on the sample minimums above:
-        # 100 sends with 100 hard bounces is clean by that rule only because promotion would also
-        # need volume.
         return (
             self.hard_bounce_rate <= settings.WORKFLOWS_EMAIL_TIER_MAX_BOUNCE_RATE
             and self.complaint_rate <= settings.WORKFLOWS_EMAIL_TIER_MAX_COMPLAINT_RATE
@@ -117,25 +101,19 @@ class SesTenantState:
 
     @property
     def is_paused(self) -> bool:
-        # SendingStatusAggregate folds AWS-managed and customer-managed pauses; REINSTATED is a
-        # re-enabled grace state and must not read as paused.
         return self.sending_status.strip().upper() == "DISABLED"
 
     @property
     def impact(self) -> str:
-        # Empty string means never synced, which reads the same as NONE.
         return self.reputation_impact.strip().upper()
 
     @property
     def is_verified_clean(self) -> bool:
-        # AWS keeps no reputation record for a tenant before its first send, so a synced tenant
-        # can be enabled with no impact at all.
         return self.sending_status.strip().upper() == "ENABLED" and self.impact in ("", "NONE")
 
 
 @frozen
 class AccountTrust:
-    # None means Billing never synced the organization.
     has_active_subscription: Optional[bool]
     highest_trust_score: Optional[int] = None
 
@@ -145,9 +123,6 @@ class AccountTrust:
             GRACE_PERIOD_EXEMPT_RESOURCES,
         )
 
-        # Billing scores each product separately, and a team on tier 0 cannot send enough to be billed
-        # for workflow email, so a payment for any product counts. Billing can score a credit product
-        # from a default spend limit with no payment behind it, so those do not count.
         credit_resources = {resource.value for resource in GRACE_PERIOD_EXEMPT_RESOURCES}
         scores = [
             score
@@ -162,7 +137,6 @@ class AccountTrust:
 
 def trusted_floor_tier(trust: Optional[AccountTrust]) -> int:
     floor = settings.WORKFLOWS_EMAIL_TIER_TRUSTED_FLOOR_TIER
-    # An unknown subscription or score earns nothing: the floor grants allowance, so it must fail closed.
     if floor <= MIN_EMAIL_SENDING_TIER or trust is None or trust.has_active_subscription is not True:
         return MIN_EMAIL_SENDING_TIER
     score = trust.highest_trust_score
@@ -180,10 +154,6 @@ def highest_qualifying_tier(daily_sends: dict[str, int], *, since: Optional[date
     """
     min_days = settings.WORKFLOWS_EMAIL_TIER_MIN_ACTIVE_DAYS
     ratio = settings.WORKFLOWS_EMAIL_TIER_MIN_DAILY_USE_RATIO
-    # Exclude the whole anchor day, not only the change moment. Metrics are day-grained, so the
-    # anchor day holds sends made both before and after the tier change. Keeping it would count
-    # pre-change volume as evidence for the new tier, which lets a demoted team re-promote on one
-    # real day at the new tier plus the day it was demoted on.
     since_key = since.strftime("%Y-%m-%d") if since else None
     counted = {day: sent for day, sent in daily_sends.items() if since_key is None or day > since_key}
 
@@ -251,9 +221,6 @@ def decide_tier(
         )
 
     if tenant.is_paused:
-        # AWS stopped this tenant's sends over its reputation, which is a stronger verdict than
-        # anything our internal rates can produce. The tier sets how fast the team may send once
-        # the tenant is re-enabled, so it must restart from the bottom.
         return TierDecision(
             team_id=history.team_id,
             previous_tier=current_tier,
@@ -262,13 +229,6 @@ def decide_tier(
         )
 
     if recent.auto_paused or not recent.rates_are_clean or tenant.impact == "HIGH":
-        # One incident stays inside the demotion window for days and the sweep runs daily, so
-        # without a cooldown the same incident would demote the team again on every run and
-        # cascade it to the bottom. The anchor is the last rate demotion, not the last tier write:
-        # a promotion or staff change must not shield a team from its first real demotion. With the
-        # cooldown at least as long as the demotion window, and the hold below until the window's
-        # first day is after the demotion's day, the evidence behind the last demotion has aged out
-        # by the time demotions resume, so a second step needs new evidence.
         cooldown = timedelta(days=settings.WORKFLOWS_EMAIL_TIER_DEMOTION_COOLDOWN_DAYS)
         in_cooldown = last_rate_demotion_at is not None and now - last_rate_demotion_at < cooldown
         window_holds_last_demotion = (
@@ -298,9 +258,6 @@ def decide_tier(
             reason=demotion_reason,
         )
 
-    # The floor rests on the account's standing rather than its sending, so a qualifying team gets it
-    # before its first send and keeps it through a quiet month. A team that was ever demoted,
-    # suspended or paused climbs on its own sending only.
     trusted_floor = (
         trusted_floor_tier(account_trust)
         if last_rate_demotion_at is None
@@ -318,10 +275,6 @@ def decide_tier(
         and tier_updated_at is not None
         and now - tier_updated_at >= timedelta(days=decay_days)
     ):
-        # Mailbox providers keep roughly 30 days of reputation history, so a long-dormant
-        # allowance is no longer earned, and a comeback blast from a stale list is exactly what
-        # the caps exist to prevent. Each decay step resets tier_updated_at, so a dormant team
-        # steps down one tier per decay period rather than dropping at once.
         return TierDecision(
             team_id=history.team_id,
             previous_tier=current_tier,
@@ -335,15 +288,11 @@ def decide_tier(
         )
 
     if not history.rates_are_clean:
-        # The recent window recovered but the promotion window has not. Hold rather than promote,
-        # so a team does not climb while its long-run rates are still over the threshold.
         return TierDecision(
             team_id=history.team_id, previous_tier=current_tier, new_tier=current_tier, reason="rates_recovering"
         )
 
     if tenant.impact not in ("", "NONE"):
-        # AWS sees a reputation problem our diluted internal rates may not. LOW is not worth a
-        # demotion, but a team must not climb while AWS flags its tenant.
         return TierDecision(
             team_id=history.team_id,
             previous_tier=current_tier,
@@ -363,11 +312,6 @@ def decide_tier(
                 team_id=history.team_id, previous_tier=current_tier, new_tier=current_tier, reason="too_soon"
             )
 
-    # Only days spent at the current tier count toward its use bar, so a demotion does not carry the
-    # previous tier's volume forward as evidence. The backfill has no tier anchor, but its long
-    # history must still qualify on recent days: without the cutoff, two high-volume days months ago
-    # would grant a dormant team a tier the inactivity decay exists to remove, and the write would
-    # restart the decay clock on top.
     if require_time_at_tier:
         since = tier_updated_at
     else:
@@ -440,10 +384,6 @@ def _fetch_daily_metrics(
 ) -> dict[int, dict[str, dict[str, int]]]:
     auto_pause_metrics = [name for name in settings.WORKFLOWS_EMAIL_TIER_AUTO_PAUSE_METRIC_NAMES if name]
     metric_names = [SENT_METRIC, HARD_BOUNCE_METRIC, COMPLAINT_METRIC, *auto_pause_metrics]
-    # Tag the query so it is attributable in query-cost analysis and does not trip the untagged-query
-    # guard in local dev. Celery adds only task identity, not a product or feature. The tier jobs
-    # derive state in the background, so they default to enrichment; the reputation page passes its
-    # own customer-facing feature.
     with tags_context(product=Product.WORKFLOWS, feature=feature):
         return fetch_app_metric_daily_totals_by_team(
             app_source=APP_SOURCE,
@@ -456,8 +396,6 @@ def _fetch_daily_metrics(
 
 
 def _history_from_daily(team_id: int, days: dict[str, dict[str, int]]) -> TeamSendingHistory:
-    # The tier decision only reads team totals, so metrics recorded under a batch job id and under
-    # its parent workflow id sum the same either way and need no per-source resolution.
     auto_pause_metrics = [name for name in settings.WORKFLOWS_EMAIL_TIER_AUTO_PAUSE_METRIC_NAMES if name]
     return TeamSendingHistory(
         team_id=team_id,
@@ -485,18 +423,11 @@ def apply_tier_decision(
     if not decision.changed:
         return False
 
-    # Compare-and-set against the state the decision was read from. The fleet sweep loads every
-    # config in one snapshot and writes later in the loop, so a staff pin, suspension, or manual
-    # tier set that lands in that gap must not be clobbered by a stale computed value. Every admin
-    # writer of this row locks it; the sweep instead conditions the write, so it no-ops when the
-    # row moved underneath and the next run recomputes from the new state.
     fields: dict[str, Any] = {
         "email_sending_tier": decision.new_tier,
         "email_sending_tier_updated_at": timezone.now(),
     }
     if decision.reason in RATE_DEMOTION_REASONS:
-        # Only rate-driven demotions arm the demotion cooldown. Promotions, decay, suspensions,
-        # and staff writes share the dwell anchor above but must not delay a real demotion.
         fields["email_sending_tier_demoted_at"] = timezone.now()
 
     updated = TeamWorkflowsConfig.objects.filter(
@@ -504,7 +435,6 @@ def apply_tier_decision(
         email_sending_tier=decision.previous_tier,
         email_sending_tier_pinned=False,
         email_sending_suspended_at__isnull=config.email_sending_suspended_at is None,
-        # An AWS pause stamps this without always moving the tier, and the trusted floor depends on it.
         email_sending_tier_demoted_at__isnull=config.email_sending_tier_demoted_at is None,
     ).update(**fields)
     if not updated:
@@ -582,10 +512,6 @@ def recompute_email_sending_tiers(
     if not candidate_ids:
         return []
 
-    # select_related bypasses TeamManager's defer, so without only() the join pulls every wide Team
-    # column, including the deprecated taxonomy blobs, for every candidate. The decision reads only
-    # created_at from Team, the trusted floor reads the organization's billing fields, and the audit
-    # row reads name and organization, so restrict the load to those plus the config fields it uses.
     configs = {
         config.team_id: config
         for config in TeamWorkflowsConfig.objects.filter(team_id__in=candidate_ids)
@@ -610,8 +536,6 @@ def recompute_email_sending_tiers(
     for team_id in sorted(candidate_ids):
         config = configs.get(team_id)
         if config is None:
-            # No row means tier 0 with no history worth acting on: a promotion needs volume the
-            # metrics sweep would have surfaced, and there is nothing stored to demote.
             continue
         if config.email_sending_tier_pinned:
             continue
@@ -682,6 +606,5 @@ def raise_trusted_floor_for_team(team_id: int) -> Optional[TierDecision]:
     decisions = recompute_email_sending_tiers(team_ids=[team_id], only_reasons=frozenset({"trusted_account"}))
     if not any(decision.changed for decision in decisions):
         return None
-    # The send path caches the tier for a couple of minutes and may have just re-read the old one.
     reload_team_workflows_config_on_workers(team_id)
     return decisions[0]

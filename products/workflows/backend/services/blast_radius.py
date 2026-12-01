@@ -42,12 +42,7 @@ from products.workflows.backend.services.batch_audience_cohorts import (
 from products.workflows.backend.services.batch_audience_test_accounts import skipped_test_account_filter_keys
 from products.workflows.backend.utils.batch_trigger_limit import resolve_batch_audience_limit
 
-# An open send screen re-sizes a realtime cohort audience every few seconds while the cohort calculates. The
-# project's person total only gives the count context, so it is counted once per window, not on every check.
 REALTIME_AUDIENCE_TOTAL_CACHE_SECONDS = 600
-# The editor re-sizes the audience on every open and every filter edit, so the same audience is counted again and
-# again within minutes, and each count reads the team's whole person table. The preview is a sampled estimate, so a
-# few minutes of staleness doesn't change what it tells the user.
 AUDIENCE_COUNT_CACHE_SECONDS = 600
 
 
@@ -86,9 +81,6 @@ def _cached_count_audience(
     dedupe_key: str | None,
     user: User | None,
 ) -> BlastRadiusResult:
-    # get_audience_size first refuses any filter that the user's property rules mask differently from the
-    # default rules, so a count that reaches here depends only on the default rules. Their fingerprint in the key
-    # drops a cached count once a default rule changes.
     default_restrictions = access_control_api.get_restricted_properties_with_group_type_index_for_team(
         user=None, team_id=team.pk
     )
@@ -128,7 +120,6 @@ def _top_level_cohort_ids(filters: dict) -> list[int | str]:
 
 def reject_launch_reading_restricted_properties(team_id: int, filters: dict[str, Any], user: User) -> None:
     """Refuse a batch run or schedule for an audience whose preview this user would be refused."""
-    # An account audience and a realtime cohort read no masked property, so their preview skips this check too.
     if is_account_audience(filters):
         return
     team = Team.objects.get(id=team_id)
@@ -150,15 +141,8 @@ def get_audience_size(
 ) -> AudienceSize:
     team = Team.objects.get(id=team_id)
     audience_limit = resolve_batch_audience_limit(team_id, sends_email=sends_email, email_rate_limit=email_rate_limit)
-    # Preview matches the actual send: with dedup active, "affected" is the number of
-    # sends (unique emails + email-less persons), not the number of matching persons.
-    # The applied key is echoed back so the frontend labels the count from the response
-    # instead of guessing whether the dedup actually ran.
     realtime_cohort = realtime_audience_cohort(team.project_id, filters) if group_type_index is None else None
     if realtime_cohort is not None:
-        # The send reads the realtime pipeline's Postgres table, which this process can't query. The
-        # cohort's count from its periodic calculation stands in as an estimate, and the send skips the
-        # email dedupe.
         return AudienceSize(
             affected=realtime_cohort.count or 0,
             total=_realtime_audience_total(team),
@@ -167,13 +151,9 @@ def get_audience_size(
             realtime_cohort=realtime_cohort_status(realtime_cohort),
             rate_limited=audience_limit.rate_limited,
         )
-    # A realtime cohort's count and send read no masked property, so only the ClickHouse count is checked.
     reject_audience_reading_restricted_properties(team, filters, user)
     applied_dedupe_key = dedupe_key if group_type_index is None else None
     if applied_dedupe_key == EMAIL_DEDUPE_KEY and not (can_read_email(user, team.pk) and can_read_email(None, team.pk)):
-        # The deduped count groups people by email, so it matches the send only when both this user and the
-        # send, which runs without a user, can read email. The person count is never smaller than the deduped
-        # count, so a launch that checks it against the audience limit stays safe.
         applied_dedupe_key = None
     count = _cached_count_audience if use_cached_counts else _count_audience
     blast_radius = count(team, filters, group_type_index, applied_dedupe_key, user)

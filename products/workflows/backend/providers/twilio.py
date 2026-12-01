@@ -24,7 +24,7 @@ class TwilioProvider:
             if response.status_code == 401:
                 raise TwilioCredentialsRejected()
             response.raise_for_status()
-            if response.status_code == 204:  # No Content
+            if response.status_code == 204:
                 return {}
             return response.json()
         except requests.exceptions.RequestException as e:

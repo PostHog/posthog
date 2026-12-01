@@ -19,10 +19,8 @@ from products.messaging.backend.provider_imports.mailgun_go import GoToLiquid, G
 from products.messaging.backend.provider_imports.sendgrid_handlebars import _Malformed, _parse_nodes, _tokenize
 
 _MAX_NOTED_TAGS = 5
-# Liquid can't parse a longer template.
 _MAX_OUTPUT_CHARS = 5_000_000
 _OPENING = re.compile(r"\{[{%]")
-# Each converted value is about a hundred characters, so more than this can't fit what Liquid parses anyway.
 _MAX_VALUES = 40_000
 _TAG = re.compile(r"\{\{(?:(?!\{\{).){0,200}?\}\}\}?", re.DOTALL)
 _GO_VALUE = re.compile(r"\{\{\s*\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\}\}")
@@ -31,16 +29,11 @@ _FIXED_VARIABLE = re.compile(
     r"%(recipient|recipient_email|recipient_name|recipient_fname|recipient_lname"
     r"|unsubscribe_url|tag_unsubscribe_url|mailing_list_unsubscribe_url|unsubscribe_email)%"
 )
-# Liquid reads these as properties of any list or object, such as how many variables the send has, where Mailgun
-# finds nothing.
 _LIQUID_PROPERTIES = frozenset({"size", "first", "last"})
 _UNSUBSCRIBE_URLS = frozenset({"unsubscribe_url", "tag_unsubscribe_url", "mailing_list_unsubscribe_url"})
 _MAILGUN_VARIABLE = re.compile(f"{_FIXED_VARIABLE.pattern}|{_RECIPIENT_VARIABLE.pattern}")
 _FIXED_UNSUBSCRIBE = re.compile(r"%(?:unsubscribe_url|tag_unsubscribe_url|mailing_list_unsubscribe_url)%")
-# Looks like a Mailgun variable, but Mailgun fills nothing for it. Two hex digits are an encoded character in a link,
-# and a percent right after a number, as in 50%off%, is text.
 _PERCENT_TAG = re.compile(r"(?<![0-9])%(?![0-9A-Fa-f]{2}%)[A-Za-z_][\w.-]{0,127}%")
-# Stopping at the next `<` keeps the scan linear on markup that never closes a tag.
 _ANCHOR = re.compile(r"<a\b[^<>]{0,4000}+>", re.IGNORECASE)
 _ANCHOR_END = re.compile(r"</a\s*>", re.IGNORECASE)
 _HREF = re.compile(r"(?<![\w-])href\s*=\s*(?:\"([^\"]*+)\"|'([^']*+)'|([^\s\"'>]++))", re.IGNORECASE)
@@ -53,7 +46,6 @@ _BROWSER_LINK_NAME = re.compile(
     r"(?<![a-z])view[-_]?(?:in[-_]?browser|online)|web[-_]?version|browser[-_]?(?:link|url)", re.IGNORECASE
 )
 _MARKUP = re.compile(r"<[^<>]{0,4000}+>")
-# Syntax Handlebars can't parse, for a version whose engine field is blank.
 _GO_ONLY = re.compile(r"\{\{-?\s*(?:\.[A-Za-z_]|end\b|range\b|\$)")
 
 Engine = Literal["handlebars", "go"]
@@ -62,9 +54,7 @@ Engine = Literal["handlebars", "go"]
 @frozen
 class ConvertedText:
     text: str
-    # Variables Mailgun fills from recipient-variables or the list member, so the app must pass them.
     recipient_variables: tuple[str, ...] = ()
-    # What kept the text from converting, as written in the source.
     unsupported: tuple[str, ...] = ()
     has_tags: bool = False
     tag_unsubscribe: bool = False
@@ -79,7 +69,6 @@ class ConvertedVersion:
     subject: str
     html: str
     notes: tuple[str, ...] = ()
-    # About values the app passes when it sends.
     send_notes: tuple[str, ...] = field(default_factory=tuple)
     has_content: bool = True
 
@@ -105,7 +94,6 @@ def convert_text(text: str | None, *, engine: Engine = "handlebars", is_html: bo
 
 
 def _unknown_variables(text: str) -> list[str]:
-    # A `%` inside a tag is the engine's, such as a verb in Go's printf.
     found = (match.group(0) for match in _PERCENT_TAG.finditer(_TAG.sub(" ", text)))
     return [tag for tag in found if not _MAILGUN_VARIABLE.fullmatch(tag)]
 
@@ -170,7 +158,6 @@ def _convert_handlebars(text: str, is_html: bool) -> ConvertedText:
 
 
 def _converted(converter: HandlebarsToLiquid, converted: str, text: str) -> ConvertedText:
-    # Only the variables that converted need a value from the app or point at PostHog's preferences page.
     done = converter.converted
     return ConvertedText(
         text=converted,
@@ -192,7 +179,6 @@ def _convert_go(text: str, is_html: bool) -> ConvertedText:
     except OutputTooLarge:
         return ConvertedText(text=_as_text(text, is_html), has_tags=True, too_large=True)
     if converter.unsupported:
-        # A Go template only converts as a whole, because Mailgun refuses all of one it can't read.
         return ConvertedText(text=_as_text(text, is_html), unsupported=tuple(converter.unsupported), has_tags=True)
     return _converted(converter, converted, text)
 
@@ -285,13 +271,9 @@ def _header(headers: Mapping[str, Any], name: str) -> Any:
 
 def _as_text(text: str, is_html: bool) -> str:
     """The source as text, so its markup can't render, as nothing would where Mailgun's blocks were false."""
-    # Escaping makes a character at most five long, so this much of the source always fits what Liquid parses, and a
-    # huge template is cut before it's copied.
     source = text[: _MAX_OUTPUT_CHARS // 5]
     return _literal(html.escape(source, quote=False) if is_html else source)
 
 
 def _literal(text: str) -> str:
-    # Only the openings are Liquid. The renderer decodes entities inside every tag before parsing, so text kept
-    # outside tags is the only text that stays exactly as written.
     return _OPENING.sub(lambda opening: f'{{{{ "{opening.group(0)}" }}}}', text)

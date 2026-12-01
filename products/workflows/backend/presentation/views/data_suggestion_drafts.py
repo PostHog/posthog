@@ -23,8 +23,6 @@ def checked_draft(
     team: Team, workflow: dict[str, Any], event_source: EventSource, request: Request | None = None
 ) -> dict[str, Any]:
     """The draft as the create endpoint would store it. Raises the `ValidationError` the create endpoint would."""
-    # Checked the way the caller's own create request will be: the web editor saves drafts with blank inputs, an API
-    # client's draft must be complete. The graph wiring is checked in full either way.
     serializer = HogFlowSerializer(
         data={**workflow, "status": "draft"},
         context={
@@ -32,7 +30,6 @@ def checked_draft(
             "get_team": lambda: team,
             "is_draft": True,
             "event_source": event_source,
-            # Checks gated on the user, like cohort conditions, need the caller's request.
             "request": request,
         },
     )

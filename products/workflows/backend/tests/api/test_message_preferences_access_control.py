@@ -41,8 +41,6 @@ class TestMessagePreferencesAccessControl(APIBaseTest):
         self.resource_viewer = User.objects.create_and_join(self.organization, "res-viewer@posthog.com", "testtest")
         self.resource_editor = User.objects.create_and_join(self.organization, "res-editor@posthog.com", "testtest")
 
-        # Project-wide default of `none` — without this, org members have implicit editor access
-        # on every resource and the resource-level check trivially passes.
         AccessControl.objects.create(
             team=self.team,
             resource="hog_flow",
@@ -52,8 +50,6 @@ class TestMessagePreferencesAccessControl(APIBaseTest):
             role=None,
         )
 
-        # The object-level grant uses an arbitrary UUID — the resource-level check runs before any
-        # per-object lookup, so a real HogFlow row isn't needed to prove the regression.
         self._grant(self.object_editor, access_level="editor", resource_id=str(uuid.uuid4()))
         self._grant(self.resource_viewer, access_level="viewer", resource_id=None)
         self._grant(self.resource_editor, access_level="editor", resource_id=None)
@@ -73,12 +69,8 @@ class TestMessagePreferencesAccessControl(APIBaseTest):
 
     @parameterized.expand(
         [
-            # (grant_type, list_status, add_status, remove_status)
-            # Regression case: an object-level grant on one workflow must not unlock team-wide endpoints.
             ("object_editor", status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
-            # Resource-level viewer reads but can't mutate.
             ("resource_viewer", status.HTTP_200_OK, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
-            # Resource-level editor is fully authorized end-to-end.
             ("resource_editor", status.HTTP_200_OK, status.HTTP_201_CREATED, status.HTTP_200_OK),
         ]
     )

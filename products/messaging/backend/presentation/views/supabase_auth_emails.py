@@ -45,28 +45,21 @@ logger = structlog.get_logger(__name__)
 # pinned: feature flag key, a rename makes a new flag
 SUPABASE_AUTH_EMAILS_FLAG = "workflows-supabase-auth-emails"
 
-# Every hook call is counted here rather than as an analytics event, because calls scale with the sign-ups and
-# log-ins of each customer's own app.
 HOOK_CALLS = Counter(
     "messaging_supabase_auth_email_hook_total",
     "Supabase Send Email Hook calls, by the status PostHog answered and why a send failed.",
     labelnames=["status", "email_action_type", "error_code"],
 )
-# Supabase fails the sign-up when the hook takes over 5 seconds.
 HOOK_DURATION = Histogram(
     "messaging_supabase_auth_email_hook_duration_seconds",
     "Time to verify a Supabase Send Email Hook call and send its emails.",
     buckets=(0.25, 0.5, 1, 2, 3, 4, 5, 7.5, 10),
 )
 
-# Current Supabase sends email sign-in codes as `magiclink`, so `email` only comes from older self-hosted versions.
-# The hook still accepts it and an existing mapping still saves, but the mapping table doesn't offer it.
 HIDDEN_EMAIL_TYPES = frozenset({SupabaseEmailActionType.EMAIL})
 
 
 def supabase_auth_emails_enabled(team: Team, distinct_id: str, caller_properties: dict[str, str]) -> bool:
-    # Per person so an early access opt-in counts. The person's stored organization_id is the one they
-    # last used, so pass this team's.
     return posthog_feature_flag_enabled(
         SUPABASE_AUTH_EMAILS_FLAG,
         distinct_id,
@@ -152,13 +145,10 @@ class SupabaseAuthEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise NotFound()
 
     def _require_editor(self) -> None:
-        # Team-wide settings with no per-workflow object, so a grant on one workflow is not enough.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
             raise PermissionDenied("You need workflow editor access to change the Supabase auth emails.")
 
     def _require_workflow_editor(self, templates: dict[str, Any]) -> None:
-        # Whoever saves these settings can sign hook calls that send every mapped template, so they need the same
-        # workflow access as sending each template directly. A save that keeps a mapping still counts.
         for hog_flow_id in template_workflow_ids(self.team_id, set(templates.values())):
             try:
                 get_workflow(
@@ -292,18 +282,12 @@ class SupabaseSendEmailHookView(APIView):
 
     authentication_classes: list[type] = []
     permission_classes = [AllowAny]
-    # Hosted Supabase projects share outbound IPs, so the default anonymous IP buckets would let one project's
-    # sign-ups refuse another's. The HMAC check is cheap, like the other inbound webhooks, which aren't throttled.
     throttle_classes: list[type] = []
 
     @staticmethod
     def _answer(result: SupabaseHookResult, *, verified: bool) -> Response:
         if result.status < 300:
-            # Supabase's hook contract fixes this body, and the hook is not part of the OpenAPI schema.
             return Response({}, status=200)  # nosemgrep: api-response-must-match-schema
-        # Supabase replaces the message of any non-2xx answer with a generic one. It passes on an error body that
-        # comes with a 200, and answers the client with its `http_code`. A request that isn't verified as
-        # Supabase's gets the real status, so an unsigned caller never gets a 200.
         body = {"error": {"http_code": result.status, "message": result.message}}
         return Response(body, status=200 if verified and result.status != 401 else result.status)
 
@@ -319,8 +303,6 @@ class SupabaseSendEmailHookView(APIView):
                 verified=False,
             )
         team = Team.objects.filter(id=team_id).first()
-        # No flag check here: a config only exists if the flag was on when it was saved, and a flag that rolls back
-        # or fails to evaluate would fail every connected project's sign-ups.
         if team is None:
             return self._answer(
                 SupabaseHookResult(status=401, message="The hook signature doesn't match. Check the hook secret."),
@@ -329,18 +311,14 @@ class SupabaseSendEmailHookView(APIView):
         started = time.monotonic()
         result = handle_send_email_hook(team, request.body, request.headers)
         duration = time.monotonic() - started
-        # The payload sets this, so an unknown value must not become a new metric series.
         action = result.email_action_type if result.email_action_type in SupabaseEmailActionType.values else "other"
         HOOK_DURATION.observe(duration)
         HOOK_CALLS.labels(status=str(result.status), email_action_type=action, error_code=result.error_code).inc()
-        # A request that isn't verified as Supabase's could come from anyone, so it records no usage for the team.
         if result.status == 401:
             return self._answer(result, verified=False)
         if result.status < 300:
             return self._answer(result, verified=True)
         try:
-            # Only failures, so the event volume doesn't grow with the customer's traffic. Each template tracks its sends.
-            # The hook has no user, so the event is tracked against the team. A 401 here usually means a wrong secret.
             # pinned: analytics event name, renaming breaks dashboards
             report_team_action(
                 team,

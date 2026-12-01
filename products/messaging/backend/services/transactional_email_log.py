@@ -65,28 +65,20 @@ from products.workflows.backend.facade.message_assets import (
 )
 
 RETENTION = timedelta(days=EMAIL_STATUS_RETENTION_DAYS)
-# The send API stamps a message id with its own clock, which can run ahead of this one.
 _CLOCK_SKEW = timedelta(minutes=5)
-# A conversion window longer than this would reach past what the log keeps.
 MAX_CONVERSION_WINDOW_DAYS = 30
-# The results read at most this many recipients, newest sends first.
 MAX_RESULTS_RECIPIENTS = 10_000
 _SINCE_MS_LITERAL_BYTES = len("1700000000000, ")
 IMPACT_WINDOW_DAYS = 7
 MAX_IMPACT_SESSIONS = 200
 
-# A message's rows sit together in the table's sort key, so grouping can finish each message as it reads on.
 _GROUP_AS_READ: dict[str, int] = {"optimize_aggregation_in_order": 1}
-# Reading newest first is slow when few rows match, so a search reads in any order and sorts what it finds.
 _SEARCH: dict[str, int] = {"optimize_read_in_order": 0}
 
 _ENGAGEMENT = "(" + ", ".join(f"'{status}'" for status in EMAIL_ENGAGEMENT_STATUSES) + ")"
 _FIRST_ROW = "status IN ('queued', 'scheduled')"
-# A scheduled send that hasn't gone out yet is waiting to go out, the same as a queued one, since its first row. A
-# reschedule writes another scheduled row but doesn't queue the send again.
 _STATUS = "if(status = 'scheduled', 'queued', status)"
 
-# One row per message. `argMaxIf` keeps the delivery status, and the `anyIf` columns read the one row that sets each.
 _MESSAGE_COLUMNS = f"""
     message_id,
     min(created_at) AS queued_at,
@@ -120,14 +112,11 @@ class _Period:
 def _window(date_from: datetime | None, date_to: datetime | None) -> _Period:
     now = datetime.now(UTC)
     start = max(date_from or now - timedelta(days=7), now - RETENTION)
-    # The send API stamps a message with its own clock, so "now" reaches a little ahead. A given end stays exact.
     end = min(date_to, now + _CLOCK_SKEW) if date_to else now + _CLOCK_SKEW
     return _Period(start=start, end=end)
 
 
 def _message_created_at(team_id: int, message_id: UUID) -> datetime | None:
-    # The log reads email_status_events, which its own consumer fills, so a send the email_status consumer has not
-    # reached yet is still found.
     return message_created_at(team_id, message_id, Workload.ONLINE, lag_fallback_table=EMAIL_STATUS_EVENTS_TABLE)
 
 
@@ -135,7 +124,6 @@ def _execute(
     team_id: int, query: str, params: dict[str, Any], settings: dict[str, int] | None = None, *, query_type: str
 ) -> list[tuple]:
     tag_queries(product=Product.MESSAGING, feature=Feature.QUERY, query_type=query_type)
-    # The log is read by a person looking at the page, or by an agent answering one.
     return cast(
         list,
         sync_execute(
@@ -168,7 +156,6 @@ def _sees_no_sends(access: WorkflowViewAccess | None) -> bool:
 
 @frozen
 class _CodeSends:
-    # The `template_key` of each workflow behind a send from code, which has no template to name it.
     keys: dict[str, str]
     code_email_ids: dict[str, str]
 
@@ -247,7 +234,6 @@ def list_transactional_emails(
     period_filter = "team_id = %(team_id)s AND created_at >= %(start)s AND created_at < %(end)s"
     having = ["delivery_status != ''"]
     params: dict[str, Any] = {"start": start, "end": end, "limit": limit + 1, "offset": offset}
-    # Only the first row names the recipient and the workflow, so these filters pick messages from first rows.
     queued_filters: list[str] = []
     settings: dict[str, int] = {}
 
@@ -283,12 +269,9 @@ def list_transactional_emails(
     if message_id:
         scope = "AND message_id = %(message_id)s"
     elif status or reason:
-        # A delivery status comes from all of a message's rows, so this reads every message in the period.
         settings.update(_GROUP_AS_READ)
         scope = f"AND (created_at, message_id) IN ({candidates})" if search or workflow_id else ""
     else:
-        # The page comes from first rows alone, so a long period doesn't group every message to show 50 of them.
-        # Kafka can deliver a first row twice, and every reschedule writes another, so the limit counts messages.
         params["candidates"] = limit + 1 + offset
         scope = (
             f"AND (created_at, message_id) IN ({candidates} ORDER BY created_at DESC, message_id DESC"
@@ -343,7 +326,6 @@ def get_transactional_email(
 
     events = _execute(
         team_id,
-        # Kafka can deliver a status twice, and this table keeps every row. A repeat has the same status and time.
         f"""
         SELECT
             {_STATUS},
@@ -363,10 +345,8 @@ def get_transactional_email(
     for kind, at, reason, *_tracking in events:
         if kind not in EmailLogEventKind.values:
             continue
-        # A failed email step also fails its run, and the run writes a second, vaguer failure. Show the first only.
         if kind == EmailLogEventKind.FAILED and timeline and timeline[-1].kind == EmailLogEventKind.FAILED:
             continue
-        # Each reschedule writes another scheduled row, but the send was queued once.
         if kind == EmailLogEventKind.QUEUED and any(event.kind == EmailLogEventKind.QUEUED for event in timeline):
             continue
         timeline.append(TransactionalEmailLogEvent(kind=EmailLogEventKind(kind), at=at, reason=reason or None))
@@ -379,10 +359,7 @@ def get_transactional_email(
         timeline=timeline,
         subject=asset.subject if asset else "",
         distinct_id=asset.distinct_id if asset else "",
-        # The stored copy opens through its workflow, so a deleted workflow's copy can't be shown.
         action_id=asset.action_id if asset and (access is None or entry.workflow_id in access.viewable_ids) else "",
-        # A send from code can override its code email's sensitive setting, and its stored copy follows the send, so
-        # the copy itself shows whether the content was withheld.
         sensitive=bool(template and template.sensitive),
         tracking=TransactionalEmailTracking(
             opens=not any(opens_off for *_, opens_off, _ in events),
@@ -494,14 +471,12 @@ def _bucket_starts(start: datetime, end: datetime, interval: EmailStatsInterval,
         starts = []
         while day.astimezone(UTC) < end:
             starts.append(day.astimezone(UTC))
-            # Wall-clock addition keeps each bucket on local midnight across a daylight saving change.
             day += timedelta(days=1)
         return starts
     if interval == EmailStatsInterval.HOUR:
         local, step = local.replace(minute=0), timedelta(hours=1)
     else:
         local, step = local.replace(minute=local.minute - local.minute % 5), timedelta(minutes=5)
-    # UTC addition keeps the repeated hour when the clocks go back.
     moment = local.astimezone(UTC)
     starts = []
     while moment < end:
@@ -531,7 +506,6 @@ def transactional_email_stats_over_time(
     """Delivery counts per time bucket in the team's timezone, with every empty bucket filled in."""
     period = _window(date_from, date_to)
     now = datetime.now(UTC)
-    # The window reaches past now for clock skew, which is not time that the previous period can be compared with.
     span = min(period.end, now) - period.start
     interval = _stats_interval(span)
     tz = ZoneInfo(timezone)
@@ -584,7 +558,6 @@ def transactional_email_stats_over_time(
             previous.append(counts)
 
     empty = TransactionalEmailStatsCounts(sent=0, delivered=0, bounced=0, complained=0, failed=0)
-    # A day that starts at 01:00 local time has a bucket the clock arithmetic can't name, so the rows' own keys stay.
     starts = sorted({*_bucket_starts(period.start, min(period.end, now), interval, tz), *current})
     buckets = [TransactionalEmailStatsBucket(start=start, counts=current.get(start, empty)) for start in starts]
     return TransactionalEmailStatsOverTime(
@@ -616,7 +589,6 @@ def transactional_email_results(
     if not sends:
         return TransactionalEmailResults(recipients=0, converted=0, revenue=0.0, median_hours_to_convert=None)
 
-    # The same person can be reached under several distinct ids, so the send and the conversion meet on the person.
     person_by_distinct_id = _persons_for_distinct_ids(team, user, list(sends))
     first_send: dict[str, datetime] = {}
     for distinct_id, sent_at in sends.items():
@@ -725,7 +697,6 @@ class _SessionCount:
 def _sessions_with_a_pageview_from_the_email(
     team: Team, user: User | None, workflow_id: str, period: _Period
 ) -> _SessionCount:
-    # The session count is optional, so a failed count leaves sessions empty and keeps the funnel and the conversions.
     try:
         return _count_sessions(team, user, workflow_id, period)
     except Exception as error:
@@ -739,7 +710,6 @@ def _count_sessions(team: Team, user: User | None, workflow_id: str, period: _Pe
     sessions: set[str] = set()
     for batch in _batches_by_query_size(team.id, clicked[:MAX_RESULTS_RECIPIENTS], _escaped_literal_bytes):
         batch_sessions = _sessions_in_batch(team, user, batch, period)
-        # A batch that fills the row limit can hold more sessions than it returned, so the count is unknown.
         if len(batch_sessions) >= MAX_SELECT_RETURNED_ROWS:
             return _SessionCount(sessions=None, capped_at=None)
         sessions |= batch_sessions
@@ -769,8 +739,6 @@ def _clicked_message_ids(team: Team, workflow_id: str, period: _Period, *, limit
 
 
 def _sessions_in_batch(team: Team, user: User | None, message_ids: list[str], period: _Period) -> set[str]:
-    # The email worker tags each link on the sender's own domain with ph_workflow_run=<invocation id>, and the
-    # invocation id is the send's message id.
     response = execute_hogql_query(
         """
         SELECT DISTINCT $session_id
@@ -792,7 +760,6 @@ def _sessions_in_batch(team: Team, user: User | None, message_ids: list[str], pe
         },
         query_type="transactional_email_impact_sessions",
         workload=Workload.ONLINE,
-        # A timed-out scan must fail rather than return a partial count that reads as complete.
         settings=HogQLGlobalSettings(timeout_overflow_mode="throw"),
     )
     return {session_id for (session_id,) in response.results or []}
@@ -941,12 +908,10 @@ def _converted_sends(team: Team, user: User | None, event: str, sends: list[_Fol
 
 def _max_query_size(team_id: int) -> int:
     team_limit = CLICKHOUSE_PER_TEAM_QUERY_SETTINGS.get(str(team_id), {}).get("max_query_size")
-    # ClickHouse reads a zero max_query_size as no limit, so batches then follow the default limit.
     return team_limit if isinstance(team_limit, int) and team_limit > 0 else default_settings()["max_query_size"]
 
 
 def _batches_by_query_size[T](team_id: int, items: list[T], query_bytes_of: Callable[[T], int]) -> Iterator[list[T]]:
-    # The batched values take at most a quarter of the query, which leaves the rest for the query text around them.
     budget = _max_query_size(team_id) // 4
     batch: list[T] = []
     batch_bytes = 0

@@ -34,7 +34,6 @@ _MAX_DELAY_SECONDS = 365 * 86400
 _MAX_WAIT_SECONDS = 30 * 86400
 _MIN_REENTRY_SECONDS = 60
 _MAX_REENTRY_SECONDS = 3 * 365 * 86400
-# Unit, seconds per unit, and the largest amount a workflow accepts in that unit.
 _DURATION_UNITS: tuple[tuple[str, int, int | None], ...] = (
     ("d", 86400, None),
     ("h", 3600, 24),
@@ -53,14 +52,10 @@ _DAY_NAMES = {
 }
 _WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"]
 _LAYOUT_CONTENT = re.compile(r"\{\{-?\s*content\s*-?\}\}")
-# Only a bare subject or one with a `default`, so other filters such as `upcase` keep the unsupported note.
 _MESSAGE_SUBJECT = re.compile(r"\{\{-?\s*message\.subject\s*(?:\|\s*default:\s*(?:'[^']*'|\"[^\"]*\")\s*)?-?\}\}")
-# Never resolves (RFC 6761), so a draft enabled before the URL is set can't reach a real host.
 _PLACEHOLDER_WEBHOOK_URL = "https://webhook-url-not-imported.invalid"
 _LIQUID_TAG = re.compile(r"\{\{.{0,500}?\}\}|\{%.{0,500}?%\}", re.DOTALL)
 _SANS_SERIF = "font-family: Arial, Helvetica, sans-serif;"
-# Stands in for a check that has no PostHog equivalent. Leaving the check out would send to people Customer.io does not
-# send to, so nobody passes until someone replaces it.
 _NOBODY: dict[str, Any] = {"key": "false", "type": "hogql", "value": None}
 _AUDIENCE_ID = "cio_audience"
 _CHOOSE_SENDER = "Choose the email sender."
@@ -96,14 +91,10 @@ class _Builder:
         self.options = options
         self.notes: list[ImportNote] = []
         self.actions: dict[str, dict[str, Any]] = {}
-        # Outgoing links per source action id: (target source id, edge type, index).
         self.links: dict[str, list[tuple[str, str, int | None]]] = {}
         self.snippet_room = snippet_room
         self.liquid_renames = liquid_renames
-        # Person filters that the trigger can't hold, checked in a branch before the first step instead.
         self.audience: list[dict[str, Any]] = []
-        # The steps, or the trigger, whose condition can't be checked and decides what a person gets later, so nobody
-        # may enter until it is set.
         self.unfinished: set[str] = set()
 
     def note(self, level: NoteLevel, message: str, action: dict[str, Any] | None = None) -> None:
@@ -119,7 +110,6 @@ class _Builder:
     def build(self) -> TranslatedWorkflow:
         source_edges = [edge for edge in self.campaign.get("edges") or [] if isinstance(edge, dict)]
         for edge in source_edges:
-            # Customer.io can send a branch index as a string, and every later check compares numbers.
             index = int(edge["index"]) if edge.get("index") is not None else None
             self.links.setdefault(str(edge.get("from")), []).append(
                 (str(edge.get("to")), str(edge.get("type") or "continue"), index)
@@ -184,13 +174,11 @@ class _Builder:
             "actions": posthog_actions,
             "edges": edges,
             "exit_condition": self._exit_condition(),
-            # Sent even when empty, so a re-import clears a goal or a re-entry limit the automation dropped.
             "conversion": self._conversion(),
             "trigger_masking": masking,
         }
         self._campaign_notes()
         self._static_segment_notes()
-        # A step that no path reaches, like a language variant behind its default, is not in the draft.
         notes = tuple(note for note in self.notes if note.step_id is None or note.step_id in kept_ids)
         return TranslatedWorkflow(
             source_id=str(self.campaign.get("id")),
@@ -266,7 +254,6 @@ class _Builder:
         return _empty_trigger()
 
     def _audience_filter(self, trigger: dict[str, Any]) -> None:
-        # `filters` is what a person must match to enter, on top of the trigger.
         encoded = self.campaign.get("filters")
         audience = conditions.decode(encoded)
         if audience is None:
@@ -315,7 +302,6 @@ class _Builder:
         kind, mode = self.campaign.get("type"), self.campaign.get("restart_mode")
         interval = int(self.campaign.get("restart_min_interval") or 0)
         once: dict[str, Any] = {"hash": "{person.id}", "ttl": None, "threshold": None}
-        # Event and form automations always store `rematch`, so only the interval says how often a person can enter.
         if kind in ("transactional", "form"):
             mode = "rematch"
         elif kind not in ("seg_attr", "behavioral", "rel_seg_attr"):
@@ -339,7 +325,6 @@ class _Builder:
         conversion_type = self.campaign.get("conversion_type")
         window = _duration(self.campaign.get("conversion_window") or 0)
         if conversion_type == "perform_event" and not self.campaign.get("conversion_event_name"):
-            # New Customer.io automations have the goal switched on with no event until someone picks one.
             return None
         if conversion_type != "perform_event":
             self.note(
@@ -352,7 +337,6 @@ class _Builder:
         properties: list[dict[str, Any]] = []
         event_filters = self.campaign.get("conversion_event_filters")
         if _has_alternatives(event_filters):
-            # A flat AND list can't hold "any of", and dropping the OR would make the goal match nothing.
             self.note(
                 NoteLevel.UNSUPPORTED,
                 "The goal's event filters match any of several conditions, which PostHog goals can't express. "
@@ -493,7 +477,6 @@ class _Builder:
                 )
                 return None
             case "filter_match_delay_action":
-                # People pass straight through to the only next step in PostHog.
                 return None
             case _:
                 label = _CHANNEL_NAMES.get(str(kind), f"`{kind}` step")
@@ -508,13 +491,11 @@ class _Builder:
 
     def _preconditions(self, source: dict[str, Any], action: dict[str, Any]) -> None:
         encoded = source.get("preconditions")
-        # A step's own conditions can't hold a cohort, so no segment is translated here.
         translated = conditions.translate_condition(conditions.decode(encoded) or [], {})
         properties = list(translated.properties)
         skipped = [*translated.skipped, *(f"event {event['name']}" for event in translated.events)]
         if encoded and conditions.decode(encoded) is None:
             skipped.append("a condition that could not be read")
-        # Skipping a message withholds it. Skipping any other step changes what people get later.
         withholds = source.get("type") in ("email_action", "webhook_action")
         for description in skipped:
             self.note(
@@ -606,7 +587,6 @@ class _Builder:
                 email[key] = self._liquid(template[key], action, key)
         self._dropped_email_parts(template, action)
         if not template:
-            # A draft needs a subject and a body to save. The note about the missing content asks for the real ones.
             email["subject"] = email["subject"] or action["name"]
             email["html"] = "<p>This email's content was not imported from Customer.io.</p>"
         if template.get("editor") in ("bee", "parcel", "wysiwyg"):
@@ -674,7 +654,6 @@ class _Builder:
         if layout is None and isinstance(template.get("layout"), str):
             layout = template["layout"]
         if layout and _LAYOUT_CONTENT.search(layout):
-            # A comment in the layout shows up as text in the plain-text version of the email.
             return _LAYOUT_CONTENT.sub(lambda _: body, _strip_comments(layout), count=1)
         if layout_id or layout:
             self.note(
@@ -684,7 +663,6 @@ class _Builder:
                 action,
             )
         if body and "<html" not in body.lower() and "font-family" not in body.lower():
-            # With no layout, mail clients fall back to a serif font such as Times.
             return f'<div style="{_SANS_SERIF}">{body}</div>'
         return body
 
@@ -721,7 +699,6 @@ class _Builder:
     def _category(self, source: dict[str, Any], config: dict[str, Any], action: dict[str, Any]) -> None:
         topic_id = source.get("subscription_topic_id")
         if not topic_id and not source.get("send_to_unsubscribed"):
-            # An email step without its own topic sends under the automation's topic, unless it ignores opt-outs.
             topic_id = self.campaign.get("subscription_topic_id")
         if topic_id:
             category = self.options.topic_categories.get(str(topic_id))
@@ -771,7 +748,6 @@ class _Builder:
             try:
                 inputs["body"] = {"value": _json_with_liquid(body_text), "templating": "liquid"}
             except ValueError:
-                # Liquid outside a JSON string, like `{% if %}` around a key, makes the stored body invalid JSON.
                 self.note(
                     NoteLevel.NEEDS_INPUT,
                     "The request body is not valid JSON before Liquid runs, so it was not imported. Rebuild it as JSON.",
@@ -810,7 +786,6 @@ class _Builder:
 
     def _create_event(self, source: dict[str, Any], base: dict[str, Any]) -> dict[str, Any] | None:
         event_name: Any = source.get("event_name")
-        # The editor stores the name as JSON, like `{"type": "static", "value": "signed_up"}`.
         if isinstance(event_name, str) and event_name.lstrip().startswith("{"):
             try:
                 event_name = json.loads(event_name)
@@ -902,7 +877,6 @@ class _Builder:
                 )
                 self.unfinished.add(base["id"])
                 continue
-            # A wait can't check a cohort, so no segment is translated here.
             translated = conditions.translate_condition(condition, {})
             condition_properties = list(translated.properties)
             for description in translated.skipped:
@@ -916,7 +890,6 @@ class _Builder:
             if translated.skipped and (translated.events or condition_properties):
                 condition_properties.append(_NOBODY)
             if translated.events:
-                # Properties next to a waited-for event filter that event, which PostHog puts on the event itself.
                 for event in translated.events:
                     event["properties"] = [*event.get("properties", []), *condition_properties]
                 events.extend({"name": event["name"], "filters": {"events": [event]}} for event in translated.events)
@@ -949,8 +922,6 @@ class _Builder:
             self.note(NoteLevel.APPROXIMATED, f"Waits are capped at 30 days, so {_duration(delay)} became 30d.", base)
             delay = _MAX_WAIT_SECONDS
 
-        # Customer.io gives each condition its own path and puts the timeout last. PostHog has one path for
-        # "the condition matched", so every condition path has to lead to the same step.
         links = sorted(self.links.get(str(source["id"]), []), key=lambda link: link[2] or 0)
         condition_count = len(encoded)
         condition_targets = [target for target, _, index in links if index is not None and index < condition_count]
@@ -999,7 +970,6 @@ class _Builder:
                     base,
                 )
             posthog_conditions.append({"filters": {"properties": properties}, "name": f"Condition {index + 1}"})
-        # Customer.io puts the "no match" path last. PostHog takes the continue edge when nothing matches.
         links = self.links.get(str(source["id"]), [])
         new_links: list[tuple[str, str, int | None]] = []
         default_target = _EXIT_ID
@@ -1018,7 +988,6 @@ class _Builder:
         total = sum(weights) or 1
         percentages = [round(weight * 100 / total) for weight in weights]
         if percentages:
-            # Rounding can leave the shares one off 100, so the largest group absorbs the difference.
             percentages[percentages.index(max(percentages))] += 100 - sum(percentages)
         cohorts = [
             {"percentage": percentage, **({"name": str(names[index])[:60]} if index < len(names) else {})}
@@ -1039,8 +1008,6 @@ class _Builder:
                 if source_id in seen or not outgoing:
                     return _EXIT_ID
                 seen.add(source_id)
-                # A step that was left out passes people on along its default path: the continue edge, or the
-                # last branch, which Customer.io uses for "everyone else".
                 continue_links = [link for link in outgoing if link[1] == "continue"]
                 source_id = (continue_links[0] if continue_links else max(outgoing, key=lambda link: link[2] or 0))[0]
             return _EXIT_ID if source_id == _EXIT_ID else self.actions[source_id]["id"]
@@ -1083,12 +1050,10 @@ def translate_transactional_email(
         snippet_room or SnippetRoom(),
         liquid_renames=liquid.TRANSACTIONAL_RENAMES,
     )
-    # The bcc that a transactional email can't send is noted below, so the note about how it's sent would mislead.
     builder.templates = {"message": {**message, "headers": _headers(message.get("headers")), "fake_bcc": False}}
     step = {"id": str(message.get("id") or ""), "name": str(message.get("name") or "")}
     email = builder._email({"template_id": "message"}, step)["config"]["inputs"]["email"]["value"]
     sender = email["from"]
-    # The importer sends from the project's default sender when Customer.io names none.
     notes = [note.message for note in builder.notes if note.message != _CHOOSE_SENDER]
     seen = len(builder.notes)
     source = " ".join(str(message.get(part) or "") for part in ("subject", "preheader_text", "body", "body_plain"))
@@ -1138,7 +1103,6 @@ def translate_transactional_email(
 
 
 def _headers(value: Any) -> list[Any]:
-    # The App API returns the headers as a JSON string.
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -1338,7 +1302,6 @@ def _plain_name(name: Any) -> str:
 
 
 def _layout_name(layout: str | None) -> str:
-    # The App API names the layout or returns its HTML.
     return layout[:100] if layout and "<" not in layout else "from Customer.io"
 
 
@@ -1383,7 +1346,6 @@ def _json_with_liquid(text: str) -> Any:
         return json.loads(text)
     except ValueError:
         pass
-    # A random marker, so text in the body itself can never read as a placeholder.
     marker = f"liquid-{secrets.token_hex(8)}-"
     tags: dict[str, str] = {}
 

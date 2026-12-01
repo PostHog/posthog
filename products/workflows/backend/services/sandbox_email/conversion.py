@@ -81,7 +81,6 @@ def written_in_liquid(action: dict[str, Any]) -> bool:
 
 
 def is_sensitive(action: dict[str, Any]) -> bool:
-    # A sandbox step has no `sensitive` setting, so converting a sensitive step would store its email.
     return _config(action).get("sensitive") is True
 
 

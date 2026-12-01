@@ -32,7 +32,6 @@ def list_owned_workflow_health(*, team: Team, user: User, limit: int) -> list[Ow
         .annotate(count=Count("id"))
         .values_list("hog_flow_id", "count")
     )
-    # The workflows facade loads during django.setup(), and app_metrics2 pulls in posthog.schema.
     from posthog.api import app_metrics2  # noqa: PLC0415 — keeps the heavy dep off the import path
 
     runs = app_metrics2.fetch_app_metric_totals_by_source(

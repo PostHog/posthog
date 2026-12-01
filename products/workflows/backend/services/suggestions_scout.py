@@ -45,20 +45,14 @@ from products.workflows.backend.services.workflow_proposals import ConversionBas
 SUGGESTIONS_SCOUT = "signals-scout-workflows"
 SOURCE_PRODUCT = "workflows"
 PROPOSAL_WRITE_SCOPE = "hog_flow_proposal:write"
-# The scout's sample floor: tracked sends per email step, read over this window, from a version live this long.
 SAMPLE_WINDOW = timedelta(days=7)
 SAMPLE_MIN_VERSION_AGE = timedelta(hours=48)
-# Arbitrary, fixed namespace for the per-project advisory lock that serializes reconciliation.
 _LOCK_NAMESPACE = 72_031
-# The scout skill reads a send only once it is this old, because opens and bounces arrive after the send.
 SEND_MATURITY = timedelta(hours=48)
-# The scout skill ends its conversion read this long after the conversion window closes, on a whole UTC day.
 CONVERSION_SETTLE_ALLOWANCE = timedelta(hours=2)
 EMAIL_METRICS_MAX_EXECUTION_S = 5
-# The longest the scout goes without a run, so workflows a short run left unread still get read.
 BACKSTOP_INTERVAL = timedelta(days=7)
 _SAMPLE_QUERY_TIMEOUT_SECONDS = 5
-# Bounds compare on the hour because the table collapses rows per clock hour and keeps one arbitrary timestamp.
 _STEP_SENDS_QUERY = """
     SELECT
         instance_id,
@@ -84,7 +78,6 @@ def sync_suggestions_scout(team: Team, *, acting_user: User | None, may_grant: b
     so it happens only with an `acting_user` and `may_grant` set. Switching it off needs neither.
     When the project still needs the scout but nobody here may grant it, the scout config stays as it is.
     """
-    # Scouts belong to the project's main environment, while workflows can live in any of its environments.
     project = team.parent_team or team
     with transaction.atomic():
         with connection.cursor() as cursor:
@@ -124,7 +117,6 @@ def suggestions_scout_status(team: Team) -> str:
         return "not_running"
     if status in ("paused_by_user", "paused_by_system"):
         return status
-    # A dry run holds no write scopes, so it can never file a suggestion.
     if scout_emits_for_product(team_id=project.id, skill_name=SUGGESTIONS_SCOUT) is False:
         return "dry_run"
     return "running"
@@ -154,7 +146,6 @@ def suggestions_scout_no_input_reason(project_id: int) -> str | None:
 @frozen
 class _OptedInWorkflow:
     id: UUID
-    # The workflow's environment, which its metrics are recorded under. The opt-in row is scoped to the project.
     team_id: int
     version: int
     opted_in_at: datetime
@@ -183,7 +174,6 @@ def suggestions_scout_run_reason(
     """
     if last_run_at is None:
         return "first_run"
-    # A run can cover only part of the opted-in workflows, and nothing records which part.
     if now - last_run_at >= BACKSTOP_INTERVAL:
         return "backstop"
     environments = Team.objects.filter(Q(id=project_id) | Q(parent_team_id=project_id)).values("id")
@@ -213,8 +203,6 @@ def suggestions_scout_run_reason(
         return None
     flow_ids = [workflow.id for workflow in opted_in]
 
-    # The row keeps its first `created_at` when someone turns suggestions off and on again, so a
-    # re-enable is only visible in the activity log.
     if any(workflow.opted_in_at >= last_run_at for workflow in opted_in):
         return "opted_in"
     if ActivityLog.objects.filter(
@@ -237,7 +225,6 @@ def suggestions_scout_run_reason(
         .exists()
     ):
         return "suggestion_resolved"
-    # One read per environment, because an environment can have its own ClickHouse host.
     by_team: dict[int, list[_OptedInWorkflow]] = {}
     for workflow in opted_in:
         by_team.setdefault(workflow.team_id, []).append(workflow)
@@ -285,7 +272,6 @@ def _has_matured_sends(team_id: int, opted_in: list[_OptedInWorkflow], *, last_r
         },
         workload=Workload.OFFLINE,
         team_id=team_id,
-        # A slow read raises, and the pre-check runs the scout on any error.
         settings={"max_execution_time": EMAIL_METRICS_MAX_EXECUTION_S, "timeout_overflow_mode": "throw"},
     )
     return bool(rows)
@@ -318,9 +304,7 @@ def _has_settled_conversions(
     team_id: int, opted_in: list[_OptedInWorkflow], *, last_run_at: datetime, now: datetime
 ) -> bool:
     """Whether runs of a live version finished their conversion window after `last_run_at`, with a sample to judge."""
-    # A suggestion aimed at conversion changes an email step, so a workflow without one has nothing to read.
     with_conversion = [workflow for workflow in opted_in if workflow.conversion and workflow.has_email_step]
-    # The scheduler has no team context, so this names its team instead of relying on the scope.
     published = {
         (flow_id, version): ConversionBasis(conversion=conversion, trigger=trigger)
         for flow_id, version, conversion, trigger in HogFlowRevision.objects.unscoped()
@@ -364,7 +348,6 @@ def _has_settled_conversions(
         },
         workload=Workload.OFFLINE,
         team_id=team_id,
-        # A slow read raises, and the pre-check runs the scout on any error.
         settings={"max_execution_time": EMAIL_METRICS_MAX_EXECUTION_S, "timeout_overflow_mode": "throw"},
     )
     runs_by_source: dict[str, int] = defaultdict(int)
@@ -399,7 +382,6 @@ def suggestions_sample(*, team_id: int, hog_flow_id: UUID) -> SuggestionsSample 
     if not step_ids:
         return None
     now = timezone.now()
-    # The scout reads whole UTC days that have closed, so the window ends at the last midnight.
     window_end = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     rows = sync_execute(
         _STEP_SENDS_QUERY,
@@ -418,16 +400,13 @@ def suggestions_sample(*, team_id: int, hog_flow_id: UUID) -> SuggestionsSample 
     )
     tracked_sends = max((int(sent) - int(untracked) for _, sent, untracked, _ in rows), default=0)
     sends = max((int(sent) for _, sent, _, _ in rows), default=0)
-    # Conversion is readable without open tracking, so a readable goal lets every send count.
     reads_conversion = (
         scout_conversion_window(ConversionBasis(conversion=flow.conversion, trigger=flow.trigger)) is not None
     )
     first_sends = [first_send for *_, first_send in rows]
     if first_sends:
-        # Activating a draft does not create a revision, so the version's first send is when it went live.
         live_since = min(first_sends)
     else:
-        # A flow with no revision for its version predates revision tracking, so it has been live at least since creation.
         revision = (
             HogFlowRevision.objects.for_team(team_id)
             .filter(hog_flow=flow, version=flow.version)

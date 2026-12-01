@@ -297,8 +297,6 @@ class TestWorkflowCustomerTasks(APIBaseTest):
         with capture_db_queries() as context:
             assert self._post(token=self._token(team_id=child.id)).status_code == 201
 
-        # T2 is the joined parent row. Requiring a non-deprecated column off it keeps the check below
-        # from passing vacuously if the join ever stops hydrating the parent.
         parent_hydrating = [q["sql"] for q in context.captured_queries if '"T2"."test_account_filters"' in q["sql"]]
         assert parent_hydrating, "expected the create to hydrate the parent team through a join"
         for sql in parent_hydrating:

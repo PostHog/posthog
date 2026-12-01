@@ -186,9 +186,6 @@ class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """
 
     scope_object = "hog_flow"
-    # Custom actions must declare their write status so TeamAndOrgViewSetMixin's AccessControlPermission
-    # checks hog_flow:write on the mutating endpoints. `suppressions` and the removals also need person:read in their
-    # `required_scopes`, because their responses tell which addresses are on the list and which reported spam.
     scope_object_write_actions = [
         "add_suppression",
         "bulk_add_suppressions",
@@ -206,26 +203,15 @@ class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         responses={200: OpenApiResponse(response=PaginatedMessageSuppressionSerializer)},
         summary="List suppressed email addresses for the team",
     )
-    # The rows carry recipient email addresses and their SMTP diagnostics, so reading them is
-    # person-data access on top of workflow read — same rationale as the `assets` and
-    # `user_blast_radius` actions on HogFlowViewSet. Without `person:read` a workflow-only token
-    # could enumerate who a team emails, and probe whether a given address is known by paging for
-    # it. The UI uses session auth, which skips scope checks, so the suppression list is unaffected.
     @action(detail=False, methods=["get"], required_scopes=["hog_flow:read", "person:read"])
     def suppressions(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         """List suppressed recipients for the team, most recently updated first."""
-        # Resource-level check: `AccessControlPermission` only guarantees the caller has some
-        # hog_flow object access. Since this endpoint returns team-wide data (every suppressed
-        # recipient + their SMTP diagnostics) with no per-workflow object, require project-wide
-        # hog_flow viewer access — otherwise a member granted access to a single workflow could
-        # read the entire team's suppression list.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", "viewer"):
             raise PermissionDenied("You need hog_flow viewer access to view the suppression list.")
 
         suppressions = list_active_suppressions(self.team_id, request.validated_query_data.get("search"))
 
         paginator = SuppressionPagination()
-        # The paginator only needs len() and slicing, which the facade's sequence provides.
         page: list[Suppression] | None = paginator.paginate_queryset(suppressions, request)  # type: ignore[arg-type]
         if page is not None:
             serializer = MessageSuppressionSerializer(page, many=True)
@@ -309,9 +295,6 @@ class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return Response(BulkRemoveSuppressionsResponseSerializer(result).data)
 
     def _require_editor_access(self) -> None:
-        # Team-wide mutation with no per-workflow object — require project-wide hog_flow editor
-        # access. Otherwise an editor grant on one workflow could add arbitrary addresses to the
-        # team's suppression list, blocking unrelated (including transactional) delivery.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
             raise PermissionDenied("You need hog_flow editor access to modify the suppression list.")
 

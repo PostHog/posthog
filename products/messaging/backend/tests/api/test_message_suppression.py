@@ -86,8 +86,6 @@ class TestSuppressionListSearch(APIBaseTest):
                 source=SuppressionSource.MANUAL,
                 suppressed=True,
             )
-        # Bounce-counting row that hasn't crossed the threshold: matches the search term but must
-        # stay off the list because it isn't suppressed
         MessageSuppression.objects.for_team(self.team.id).create(
             team_id=self.team.id,
             identifier="alice@not-suppressed.com",
@@ -123,7 +121,6 @@ class TestRemoveSuppressionResetsSource(APIBaseTest):
         return f"/api/projects/{self.team.id}/messaging_suppressions/{action}/"
 
     def test_remove_resets_source_to_bounce_so_future_auto_suppression_can_run(self) -> None:
-        # Manual add → row exists as MANUAL, suppressed.
         response = self.client.post(self._url("add_suppression"), {"identifier": "user@example.com"}, format="json")
         assert response.status_code in (200, 201)
 
@@ -134,8 +131,6 @@ class TestRemoveSuppressionResetsSource(APIBaseTest):
             hard_bounced_at=timezone.now(), reason="Auto-suppressed after a hard bounce"
         )
 
-        # Remove — the row should be un-suppressed AND its source reset so that the ON CONFLICT
-        # branches in the node write path (which skip MANUAL rows) can re-suppress it later.
         response = self.client.post(self._url("remove_suppression"), {"identifier": "user@example.com"}, format="json")
         assert response.status_code == 204
 

@@ -101,8 +101,6 @@ class OptOutService:
             if after is not None:
                 queryset = queryset.filter(Q(updated_at__lt=after[0]) | Q(updated_at=after[0], id__lt=after[1]))
             batch = list(queryset.values_list("identifier", "updated_at", "id")[:BATCH_SIZE])
-            # Same guard as _release_request_connections: severing an open transaction
-            # corrupts it (only tests stream inside one).
             connection = connections[MessageRecipientPreference.objects.db]
             if not connection.in_atomic_block:
                 connection.close()

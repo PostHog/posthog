@@ -19,18 +19,14 @@ from posthog.dataclasses import frozen
 from products.messaging.backend.provider_imports.html_context import HtmlContext, Place
 
 _MAX_NOTED_TAGS = 5
-# Liquid can't parse a longer template.
 _MAX_OUTPUT_CHARS = 5_000_000
 _MERGE_TAG = re.compile(r"\*\|([^|\n]{1,200}?)\|\*")
 _OPENING = re.compile(r"\{[{%]")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,49}")
-# An HTML entity inside a tag means the editor encoded what the sender typed, so the value PostHog would compare
-# against isn't the one Mailchimp compares against.
 _ENTITY = re.compile(r"&(?:[A-Za-z]+|#\d+|#[xX][0-9a-fA-F]+);")
 _NUMBER = re.compile(r"\s*-?\d+(?:\.\d+)?\s*")
 _CONDITION = re.compile(r"([A-Za-z][A-Za-z0-9_]{0,49})(?:\s*(!=|=)\s*([^\"'{}%\\&<>]*))?")
 _CONDITION_KEYWORDS = ("IF", "IFNOT", "ELSEIF", "ELSE", "END")
-# Tags Mailchimp fills itself, which look like merge fields but aren't values from the audience member.
 _MAILCHIMP_ONLY = frozenset(
     {
         "ARCHIVE",
@@ -51,7 +47,6 @@ _MAILCHIMP_ONLY = frozenset(
 )
 _UNSUBSCRIBE = frozenset({"UNSUB"})
 _PREFERENCES = frozenset({"UPDATE_PROFILE"})
-# PHP date letters Mailchimp's DATE tag takes, and the strftime code Liquid's date filter reads for each.
 _DATE_CODES = {
     "d": "%d",
     "m": "%m",
@@ -71,9 +66,7 @@ _DATE_SEPARATORS = frozenset(" /-.,:")
 @frozen
 class ConvertedText:
     text: str
-    # Audience fields the text reads, as Mailchimp names them.
     merge_fields: tuple[str, ...] = ()
-    # Tags left as written, as they appear in the source.
     unsupported: tuple[str, ...] = ()
     has_values: bool = False
     has_conditions: bool = False
@@ -96,10 +89,8 @@ class _Replacement:
     end: int
     source: str
     liquid: str
-    # Output that holds a value from the person, so the HTML around it decides whether it's safe.
     value: bool = False
     raw: bool = False
-    # The Liquid tag of a condition: if, elsif, else or endif.
     branch: str = ""
 
 
@@ -163,7 +154,6 @@ def _shown(items: list[str]) -> str:
     return f"{shown} and {len(items) - _MAX_NOTED_TAGS} more" if len(items) > _MAX_NOTED_TAGS else shown
 
 
-# Mailchimp's default audience fields, read from the person properties the other importers fill.
 _PERSON_PROPERTIES = {"EMAIL": "email", "FNAME": "first_name", "LNAME": "last_name"}
 
 
@@ -187,7 +177,6 @@ class _Converter:
         self.merge_fields: list[str] = []
         self.unsupported: list[str] = []
         self.preferences_link = False
-        # Only a condition on a person property needs a test send. One on a fixed tag was decided at import.
         self.person_conditions = False
 
     def convert(self) -> ConvertedText:
@@ -229,7 +218,6 @@ class _Converter:
 
     def _too_large(self) -> ConvertedText:
         tags = list(dict.fromkeys(match.group(0) for match in _MERGE_TAG.finditer(self.text)))
-        # Quoting a Liquid opening makes it at most five times longer, so this much of the source fits what sends render.
         text = _literal(self.text[: _MAX_OUTPUT_CHARS // 5])
         return ConvertedText(text=text, unsupported=tuple(tags[:_MAX_NOTED_TAGS]), too_large=True)
 
@@ -317,7 +305,6 @@ class _Converter:
             return None
         name, operator, value = condition.group(1), condition.group(2), condition.group(3)
         if name.upper() in self.fixed:
-            # A tag with one value for every recipient, such as the preview text, decides the condition now.
             known = self.fixed[name.upper()]
             if known is None and operator is not None:
                 return None
@@ -329,10 +316,8 @@ class _Converter:
         self.merge_fields.append(_field_name(name))
         path = person_path(name)
         if operator is None:
-            # Liquid treats an empty string as true, while Mailchimp treats a blank field as false.
             return f'{path} == nil or {path} == ""' if negate else f'{path} and {path} != ""'
         if _NUMBER.fullmatch(value):
-            # A number property never equals the quoted value in Liquid, so the condition stays as written.
             return None
         comparison = "!=" if (operator == "!=") != negate else "=="
         return f'{path} {comparison} "{value.strip()}"'
@@ -343,7 +328,6 @@ class _Converter:
         context = HtmlContext()
         cursor = 0
         kept: list[_Replacement] = []
-        # For each open condition: where it started, where each branch ended, and whether it has an ELSE.
         open_conditions: list[tuple[Place, list[Place], list[bool]]] = []
         for replacement in replacements:
             context.feed(self.text[cursor : replacement.start])
@@ -424,5 +408,4 @@ def _append(out: list[str], chunk: str) -> None:
 
 
 def _literal(text: str) -> str:
-    # Only the openings are Liquid, so text outside them prints exactly as written.
     return _OPENING.sub(lambda opening: f'{{{{ "{opening.group(0)}" }}}}', text)

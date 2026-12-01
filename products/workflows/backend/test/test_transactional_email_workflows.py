@@ -329,7 +329,6 @@ class TestTransactionalEmailWorkflows(APIBaseTest):
         step_3["id"] = "action-send-email-3"
         step_3["config"]["click_tracking_enabled"] = True
 
-        # Revision 1 contains step_1, step_2, and an extra step_3 that is later removed from live.
         rev1_actions = [flow.actions[0], step_1, step_2, step_3, flow.actions[2]]
         rev1_edges = [
             {"from": flow.actions[0]["id"], "to": step_1["id"], "type": "continue"},
@@ -341,7 +340,6 @@ class TestTransactionalEmailWorkflows(APIBaseTest):
             content={"name": flow.name, "actions": rev1_actions, "edges": rev1_edges}
         )
 
-        # Live workflow keeps step_1 (True) and step_2 (False), without step_3.
         live_actions = [flow.actions[0], step_1, step_2, flow.actions[2]]
         live_edges = [
             {"from": flow.actions[0]["id"], "to": step_1["id"], "type": "continue"},

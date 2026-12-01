@@ -8,8 +8,6 @@ from posthog.dataclasses import frozen
 from posthog.models.property.parse import parse_property_group_data
 from posthog.models.team.team import Team
 
-# Every other type stays in the audience. A person or cohort filter that can't be evaluated must fail the run, because
-# leaving it out would message the people it excludes.
 _EVENT_ONLY_FILTER_TYPES = {"event", "event_metadata", "element", "feature", "group", "session"}
 
 
@@ -32,7 +30,6 @@ class _PersonFieldFinder(TraversingVisitor):
         self._lambda_args = outer
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
-        # A subquery reads its own tables, where these names mean something else.
         pass
 
     def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
@@ -46,8 +43,6 @@ def _for_persons(test_filter: dict[str, Any]) -> dict[str, Any]:
     sql = str(test_filter.get("key"))
     finder = _PersonFieldFinder()
     finder.visit(parse_expr(sql))
-    # Only the names change in the text. Printing the rewritten AST turns a regex operator into a plain `match` call,
-    # which treats a missing value differently and so changes who the filter excludes.
     for node in sorted(finder.found, key=lambda field: field.start or 0, reverse=True):
         name = sql[node.start : node.end]
         on_persons = "persons.id" if node.chain == ["person_id"] else "persons" + name[name.index(".") :]

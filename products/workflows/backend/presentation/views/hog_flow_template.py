@@ -42,7 +42,6 @@ from products.workflows.backend.presentation.views.hog_flow_fields import (
 logger = structlog.get_logger(__name__)
 
 
-# NOTE: We allow unauthenticated access to global hog flow templates, never put anything secret in them
 class PreventGlobalTemplateDatabaseOperations(BasePermission):
     message = "Global workflow templates are stored in code and cannot be modified via the database."
 
@@ -50,7 +49,6 @@ class PreventGlobalTemplateDatabaseOperations(BasePermission):
         if request.method in SAFE_METHODS:
             return True
 
-        # Block creation of global templates in the database
         if request.method == "POST":
             scope = request.data.get("scope")
             if scope == HogFlowTemplateScope.GLOBAL:
@@ -62,8 +60,6 @@ class PreventGlobalTemplateDatabaseOperations(BasePermission):
         if request.method in SAFE_METHODS:
             return True
 
-        # Block all modifications to global templates (stored in DB or files)
-        # This includes updating team templates to global scope
         if obj.scope == HogFlowTemplateScope.GLOBAL or request.data.get("scope") == HogFlowTemplateScope.GLOBAL:
             return False
 
@@ -110,10 +106,8 @@ class HogFlowTemplateActionSerializer(serializers.Serializer):
             if trigger_type in ["webhook", "manual", "tracking_pixel"]:
                 trigger_is_function = True
             elif trigger_type == "schedule":
-                # The schedule itself lives on a separate row, so the trigger carries nothing to validate.
                 pass
             elif trigger_type == "cohort":
-                # The cohort is checked when a workflow made from this template goes live.
                 pass
             elif trigger_type in ["event", "internal-event"]:
                 filters = data.get("config", {}).get("filters", {})
@@ -140,8 +134,6 @@ class HogFlowTemplateActionSerializer(serializers.Serializer):
             else:
                 raise serializers.ValidationError({"config": "Invalid trigger type"})
 
-        # For templates, we skip the input validation since we allow default/empty values and reset inputs anyway
-        # Instead, we just verify the template exists
         if "function" in data.get("type", "") or trigger_is_function:
             template_id = data.get("config", {}).get("template_id", "")
             if not function_template_exists(template_id):
@@ -238,7 +230,6 @@ class HogFlowTemplateSerializer(serializers.Serializer):
 
         actions = data.get("actions", instance.actions if instance else [])
 
-        # Validate actions using our custom serializer (which skips input validation)
         for action_data in actions:
             serializer = HogFlowTemplateActionSerializer(data=action_data, context=self.context)
             serializer.is_valid(raise_exception=True)
@@ -259,7 +250,6 @@ class HogFlowTemplateSerializer(serializers.Serializer):
         return data
 
 
-# Without a queryset drf-spectacular cannot read the id type from the model, so the detail routes declare it.
 _TEMPLATE_ID_PARAMETER = OpenApiParameter(
     "id", OpenApiTypes.UUID, OpenApiParameter.PATH, description="A UUID string identifying this hog flow template."
 )
@@ -282,7 +272,6 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
     http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
 
     def dangerously_get_object(self) -> WorkflowTemplate:
-        # Team and org scoping happens in the facade lookup, as the model has no fail-closed manager.
         template = get_template(
             team_id=self.team_id, organization_id=self.organization.id, template_id=str(self.kwargs["pk"])
         )
@@ -295,22 +284,18 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
         """
         Override list to include global templates from files alongside team templates from DB.
         """
-        # Get team templates from database (unpaginated first)
         db_templates = self.get_serializer(
             list_templates(team_id=self.team_id, organization_id=self.organization.id), many=True
         ).data
 
-        # Load global templates from files
         try:
             file_templates = list_global_templates()
         except Exception as e:
             logger.warning("Failed to load global templates from files", error=str(e))
             file_templates = []
 
-        # Combine both sources (file templates first so they appear at top)
         all_templates = list(file_templates) + list(db_templates)
 
-        # Now paginate the combined list
         page = self.paginate_queryset(all_templates)
         if page is not None:
             return self.get_paginated_response(page)
@@ -324,12 +309,10 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
         """
         template_id: str = kwargs["pk"]
 
-        # Check if it's a global template from files
         file_template = get_global_template(template_id)
         if file_template:
             return Response(file_template)
 
-        # Not in files, check DB for team templates
         return Response(self.get_serializer(self.get_object()).data)
 
     def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -350,8 +333,6 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
         )
 
         try:
-            # report_user_action injects source and MCP-client properties so template usage is
-            # attributable per channel (web builder vs MCP vs raw API).
             report_user_action(
                 request.user,
                 "hog_flow_template_created",
@@ -404,7 +385,6 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         template = self.get_object()
-        # Authentication is enforced, so user cannot be AnonymousUser
         user = cast(User, request.user)
         log_activity(
             organization_id=self.organization.id,
@@ -439,10 +419,8 @@ class PublicHogFlowTemplateViewSet(
         """
         try:
             templates = list_global_templates()
-            # Sort by updated_at descending (most recent first)
             templates.sort(key=lambda t: t.get("updated_at", ""), reverse=True)
 
-            # Return paginated response
             page = self.paginate_queryset(templates)
             if page is not None:
                 return self.get_paginated_response(page)

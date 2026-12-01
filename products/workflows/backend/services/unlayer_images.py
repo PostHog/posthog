@@ -35,21 +35,17 @@ from products.workflows.backend.services.remote_images import FetchedImage, fetc
 logger = structlog.get_logger(__name__)
 
 UNLAYER_HOST = "assets.unlayer.com"
-# The path only, so a query string after it stays where it is. ASCII only, so a lookalike host can't match.
-# Inside quotes an address runs to the closing quote, so a file name with a space stays whole.
 _UNLAYER_URL = re.compile(
     r"(?<=[\"'])(?:https?:)?//assets\.unlayer\.com/+projects/[0-9]+/[^\"'<>\\?#\n\r\t]+(?=[\"'?#])"
     r"|(?:https?:)?//assets\.unlayer\.com/+projects/[0-9]+/[^\s\"'<>\\?#]+",
     re.IGNORECASE | re.ASCII,
 )
-# A design stores an image address as its own value, unencoded, so the whole value is the address even with a space.
 _WHOLE_VALUE = re.compile(
     r"(?:https?:)?//assets\.unlayer\.com/+projects/[0-9]+/[^\"'<>\\?#{}\n\r\t]+\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif|tiff?)",
     re.IGNORECASE | re.ASCII,
 )
 _IMAGE_NAME_THEN_TEXT = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif|tiff?)\s", re.IGNORECASE | re.ASCII)
 _PROJECT_PATH = re.compile(r"/projects/([0-9]+)/.+", re.ASCII)
-# A URL inside an inline style can be quoted with entities, as in `url(&quot;https://...&quot;)`.
 _ENTITY_QUOTE = re.compile(r"&(?:quot|#34|#39|apos);", re.IGNORECASE)
 _PER_IMAGE_SECONDS = 30
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
@@ -68,7 +64,6 @@ class ImageOutcome:
     media_url: str | None = None
     http_status: int | None = None
     failure: str | None = None
-    # Unlayer refuses some sandbox files at their normal address, but serves them at `//projects/...`.
     via_double_slash: bool = False
 
     @property
@@ -90,7 +85,6 @@ class RowOutcome:
     row_id: str
     status: RowStatus
     rewritten: int = 0
-    # Occurrences still pointing at Unlayer after this run, such as an image that could not be copied.
     left_on_unlayer: int = 0
     error: str | None = None
 
@@ -100,7 +94,6 @@ class TeamReport:
     team_id: int
     images: list[ImageOutcome] = field(default_factory=list)
     rows: list[RowOutcome] = field(default_factory=list)
-    # Set when the team was left untouched, such as for having more images than one run copies.
     skipped: str | None = None
 
 
@@ -132,9 +125,7 @@ def source_key(url: str) -> str | None:
         or parts.username is not None
     ):
         return None
-    # `%20` and a literal space name the same file, and so do `/projects` and `//projects`.
     path = quote(unquote("/" + parts.path.lstrip("/")), safe="/")
-    # `..`, `.` and empty segments would let one file go by many keys, and so be downloaded and copied many times.
     if not _PROJECT_PATH.fullmatch(path) or any(segment in ("", ".", "..") for segment in path.split("/")[1:]):
         return None
     return f"https://{UNLAYER_HOST}{path}"
@@ -155,7 +146,6 @@ def find_source_keys(text: str) -> list[str]:
 
 def _whole_value_key(value: str) -> str | None:
     stripped = value.strip()
-    # An image name or a second address after a space means the first address ended there.
     if (
         stripped.lower().count(UNLAYER_HOST) != 1
         or stripped.count("://") > 1
@@ -268,7 +258,6 @@ def copy_team_images(
             row_ids = [row_id for row_id in row_ids if row_id not in shared]
         for row_id in row_ids:
             try:
-                # A dry run of the rewrite reads every content column of the row, which is all this needs.
                 rewrite_row(
                     target, row_id, lambda blob: (blob, count_sources(blob, keys)), team_ids=team_ids, dry_run=True
                 )
@@ -310,7 +299,6 @@ def copy_team_images(
         elif outcome.status in ("copied", "reused") and outcome.media_url is not None:
             copies[key] = outcome.media_url
 
-    # Workers reload the changed workflows once at the end, not once per saved row.
     with defer_hog_flow_reloads():
         for target, row_id in rows:
             report.rows.append(_rewrite(target, row_id, copies, team_ids=team_ids, dry_run=dry_run))
@@ -328,7 +316,6 @@ def _copy(
     limiter: RateLimiter,
     max_bytes: int,
 ) -> ImageOutcome:
-    # Staff stopped serving an earlier copy, so a new copy would put the image back.
     if any(media.serving_disabled_at is not None for media in candidates):
         return ImageOutcome(key, project, "failed", failure="taken_down")
     if dry_run and not fetch:
@@ -343,7 +330,6 @@ def _copy(
     if sniffed is None:
         outcome.failure = "not_an_image"
         return outcome
-    # Anyone with media access can upload under the copy's name, so a copy is reused only when it holds these bytes.
     digest = hashlib.sha256(fetched.content).digest()
     for media in candidates:
         if media.pending or media.created_by_id is not None or not media.media_location:
@@ -372,8 +358,6 @@ def _download(key: str, *, limiter: RateLimiter, max_bytes: int) -> tuple[Fetche
     fetched = fetch_image(key, deadline=time.monotonic() + _PER_IMAGE_SECONDS, max_bytes=max_bytes)
     if fetched.status != 403:
         return fetched, False
-    # Same host and file, so this reads nothing the normal address wouldn't. A 403 here is Unlayer's
-    # sandbox refusing a file over its bandwidth cap, which it still serves at the doubled slash.
     limiter.wait()
     retry = fetch_image(
         key.replace("/projects/", "//projects/", 1),
@@ -381,7 +365,6 @@ def _download(key: str, *, limiter: RateLimiter, max_bytes: int) -> tuple[Fetche
         max_bytes=max_bytes,
         keep_double_slash=True,
     )
-    # A retry that failed for a reason a later run can fix is reported as that, not as the permanent-looking 403.
     if retry.content is not None:
         return retry, True
     return (fetched, False) if retry.status in (403, 404) else (retry, False)
@@ -394,7 +377,6 @@ def _rewrite(target: str, row_id: Any, copies: dict[str, str], *, team_ids: list
         outcome.rewritten = rewrite_row(
             target, row_id, lambda blob: replace_in_blob(blob, copies), team_ids=team_ids, dry_run=dry_run
         )
-        # Counted from the row as it now stands, so an edit made during the run is reflected.
         outcome.left_on_unlayer = before - outcome.rewritten if dry_run else _count_row(target, row_id, team_ids)
     except ObjectDoesNotExist:
         outcome.status = "deleted"
@@ -415,8 +397,6 @@ def _count_row(target: str, row_id: Any, team_ids: list[int]) -> int:
 
 
 def _shared_template_ids(team: Team, row_ids: list[Any]) -> set[Any]:
-    # A template shared with the organization or every team would point other teams' new workflows at this
-    # team's copy, which that team could delete, so it stays on Unlayer.
     if not row_ids:
         return set()
     return set(
@@ -432,7 +412,6 @@ def _existing_copies(team: Team, keys: set[str]) -> dict[str, list[UploadedMedia
     copies: dict[str, list[UploadedMedia]] = {}
     if not names:
         return copies
-    # `team_id` resolves an environment to its project, which is where `save_content` keeps the copy.
     for media in UploadedMedia.objects.filter(
         team_id=team.pk, purpose=MEDIA_PURPOSE_EMAIL, file_name__in=names
     ).order_by("created_at"):
@@ -454,7 +433,6 @@ def _save(
             purpose=MEDIA_PURPOSE_EMAIL,
         )
     except ObjectStorageUnavailable:
-        # `save_content` keeps its row before it raises, and that row has no file behind it.
         UploadedMedia.objects.filter(
             team_id=team.pk, purpose=MEDIA_PURPOSE_EMAIL, file_name=name, media_location__isnull=True
         ).delete()
@@ -469,7 +447,6 @@ def _save(
 
 
 def _file_name(key: str) -> str:
-    # The digest makes the name unique per source file, so a later run finds and reuses the copy.
     digest = hashlib.sha256(key.encode()).hexdigest()[:12]
     base = unquote(urlsplit(key).path.rsplit("/", 1)[-1]) or "image"
     return f"unlayer-{digest}-{base}"[:200]
@@ -479,7 +456,6 @@ def _trimmed(found: str) -> str | None:
     """The image address in a match, or None for one built with Liquid, whose real address only exists at send time."""
     entity = _ENTITY_QUOTE.search(found)
     url = found[: entity.start()] if entity else found
-    # A parenthesis is part of the address unless it closes a CSS `url(...)` around it.
     end, extra_closing = len(url), url.count(")") - url.count("(")
     while extra_closing > 0 and end > 0 and url[end - 1] == ")":
         end -= 1

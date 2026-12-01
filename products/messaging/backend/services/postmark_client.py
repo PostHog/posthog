@@ -21,20 +21,14 @@ from posthog.dataclasses import frozen
 PAGE_SIZE = 100
 REQUESTS_PER_SECOND = 2
 MAX_RATE_LIMIT_WAITS = 5
-# A long import sees the odd timeout or 5xx. Retrying here keeps them from using up the whole step's retries.
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
-# The step keeps heartbeating while it waits, so it waits out Postmark's whole cooldown. Five waits fit in a step.
 MAX_RATE_LIMIT_WAIT_SECONDS = 60 * 60
 DEFAULT_TIMEOUT_SECONDS = 30
-# A suppression dump has no pages, so one response holds the whole list.
 DUMP_TIMEOUT_SECONDS = 120
-# The import worker is shared, so a list bigger than this stops the step instead of using up the worker's memory.
 MAX_DUMP_BYTES = 80 * 1024 * 1024
 USER_AGENT = "posthog-messaging-import/1.0"
-# Postmark's code for a token that can't use the message streams API.
 NO_STREAMS_PERMISSION_CODE = 1220
-# Postmark's code for a template or layout that doesn't exist.
 TEMPLATE_NOT_FOUND_CODE = 1101
 
 
@@ -72,7 +66,6 @@ class PostmarkServer:
     name: str
     delivery_type: str
     settings: dict[str, Any]
-    # None when the account token's user can't see this server's tokens.
     token: str | None = field(repr=False)
 
 
@@ -140,7 +133,6 @@ class PostmarkClient:
             if not isinstance(rows, list) or not isinstance(total, int):
                 raise PostmarkAPIError(f"Postmark sent an unexpected response for {path}.")
             next_offset = offset + len(rows)
-            # An empty page ends the list even when the total says otherwise, so a wrong total can't loop forever.
             done = not rows or next_offset >= total
             yield rows, None if done else next_offset
             if done:
@@ -155,7 +147,6 @@ class PostmarkClient:
         max_bytes: int | None = None,
     ) -> dict[str, Any]:
         waits = 0
-        # A client that doesn't wait out a rate limit, like the key check, doesn't retry either.
         retries_left = MAX_TRANSIENT_RETRIES if self._max_rate_limit_waits else 0
         while True:
             self._pace.wait()
@@ -178,7 +169,6 @@ class PostmarkClient:
                     time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (MAX_TRANSIENT_RETRIES - retries_left + 1))
                     retries_left -= 1
                     continue
-                # The exception text can hold the request's details, so only its type leaves this function.
                 raise PostmarkAPIError(f"Couldn't reach Postmark ({type(e).__name__}).") from None
             if response.status_code == 429:
                 if waits >= self._max_rate_limit_waits:
@@ -227,7 +217,6 @@ def identify_token(
 
 
 def _to_server(row: dict[str, Any], token: str | None) -> PostmarkServer:
-    # `ApiTokens` stays out of `settings`, because item notes read from it and the run stores those notes.
     return PostmarkServer(
         id=int(row.get("ID") or 0),
         name=str(row.get("Name") or row.get("ID") or ""),

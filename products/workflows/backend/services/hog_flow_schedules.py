@@ -63,13 +63,10 @@ def _get_schedule_row(team_id: int, hog_flow_id: UUID, schedule_id: str | UUID) 
     try:
         return HogFlowSchedule.objects.get(id=schedule_id, hog_flow_id=hog_flow_id, team_id=team_id)
     except (HogFlowSchedule.DoesNotExist, ValidationError, ValueError):
-        # ValidationError and ValueError fire when the id is not a parseable UUID.
         raise WorkflowScheduleNotFound()
 
 
 def list_schedules(*, team_id: int, hog_flow_id: UUID) -> list[WorkflowSchedule]:
-    # Same order as the schedules a workflow response embeds, so the editor and the broadcast
-    # screens agree on which schedule is the first one.
     schedules = HogFlowSchedule.objects.filter(hog_flow_id=hog_flow_id, team_id=team_id).order_by("created_at", "id")
     return [_to_schedule(s) for s in schedules]
 
@@ -105,7 +102,6 @@ def update_schedule(
 ) -> WorkflowSchedule:
     schedule = _get_schedule_row(team_id, hog_flow_id, schedule_id)
     if any(field in fields for field in ("rrule", "starts_at", "timezone")):
-        # Force the scheduler to recalculate the next occurrence on its next poll
         schedule.next_run_at = None
         if schedule.status != HogFlowScheduleStatus.PAUSED:
             schedule.status = HogFlowScheduleStatus.ACTIVE
@@ -249,7 +245,6 @@ def process_due_schedules() -> ProcessedSchedules:
     failed: list[str] = []
     dispatch = _ScheduledRunDispatch()
 
-    # 1. Process due schedules (next_run_at <= now)
     # nosemgrep: idor-lookup-without-team (internal endpoint processes all teams)
     due_schedules = list(
         HogFlowSchedule.objects.filter(
@@ -266,10 +261,6 @@ def process_due_schedules() -> ProcessedSchedules:
             batch_job_params: dict | None = None
             scheduled_run: ScheduledRun | None = None
             with transaction.atomic():
-                # Per-schedule transaction: lock only one row at a time to minimize
-                # lock duration and allow concurrent replicas via skip_locked.
-                # Re-checks conditions since the schedule may have been processed
-                # between the ID scan and this lock.
                 schedule = (
                     # nosemgrep: idor-lookup-without-team
                     HogFlowSchedule.objects.select_for_update(skip_locked=True)
@@ -309,8 +300,6 @@ def process_due_schedules() -> ProcessedSchedules:
             if batch_job_params:
                 dispatch_error: Exception | None = None
                 with transaction.atomic():
-                    # Re-read the status under the flow's lock, so a stop that committed after
-                    # the check above wins, and a stop that lands later sees this job.
                     still_active = (
                         HogFlow.objects.select_for_update()
                         .filter(id=batch_job_params["hog_flow"].id, status=HogFlow.State.ACTIVE)
@@ -323,7 +312,6 @@ def process_due_schedules() -> ProcessedSchedules:
                                 status=HogFlowBatchJob.State.QUEUED,
                             )
                         except Exception as e:
-                            # Keep the job and its recorded cap: a failed dispatch may still have queued the resolver.
                             dispatch_error = e
                 if dispatch_error is not None:
                     raise dispatch_error
@@ -337,7 +325,6 @@ def process_due_schedules() -> ProcessedSchedules:
     processed.extend(dispatch.dispatched)
     failed.extend(dispatch.failed)
 
-    # 2. Initialize next_run_at for schedules that need it
     # nosemgrep: idor-lookup-without-team (internal endpoint processes all teams)
     uninitialized_ids = list(
         HogFlowSchedule.objects.filter(
@@ -351,10 +338,6 @@ def process_due_schedules() -> ProcessedSchedules:
     for schedule_id in uninitialized_ids:
         try:
             with transaction.atomic():
-                # Per-schedule transaction: lock only one row at a time to minimize
-                # lock duration and allow concurrent replicas via skip_locked.
-                # Re-checks conditions since the schedule may have been initialized
-                # between the ID scan and this lock.
                 schedule = (
                     # nosemgrep: idor-lookup-without-team
                     HogFlowSchedule.objects.select_for_update(skip_locked=True)

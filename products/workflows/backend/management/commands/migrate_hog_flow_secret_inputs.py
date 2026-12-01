@@ -41,7 +41,6 @@ class Command(BaseCommand):
         migrated = 0
         scanned = 0
         errors = 0
-        # Templates are a shared global registry, so one cache serves the whole run.
         template_cache: TemplateCache = {}
         paginator = Paginator(queryset.order_by("id"), options["page_size"])
         for page_num in paginator.page_range:
@@ -81,9 +80,6 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(summary))
 
     def _migrate_locked(self, flow_id: uuid.UUID, template_cache: TemplateCache) -> bool:
-        # API saves to these columns all lock the row (select_for_update) - do the same, and rebuild
-        # the secret maps from the locked row, so a concurrent edit or rotation in the window between
-        # the scan and this write is never overwritten with stale content.
         with transaction.atomic():
             flow = HogFlow.objects.select_for_update().get(id=flow_id)
             live_plaintext = plaintext_secret_map(flow.actions, template_cache)
@@ -91,16 +87,12 @@ class Command(BaseCommand):
             if not live_plaintext and not draft_plaintext:
                 return False
 
-            # Only rewrite the secret columns, not updated_at: this is a backend storage migration, not a
-            # user-facing edit. Bumping the stamp would fail the optimistic-concurrency check on any open
-            # editor's next save and re-sort untouched flows to the top of the updated_at-ordered list.
             update_fields: list[str] = []
             if live_plaintext:
                 content = {"actions": flow.actions, "trigger": flow.trigger}
                 stripped = strip_secrets_from_content(content, template_cache)
                 flow.actions = content["actions"]
                 flow.trigger = content["trigger"]
-                # Values already moved to encrypted storage win over stale plaintext copies.
                 flow.encrypted_inputs = merge_secret_maps(stripped, flow.encrypted_inputs)
                 update_fields += ["actions", "trigger", "encrypted_inputs"]
             if draft_plaintext:

@@ -29,7 +29,6 @@ TRIGGER_ACTION = {
     },
 }
 
-# Any UUID — the parent workflow's object-level check rejects before the schedule is ever looked up.
 MISSING_SCHEDULE_ID = "00000000-0000-0000-0000-000000000000"
 
 CANCEL_PROXY = "products.workflows.backend.presentation.views.hog_flow.cancel_hog_flow_invocations"
@@ -44,8 +43,6 @@ class TestHogFlowResourceRegistration(SimpleTestCase):
 
     @parameterized.expand([("batch_job", HogFlowBatchJob), ("schedule", HogFlowSchedule)])
     def test_child_models_inherit_parent_hog_flow_resource(self, _name, model_cls):
-        # Batch jobs and schedules have no route of their own, so access control on them resolves to the
-        # parent workflow resource via the model_to_resource override.
         self.assertEqual(model_to_resource(model_cls()), "hog_flow")
 
 
@@ -165,7 +162,6 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
 
         response = self.client.post(f"/api/projects/{self.team.pk}/{path}/", data=payload, format="json")
 
-        # The empty payload fails validation, so a granted member's 400 shows the request got past the check.
         assert response.status_code == (403 if access == "restricted" else 400), response.json()
         if access == "restricted":
             assert "property access" in response.json()["detail"].lower()
@@ -224,7 +220,6 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
         self.assertNotIn(str(self.hog_flow.id), ids)
 
     def test_create_blocked_without_resource_editor_access(self):
-        # A project default of "none" leaves the member below editor, so create is rejected.
         self._create_project_default(access_level="none")
         self._create_access_control(self.viewer_user, access_level="viewer")
         self.client.force_login(self.viewer_user)
@@ -293,8 +288,6 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_custom_actions_enforce_object_level_access(self, _label, method, suffix, body):
-        # An object-level "none" on the workflow must 403 every custom action — they all resolve the parent
-        # workflow via self.get_object() first (and must not swallow the resulting PermissionDenied).
         self._create_access_control(self.no_access_user, resource_id=str(self.hog_flow.id), access_level="none")
         self.client.force_login(self.no_access_user)
 
@@ -305,15 +298,11 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, getattr(response, "data", response.content))
 
     def test_bulk_delete_only_deletes_editable_workflows(self):
-        # Bulk delete must enforce object-level editor access, exactly like the single destroy path — not
-        # mere visibility. A resource-level editor with an object override below editor keeps the workflow.
         archived_ok = self._create_workflow(name="archived_ok", state=HogFlow.State.ARCHIVED)
         archived_denied = self._create_workflow(name="archived_denied", state=HogFlow.State.ARCHIVED)
         archived_viewer = self._create_workflow(name="archived_viewer", state=HogFlow.State.ARCHIVED)
         self._create_access_control(self.editor_user, access_level="editor")
         self._create_access_control(self.editor_user, resource_id=str(archived_denied.id), access_level="none")
-        # Visible but not editable: an object-specific viewer override must block deletion even though the
-        # caller has resource-level editor access.
         self._create_access_control(self.editor_user, resource_id=str(archived_viewer.id), access_level="viewer")
         self.client.force_login(self.editor_user)
 
@@ -329,9 +318,6 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
         self.assertTrue(HogFlow.objects.filter(id=archived_viewer.id).exists())
 
     def test_user_blast_radius_requires_resource_level_access(self):
-        # user_blast_radius is detail=False, so AccessControlPermission falls back to "access to any one
-        # workflow". A viewer grant on a single workflow must not unlock the project-wide audience count:
-        # the action requires resource-level workflow access.
         self._create_project_default(access_level="none")
         self._create_access_control(self.no_access_user, resource_id=str(self.hog_flow.id), access_level="viewer")
         self.client.force_login(self.no_access_user)
@@ -344,13 +330,11 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, getattr(response, "data", response.content))
 
     def test_org_admin_bypasses_object_level_denial(self):
-        # self.user is the organization owner; object-level denials never apply to org admins.
         self._create_access_control(self.user, resource_id=str(self.hog_flow.id), access_level="none")
         self.client.force_login(self.user)
         self.assertEqual(self.client.get(self._detail_url()).status_code, status.HTTP_200_OK)
 
     def test_no_enforcement_without_access_control_feature(self):
-        # Drop the entitlement — access control rows become inert and ordinary members regain access.
         self.organization.available_product_features = []
         self.organization.save()
         self._create_access_control(self.no_access_user, resource_id=str(self.hog_flow.id), access_level="none")
@@ -358,9 +342,6 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(self.client.get(self._detail_url()).status_code, status.HTTP_200_OK)
 
     def test_deleted_flow_cancel_requires_resource_level_editor(self):
-        # A deleted flow has no row, so the cancel fallback can't run the per-object check.
-        # A member whose editor access came only from a per-object grant must not be able to
-        # cancel a different (deleted) flow's runs by UUID.
         other_flow = self._create_workflow(name="deleted_workflow")
         deleted_id = str(other_flow.id)
         other_flow.delete()

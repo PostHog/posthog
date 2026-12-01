@@ -37,8 +37,6 @@ class TestHogFlowCancelInvocations(APIBaseTest):
 
     @parameterized.expand(
         [
-            # The invocation store issues UUIDTs, which carry no RFC version. Cancel must forward
-            # such an id untouched, so a version-aware check here would reject every real run.
             ("issued_invocation_id", str(UUIDT())),
             ("rfc_uuid", str(uuid.uuid4())),
         ]
@@ -56,8 +54,6 @@ class TestHogFlowCancelInvocations(APIBaseTest):
         )
 
     def test_cancel_all_repeats_until_done_and_aggregates_marked(self):
-        # A very large workflow can't be flagged in one bounded sweep. The endpoint must keep
-        # calling while the CDP side reports rows remaining, and aggregate the marked counts.
         with patch(
             CANCEL_PROXY,
             side_effect=[_cdp_response(marked=100, remaining=40, done=False), _cdp_response(marked=40)],
@@ -73,8 +69,6 @@ class TestHogFlowCancelInvocations(APIBaseTest):
         [
             ("no_selector", {}),
             ("both_selectors", {"invocation_ids": [str(uuid.uuid4())], "all": True}),
-            # An empty list is not a valid selector: it must 400 at Django, not fall
-            # through to the CDP proxy and surface the Node 400 as a 500.
             ("empty_ids", {"invocation_ids": []}),
         ]
     )
@@ -86,8 +80,6 @@ class TestHogFlowCancelInvocations(APIBaseTest):
         mock_cancel.assert_not_called()
 
     def test_cancel_reaches_parked_runs_of_a_deleted_flow(self):
-        # Workflow deletes are hard deletes, so a flow deleted with runs still parked has no row.
-        # The cancel endpoint must still proxy for the URL id instead of 404ing before the sweep.
         flow_id = str(self.hog_flow.id)
         self.hog_flow.delete()
 
@@ -125,7 +117,6 @@ class TestHogFlowCancelBatchJob(APIBaseTest):
         self.hog_flow = HogFlow.objects.create(team=self.team, name="Test", trigger={}, actions=[], edges=[])
 
     def _create_batch_job(self, job_status: str) -> HogFlowBatchJob:
-        # Creating a batch job dispatches to the CDP worker via post_save; stub it out.
         with patch(BATCH_DISPATCH):
             return HogFlowBatchJob.objects.create(team=self.team, hog_flow=self.hog_flow, status=job_status)
 
@@ -134,7 +125,6 @@ class TestHogFlowCancelBatchJob(APIBaseTest):
             f"/api/projects/{self.team.id}/hog_flows/{self.hog_flow.id}/batch_jobs/{batch_job_id}/cancel/"
         )
 
-    # A waiting run's resolver is parked on its realtime cohort, so stopping it goes through the worker too.
     @parameterized.expand([("active",), ("waiting",)])
     def test_cancel_running_batch_job_flags_run_and_marks_cancelled(self, job_status):
         batch_job = self._create_batch_job(job_status)
@@ -185,8 +175,6 @@ class TestHogFlowCancelBatchJob(APIBaseTest):
         assert not ActivityLog.objects.filter(scope="HogFlow", activity="batch_run_stopped").exists()
 
     def test_cancel_not_done_after_sweep_cap_leaves_status_untouched(self):
-        # A pathological backlog can outlast the bounded sweeps. The run must not read
-        # as terminally cancelled while unflagged runs are still in flight.
         batch_job = self._create_batch_job("active")
 
         with patch(CANCEL_BATCH_PROXY, return_value=_cdp_response(marked=10, remaining=5, done=False)) as mock_cancel:
@@ -202,8 +190,6 @@ class TestHogFlowCancelBatchJob(APIBaseTest):
     @parameterized.expand(
         [
             ("unknown_id", str(uuid.uuid4())),
-            # A non-UUID id raises DjangoValidationError during query prep, before any
-            # SQL - it must surface as 404, not a 500 reported to error tracking.
             ("malformed_id", "not-a-uuid"),
         ]
     )

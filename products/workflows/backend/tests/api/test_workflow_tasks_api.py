@@ -60,8 +60,6 @@ class TestWorkflowTasksAPI(APIBaseTest):
             ("no_header", "none"),
             ("wrong_signing_key", "wrong_key"),
             ("wrong_audience", "wrong_audience"),
-            # Same signing key as the scout-run step, distinct audience: that token must not
-            # spend a task creation, even though both mint from TASKS_CREATE_JWT_SECRETS.
             ("scout_run_audience", "scout_run_audience"),
             ("expired", "expired"),
             ("missing_workflow_claim", "no_flow_claim"),

@@ -87,7 +87,6 @@ class EmailStatusLookupSerializer(serializers.Serializer):
         return attrs
 
 
-# Reads have their own buckets, so polling for status can't use up the send budget.
 class TransactionalEmailReadBurstThrottle(PersonalOrProjectSecretApiKeyRateThrottle):
     scope = "transactional_email_read_burst"
     rate = "600/minute"
@@ -118,8 +117,6 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     psak_allowed_actions = ["retrieve", "lookup"]
 
     def get_throttles(self) -> list[BaseThrottle]:
-        # Only a project secret API key can read, and the email read buckets count those. Any other caller gets the
-        # default API throttles on its way to a 401.
         if not is_authenticated_via_project_secret_api_key(self.request):
             return super().get_throttles()
         return [
@@ -149,8 +146,6 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         ),
     )
     def retrieve(self, request: Request, *args: Any, pk: str | None = None, **kwargs: Any) -> Response:
-        # The routing mixin adds session and personal API key authentication to every route. A status is read by the
-        # server that sent the email, so only its project secret API key can read it.
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
         require_email_status_read(self.team)
@@ -210,8 +205,6 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return get_email_status(self.team_id, message_id)
 
     def _report_status_read(self, request: Request, email_status: EmailStatus | None) -> None:
-        # report_user_action drops the synthetic user behind a project secret API key, so capture directly. That
-        # user is not a Django User, so its distinct_id is read without a type.
         distinct_id = getattr(request.user, "distinct_id", None)
         if not isinstance(distinct_id, str):
             return

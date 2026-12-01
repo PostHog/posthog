@@ -149,9 +149,6 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-# Shallow skeleton of the Unlayer design document — enough structure for API callers
-# (and the LLMs behind MCP tools) to author against; the full row/column/content
-# shape is documented in the designing-email-templates skill.
 @extend_schema_field(
     {
         "type": "object",
@@ -206,7 +203,6 @@ class EmailTemplateSenderSerializer(serializers.Serializer):
 
     def get_fields(self) -> dict[str, serializers.Field]:
         fields = super().get_fields()
-        # Keys match the workflow email step, which a transactional template's sender is copied into.
         fields["integrationId"] = serializers.IntegerField(
             help_text="ID of the project's email sender integration that sends this email. Transactional sends "
             "need a verified sender."
@@ -214,7 +210,6 @@ class EmailTemplateSenderSerializer(serializers.Serializer):
         return fields
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
-        # A partial update doesn't enforce required nested fields, so the sender is checked here.
         integration_id = data.get("integrationId")
         if integration_id is None:
             raise serializers.ValidationError({"integrationId": "Choose an email sender."})
@@ -228,12 +223,9 @@ class EmailTemplateSenderSerializer(serializers.Serializer):
 
 
 def _without_legacy_sender(email: Any, *, reading: bool) -> Any:
-    # Only a transactional template stores a sender object. A blank template, a template saved before senders
-    # existed, and one saved from a destination's email editor hold a string or an empty object instead.
     if not isinstance(email, dict) or "from" not in email:
         return email
     sender = email["from"]
-    # A write that names a sender but no integration is rejected later, so only reads drop it.
     is_legacy = not isinstance(sender, dict) or not (sender.get("integrationId") if reading else any(sender.values()))
     return {key: value for key, value in email.items() if key != "from"} if is_legacy else email
 
@@ -331,7 +323,6 @@ class PushTemplateSerializer(serializers.Serializer):
 
     def get_fields(self) -> dict[str, serializers.Field]:
         fields = super().get_fields()
-        # `data` is a Serializer property, so the field is declared here.
         fields["data"] = serializers.DictField(
             child=serializers.CharField(allow_blank=True, max_length=4000),
             required=False,
@@ -372,7 +363,6 @@ class MessageTemplateContentSerializer(serializers.Serializer):
 
     def to_representation(self, instance: Any) -> Any:
         data = super().to_representation(instance)
-        # Only push templates have push content, so email templates read back as they did before push existed.
         if data.get("push") is None:
             data.pop("push", None)
         return data
@@ -385,7 +375,6 @@ class MessageTemplateCategoryField(serializers.Field):
     default_error_messages = serializers.PrimaryKeyRelatedField.default_error_messages
 
     def run_validation(self, data: Any = serializers.empty) -> Any:
-        # A DRF related field reads an empty string as null, and clients send "" to clear the category.
         if data == "":
             data = None
         return super().run_validation(data)
@@ -404,9 +393,8 @@ class MessageTemplateCategoryField(serializers.Field):
         return value
 
 
-# Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TEMPLATE_TAGS = 10
-_MAX_TAG_LENGTH = 255  # Tag.name column limit.
+_MAX_TAG_LENGTH = 255
 
 
 class MessageTemplateSerializer(serializers.Serializer):
@@ -478,8 +466,6 @@ class MessageTemplateSerializer(serializers.Serializer):
     )
 
     def validate_tags(self, tags: list[str]) -> list[str]:
-        # The stored name is the tagified one, and lowercasing can lengthen a string: "\u0130" becomes two
-        # code points. Checking the submitted length alone lets an over-long name reach Tag.name.
         if any(len(tagify(tag)) > _MAX_TAG_LENGTH for tag in tags):
             raise serializers.ValidationError(f"A tag may be at most {_MAX_TAG_LENGTH} characters once lowercased.")
         return tags
@@ -492,7 +478,6 @@ class MessageTemplateSerializer(serializers.Serializer):
     def validate(self, data: Any) -> Any:
         template_type = data.get("type", self.instance.type if self.instance else None)
         push = data.get("content", {}).get("push") if data.get("content") else None
-        # Only published content needs a title and body. A draft may still be missing them.
         if template_type == "push" and push is not None:
             for field in ("title", "body"):
                 if not (push.get(field) or "").strip():
@@ -500,25 +485,18 @@ class MessageTemplateSerializer(serializers.Serializer):
                         {"content": {"push": {field: f"A {field} is required for push templates."}}}
                     )
         email = data.get("content", {}).get("email") if data.get("content") else None
-        # Only published content needs a subject. A draft may still be missing one.
         if email and (template_type == "email" or "subject" in email) and not email.get("subject"):
             raise serializers.ValidationError(
                 {"content": {"email": {"subject": "Subject is required for email templates."}}}
             )
-        # Checked on publish only, so a draft still saves while someone types the address.
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
         if email and email.get("design"):
             stored_email = (getattr(self.instance, "content", None) or {}).get("email")
             previous_email = stored_email if isinstance(stored_email, dict) else None
             drop_stale_email_document(email, previous_email)
-        # Programmatically authored templates often supply html without a design, which the
-        # visual editor can't open. Wrap the html in a single custom HTML block; the stored
-        # html stays untouched, so nothing about the sent email changes.
         if email and email.get("html") and html_wrap_design_needs_refresh(email["html"], email.get("design")):
             email["design"] = build_html_wrap_design(email["html"])
-        # Design-only saves get their html rendered server-side (the send path uses html
-        # verbatim). A submitted html is trusted as-is — that's the visual editor's own export.
         if email and email.get("design") and not email.get("html"):
             try:
                 email["html"] = render_design_html(email["design"])
@@ -677,9 +655,6 @@ class SendTransactionalEmailSerializer(TransactionalEmailMessageSerializer):
         return super().to_internal_value(data)
 
 
-# Django's parser also takes week dates, offsets with seconds and digits past the microsecond, and reads some of
-# them as an earlier time than the caller wrote. Only this shape reaches it, the same syntax the generated clients'
-# `date-time` validator checks.
 SCHEDULED_AT_SHAPE = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.(?P<fraction>\d+))?)?(?:Z|[+-]\d{2}:(?P<offset_minutes>\d{2}))?",
     re.ASCII,
@@ -697,8 +672,6 @@ class ScheduledAtField(serializers.DateTimeField):
     }
 
     def get_value(self, dictionary: Mapping[str, Any]) -> Any:
-        # A form body has no null, and DRF reads a blank there as one, which would send the email now. DRF also
-        # keeps only the last of repeated values, which can be an earlier time than the one before it.
         if isinstance(dictionary, MultiValueDict):
             values = dictionary.getlist(self.field_name)
             if len(values) > 1:
@@ -713,8 +686,6 @@ class ScheduledAtField(serializers.DateTimeField):
         try:
             value.astimezone(UTC)
         except OverflowError:
-            # In UTC this falls outside the datetimes Python holds. Clamped, the seven-day check refuses a late one.
-            # An early one is refused here, since clamping would give distinct times one idempotency fingerprint.
             if value.year != datetime.max.year:
                 self.fail("too_early")
             return datetime.max.replace(tzinfo=UTC)
@@ -798,7 +769,6 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
     )
     from_address = serializers.CharField(
         required=False,
-        # parseaddr() is quadratic on group addresses, so the raw value is bounded before validate_from parses it.
         max_length=1024,
         help_text="Sender of the email your code rendered, as `security@example.com` or "
         "`Example <security@example.com>`, on a verified domain of the project. Without it, the email goes out from "
@@ -889,8 +859,6 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
     )
 
     def to_internal_value(self, data: Any) -> Any:
-        # posthog-node 5.61.0 and posthog 7.81.0 send `template.id` and `identifiers.distinct_id`, so that shape
-        # stays accepted. It is left out of the schema so that new callers use the flat fields.
         if isinstance(data, Mapping):
             template, identifiers = data.get("template"), data.get("identifiers")
             if "template_id" not in data and isinstance(template, Mapping):
@@ -991,7 +959,6 @@ def _is_sender_address(address: str) -> bool:
 
 
 class ExpectedType(models.TextChoices):
-    # Named and labelled to keep the generated ExpectedTypeEnum unchanged.
     EMAIL = "email", "email"
     PUSH = "push", "push"
 
@@ -1078,7 +1045,6 @@ class TransactionalEmailRejected(exceptions.ValidationError):
         "sandbox_sender_unavailable": 403,
         "batch_unavailable": 409,
     }
-    # The caller has to change the request. Without this the error handler types it `validation_error`.
     default_type = "invalid_request"
 
     def __init__(self, error: TransactionalEmailError) -> None:
@@ -1130,7 +1096,6 @@ class TransactionalEmailTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottl
     rate = "20000/hour"
 
 
-# LEGACY_SCOPE_FALLBACKS lets a `hog_flow` key satisfy these scopes too.
 TRANSACTIONAL_EMAIL_SEND_SCOPE = "transactional_email:write"
 TRANSACTIONAL_EMAIL_STATUS_SCOPE = "transactional_email:read"
 
@@ -1186,7 +1151,6 @@ def transactional_email_throttles(
 ) -> list[PersonalOrProjectSecretApiKeyRateThrottle | ProjectSecretApiKeyTeamRateThrottle]:
     if str(team_id) in get_list(str(get_instance_setting("TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS"))):
         return []
-    # Both send routes share these scopes, so a caller can't double its rate by using both.
     return [
         TransactionalEmailBurstThrottle(),
         TransactionalEmailSustainedThrottle(),
@@ -1237,15 +1201,12 @@ def require_workflow_editor(team_id: int, hog_flow_id: Any, user_access_control:
         return
 
 
-# The send path shared by the template-scoped route and the single send route. A comment, not a docstring:
-# drf-spectacular would publish a docstring as the description of every operation on both viewsets.
 class TransactionalEmailSendMixin(RequestBodyCapMixin):
     request: Any
     team: Any
     team_id: int
     organization: Any
     user_access_control: Any
-    # The actions of the viewset that send an email. Only these record stage durations.
     transactional_email_send_actions: tuple[str, ...] = ()
     transactional_email_route: str
     _validation_started_at: float | None = None
@@ -1264,7 +1225,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         try:
             return cast(Any, super()).dispatch(request, *args, **kwargs)
         finally:
-            # A body that fails validation never reaches the action, so its validation time is recorded here.
             self._end_request_validation()
             if self._is_transactional_email_send():
                 observe_transactional_email_stage("total", time.monotonic() - started_at)
@@ -1283,7 +1243,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
 
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
         cast(Any, super()).initial(request, *args, **kwargs)
-        # @validated_request parses and validates the body after initial() returns and before the action body runs.
         self._validation_started_at = time.monotonic()
 
     def handle_exception(self, exc: Exception) -> Response:
@@ -1293,7 +1252,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         response = cast(Any, super()).handle_exception(exc)
         if isinstance(exc, ExplainedRefusal):
             exc.explain(response)
-        # A body the serializer refuses never reaches the action, so its refusal is reported here.
         if (
             self._is_transactional_email_send()
             and not self._send_reported
@@ -1342,7 +1300,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         return self.transactional_email_route == "send_email"
 
     def _body_properties(self, request: Any) -> dict[str, Any]:
-        # Only the single send route takes content your code rendered, so only its body names a key and carries files.
         if not self._takes_code_sends():
             return {"attachment_count": 0, "attachment_bytes": 0}
         body = request.validated_data if hasattr(request, "validated_data") else request.data
@@ -1431,8 +1388,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         )
 
     def _require_workflow_editor(self, hog_flow_id: Any) -> None:
-        # A project secret API key has no user to check. Its scope limits it to sending and to setting recipient
-        # topic preferences.
         if is_authenticated_via_project_secret_api_key(self.request):
             return
         self._require_workflow_property_access()
@@ -1456,7 +1411,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         key = request.user.project_secret_api_key
         if key.created_by_id is None:
             return
-        # A code send passed this flag before it went out, so only a send by template id checks it here.
         if addressed_by != "template_key" and not _flag_enabled(self.team, EMAIL_FROM_CODE_FLAG):
             return
         transaction.on_commit(lambda: self._report_first_code_send(key, addressed_by))
@@ -1471,7 +1425,6 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         key_creator = User.objects.filter(created_project_secret_api_keys__id=key.pk).first()
         if key_creator is None:
             return False
-        # A key made in an environment sends for its project, and the project holds the claim.
         project = self.team.parent_team or self.team
         queued = posthoganalytics.capture(
             distinct_id=key_creator.distinct_id,
@@ -1524,8 +1477,6 @@ class MessageTemplatesViewSet(
 ):
     scope_object = "hog_flow"
     permission_classes = [IsAuthenticated]
-    # `design` is a custom write action; list it so programmatic callers (MCP/personal API key) get hog_flow:write
-    # checked instead of being rejected as an action with no declared scope.
     scope_object_write_actions = [
         "create",
         "update",
@@ -1535,11 +1486,9 @@ class MessageTemplatesViewSet(
         "design",
     ]
     authentication_classes = [ProjectSecretAPIKeyAuthentication]
-    # A project secret API key can only send. Template CRUD stays session/personal API key/OAuth only.
     psak_allowed_actions = ["send"]
     transactional_email_send_actions = ("send",)
     transactional_email_route = "template"
-    # Access rules on hog_flow name workflow ids, never template ids, so no rule names one template.
     records_have_object_access_rules = False
 
     serializer_class = MessageTemplateSerializer
@@ -1550,10 +1499,7 @@ class MessageTemplatesViewSet(
         return super().get_throttles()
 
     def read_object(self) -> MessageTemplateRow | None:
-        # Team scoping happens in the facade lookup, because the view has no queryset to filter.
-        # DRF's detail OPTIONS metadata also calls get_object(), so the lookup must live here.
         try:
-            # A send never reads the tags, so it skips their queries.
             return get_template(self.team_id, self.kwargs["pk"], with_tags=self.action != "send")
         except MessageTemplateMissing:
             return None
@@ -1610,8 +1556,6 @@ class MessageTemplatesViewSet(
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         template = create_template(self.team_id, request.user.id, serializer.validated_data)
-        # report_user_action injects source and MCP-client properties from the request, so a create from the
-        # visual editor and one from the agent count in the same metric. Capture must never break the request.
         try:
             report_user_action(
                 self.request.user,
@@ -1622,8 +1566,6 @@ class MessageTemplatesViewSet(
                     "organization_id": str(self.organization_id),
                 },
                 team=self.team,
-                # Without this the event groups by the person's current organization, which can differ
-                # from the route's when they belong to more than one.
                 organization=self.organization,
                 request=self.request,
             )
@@ -1639,23 +1581,17 @@ class MessageTemplatesViewSet(
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
         if fields.keys() == {"draft_content"}:
-            # Sends never read the draft, so it skips the sendability check and the workflow sync. It is still an edit
-            # of the transactional email, so it needs the same workflow access as a publish.
             if template.transactional_hog_flow_id:
                 self._require_workflow_editor(template.transactional_hog_flow_id)
             updated = save_template_draft(self.team_id, template.id, fields["draft_content"])
             self._emit_resource_edited(updated)
             return Response(self._serialize(updated))
         if fields.keys() == {"tags"}:
-            # Tags are library metadata. Sends never read them, so a tag edit skips the sendability check
-            # and must not write a new version of the template's transactional workflow.
             updated = update_template(self.team_id, template.id, fields)
             self._emit_resource_edited(updated)
             return Response(self._serialize(updated))
         if "content" in fields:
             fields["draft_content"] = None
-        # Sends use the workflow's copy, so the template and its new workflow version are saved together,
-        # under a row lock that keeps a concurrent make_transactional from slipping in between.
         with transaction.atomic():
             hog_flow_id = lock_transactional_workflow_id(self.team_id, template.id)
             if hog_flow_id:
@@ -1667,13 +1603,11 @@ class MessageTemplatesViewSet(
             updated = update_template(self.team_id, template.id, fields)
             if hog_flow_id and not updated.deleted:
                 self._sync_transactional_workflow(template.id)
-                # The sync unlinks the template when its workflow was deleted.
                 updated = get_template(self.team_id, template.id)
         self._emit_resource_edited(updated)
         return Response(self._serialize(updated))
 
     def _sync_transactional_workflow(self, template_id: Any) -> None:
-        # Raising rolls back the template save, so the template and its workflow never disagree.
         try:
             sync_transactional_workflow(self.team_id, template_id, user_id=self._actor_id())
         except TransactionalEmailError as e:
@@ -1683,10 +1617,6 @@ class MessageTemplatesViewSet(
         return self.request.user.id if self.request.user.is_authenticated else None
 
     def _emit_resource_edited(self, instance: MessageTemplateRow) -> None:
-        # Realtime "edited elsewhere" signal so an open editor can refresh instead of overwriting a write
-        # from another channel (UI/MCP/API). Fires for every channel; the frontend drops its own echo by
-        # comparing updated_at. Transient, so no inbox notification. The write is already committed when
-        # this runs, so a publish failure must not turn a saved template into an error response.
         try:
             publish_resource_edited(
                 team=self.team,
@@ -1704,15 +1634,10 @@ class MessageTemplatesViewSet(
     )
     @action(detail=True, methods=["PATCH"])
     def design(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        # Surgical design editing: apply a small, id-addressed op list to the stored Unlayer design instead
-        # of re-transmitting the whole design JSON. Reads, applies, validates, re-renders, and saves
-        # atomically so a rejected batch leaves the template untouched (and concurrent visual-editor saves
-        # can't interleave).
         op_serializer = DesignPatchSerializer(data=request.data)
         op_serializer.is_valid(raise_exception=True)
         operations = op_serializer.validated_data["operations"]
 
-        # Authorize + team-scope via the normal lookup, then re-read FOR UPDATE inside the transaction.
         template = self.get_object()
 
         def apply_operations(content: dict[str, Any]) -> dict[str, Any]:
@@ -1731,7 +1656,6 @@ class MessageTemplatesViewSet(
                 logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
 
             email["design"] = new_design
-            # Drop html so the serializer re-renders it from the patched design (its design->html path).
             email.pop("html", None)
             content["email"] = email
 
@@ -1742,14 +1666,12 @@ class MessageTemplatesViewSet(
             return serializer.validated_data["content"]
 
         with transaction.atomic():
-            # Checked under the row lock, so a template made transactional meanwhile is checked too.
             hog_flow_id = lock_transactional_workflow_id(self.team_id, template.id)
             if hog_flow_id:
                 self._require_workflow_editor(hog_flow_id)
             locked = edit_template_content(self.team_id, template.id, apply_operations)
             if hog_flow_id:
                 self._sync_transactional_workflow(template.id)
-                # The sync unlinks the template when its workflow was deleted.
                 locked = get_template(self.team_id, template.id)
 
         self._emit_resource_edited(locked)
@@ -1816,8 +1738,6 @@ class MessageTemplatesViewSet(
         else:
             self._require_transactional_email_flag()
         was_transactional = template.transactional_hog_flow_id is not None
-        # Access to one workflow lets a member through the viewset's checks, but this can create a new one, also
-        # when the linked workflow was deleted.
         if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
             raise exceptions.PermissionDenied("You need editor access to workflows to make a template transactional.")
         try:
@@ -1844,7 +1764,6 @@ class MessageTemplatesViewSet(
             except Exception as e:
                 logger.warning("Failed to capture message template usage event", error=str(e))
         data = self._serialize(updated)
-        # A send-scoped key can't read templates, so converting one must not hand it their content.
         if scopes_caller_lacks(request, ["hog_flow:read"]):
             data.pop("content", None)
             data.pop("draft_content", None)
@@ -1860,14 +1779,12 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
     psak_allowed_actions = ["email"]
     transactional_email_send_actions: tuple[str, ...] = ("email",)
     transactional_email_route = "send_email"
-    # Access rules on hog_flow name workflow ids, never template ids, so no rule names one template.
     records_have_object_access_rules = False
 
     def get_throttles(self):
         return transactional_email_throttles(self.team_id)
 
     def read_object(self) -> MessageTemplateRow | None:
-        # The `email` action names its template in the request body, not in the URL.
         try:
             return get_template(self.team_id, self.request.validated_data["template_id"], with_tags=False)
         except MessageTemplateMissing:
@@ -2007,7 +1924,6 @@ def _scheduled_send_properties(
 ) -> dict[str, Any]:
     if scheduled_at is None or not scheduled:
         return {"scheduled": False, "scheduled_lead_bucket": None, "scheduled_lead_hours": None}
-    # A replay schedules nothing new, and its lead from now says nothing about the lead the first send had.
     if replayed:
         return {"scheduled": True, "scheduled_lead_bucket": None, "scheduled_lead_hours": None}
     lead = scheduled_at - asked_at

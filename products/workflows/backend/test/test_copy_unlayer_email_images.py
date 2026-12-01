@@ -51,7 +51,6 @@ def _email_action(html: str, design: Any) -> dict[str, Any]:
 
 
 def _unlayer_html(url: str) -> str:
-    # Unlayer writes each image twice: once for Outlook, once for every other client.
     return (
         f'<!--[if mso]><img src="{url}" width="600" /><![endif]-->'
         f'<!--[if !mso]><!--><img src="{url}" style="width:100%" /><!--<![endif]-->'
@@ -143,7 +142,6 @@ class TestCopyUnlayerEmailImages(BaseTest):
         self.other_team = Team.objects.create(organization=self.organization, name="other")
         self.served: dict[str, int] = {BANNER: 200, SANDBOX: 403, GONE: 404}
         self.requested: list[str] = []
-        # The fake sits under requests, so it sees the request target exactly as it goes on the wire.
         original = HTTPConnectionPool.urlopen
 
         def urlopen(pool: HTTPConnectionPool, method: str, url: str, **kwargs: Any) -> HTTPResponse:
@@ -157,7 +155,6 @@ class TestCopyUnlayerEmailImages(BaseTest):
 
     def _respond(self, address: str) -> HTTPResponse:
         self.requested.append(address)
-        # Unlayer's sandbox refuses some files at their address but serves them at the doubled slash.
         status = 200 if address == SANDBOX.replace("/projects/", "//projects/") else self.served.get(address, 404)
         return HTTPResponse(body=io.BytesIO(_png()), status=status, headers={}, preload_content=False)
 
@@ -229,7 +226,6 @@ class TestCopyUnlayerEmailImages(BaseTest):
         requested_before = len(self.requested)
         self._run()
         assert UploadedMedia.objects.filter(team=self.team).count() == 2
-        # Only the image that can't be copied is asked for again.
         assert self.requested[requested_before:] == [GONE]
         assert SANDBOX.replace("/projects/", "//projects/") in self.requested[:requested_before]
 

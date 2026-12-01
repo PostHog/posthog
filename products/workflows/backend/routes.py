@@ -26,8 +26,6 @@ from products.workflows.backend.presentation.views import (
     workflow_vision_requests,
 )
 
-# AWS SES tenant reputation events, delivered EventBridge -> SNS HTTPS subscription. Workflows owns
-# the topic and its allowlist setting, so the route is mounted here rather than in core.
 webhook_urlpatterns: list[URLPattern] = [
     opt_slash_path(
         "ses-events",

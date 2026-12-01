@@ -153,7 +153,6 @@ class TestBackfillWorkflowsSlackIntegrationCommand(BaseTest):
             self.untouched_flow.actions[0]["config"]["inputs"]["slack_workspace"]["value"]
             == backfill.NEW_INTEGRATION_ID
         )
-        # Other team must remain untouched even with the matching old id.
         assert (
             self.other_team_flow.actions[0]["config"]["inputs"]["slack_workspace"]["value"]
             == backfill.OLD_INTEGRATION_ID

@@ -394,7 +394,6 @@ class TransactionalEmailActivitySerializer(serializers.Serializer):
 
 
 class _PageSchema(AutoSchema):
-    # The list returns one page object with `has_more`, so drf-spectacular must not wrap it in an array.
     def _is_list_view(self, serializer: object = None) -> bool:
         return False
 
@@ -420,19 +419,15 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         require_transactional_email_api(self.team)
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
-        # Sends name their recipients and distinct IDs, the person data the workflow invocation and asset endpoints guard.
         if self.action in ("list", "retrieve"):
             return ["hog_flow:read", "person:read"]
-        # Results count any event the caller names, so they read event data the way a query does.
         if self.action in ("results", "impact", "impact_sessions"):
             return ["hog_flow:read", "query:read"]
-        # Activity reads the recipient's events, so it needs person and event access.
         if self.action == "activity":
             return ["hog_flow:read", "person:read", "query:read"]
         return None
 
     def _workflow_access(self) -> WorkflowViewAccess:
-        # Sends inherit the access of the workflow behind their email.
         return get_workflow_view_access(team_id=self.team_id, user_access_control=self.user_access_control)
 
     @validated_request(
@@ -525,7 +520,6 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             message_id = UUID(str(pk))
         except ValueError:
             raise NotFound()
-        # Session users skip API scopes, and access control checks only the hog_flow scope_object.
         for resource in ("person", "query"):
             if not self.user_access_control.check_access_level_for_resource(resource, "viewer"):
                 raise PermissionDenied(f"You need access to {resource} data to see what the recipient did.")

@@ -178,7 +178,6 @@ class EventWorkflowsBuildRequestSerializer(serializers.Serializer):
     events = serializers.ListField(
         child=serializers.CharField(
             max_length=400,
-            # Event names keep their spaces, so a trimmed name would start a workflow on a different event.
             trim_whitespace=False,
             help_text="An event name, exactly as the project sends it.",
         ),
@@ -213,20 +212,15 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     permission_classes = [CDPPropertyAccessPermission]
 
     scope_object = "hog_flow"
-    # These actions read the whole project and create drafts, so access to a single workflow is not enough.
     requires_resource_level_access = True
     scope_object_read_actions = ["current"]
-    # Both calls can run ClickHouse and the models, so a read-only key cannot cause that spend.
     scope_object_write_actions = ["generate", "build", "build_for_events"]
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
-        # The cards carry the project's event names and weekly counts, so a key also needs the scope that reads them.
         access = "read" if self.action in self.scope_object_read_actions else "write"
         return [f"hog_flow:{access}", "query:read"]
 
     def get_throttles(self):
-        # The AI budget is per user and shared with other AI features, so only a call that can run the LLM counts
-        # against it. A generate call answered from the cache does not.
         if (
             (self.action == "build" and self._starts_build())
             or (self.action == "generate" and self._starts_generation())
@@ -236,7 +230,6 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return super().get_throttles()
 
     def _starts_build(self) -> bool:
-        # Asking again while a build runs, or for a finished build, costs no model time, so only a new build counts.
         payload = DataSuggestionBuildRequestSerializer(data=self.request.data)
         return not payload.is_valid() or needs_new_build(
             team=self.team,
@@ -259,7 +252,6 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         )
 
     def _starts_generation(self) -> bool:
-        # Joining a run that is already going costs no model time, so it is not throttled. Invalid input is throttled.
         payload = DataSuggestionGenerateRequestSerializer(data=self.request.data)
         return not payload.is_valid() or needs_new_generation(team=self.team, refresh=payload.validated_data["refresh"])
 
@@ -283,7 +275,6 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return self._suggestions_response(result)
 
     def _suggestions_response(self, result: DataSuggestionsResult) -> Response:
-        # Read on every call rather than cached with the cards, so it changes as soon as a domain verifies.
         ready = email_sender_ready(team=self.team)
         return Response(DataSuggestionsResponseSerializer(result, context={"email_sender_ready": ready}).data)
 
@@ -353,8 +344,6 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             user=user,
             idea_id=suggestion_id,
             caller=build_caller(event_source.value, save=True, user_id=user.id),
-            # A saved draft uses the editor's draft rules for every caller, like a saved generated build, so blank
-            # settings stay blank and are listed in missing_inputs. An unsaved draft uses the caller's own rules.
             validate_draft=lambda team, workflow: validated_draft(team, workflow, EventSource.WEB),
             save_draft=save_draft,
         )
@@ -363,8 +352,6 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return saved
 
     def _report_created(self, workflow_id: str, workflow: dict[str, Any]) -> None:
-        # The hog_flows create endpoint sends this for every other new workflow, and a premade save skips that
-        # endpoint. The properties match it, so creation metrics count both paths the same way.
         try:
             report_user_action(
                 self.request.user,

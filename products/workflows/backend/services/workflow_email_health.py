@@ -79,7 +79,6 @@ class DetectorThreshold:
     signal: Signal
     metric_name: str
     window: timedelta
-    # Used in the log record, the metric label and the customer-facing reason.
     window_label: str
     window_description: str
     min_sent: int
@@ -239,8 +238,6 @@ _TRANSACTIONAL_LOOKUP_BATCH_SIZE = 200
 
 
 def _transactional_by_flow(team_by_flow: dict[str, int]) -> dict[str, bool]:
-    # Batched because `actions` holds each email step's full HTML, and the sweep's database
-    # connection goes through pgbouncer, where Django cannot stream rows with a server-side cursor.
     transactional: dict[str, bool] = {}
     for batch in batched(team_by_flow, _TRANSACTIONAL_LOOKUP_BATCH_SIZE, strict=False):
         team_ids = {team_by_flow[flow_id] for flow_id in batch}
@@ -256,8 +253,6 @@ def _shown_percent(rate: float) -> float:
 
 def _format_rate(rate: float) -> str:
     percent = rate * 100
-    # Complaint thresholds live below 1%, so a whole-number percentage would round a 0.3% breach
-    # to "0%". Two decimals keep every threshold in the table readable.
     return f"{percent:.2f}".rstrip("0").rstrip(".") + "%"
 
 
@@ -271,9 +266,6 @@ def _hour_ceil(value: datetime) -> datetime:
 
 
 def _rate(events: int, sent: int) -> float:
-    # Sends are counted at send time but feedback when it arrives, so feedback landing just inside
-    # the window for sends just outside it can push the ratio past 1. Clamp to 100%, matching the
-    # reputation endpoint: past 100% the number stops meaning anything.
     return min(1.0, events / sent) if sent else 0.0
 
 
@@ -344,7 +336,6 @@ def _counts_by_flow(
 def _clamped_counts_for_flow(*, flow: HogFlow, after: datetime, before: datetime) -> EmailSendingCounts:
     """Totals for one workflow over a window that starts after its last resume."""
     if after >= before:
-        # No complete hour has passed since the resume, so there is nothing judgeable yet.
         return EmailSendingCounts()
     totals_by_source = fetch_app_metric_totals_by_source(
         team_id=flow.team_id,
@@ -376,7 +367,6 @@ def _breach(
     transactional: bool,
 ) -> PauseDecision | None:
     events = _events_for_signal(counts, threshold.signal)
-    # Both volume gates first: 1 complaint out of 12 sends is a 8% rate and no information.
     if counts.sent < threshold.min_sent or events < threshold.min_events:
         return None
     if not _crosses(events=events, sent=counts.sent, earlier_sent=earlier_sent, rate=threshold.rate):
@@ -481,8 +471,6 @@ ProjectPool = Literal["transactional", "pausable"]
 
 
 def _project_pool(flow_id: str, judged: JudgedCounts) -> ProjectPool | None:
-    # Transactional workflows are pooled apart so their sends neither dilute nor raise the rate
-    # that can pause a sibling, and a project breach among them still warns.
     if flow_id in settings.WORKFLOW_EMAIL_AUTO_PAUSE_EXEMPT_WORKFLOW_IDS:
         return None
     return "transactional" if judged.transactional else "pausable"
@@ -506,8 +494,6 @@ def _project_counts(judged: dict[str, tuple[HogFlow, JudgedCounts]], pool: Proje
 @frozen
 class DetectorDecisions:
     pauses: list[PauseDecision]
-    # Workflows inside the warning band: over a warn rate, under every pause rate, and not warned
-    # within the cooldown. A workflow never appears in both lists; the pause wins.
     warnings: list[PauseDecision]
     pooled_breaches_to_log: list[PauseDecision] = field(default_factory=list)
 
@@ -529,8 +515,6 @@ def find_workflow_email_decisions(*, now: datetime | None = None) -> DetectorDec
     if not candidate_team_ids:
         return DetectorDecisions(pauses=[], warnings=[])
 
-    # Already-paused workflows are skipped: the pause is in force and a second decision would only
-    # re-notify. Resuming is what puts a workflow back in scope.
     flows_by_id = {
         str(flow.id): flow
         for flow in HogFlow.objects.filter(team_id__in=candidate_team_ids, email_sending_paused_at__isnull=True).only(
@@ -547,10 +531,6 @@ def find_workflow_email_decisions(*, now: datetime | None = None) -> DetectorDec
     transactional_project_breaches: dict[str, PauseDecision] = {}
     transactional_project_warnings: dict[str, PauseDecision] = {}
     transactional_by_flow: dict[str, bool] = {}
-    # Whole hours only: the metrics table collapses rows per clock hour with an arbitrary surviving
-    # raw timestamp, so a mid-hour bound would include or exclude a whole collapsed hour by merge
-    # luck, and the two sides of a rate could disagree about the edge hour. The current partial
-    # hour is excluded, which adds up to an hour of detection lag on top of the hourly cadence.
     window_end = _hour_floor(now)
     for window, group in sorted(_thresholds_by_window(thresholds).items()):
         window_start = window_end - window
@@ -582,11 +562,6 @@ def find_workflow_email_decisions(*, now: datetime | None = None) -> DetectorDec
                 earlier_sent = earlier_by_flow.get(flow_id, EmailSendingCounts()).sent
                 resumed_at = flow.email_sending_resumed_at
                 if resumed_at is not None and _hour_ceil(resumed_at) > window_start:
-                    # Re-arm after a resume. Without this, feedback that arrived before the pause
-                    # is still inside the window, so resuming would immediately re-trip on it.
-                    # The clamp starts at the first full hour after the resume: the resume hour's
-                    # rows can hold pre-resume feedback merged with post-resume feedback, so that
-                    # partial hour is not judgeable either way.
                     clamped_start = _hour_ceil(resumed_at)
                     effective_counts = _clamped_counts_for_flow(flow=flow, after=clamped_start, before=window_end)
                     earlier_sent = _clamped_counts_for_flow(
@@ -600,8 +575,6 @@ def find_workflow_email_decisions(*, now: datetime | None = None) -> DetectorDec
                         transactional=transactional_by_flow.get(flow_id, False),
                     ),
                 )
-            # Workflows paused by an earlier sweep are out of scope, so the feedback that paused one
-            # cannot pause its siblings again.
             projects: dict[ProjectPool | None, JudgedCounts | None] = {
                 "transactional": _project_counts(judged, "transactional"),
                 "pausable": _project_counts(judged, "pausable"),
@@ -655,8 +628,6 @@ def find_workflow_email_decisions(*, now: datetime | None = None) -> DetectorDec
             paused_flow_ids.add(flow_id)
     for flow_id, warning in transactional_project_warnings.items():
         warnings_by_flow.setdefault(flow_id, warning)
-    # A pause found in a longer window outranks a warning found in a shorter one, so the warning
-    # list is settled only after every window ran.
     warnings = [decision for flow_id, decision in warnings_by_flow.items() if flow_id not in paused_flow_ids]
     return DetectorDecisions(pauses=pauses, warnings=warnings, pooled_breaches_to_log=pooled_breaches_to_log)
 
@@ -685,22 +656,15 @@ def pause_workflow_email_sending(
         )
         if flow is None or flow.email_sending_paused_at is not None:
             return False
-        # A pause landing inside the repeat window of the previous resume is staff-resumable only,
-        # and its email must not point the customer at a resume button that will refuse them.
         staff_only = pause_requires_staff(paused_at=now, paused_by=paused_by, resumed_at=flow.email_sending_resumed_at)
         HogFlow.objects.filter(id=hog_flow_id, team_id=team_id).update(
             email_sending_paused_at=now,
             email_sending_paused_reason=reason,
             email_sending_paused_by=paused_by,
         )
-        # Robust: a failing reload publish must not stop the callbacks after it. Without this, the
-        # pause commits but the admin email is never queued, and later runs skip the already-paused
-        # workflow, so the notification is never retried. Workers still catch up on cache expiry.
         transaction.on_commit(
             lambda: reload_hog_flows_on_workers(team_id=team_id, hog_flow_ids=[hog_flow_id]), robust=True
         )
-        # Dispatch after commit so a rollback can't leave an email claiming a pause that was never
-        # persisted.
         transaction.on_commit(
             lambda: send_workflow_email_sending_paused.delay(
                 team_id=team_id,
@@ -798,9 +762,6 @@ def sweep_workflow_email_health(*, now: datetime | None = None) -> list[PauseDec
             failed += _warn(decision, now=now)
             continue
         try:
-            # One writer's Redis, database or broker error must not drop every later pause and
-            # warning in this sweep. Isolate it so the remaining workflows are still processed; the
-            # next hourly run retries the ones left at risk.
             paused = apply_pause(decision, now=now)
         except Exception:
             failed += 1
@@ -944,7 +905,6 @@ def resume_workflow_email_sending(flow: HogFlow, *, actor: str = "customer", now
     resumed_at = resume_email_sending(team_id=flow.team_id, hog_flow_id=flow.id, actor=actor, now=now)
     if resumed_at is None:
         return False
-    # The caller serializes these back to the customer, so mirror what was written.
     flow.email_sending_paused_at = None
     flow.email_sending_paused_reason = ""
     flow.email_sending_paused_by = ""

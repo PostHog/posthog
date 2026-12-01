@@ -21,8 +21,6 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
 logger = get_logger(__name__)
 
-# Backstop against a runaway slice loop; at the endpoint's per-slice work budget this is far
-# beyond any real parked backlog.
 MAX_RESCHEDULE_SLICES = 500
 
 WORKFLOW_CREATED_EVENT = "workflows workflow created"
@@ -37,14 +35,12 @@ def refresh_affected_hog_flows(team_id: Optional[int] = None, action_id: Optiona
         team_id = find_action_team_id(action_id=action_id)
         if team_id is None:
             raise ActionNotFound(f"Action {action_id} does not exist")
-        # Find hog flows that reference this action in their trigger filters
         affected_hog_flows = list(
             HogFlow.objects.select_related("team")
             .filter(team_id=team_id, status="active")
             .filter(trigger__contains={"actions": [{"id": str(action_id)}]})
         )
     elif team_id:
-        # Find hog flows that have test account filters enabled
         affected_hog_flows = list(
             HogFlow.objects.select_related("team")
             .filter(team_id=team_id, status="active")
@@ -57,7 +53,6 @@ def refresh_affected_hog_flows(team_id: Optional[int] = None, action_id: Optiona
     if not affected_hog_flows:
         return 0
 
-    # Update the updated_at timestamp to trigger a reload
     for hog_flow in affected_hog_flows:
         hog_flow.updated_at = timezone.now()
 
@@ -130,8 +125,6 @@ def reschedule_hog_flow_timing(
         )
         return
 
-    # The flow may have been disabled or deleted between slices - its parked runs get
-    # cancelled as they wake, so stop sweeping rather than waking them early to cancel.
     if not HogFlow.objects.filter(team_id=team_id, id=hog_flow_id, status="active").exists():
         logger.info(
             "workflows.timing_reschedule.flow_no_longer_active",

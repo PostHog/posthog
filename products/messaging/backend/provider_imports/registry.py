@@ -6,7 +6,6 @@ from products.messaging.backend.provider_imports.postmark import PostmarkImportP
 from products.messaging.backend.provider_imports.resend import ResendImportProvider
 from products.messaging.backend.provider_imports.sendgrid import SendGridImportProvider
 
-# Add a provider here, and its key to ImportProviderKey, to make it importable.
 PROVIDERS: dict[str, ImportProvider] = {
     provider.key: provider
     for provider in (

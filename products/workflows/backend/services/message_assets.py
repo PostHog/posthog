@@ -8,9 +8,6 @@ from posthog.clickhouse.query_tagging import tags_context
 
 from products.workflows.backend.facade.contracts import MessageAsset
 
-# `latest_` prefix on the argMax aliases prevents collision with the raw column
-# names in any outer WHERE - ClickHouse resolves the bare name to the aggregate
-# and errors otherwise.
 _COLLAPSED_AGGREGATES = """
     invocation_id,
     action_id,
@@ -88,8 +85,6 @@ def fetch_message_assets(
         "offset": offset,
     }
 
-    # Filter stable-across-versions fields pre-aggregation to hit the bloom-filter
-    # skip indexes. `is_deleted` flips per version, so it's filtered post-collapse.
     if parent_run_id is not None:
         where.append("parent_run_id = %(parent_run_id)s")
         kwargs["parent_run_id"] = parent_run_id
@@ -112,8 +107,6 @@ def fetch_message_assets(
         where.append("sent_at <= toDateTime64(%(before)s, 6)")
         kwargs["before"] = before.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
 
-    # Sends can share a sent_at down to the millisecond. The (invocation_id, action_id) tiebreak gives
-    # them a stable order, so offset pages neither repeat a send nor skip one at a page boundary.
     query = f"""
         SELECT {_OUTER_COLUMNS}
         FROM (
@@ -148,18 +141,11 @@ def fetch_message_assets_for_person(
     if distinct_ids:
         owners.append("(person_id = '' AND distinct_id IN %(distinct_ids)s)")
     if email:
-        # A plain IN keeps the bloom index on recipient usable. Inside the OR, a function of recipient would stop every
-        # branch from skipping granules.
         owners.append("(person_id = '' AND recipient IN %(emails)s)")
     where = [
         "team_id = %(team_id)s",
         f"({' OR '.join(owners)})",
-        # Standalone hog_function email destinations aren't surfaced anywhere yet,
-        # so this endpoint only returns workflow-step rows.
         "function_kind = 'hog_flow'",
-        # One channel per call. The person view shows email and push in separate tabs, each with
-        # columns shaped for its channel, so returning both from one call would misrepresent whichever
-        # tab it landed in.
         "kind = %(kind)s",
     ]
     kwargs: dict[str, Any] = {
@@ -286,8 +272,6 @@ def fetch_message_asset_html(
         "invocation_id": invocation_id,
         "action_id": action_id,
     }
-    # GROUP BY so a no-match query returns zero rows - a bare aggregate would
-    # return one default-valued row and the action would serve HTTP 200 + empty.
     query = """
         SELECT latest_html
         FROM (

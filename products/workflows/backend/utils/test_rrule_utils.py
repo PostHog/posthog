@@ -39,7 +39,7 @@ class TestRRuleUtils(TestCase):
             "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", starts_at, timezone_str="UTC", after=starts_at, count=3
         )
         assert len(occurrences) == 3
-        assert all(o.weekday() == 0 for o in occurrences)  # Monday
+        assert all(o.weekday() == 0 for o in occurrences)
 
     def test_compute_next_occurrences_daily_count_1(self):
         starts_at = datetime(2030, 1, 1, 12, 0, 0, tzinfo=UTC)
@@ -52,9 +52,9 @@ class TestRRuleUtils(TestCase):
             "FREQ=MONTHLY;BYMONTHDAY=-1", starts_at, timezone_str="UTC", after=starts_at, count=3
         )
         assert len(occurrences) == 3
-        assert occurrences[0].day == 28  # Feb
-        assert occurrences[1].day == 31  # Mar
-        assert occurrences[2].day == 30  # Apr
+        assert occurrences[0].day == 28
+        assert occurrences[1].day == 31
+        assert occurrences[2].day == 30
 
     def test_compute_next_occurrences_with_until(self):
         starts_at = datetime(2030, 1, 1, 12, 0, 0, tzinfo=UTC)
@@ -69,9 +69,7 @@ class TestRRuleUtils(TestCase):
         assert len(occurrences) == 0
 
     def test_compute_next_occurrences_timezone_aware_dst(self):
-        # starts_at is March 1 09:00 UTC = 10:00 CET (Prague winter time)
         starts_at = datetime(2030, 3, 1, 9, 0, 0, tzinfo=UTC)
-        # Use a point before starts_at so March 1 is included
         after = datetime(2030, 2, 28, 0, 0, 0, tzinfo=UTC)
         occurrences = compute_next_occurrences(
             "FREQ=MONTHLY;BYMONTHDAY=1",
@@ -81,11 +79,8 @@ class TestRRuleUtils(TestCase):
             count=3,
         )
         assert len(occurrences) == 3
-        # March: CET (UTC+1), 10:00 local -> 09:00 UTC
         assert occurrences[0].hour == 9
-        # April: CEST (UTC+2), 10:00 local -> 08:00 UTC
         assert occurrences[1].hour == 8
-        # May: still CEST
         assert occurrences[2].hour == 8
 
     def test_compute_next_occurrences_returns_utc(self):

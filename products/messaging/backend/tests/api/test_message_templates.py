@@ -67,7 +67,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert template["id"] == str(self.message_template.id)
         assert template["name"] == "Test Template"
         assert template["description"] == "Test description"
-        # templating is injected by the serializer default for legacy rows that never stored it
         assert template["content"] == {
             "templating": "liquid",
             "email": {"subject": "Test Subject", "text": "Test Body"},
@@ -307,7 +306,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert template.click_tracking_enabled is initial_clicks
 
     def test_rejects_a_tag_that_grows_past_the_column_limit_when_lowercased(self):
-        # "\u0130" lowercases to two code points, so 128 of them fit the field but not Tag.name.
         response = self.client.patch(
             f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/",
             {"tags": ["\u0130" * 128]},
@@ -326,7 +324,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["tags"] == ["growth"]
-        # A row save here would write back every column this request read, losing a concurrent content edit.
         assert MessageTemplate.objects.get(pk=self.message_template.id).updated_at == before
 
     @parameterized.expand(
@@ -398,9 +395,7 @@ class TestMessageTemplatesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # The editor's blank template carries an empty sender.
             ("blank_template", ""),
-            # A destination's "Save as new template" carries its sender string.
             ("destination_sender", "Hedgebox <hello@example.com>"),
         ]
     )
@@ -422,7 +417,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert MessageTemplate.objects.get(id=response.json()["id"]).sensitive is True
         assert response.json()["content"]["email"]["subject"] == "Hello"
         assert "from" not in response.json()["content"]["email"]
-        # The AI-first experiment counts creations from the editor and the agent with this one event.
         mock_report.assert_called_once()
         assert mock_report.call_args.args[1] == "message_template_created"
         assert mock_report.call_args.args[2]["template_id"] == response.json()["id"]
@@ -687,8 +681,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
             format="json",
         )
 
-        # TeamScopedPrimaryKeyRelatedField restricts the queryset to the caller's
-        # team, so the foreign id is unknown — DRF returns 400.
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         self.message_template.refresh_from_db()
         assert self.message_template.message_category_id is None
@@ -744,7 +736,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
         email = self.message_template.content["email"]
         assert email["subject"] == "New"
         assert email["html"] == "<p>New</p>"
-        # The stored design is a wrap of the new html, not a merge of the old design
         assert email["design"]["body"]["rows"][0]["columns"][0]["contents"][0]["values"]["html"] == "<p>New</p>"
         self._assert_resource_edited_emitted(mock_emit)
 
@@ -834,7 +825,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
         self.message_template.refresh_from_db()
         email = self.message_template.content["email"]
         assert email["design"]["body"]["rows"][0]["columns"][0]["contents"][0]["values"]["text"] == "<p>New</p>"
-        # subject is preserved; html re-rendered from the patched design
         assert email["subject"] == "Hi"
         assert email["html"] == "<html>patched</html>"
         mock_render.assert_called_once()
@@ -861,7 +851,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
         mock_emit.assert_not_called()
 
     def test_design_patch_without_design_returns_400(self):
-        # self.message_template has no design in content.email
         response = self.client.patch(
             f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/design/",
             data={"operations": [{"op": "update_content", "id": "txt1", "patch": {"values": {}}}]},
@@ -889,7 +878,7 @@ class TestMessageTemplatesAPI(APIBaseTest):
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/design/",
-            data={"operations": [{"op": "update_content", "id": "txt1"}]},  # missing patch
+            data={"operations": [{"op": "update_content", "id": "txt1"}]},
             format="json",
         )
 
@@ -912,8 +901,6 @@ class TestMessageTemplatesAPI(APIBaseTest):
 
     @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
     def test_design_patch_allows_write_scoped_personal_api_key(self, mock_render):
-        # Regression: the design action must declare hog_flow:write so MCP / personal API key callers
-        # aren't rejected as "action does not support personal API key access".
         mock_render.return_value = "<html>ok</html>"
         self.message_template.content = {"email": {"subject": "Hi", "design": self._design_with_text()}}
         self.message_template.save()

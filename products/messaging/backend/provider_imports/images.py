@@ -16,13 +16,10 @@ from products.workflows.backend.facade.email_images import copy_images_for_team,
 
 MAX_IMAGES_PER_STEP = 1000
 MAX_SECONDS_PER_PAGE = 10 * 60
-# Copying time, not the provider's API. Past it, the step's later images keep their address. Without it a slow host could hold a step for days.
 MAX_SECONDS_PER_STEP = 30 * 60
 _MAX_NOTED_IMAGES = 10
 _MAX_NOTED_URL_LENGTH = 300
 
-# Every repeat is capped, so an unclosed quote can't make a scan slow. Regular expressions rather than a parser, because
-# Outlook's VML sits inside comments and the rest of the HTML has to stay byte for byte as it was.
 _ATTRIBUTE = re.compile(
     r"""(?<=[\s"'])(?:src|background|poster)\s{0,20}=\s{0,20}(?:"([^"]{0,8192})"|'([^']{0,8192})'|([^\s"'<>]{1,8192}))""",
     re.IGNORECASE,
@@ -37,21 +34,18 @@ _CSS_URL = re.compile(
     r"""|([^\s"'()<>]{1,8192}))\s{0,20}\)""",
     re.IGNORECASE,
 )
-# CSS is read only where a browser reads it, so a `url(...)` in a link or in the text stays as written.
 _STYLE_ATTRIBUTE = re.compile(
     r"""(?<=[\s"'])style\s{0,20}=\s{0,20}(?:"([^"]{0,65536})"|'([^']{0,65536})')""", re.IGNORECASE
 )
 _STYLE_OPEN = re.compile(r"<style\b[^>]{0,1000}>", re.IGNORECASE)
 _STYLE_CLOSE = re.compile(r"</style\s{0,20}>", re.IGNORECASE)
 _AMPERSAND = re.compile(r"&(?:amp|#38|#x26);", re.IGNORECASE)
-# Liquid, Handlebars, Mailchimp and Mailgun tags, written out or percent-encoded. The address only exists at send time.
 _TEMPLATE_TAG = re.compile(r"[{}]|\*\||\|\*|%recipient|%7b|\*%7c", re.IGNORECASE)
 
 
 @frozen
 class PlacedImages:
     html: str
-    # What still loads from the provider, for the person to fix.
     notes: tuple[str, ...] = ()
 
 
@@ -83,7 +77,6 @@ class TemplateImages:
         source, user_id = self._source, self._user_id
         if source is None or user_id is None or not self._can_upload:
             return
-        # Past either limit nothing more is copied, so the addresses aren't kept either.
         if self._remaining <= 0 or self._seconds_left <= 0:
             return
         found: dict[str, None] = {}
@@ -97,7 +90,6 @@ class TemplateImages:
             _rewrite(body, collect)
         if not found:
             return
-        # The run writes in the background, so the person who started it may have lost access since.
         if not can_edit_media(team_id=self._team_id, user_id=user_id):
             self._can_upload = False
             return
@@ -127,7 +119,6 @@ class TemplateImages:
             url = _hosted_url(value, source)
             if url is None:
                 if (tag := _TEMPLATE_TAG.search(value)) and _names_host(value, source):
-                    # Up to the tag, because a quote inside Liquid can end the value in the middle of it.
                     tagged[f"{value[: tag.start()]}…"] = None
                 return value
             if url in self._copied:
@@ -188,7 +179,6 @@ def _rewrite(html: str, replace: Callable[[str], str]) -> str:
         return _with_value(match, lambda value: _SRCSET_URL.sub(_srcset_candidate, value))
 
     def _srcset_candidate(match: re.Match[str]) -> str:
-        # A comma that ends a candidate isn't part of its address.
         url = match.group(0).rstrip(",")
         return replace(url) + match.group(0)[len(url) :]
 
@@ -202,7 +192,6 @@ def _rewrite(html: str, replace: Callable[[str], str]) -> str:
 
 
 def _in_style_blocks(html: str, replace: Callable[[str], str]) -> str:
-    # The closing tags are found once, so many unclosed `<style>` tags can't make the scan slow.
     closes = [match.start() for match in _STYLE_CLOSE.finditer(html)]
     parts: list[str] = []
     position = 0
@@ -232,7 +221,6 @@ def _count(count: int) -> str:
 
 
 def _named(urls: Iterable[str]) -> str:
-    # The addresses are the provider's text and go into the template's description, so each is kept short.
     listed = [" ".join(url.split())[:_MAX_NOTED_URL_LENGTH] for url in urls]
     more = f" and {len(listed) - _MAX_NOTED_IMAGES} more" if len(listed) > _MAX_NOTED_IMAGES else ""
     return f"{', '.join(listed[:_MAX_NOTED_IMAGES])}{more}"

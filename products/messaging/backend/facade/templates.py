@@ -40,7 +40,6 @@ class MessageTemplateRow:
     draft_content: dict[str, Any] | None
     sensitive: bool
     click_tracking_enabled: bool | None
-    # Tag names, sorted. Keeps its default last, so every field without one stays above it.
     tags: tuple[str, ...] = ()
 
     @property

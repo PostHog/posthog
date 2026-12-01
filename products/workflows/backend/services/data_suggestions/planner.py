@@ -15,12 +15,9 @@ from ee.hogai.utils.untrusted import as_untrusted_data
 
 MAX_PLANNED_STEPS = 20
 
-# Ideas are short copy over an event list. The step plan is a graph of up to 20 steps with branches and email copy,
-# which needs the stronger model. It runs once per click, so its cost stays small.
 IDEAS_MODEL = "claude-sonnet-5-5"
 PLANNER_MODEL = "claude-opus-5-5"
 
-# The planner's step types. "function" covers every other step from the template catalog.
 StepType = Literal[
     "email",
     "sms",
@@ -35,7 +32,6 @@ StepType = Literal[
     "exit",
 ]
 DelayDuration = Literal["1h", "1d", "2d", "3d", "7d"]
-# Message channels that need a provider the team connects. Email is always offered.
 Channel = Literal["sms", "push"]
 
 
@@ -123,7 +119,6 @@ class IdeaContext:
     stages: dict[str, LifecycleStage]
     channels: frozenset[Channel]
     has_slack: bool
-    # The team picked these events itself, so each one gets an email workflow instead of the best few.
     picked_events: bool = False
     mobile_first: bool = False
 
@@ -137,9 +132,7 @@ class StepsContext:
     channels: frozenset[Channel]
     has_slack: bool
     picked_events: bool = False
-    # The trigger event's own properties, like a product name or an amount, that an email can show.
     event_properties: tuple[str, ...] = ()
-    # Person properties with few values, like a plan or a status, that a branch can split on.
     person_properties: dict[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     mobile_first: bool = False
 
@@ -175,7 +168,6 @@ _PICKED_EVENTS_TASK = (
 
 _SUGGEST_FOCUS = f"- {_ONBOARDING_RULE}\n- {_REVENUE_RULE}"
 
-# The team already picked the events, so there is nothing left to rank.
 _PICKED_EVENTS_FOCUS = "- Each workflow sends at least one email."
 
 _IDEAS_PROMPT = f"""You suggest marketing and automation workflows for a product team using PostHog Workflows.
@@ -243,7 +235,6 @@ def suggest_ideas(*, team: Team, user: User, context: IdeaContext, analytics_cli
         user=user,
         model=IDEAS_MODEL,
         effort="low",
-        # A separate feature name keeps the destination build's model spend apart from the cards' in LLM analytics.
         feature="destination_workflow_ideas" if context.picked_events else "data_suggestion_ideas",
         schema=WorkflowIdeas,
         system=_IDEAS_PROMPT.format(
@@ -253,7 +244,6 @@ def suggest_ideas(*, team: Team, user: User, context: IdeaContext, analytics_cli
             slack_rule=slack_rule,
         ),
         excluded_values=_missing_channels(context.channels),
-        # The prompt escapes `<` and `>` in event names, so the schema carries the exact names the model must return.
         allowed_values={"trigger_event": [name for name, _ in context.events]},
         human=as_untrusted_data("project_events", lines, source="event names sent by this project's app"),
         analytics_client=analytics_client,
@@ -368,7 +358,6 @@ def plan_steps(
             max_steps=MAX_PLANNED_STEPS,
         ),
         excluded_values=_missing_channels(context.channels),
-        # An empty enum would make every wait_until_event step impossible, so the list is only set when there is one.
         allowed_values={
             **({"wait_event": context.events} if context.events else {}),
             **({"person_property": list(context.person_properties)} if context.person_properties else {}),

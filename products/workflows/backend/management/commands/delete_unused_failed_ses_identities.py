@@ -42,8 +42,6 @@ class Command(BaseCommand):
         failed = sorted(provider.list_failed_domain_identities())
         unused = 0
         for domain in failed:
-            # Under the domain lock, a sender added at the same time either commits first and keeps the identity,
-            # or waits until the delete ends and then creates the identity again.
             with transaction.atomic():
                 with connection.cursor() as cursor:
                     lock_sender_domain(cursor, domain)

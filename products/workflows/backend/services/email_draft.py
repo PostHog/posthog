@@ -31,17 +31,14 @@ from products.workflows.backend.facade.enums import EmailDraftFallbackReason, Em
 logger = structlog.get_logger(__name__)
 
 EMAIL_DRAFT_MODEL = "claude-haiku-5-5"
-# The user waits on this with a loader before the email opens, and the template is always there.
 EMAIL_DRAFT_TIMEOUT_SECONDS = 10.0
 EMAIL_DRAFT_MAX_TOKENS = 1200
-# Drafts are free to the customer, so the cap protects our spend rather than theirs.
 EMAIL_DRAFT_BUDGET = Budget(burst=20, per_hour=20)
 
 MAX_SUBJECT_CHARS = 120
 MAX_PREHEADER_CHARS = 200
 MAX_PARAGRAPHS = 6
 MAX_PARAGRAPH_CHARS = 800
-# Bounds what one entity can put in the prompt.
 MAX_CONTEXT_VALUE_CHARS = 1000
 MAX_SURVEY_QUESTIONS = 5
 
@@ -98,7 +95,6 @@ def _draft_email(team: Team, context: EmailDraftContext) -> EmailDraft:
 
     budget_key = f"workflows_email_draft:{team.id}"
     decision = consume(budget_key, EMAIL_DRAFT_BUDGET)
-    # A Redis outage fails open: the per-user API throttles still bound the spend.
     if isinstance(decision, BucketDecision) and not decision.allowed:
         return _template_draft(context, EmailDraftFallbackReason.RATE_LIMITED)
 
@@ -149,7 +145,6 @@ def _context_fields(
             return [
                 EmailDraftContextField(label="Error name", value=issue.name or ""),
                 EmailDraftContextField(label="Error description", value=issue.description or ""),
-                # Lets the model say the error is fixed, rather than still being looked into.
                 EmailDraftContextField(label="Error status", value=issue.status),
             ]
         case EmailDraftSource.EARLY_ACCESS:
@@ -213,7 +208,6 @@ def _check_view(entity: Model, access: UserAccessControl) -> None:
 
 
 def _as_row_id(value: str) -> int | None:
-    # str.isdigit() accepts characters such as "²" that int() rejects.
     return int(value) if value.isascii() and value.isdigit() else None
 
 
@@ -289,7 +283,6 @@ def _parse_copy(raw: str) -> _DraftCopy | None:
     if not isinstance(subject, str) or not isinstance(preheader, str) or not isinstance(paragraphs, list):
         return None
     subject, preheader = subject.strip(), preheader.strip()
-    # A paragraph the model broke with newlines would render as one run-on line in HTML.
     cleaned = [
         line.strip()
         for paragraph in paragraphs
@@ -304,7 +297,6 @@ def _parse_copy(raw: str) -> _DraftCopy | None:
         or not cleaned
         or len(cleaned) > MAX_PARAGRAPHS
         or any(len(paragraph) > MAX_PARAGRAPH_CHARS for paragraph in cleaned)
-        # The email is rendered with Liquid, so a stray tag from the model would break every send.
         or any("{{" in part or "{%" in part for part in [subject, preheader, *cleaned])
     ):
         return None
@@ -374,7 +366,6 @@ def _template_draft(context: EmailDraftContext, reason: EmailDraftFallbackReason
                 ],
             )
         case _:
-            # A cohort says who gets the email, not what it should say, so there is nothing to template.
             return EmailDraft(
                 subject="",
                 preheader="",

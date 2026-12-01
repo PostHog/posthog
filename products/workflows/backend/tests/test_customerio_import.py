@@ -169,7 +169,6 @@ class TestCustomerioCampaignTranslation(BaseTest):
         ) == sorted(
             [
                 ("trigger_node", "cio_1", "continue", None),
-                # The SMS step is left out, so the welcome email leads straight to the delay.
                 ("cio_1", "cio_3", "continue", None),
                 ("cio_3", "cio_4", "continue", None),
                 ("cio_4", "cio_5", "branch", 0),
@@ -1114,7 +1113,6 @@ class TestWorkflowImportAPI(APIBaseTest):
         return list(Cohort.objects.filter(team=self.team, description__startswith="Imported from Customer.io"))
 
     def test_segment_rules_become_one_realtime_cohort_that_reimports_reuse(self) -> None:
-        # Segment 1's cohort must not stand in for segment 16.
         Cohort.objects.create(team=self.team, name="Other", description="Imported from Customer.io segment 1.")
 
         preview = self._segment_import(dry_run=True)
@@ -1140,7 +1138,6 @@ class TestWorkflowImportAPI(APIBaseTest):
             0
         ]["filters"]["properties"]
 
-        # A caller without cohort access must not learn a teammate's name for the cohort.
         Cohort.objects.filter(pk=cohort.pk).update(name="Renamed by a teammate")
         renamed = self._segment_import()
         Cohort.objects.filter(pk=cohort.pk).update(is_static=True)
@@ -1429,7 +1426,6 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert (tips["subject"], tips["bcc"]) == ("Tips", "a@example.com")
         assert any(note["step_id"] == "cio_5" and "in es." in note["message"] for note in result["notes"])
         assert any("plain text" in note["message"] for note in result["notes"])
-        # Template 13 has no App API action with its step's id, so it still asks for content.
         assert any(note["step_id"] == "cio_7" and "content" in note["message"] for note in result["notes"])
         assert all(call.kwargs["headers"]["Authorization"] == "Bearer k" for call in mock_get.call_args_list)
 
@@ -1459,11 +1455,9 @@ class TestWorkflowImportAPI(APIBaseTest):
         Image.new("RGB", (3, 2)).save(png, "PNG")
         hero = "https://userimg-assets.customeriomail.com/images/client-env-1/hero.png"
         gone = "https://userimg-assets.customeriomail.com/images/client-env-1/gone.png"
-        # A longer URL that starts with `hero`, and one whose query the HTML escapes.
         hero_webp, sized = f"{hero}.webp", f"{hero}?w=1(2&amp;h=2"
         logo = "https://userimg-assets.customeriomail.com/images/client-env-1/logo(1).png"
         accented = "https://userimg-assets.customeriomail.com/images/client-env-1/été\u202fPM.png"
-        # Neither may be requested: one only has an address at send time, one unescapes to another host.
         templated = "https://userimg-assets.customeriomail.com/images/client-env-1/v.png?v={{ person.properties.v }}"
         smuggled = "https://userimg-assets.customeriomail.com&#64;evil.example.com/a.png"
         lookalike = "https://userimg-assets.customeriomaİl.com/a.png"
@@ -1599,7 +1593,6 @@ class TestWorkflowImportAPI(APIBaseTest):
             for campaign_id, campaign_body in (("42", "<p>Hi</p>"), ("43", body), ("44", "<p>Hi</p>"))
         ]
 
-        # The test client's own JSON renderer refuses a lone surrogate, so the body goes out as a JSON escape.
         response = self.client.post(
             f"/api/projects/{self.team.id}/workflow_imports/",
             data=json.dumps({"source": "customerio", "campaigns": campaigns, "snippets": {"footer": "x"}}),

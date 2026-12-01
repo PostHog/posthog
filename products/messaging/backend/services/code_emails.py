@@ -19,12 +19,10 @@ from products.workflows.backend.facade.transactional_emails import (
     update_code_email_labels,
 )
 
-# Takes candidate workflow ids and returns the ones the reader may view.
 ViewableWorkflows = Callable[[Collection[str]], Collection[str]]
 
 
 def _keys(team_id: int) -> models.QuerySet[TransactionalEmailKey]:
-    # A template that takes a key over gets its sends, so the key no longer sends as code.
     template_keys = MessageTemplate.objects.filter(team_id=team_id, deleted=False, key__isnull=False).values("key")
     return TransactionalEmailKey.objects.for_team(team_id, canonical=True).exclude(key__in=template_keys)
 
@@ -56,7 +54,6 @@ def _code_email(key: TransactionalEmailKey, workflow: CodeEmailWorkflow) -> Code
 def _source_origin(key: TransactionalEmailKey) -> CodeEmailSourceOrigin | None:
     if key.source_origin:
         return CodeEmailSourceOrigin(key.source_origin)
-    # Keys linked before source_origin existed have a link and no origin, and only a person could set those links.
     return CodeEmailSourceOrigin.MANUAL if key.source_url else None
 
 

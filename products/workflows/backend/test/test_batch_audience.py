@@ -26,7 +26,6 @@ _ON = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def _uuid(index: int) -> str:
-    # Only the last digit differs, so string ordering and ClickHouse UUID ordering agree.
     return f"01970000-0000-0000-0000-00000000000{index}"
 
 
@@ -44,11 +43,8 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            # Duplicate emails (case/whitespace variants) collapse to the smallest UUID;
-            # persons without an email (missing or empty) each keep their own entry.
             ("email_dedupe", "email", 10, [1, 3, 4, 5]),
             ("no_dedupe", None, 10, [1, 2, 3, 4, 5]),
-            # The cap cuts the audience in id order, so the resolver's truncation sees the same first persons.
             ("capped", None, 2, [1, 2]),
         ]
     )
@@ -88,7 +84,6 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 ("person_id", f"person_id != '{_uuid(2)}'"),
                 ("person_field", f"person.id != '{_uuid(2)}'"),
                 ("person_property", "not ifNull(person.properties.email ILIKE '%@internal.example.com', 0)"),
-                # The person without an email stays, because a missing value does not match the pattern.
                 ("person_property_regex", "person.properties.email !~* '@INTERNAL[.]'"),
                 ("after_non_ascii_text", f"'é😀' != 'x' and person_id != '{_uuid(2)}'"),
                 ("beside_a_lambda", f"arrayExists(person_id -> person_id = 1, [1]) and person_id != '{_uuid(2)}'"),
@@ -141,9 +136,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         [
             ("build_queued", "behavioral", "all", True, "building"),
             ("nothing_building", "behavioral", "all", False, "needs_attention"),
-            # The pipeline doesn't run for the team, so the cohort never finishes calculating.
             ("team_off_realtime_allowlist", "behavioral", "none", True, "needs_attention"),
-            # A load-test team runs the pipeline, but its users must not see the audience start building.
             (
                 "team_granted_processing_only",
                 "behavioral",
@@ -152,17 +145,13 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 "needs_attention",
                 RealtimeCohortLevel.PROCESSING,
             ),
-            # The cohorts product reports this one as person_properties, which the response doesn't declare.
             ("person_property_cohort_on_a_behavioral_cohort", "person_on_behavioral", "all", False, "building"),
-            # A stale debounce key must not make a cohort nobody turned on read as building.
             ("realtime_off", "behavioral", "all", True, "needs_attention", None, None),
         ]
     )
     def test_realtime_cohort_audience_size_estimates_from_the_cohort_count(
         self, _name, shape, allowlist, build_queued, expected_state, access_level=None, realtime_enabled_at=_ON
     ):
-        # The send reads realtime membership from a Postgres database Django can't reach, so the
-        # preview estimates from the cohort's periodic count and reports no email dedupe.
         self._create_audience(["a@x.com", "a@x.com", "b@x.com"])
         behavioral_leaf = {
             "key": "$pageview",
@@ -221,7 +210,6 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         [
             ("realtime", True, False, True),
             ("not_realtime", False, False, False),
-            # The pickers can only show and clear top-level conditions, so a nested cohort isn't flagged.
             ("realtime_nested_in_a_group", True, True, False),
         ]
     )

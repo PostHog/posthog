@@ -21,10 +21,8 @@ SUPPRESSION_PAGE_SIZE = 1000
 TEMPLATE_PAGE_SIZE = 100
 DOMAIN_PAGE_SIZE = 1000
 SUBACCOUNT_PAGE_SIZE = 100
-# Mailgun doesn't publish a limit for these reads, and the windows vary by API, so stay gentle next to live sending.
 REQUESTS_PER_SECOND = 2
 MAX_RATE_LIMIT_WAITS = 5
-# A long import sees the odd timeout or 5xx. Retrying here keeps them from using up the whole step's retries.
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
 MAX_WAIT_SECONDS = 60
@@ -36,7 +34,6 @@ INCOMPLETE_SUBACCOUNTS_MESSAGE = (
     "subaccounts, or import again in a few minutes."
 )
 ON_BEHALF_OF_HEADER = "X-Mailgun-On-Behalf-Of"
-# Below this, X-RateLimit-Reset can't be an epoch timestamp, so it counts milliseconds from now.
 _EPOCH_MILLISECONDS_FLOOR = 10**11
 
 
@@ -66,7 +63,6 @@ class MailgunRateLimited(MailgunAPIError):
 @frozen
 class MailgunPage:
     items: list[dict[str, Any]]
-    # The path and query of the next page, or None on the last page.
     next_after: str | None
 
 
@@ -161,7 +157,6 @@ class MailgunClient:
         paging = body.get("paging")
         next_url = paging.get("next") if isinstance(paging, dict) else None
         next_after = _relative(next_url)
-        # Mailgun's last page still names a next page, which comes back empty.
         if not items or next_after == after:
             next_after = None
         return MailgunPage(items=items, next_after=next_after)
@@ -189,7 +184,6 @@ class MailgunClient:
         if on_behalf_of:
             headers[ON_BEHALF_OF_HEADER] = on_behalf_of
         waits = 0
-        # A client that doesn't wait out a rate limit, like the key check, doesn't retry either.
         retries_left = MAX_TRANSIENT_RETRIES if self._max_rate_limit_waits else 0
         while True:
             self._pace()
@@ -207,7 +201,6 @@ class MailgunClient:
                     time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (MAX_TRANSIENT_RETRIES - retries_left + 1))
                     retries_left -= 1
                     continue
-                # The exception text can hold the request's details, so only its type leaves this function.
                 raise MailgunAPIError(f"Couldn't reach Mailgun ({type(e).__name__}).") from None
             if response.status_code == 429:
                 if waits >= self._max_rate_limit_waits:
@@ -232,7 +225,6 @@ class MailgunClient:
 
 
 def _items(body: dict[str, Any]) -> list[dict[str, Any]]:
-    # Mailgun documents `items` as "array | null" for an empty list.
     items = body.get("items")
     if items is None:
         return []

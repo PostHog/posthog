@@ -83,7 +83,6 @@ from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENG
 
 logger = logging.getLogger(__name__)
 
-# The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
 MISSING_KEY_MESSAGE = "Enter your Mailchimp API key. PostHog doesn't keep it between imports."
 EXPIRED_KEY_MESSAGE = "PostHog deleted the Mailchimp API key when this import ended. Start a new import."
@@ -108,7 +107,6 @@ RECENT_DAYS = 90
 UNSENT_STATUSES = frozenset({"save", "paused", "schedule"})
 CATEGORY_KEY_MAX_LENGTH = 64
 EMAILS_PER_PAGE = 10
-# A draft, plain-text or A/B campaign can have no HTML of its own, so an older one is tried.
 MAX_CAMPAIGNS_PER_TEMPLATE = 5
 _PREVIEW_TAG = "*|MC_PREVIEW_TEXT|*"
 _MAILCHIMP_IMAGE = re.compile(
@@ -121,20 +119,15 @@ HOSTED_IMAGES_NOTE = (
 HOSTED_IMAGES_NEXT_STEP = (
     "Mailchimp keeps hosting the images in your emails. Upload them to PostHog before you close your Mailchimp account."
 )
-# Each audience becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_AUDIENCES = 500
 TOO_MANY_AUDIENCES_MESSAGE = (
     f"This account has more than {MAX_AUDIENCES} audiences, more than one import takes. Upload the audiences you need "
     "as CSV files instead."
 )
 ACCOUNT_NAME_LENGTH = 200
-# Each tag and segment becomes a cohort too, saved in the same transaction. An account past either limit still imports
-# its contacts, and the cohorts left out stay as they were.
 MAX_SEGMENTS = 300
-# A read that fails can take minutes, so the rest are left for the next import.
 MAX_FAILED_SEGMENTS = 5
 MAX_SEGMENT_MEMBERSHIPS = 250_000
-# Past the first page of each audience, so a huge account can't keep the import listing tags it won't take.
 MAX_EXTRA_SEGMENT_PAGES = 50
 SEGMENT_NAME_LENGTH = 200
 _SEGMENT_FIELDS = "segments.id,segments.name,segments.type,total_items"
@@ -143,7 +136,6 @@ UNLISTED_SEGMENTS_NOTE = (
 )
 STOPPED_READING_NOTE = "Mailchimp failed several reads, so PostHog stopped. Import again later."
 UNREADABLE_SEGMENT_NOTE = "Mailchimp couldn't share its members, so its cohort stays as it is. Import again."
-# Mailchimp calls a tag a static segment. A fuzzy segment is one Mailchimp makes for its own use.
 _SEGMENT_KINDS = {"static": "tag", "saved": "segment"}
 NO_AUDIENCES_NOTE = "Mailchimp returned no audiences, so no cohort changed."
 ALL_DELETED_NOTE = (
@@ -167,16 +159,12 @@ UNCONFIRMED_AUDIENCE_MESSAGE = (
     "Mailchimp doesn't list the audience of the cohort \"{cohort}\", and PostHog couldn't confirm it was deleted, so no "
     "cohort changed. Import with the API key of an owner or admin of the account, or delete the cohorts of that audience in PostHog."
 )
-# Mailchimp says "Owners and Admins have full account access": https://mailchimp.com/help/manage-user-levels-in-your-account/.
-# For any other role, an audience it can't see would look deleted.
 _ROLES_SEEING_EVERY_AUDIENCE = frozenset({"owner", "admin"})
 _AUDIENCE_COHORT = re.compile(r"audience ([^,]+)(?:, (?:tag|segment) \d+)?\.")
 OPT_OUT_STEPS = ("audiences", "groups", "cleaned", "complaints")
 _ADDRESS_PARTS = ("addr1", "addr2", "city", "state", "zip", "country")
 MAX_LIST_RESTARTS = 3
-# Bounds a worker's memory on a huge list. Past it, a restart counts the contacts it reads again twice, but skips none.
 MAX_REMEMBERED_CONTACTS = 100_000
-# Contacts who can't get a campaign from this audience in Mailchimp, by the count each adds to.
 LEFT_STATUSES = {
     "unsubscribed": "unsubscribed",
     "pending": "never_subscribed",
@@ -212,7 +200,6 @@ class MailchimpImportProvider(ImportProvider):
         key="mailchimp",
         label="Mailchimp",
         hosts=("mcusercontent.com", "gallery.mailchimp.com", "cdn-images.mailchimp.com"),
-        # Subdomains serve resized copies.
         host_suffixes=("mcusercontent.com",),
     )
     api_key_label = "Mailchimp API key"
@@ -320,8 +307,6 @@ class MailchimpImportProvider(ImportProvider):
                 ("missing", "Audiences Mailchimp couldn't find, skipped"),
             ),
         ),
-        # Needs the opt-out steps in the same run and before it, so no imported contact can be sent marketing email they
-        # left in Mailchimp.
         ImportStepSpec(
             key="contacts",
             label="Contacts",
@@ -379,7 +364,6 @@ class MailchimpImportProvider(ImportProvider):
         if not api_key.isascii() or data_center(api_key) is None:
             raise ImportCredentialsInvalid(NO_DATA_CENTER_MESSAGE)
         client = MailchimpClient(api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0)
-        # Every Mailchimp key reads the whole account, so one call shows whether the key works.
         with _translated_errors(INVALID_KEY_MESSAGE):
             client.get("/ping")
         return ImportCredentials(api_key=api_key)
@@ -392,7 +376,6 @@ class MailchimpImportProvider(ImportProvider):
             match step:
                 case "audiences" | "groups" | "cleaned" | "complaints":
                     if "contacts" in context.steps:
-                        # A contact whose opt-out wasn't read could get marketing email once contacts become people.
                         pages = _opt_out_pages(step, client, context, _from_list_start(checkpoint))
                         yield from map(_whole_lists_only, pages)
                     else:
@@ -480,7 +463,6 @@ def _member_target(audience: Mapping[str, Any], status: str, fields: str = "", *
         position=f"{list_id}/{status}",
         path=f"/lists/{quoted(list_id)}/members",
         items_key="members",
-        # Oldest change first, so a contact who changes during the import moves behind the pages still to read.
         params={
             "status": status,
             "fields": f"{member_fields},total_items",
@@ -510,18 +492,14 @@ def _read_targets(
 ) -> Iterator[ImportPage]:
     ordered = sorted(targets, key=lambda target: target.position)
     saved = str(checkpoint.get("target", "")) if checkpoint else ""
-    # A target deleted since the checkpoint moves the step on to the next one.
     remaining = [target for target in ordered if target.position >= saved]
     saved_offset = (
         int(checkpoint.get("offset", 0)) if checkpoint and remaining and remaining[0].position == saved else 0
     )
-    # Contacts who left the list since the checkpoint move everyone after them forward, so a resumed list reads its
-    # last page again. Saving a contact twice changes nothing.
     first_offset = max(saved_offset - mailchimp_client.PAGE_SIZE, 0)
     if not remaining:
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0))
         return
-    # The audiences step reads one list per contact status, so a deleted audience is reported once.
     missing_audiences: set[str] = set()
     for index, target in enumerate(remaining):
         following = remaining[index + 1] if index + 1 < len(remaining) else None
@@ -532,8 +510,6 @@ def _read_targets(
         read: set[bytes] = set()
         previous_page: list[bytes] = []
         while True:
-            # A contact who leaves the list or changes moves every unread contact back, so each page starts a little
-            # before the last one ended and skips the contacts that page already returned.
             overlap = min(mailchimp_client.PAGE_SIZE // 10, len(previous_page))
             request_offset = max(offset - overlap, 0)
             try:
@@ -566,7 +542,6 @@ def _read_targets(
             moved_on = end > offset
             offset = max(offset, end)
             more = moved_on and offset < page.total
-            # A page that ends past its own total, or brings nothing before it, can't be trusted to be the last one.
             ended_early = end > page.total or (not moved_on and offset < page.total)
             last_read = set(previous_page)
             items = [item for key, item in zip(keys, page.items) if key not in read and key not in last_read]
@@ -596,7 +571,6 @@ def _moved_past_overlap(
     """Whether more contacts left or changed since the previous page than the overlap covers, so unread ones may sit
     before this page."""
     if not keys:
-        # A list's normal end is read without an empty page, so this one shrank to before the page.
         return request_offset > 0
     return overlap > 0 and set(keys[:overlap]).isdisjoint(previous_page)
 
@@ -659,7 +633,6 @@ def _is_empty(client: MailchimpClient, audience: Mapping[str, Any]) -> bool:
     counts = ("total_contacts", "member_count", "unsubscribe_count", "cleaned_count")
     if any(int(stats.get(count) or 0) for count in counts):
         return False
-    # The audience stats leave out pending and archived contacts, so an audience of only those looks empty.
     path = f"/lists/{quoted(str(audience['id']))}/members"
     try:
         return not any(
@@ -667,7 +640,6 @@ def _is_empty(client: MailchimpClient, audience: Mapping[str, Any]) -> bool:
             for status in ("pending", "archived")
         )
     except MailchimpNotFound:
-        # Reading its contacts reports it as missing.
         return False
 
 
@@ -765,7 +737,6 @@ def _groups(client: MailchimpClient, audience: Mapping[str, Any]) -> tuple[list[
         category_id = str(interest_category.get("id") or "")
         if not category_id:
             continue
-        # Only the sender sees hidden groups, so they sort contacts rather than hold a choice.
         if interest_category.get("type") == "hidden":
             hidden += 1
             continue
@@ -836,9 +807,6 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
             invalid += 1
             continue
         interests = _as_dict(item.get("interests"))
-        # Mailchimp sends a campaign for a group only to contacts who chose it, so the rest opt out of its category.
-        # A group missing from the contact's answers says nothing, so it leaves them as they are. A contact who left
-        # the audience gets none of its campaigns, so they opt out of every group.
         opt_outs[email] = [
             result.ids_by_key[group.category.key]
             for group in groups
@@ -873,7 +841,6 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:
-    # A send matches an opt-out by exact address, and Mailchimp keeps the case the address arrived in.
     carry_opt_outs(
         context.team_id,
         [spelling for address in addresses for spelling in (address, address.lower())],
@@ -885,7 +852,6 @@ def _fetch_contacts(client: MailchimpClient, context: ImportContext) -> Iterator
     audiences = _audiences(client)
     if len(audiences) > MAX_AUDIENCES:
         raise ImportTooLarge(TOO_MANY_AUDIENCES_MESSAGE)
-    # A project can import several accounts, and each one's import sets only its own cohort of all contacts.
     account = client.get("/", {"fields": "account_id,account_name,role"})
     account_id = _clean(account.get("account_id"))
     if not account_id:
@@ -897,8 +863,6 @@ def _fetch_contacts(client: MailchimpClient, context: ImportContext) -> Iterator
     if not audiences:
         yield _no_audiences_page(client, context, account_id, account_name, role, made_by_imports, emptied)
         return
-    # Every cohort is set to exactly what was read, so the step reads every audience before it saves, and a retry reads
-    # them again.
     run_started = ProviderImportRun.objects.for_team(context.team_id).get(id=context.run_id).created_at
     contacts = ContactCollector()
     lists: list[ContactList] = []
@@ -913,11 +877,9 @@ def _fetch_contacts(client: MailchimpClient, context: ImportContext) -> Iterator
         )
         for page in _read_targets(client, [target], None, partial(_collect_subscribed, contacts, members, run_started)):
             if page.checkpoint and page.checkpoint.get("restarts"):
-                # Contacts collected before the list changed may have left it, so the step starts over.
                 raise ImportProviderUnavailable(
                     f"{_audience_name(audience)}: this audience changed in Mailchimp while PostHog read it."
                 )
-            # Holds the contacts in memory. Nothing reaches PostHog until the page this step yields saves.
             _whole_lists_only(page).save()
             read += page.processed
         name = _audience_name(audience)
@@ -959,7 +921,6 @@ def _fetch_contacts(client: MailchimpClient, context: ImportContext) -> Iterator
 @frozen
 class _Segments:
     lists: tuple[ContactList, ...]
-    # Says why a tag or segment has no list. Its cohort stays as it is.
     skipped: tuple[ImportItem, ...]
     failed: int = 0
 
@@ -1012,7 +973,6 @@ def _read_segments(
             continue
         found += listed
         left_out += unlisted_here + _keep_oldest(found)
-    # Oldest first, so a later import of an account past the limit fills the same cohorts.
     for segment_id, segment, position in found:
         if len(lists) >= MAX_SEGMENTS or oversized >= MAX_FAILED_SEGMENTS or failed >= MAX_FAILED_SEGMENTS:
             left_out += 1
@@ -1020,7 +980,6 @@ def _read_segments(
         audience, rows_by_email = subscribed[position]
         kind = _SEGMENT_KINDS[segment["type"]]
         name = _clean(segment.get("name")).strip() or str(segment_id)
-        # Tags and segments of the same name can sit in one audience or in several.
         cohort_name = (
             f"{name[:SEGMENT_NAME_LENGTH]} ({kind} in {_audience_name(audience)[: SEGMENT_NAME_LENGTH - 50]}, "
             "from Mailchimp)"
@@ -1031,7 +990,6 @@ def _read_segments(
             skipped.append(ImportItem(label=cohort_name, status="failed", notes=(problem,)))
             continue
         if memberships + len(rows) > MAX_SEGMENT_MEMBERSHIPS:
-            # Reading one only to leave it out costs requests, so a few are enough to stop.
             oversized += 1
             left_out += 1
             continue
@@ -1195,7 +1153,6 @@ def _as_emptied(items: tuple[ImportItem, ...]) -> tuple[ImportItem, ...]:
         for item in items
         if item.status == "failed" or item.url is None
     ]
-    # A skipped item says it was left as it is.
     done = [replace(item, status="listed") for item in items if item.status != "failed" and item.url is not None]
     return (*failed, *done)
 
@@ -1273,7 +1230,6 @@ def _collect_subscribed(
     for item in items:
         if item.get("status") != "subscribed":
             continue
-        # The opt-out steps didn't see who joined after the run started, so they wait for the next import.
         joined = _timestamp(item.get("timestamp_opt")) or _timestamp(item.get("last_changed"))
         if joined and joined > run_started:
             continue
@@ -1359,12 +1315,9 @@ class _Email:
     from_name: str = ""
     from_email: str = ""
     description: str = ""
-    # What to review, besides what converting the email finds.
     notes: tuple[str, ...] = ()
     preview: str = ""
-    # A saved template has no subject in Mailchimp, so it gets no note about one.
     has_subject: bool = True
-    # Why there's nothing to import, when there isn't.
     skipped: str = ""
     missing: bool = False
 
@@ -1413,7 +1366,6 @@ def _paged_emails(
 
 
 def _template_sort_key(template_id: int) -> str:
-    # Zero-padded, so ids sort as numbers in the checkpoint.
     return f"{template_id:020d}"
 
 
@@ -1431,7 +1383,6 @@ def _fetch_templates(
         if isinstance(template.get("id"), int) and template.get("type", "user") == "user"
     }
     audiences = _audiences(client) if by_key else []
-    # A saved template belongs to no audience. With only one, its footer tags can only mean that audience.
     fixed = _audience_tags(audiences[0]) if len(audiences) == 1 else {}
     made_from: dict[int, list[dict[str, Any]]] | None = None
 
@@ -1515,7 +1466,6 @@ def _read_template(
         key=key,
         label=label,
         html=body,
-        # A saved template has no preview text, so a condition on it is false.
         fixed={**fixed, "MC_PREVIEW_TEXT": ""},
         description="Imported from Mailchimp.",
         notes=notes,
@@ -1529,7 +1479,6 @@ def _campaign_html(client: MailchimpClient, campaign_id: str) -> str:
     except MailchimpNotFound:
         return ""
     variants = content.get("variate_contents") or [{}]
-    # An A/B test keeps its content per variation.
     return _clean(content.get("html")) or _clean(_as_dict(variants[0]).get("html"))
 
 
@@ -1556,7 +1505,6 @@ def _fetch_campaigns(
         "sort_field": "create_time",
         "sort_dir": "ASC",
     }
-    # Mailchimp filters by one status at a time, so a years-long archive of sent campaigns isn't read for nothing.
     filters: list[dict[str, str]] = [{}]
     if choice != ALL_CAMPAIGNS:
         filters = [{"status": status} for status in sorted(UNSENT_STATUSES)]
@@ -1600,14 +1548,12 @@ def _read_campaign(
         if line
     ]
     if not subject and subject_lines:
-        # A subject line A/B test keeps its subjects here and leaves the campaign's own subject empty.
         subject = subject_lines[0]
         if len(subject_lines) > 1:
             extra_notes.append(
                 f"This campaign tests {len(subject_lines)} subject lines in Mailchimp. PostHog used the first one."
             )
     if not body.strip() and not text.strip() and variants:
-        # An A/B test keeps its content per variation, and a template holds one email.
         body, text = _clean(variants[0].get("html")), _clean(variants[0].get("plain_text"))
         if len(variants) > 1:
             label_text = _clean(variants[0].get("content_label")) or "the first one"
@@ -1615,21 +1561,16 @@ def _read_campaign(
                 f"This campaign is an A/B test with {len(variants)} variations. PostHog imported {label_text}."
             )
     if not body.strip() and text.strip():
-        # A plain-text campaign has no HTML, so the text becomes a simple HTML body the editor can open.
         body = html.escape(text).replace("\n", "<br>\n")
     if not body.strip():
         return _Email(key=key, label=label, skipped="This campaign has no content in Mailchimp.")
     audience = audiences.get(str(_as_dict(campaign.get("recipients")).get("list_id") or ""))
     fixed: dict[str, str | None] = {**_audience_tags(audience)}
-    # Text with merge tags would land in the body unconverted, so its tag stays as written for a person to fix.
     if subject and "*|" not in subject:
         fixed["MC:SUBJECT"] = subject
     shows_preview = _PREVIEW_TAG in body
     if "*|" in preview and not convert_text(preview, is_html=False, fixed=fixed).unsupported:
-        # Put in as written, so its merge tags convert with the rest of the body.
         body = body.replace(_PREVIEW_TAG, html.escape(preview))
-    # An empty preview text is still known, so a condition on it is false. One with merge tags isn't empty, so a
-    # condition on it is true.
     fixed["MC_PREVIEW_TEXT"] = None if "*|" in preview else preview
     status = _clean(campaign.get("status"))
     sent_at = _timestamp(campaign.get("send_time"))
@@ -1643,7 +1584,6 @@ def _read_campaign(
         fixed=fixed,
         from_name=_clean(settings.get("from_name")),
         from_email=_clean(settings.get("reply_to")),
-        # A body that shows the preview text itself would show it twice.
         preview="" if shows_preview else preview,
         description=" ".join((f"Imported from the Mailchimp campaign {label}.{sent}", *extra_notes)),
     )
@@ -1697,7 +1637,6 @@ def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
             email["text"] = converted.text
         preview_notes: tuple[str, ...] = ()
         if source.preview:
-            # The send puts the preheader into the HTML as it is.
             preview = convert_text(source.preview, is_html=False, fixed=source.fixed)
             email["preheader"] = preview.text.replace("<", "&lt;")
             if preview.merge_fields or preview.unsupported:
@@ -1705,7 +1644,6 @@ def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
         sender_notes: tuple[str, ...] = ()
         if source.from_email:
             sender_notes = apply_sender(email, source.from_name, source.from_email, senders)
-        # With copying on, the placed notes name what still loads from Mailchimp.
         image_notes = (
             placed.notes
             if context.images.enabled
@@ -1715,7 +1653,6 @@ def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
         fields = {
             "name": source.label,
             "key": source.key,
-            # The library renders the description as Markdown, which would read `*|FNAME|*` as italics.
             "description": " ".join(part for part in (source.description, *notes) if part).replace("*", "\\*"),
             "type": "email",
             "content": {"templating": "liquid", "email": email},
@@ -1726,8 +1663,6 @@ def _save_emails(context: ImportContext, emails: list[_Email]) -> SavedPage:
         )
         items.append(ImportItem(label=source.label, status="created"))
     if pending:
-        # Converting happens before the lock, so a send adding a code email key waits only for the inserts. Under it,
-        # a key a send added since the check above wins.
         with transaction.atomic():
             lock_team_keys(context.team_id)
             code_keys = code_email_keys(context.team_id, [entry.key for entry in pending])

@@ -26,8 +26,6 @@ from products.workflows.backend.facade.contracts import (
 
 ACCOUNT_BATCH_SIZE = 500
 
-# Mirrors ACCOUNT_CUSTOM_PROPERTY_OPERATOR_ALLOWLIST in
-# products/customer_analytics/frontend/components/Accounts/accountsPropertyFilters.ts.
 SUPPORTED_CUSTOM_PROPERTY_OPERATORS = frozenset(
     {
         "exact",
@@ -91,8 +89,6 @@ def parse_account_audience_filters(filters: dict) -> AccountAudienceFilters:
                 {"filters": {"properties": "Account custom property filter keys must be property definition ids."}}
             )
         operator = str(entry.get("operator") or "exact")
-        # A dropped predicate would silently broaden a mass send to every account, so anything
-        # the compiler can't express is rejected at write time instead.
         if operator not in SUPPORTED_CUSTOM_PROPERTY_OPERATORS:
             raise exceptions.ValidationError(
                 {"filters": {"properties": f"Unsupported operator for account audiences: {operator}"}}

@@ -33,7 +33,6 @@ def _live_category(team_id: int, category_key: str) -> MessageCategory:
 
 
 def opted_out(team_id: int, category_key: str | None, search: str | None) -> QuerySet[MessageRecipientPreference]:
-    # Find recipients who have opted out of this specific category, or use the derived $all category if no specific category is provided
     preference_key = str(_category(team_id, category_key).id) if category_key else ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 
     opt_outs = MessageRecipientPreference.objects.filter(
@@ -42,12 +41,10 @@ def opted_out(team_id: int, category_key: str | None, search: str | None) -> Que
     )
     if search:
         opt_outs = opt_outs.filter(identifier__icontains=search)
-    return opt_outs.order_by("-updated_at")  # Order by most recently updated first
+    return opt_outs.order_by("-updated_at")
 
 
 def _sync_after_commit(team_id: int, identifier: str) -> None:
-    # Customer.io round-trips can take tens of seconds, so sync off the request path
-    # once the preference write has committed.
     transaction.on_commit(lambda: sync_preferences_to_customerio_task.delay(team_id, identifier))
 
 
@@ -129,7 +126,6 @@ def set_preferences(
 
     transition_preferences(team_id, identifier, apply, touch_updated_at=True)
     _sync_after_commit(team_id, identifier)
-    # The written snapshot, not a reread that a lagging replica could answer with old preferences.
     return saved
 
 

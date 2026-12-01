@@ -17,13 +17,10 @@ from posthog.models import Team, User
 
 from products.workflows.backend.facade.contracts import AudienceKind, AudienceSuggestion
 
-# A lapsed person did the event within this many days, but not within the suggestion's window.
 LAPSED_LOOKBACK_DAYS = 90
 _COUNT_TIMEOUT_SECONDS = 30
 _COUNT_MAX_BYTES = 4_000_000_000
-# A scan this size answers in about 3 seconds.
 _COUNT_TARGET_ROWS = 10_000_000
-# PostHog events that stand for being active in the product.
 ACTIVITY_EVENTS = frozenset({"$pageview", "$screen"})
 # pinned: broadcast email steps send to {{ person.properties.email }}
 EMAIL_PROPERTY = "email"
@@ -52,7 +49,6 @@ def cohort_filters(
             ]
         case "lapsed":
             behavior = [_performed(event, LAPSED_LOOKBACK_DAYS), _performed(event, window_days, negation=True)]
-    # "is_set" also matches an empty string, which no send can reach.
     email = {"key": EMAIL_PROPERTY, "type": "person", "operator": "icontains", "value": "@"}
     return {"properties": {"type": "AND", "values": [{"type": "AND", "values": [*behavior, email]}]}}
 
@@ -79,7 +75,6 @@ def reachable_counts(
         GROUP BY person_id
         """,
         placeholders={
-            # The send reads the address from the person, which events copy when they are captured.
             "email": ast.Field(chain=["person", "properties", EMAIL_PROPERTY]),
             "lookback": ast.Constant(value=_lookback_days(audiences)),
             "events": ast.Tuple(exprs=[ast.Constant(value=name) for name in sorted(_event_names(audiences))]),
@@ -133,7 +128,6 @@ def _matches(audience: AudienceSuggestion) -> ast.Expr:
                 AND countIf(event = {missing} AND timestamp >= {since}) = 0
             """
         case "regulars":
-            # The cohort counts repeat events over a rolling window that ends 5 seconds from now, not by the day.
             template = """
                 countIf(
                     event = {event}
@@ -171,18 +165,14 @@ def _run(
         max_execution_time=_COUNT_TIMEOUT_SECONDS,
         timeout_overflow_mode="throw",
         max_bytes_to_read=_COUNT_MAX_BYTES,
-        # A partial count would cache a size that is too small for a week, so a big scan fails instead.
         read_overflow_mode="throw",
     )
-    # The user's property access rules apply, so a masked email address counts nobody.
     return execute_hogql_query(
         query=query,
         team=team,
         query_type=query_type,
         settings=settings,
-        # A person waits on the page for these cards.
         workload=Workload.ONLINE,
-        # Merged persons count once, and the email comes from the events, so counting never reads the persons table.
         modifiers=HogQLQueryModifiers(personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS),
         user=user,
     )

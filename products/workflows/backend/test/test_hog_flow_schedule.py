@@ -115,8 +115,6 @@ class TestHogFlowScheduleAPI(APIBaseTest):
 
         response = self.client.get(self._schedules_url(workflow["id"]))
         assert response.status_code == status.HTTP_200_OK
-        # Oldest first, the order the workflow response embeds them in, so both screens call the
-        # same schedule the first one.
         assert [schedule["rrule"] for schedule in response.json()] == [
             SCHEDULE_DATA["rrule"],
             "FREQ=DAILY;INTERVAL=1",
@@ -405,7 +403,6 @@ class TestProcessDueSchedules(APIBaseTest):
         response = self._post()
 
         assert response.json()["failed"] == [str(schedule.id)]
-        # The resolver may have been queued before the timeout, so the run and the cap that locks the rate limit stay.
         batch_job = HogFlowBatchJob.objects.get(hog_flow=hog_flow)
         assert batch_job.max_audience_size == mock_dispatch.call_args.kwargs["max_audience_size"]
 
@@ -520,7 +517,6 @@ class TestProcessDueSchedules(APIBaseTest):
         hog_flow.trigger = {"type": "event", "filters": {}}
         hog_flow.save()
 
-        # Step 1 clears next_run_at for non-batch workflows
         response = self._post()
         assert response.status_code == 200
         assert len(response.json()["processed"]) == 0
@@ -528,7 +524,6 @@ class TestProcessDueSchedules(APIBaseTest):
         schedule.refresh_from_db()
         assert schedule.next_run_at is None
 
-        # Step 2 should NOT reinitialize it since trigger is not batch
         response = self._post()
         assert response.status_code == 200
         assert len(response.json()["initialized"]) == 0
@@ -881,7 +876,6 @@ def _worker_response(status_code: int, body: dict[str, Any]) -> requests.Respons
     return response
 
 
-# Answers the manual run as CdpApi.postHogFlowManualInvocation in nodejs/src/cdp/cdp-api.ts does.
 class _ManualRunWorker:
     ROUTE = re.compile(re.escape(CDP_API_URL) + r"/api/projects/(\d+)/hog_flows/([^/]+)/manual_invocations")
 
@@ -957,8 +951,6 @@ class TestHogFlowRun(APIBaseTest):
         mock_response = unittest.mock.MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {"status": "queued", "invocation_id": invocation_id}
-        # Clear a prior side_effect (e.g. from a failure simulated earlier in the same test) —
-        # Mock prioritizes side_effect over return_value, so a stale one would keep raising.
         mock_invocation.side_effect = None
         mock_invocation.return_value = mock_response
 
@@ -973,9 +965,6 @@ class TestHogFlowRun(APIBaseTest):
         mock_invocation.assert_called_once_with(team_id=self.team.id, hog_flow_id=str(workflow.id), variables={})
 
     def test_run_merges_variable_defaults_and_overrides(self, mock_invocation):
-        # Guards the same variable-resolution contract the scheduler applies in
-        # internal_process_due_schedules: run-now must not silently drop a workflow's default
-        # variables just because the caller only wants to override one of them.
         self._mock_success(mock_invocation)
         workflow = self._create_workflow(
             variables=[{"key": "greeting", "default": "Hello"}, {"key": "name", "default": "World"}]
@@ -1136,8 +1125,6 @@ class TestHogFlowRun(APIBaseTest):
         assert response.json() == {"detail": body["error"]}
 
     def test_run_accepts_null_variable_override(self, mock_invocation):
-        # A null override must reach dispatch as None, not be rejected by the child field —
-        # matches the schedule path, which stores raw JSON and applies no such restriction.
         self._mock_success(mock_invocation)
         workflow = self._create_workflow(variables=[{"key": "greeting", "default": "Hello"}])
 
@@ -1165,9 +1152,6 @@ class TestHogFlowRun(APIBaseTest):
         assert response.status_code == 502
 
     def test_run_read_timeout_keeps_idempotency_reservation(self, mock_invocation):
-        # CDP may already have queued the invocation when the read times out, so a retry
-        # under the same key must not dispatch a second one — it should see the reservation
-        # still held and get a 409, not a fresh call to CDP.
         mock_invocation.side_effect = requests.exceptions.ReadTimeout("boom")
         workflow = self._create_workflow()
 
@@ -1179,8 +1163,6 @@ class TestHogFlowRun(APIBaseTest):
         mock_invocation.assert_called_once()
 
     def test_run_connection_error_releases_idempotency_reservation(self, mock_invocation):
-        # Unlike a read timeout, a connection error means CDP never saw the request, so a
-        # retry under the same key must be free to dispatch.
         mock_invocation.side_effect = requests.ConnectionError("boom")
         workflow = self._create_workflow()
 
@@ -1214,8 +1196,6 @@ class TestHogFlowRun(APIBaseTest):
         assert mock_invocation.call_count == 2
 
     def test_run_rejects_concurrent_call_with_same_idempotency_key(self, mock_invocation):
-        # Simulates a request already in flight: the reservation is in place, but the first
-        # call hasn't stored a result yet.
         self._mock_success(mock_invocation)
         workflow = self._create_workflow()
 
@@ -1229,7 +1209,6 @@ class TestHogFlowRun(APIBaseTest):
         mock_invocation.assert_not_called()
 
     def test_run_releases_idempotency_reservation_on_cdp_error(self, mock_invocation):
-        # A failed first attempt must not permanently block retries under the same key.
         mock_response = unittest.mock.MagicMock()
         mock_response.status_code = 502
         mock_response.text = "bad gateway"
@@ -1280,7 +1259,6 @@ class TestSendCalendarAPI(APIBaseTest):
         return hog_flow
 
     def _run(self, hog_flow, created_at):
-        # bulk_create skips the signal that dispatches the run to the plugin server.
         [job] = HogFlowBatchJob.objects.bulk_create(
             [HogFlowBatchJob(team=self.team, hog_flow=hog_flow, status="completed")]
         )

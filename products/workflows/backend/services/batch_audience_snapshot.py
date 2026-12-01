@@ -30,14 +30,11 @@ from products.workflows.backend.services.batch_audience_test_accounts import ski
 
 logger = structlog.get_logger(__name__)
 
-# One scan of the person table for the whole audience; the cohort calculator runs the same shape under this cap.
 AUDIENCE_SNAPSHOT_QUERY_TIMEOUT_SECONDS = 1200
 AUDIENCE_SNAPSHOT_WRITE_CHUNK = 5000
 
-# Stored with the run because the project's test account filters can change after the audience resolves.
 SKIPPED_TEST_ACCOUNT_FILTERS_KEY = "skipped_test_account_filters"
 
-# The query only reads, so a stale pooled socket or a query a deploy cancelled is safe to run again too.
 AUDIENCE_QUERY_TRANSIENT_ERRORS = (*CH_TRANSIENT_ERRORS, UnknownPacketFromServerError, CHQueryErrorQueryWasCancelled)
 
 TERMINAL_STATES = {
@@ -79,11 +76,9 @@ def request_audience_snapshot(
     try:
         job = HogFlowBatchJob.objects.get(id=batch_job_id, team_id=team_id)
     except (HogFlowBatchJob.DoesNotExist, DjangoValidationError, ValueError):
-        # DjangoValidationError fires when the id is not a parseable UUID.
         raise WorkflowBatchJobNotFound()
     if job.audience_status is not None:
         return _snapshot_status(job)
-    # The resolver can ask again after a crash mid-request. Only the call that claims the row enqueues the task.
     claimed = HogFlowBatchJob.objects.filter(pk=job.pk, audience_status__isnull=True).update(
         audience_status=HogFlowBatchJobAudienceStatus.RESOLVING, updated_at=timezone.now()
     )
@@ -97,7 +92,6 @@ def request_audience_snapshot(
     try:
         resolve_batch_job_audience_snapshot.delay(team_id, str(job.id), dedupe_key, max_audience_size)
     except Exception:
-        # Nothing will resolve the audience, so release the claim and let the resolver's next request try again.
         HogFlowBatchJob.objects.filter(pk=job.pk, audience_status=HogFlowBatchJobAudienceStatus.RESOLVING).update(
             audience_status=None, updated_at=timezone.now()
         )
@@ -145,7 +139,6 @@ def resolve_audience_snapshot(
             job.team,
             batch_job_audience_filters(job),
             dedupe_key=dedupe_key,
-            # One past the cap, so the resolver still sees the audience overflow and warns about it.
             limit=max_audience_size + 1,
             settings=query_settings,
         )
@@ -162,7 +155,6 @@ def resolve_audience_snapshot(
 
 
 def record_audience_snapshot_failure(*, team_id: int, batch_job_id: str, reason: str) -> None:
-    # A redelivered task can fail after the first delivery published, and must not take the ready audience away.
     HogFlowBatchJob.objects.filter(id=batch_job_id, team_id=team_id).exclude(
         audience_status=HogFlowBatchJobAudienceStatus.READY
     ).update(
@@ -173,7 +165,6 @@ def record_audience_snapshot_failure(*, team_id: int, batch_job_id: str, reason:
 
 
 def _publish_audience(job: HogFlowBatchJob, person_ids: list[str], skipped_test_account_filters: list[str]) -> None:
-    # A redelivered task can run beside the first, and a run that ends waits here, so its cleanup sees these rows.
     with transaction.atomic():
         still_open = (
             HogFlowBatchJob.objects.select_for_update()

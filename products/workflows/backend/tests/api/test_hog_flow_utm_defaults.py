@@ -99,7 +99,6 @@ class TestHogFlowUtmDefaults(APIBaseTest):
         )
         assert created.status_code == 201, created.json()
         flow = HogFlow.objects.get(pk=created.json()["id"])
-        # A step saved before team defaults existed carries no UTM settings.
         flow.actions = [
             {**a, "config": {k: v for k, v in a["config"].items() if not k.startswith("utm_")}} for a in flow.actions
         ]
@@ -126,7 +125,6 @@ class TestHogFlowUtmDefaults(APIBaseTest):
 
     @parameterized.expand([("staging the draft", True), ("publishing", False)])
     def test_an_email_step_only_in_the_staged_draft_is_not_seeded(self, _name: str, stage_draft: bool) -> None:
-        # The step was staged before the team turned on defaults, so it carries no UTM settings.
         email = _email_action()
         flow = HogFlow.objects.create(
             team=self.team,

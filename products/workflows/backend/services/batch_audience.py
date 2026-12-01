@@ -47,11 +47,6 @@ def person_audience_page_size() -> int:
     return settings.WORKFLOWS_PERSON_BATCH_SIZE
 
 
-# A batch audience is a one-time snapshot of everyone matching the conditions at run time, so each
-# condition must resolve to a concrete set of persons/groups. Feature flag evaluation is dynamic
-# (rollout %, distinct_id hashing, super-conditions, holdouts) and has no such fixed membership, so a
-# flag condition can't be turned into an audience query — it falls through to a NotImplementedError
-# deeper in HogQL property compilation. Reject it up front with a clear 400 instead.
 BATCH_FLAG_CONDITION_REJECTION = (
     "Feature flags can't be used as a batch audience condition. Use person properties or cohorts instead."
 )
@@ -109,7 +104,6 @@ def reject_unusable_audience_conditions(team: Team, filters: dict) -> None:
             properties = None
     if _has_unfinished_condition(properties):
         raise exceptions.ValidationError(INCOMPLETE_AUDIENCE_CONDITION)
-    # Cohorts are expanded so a flag condition nested inside one is still caught.
     property_groups = expand_cohort_properties(parse_property_group_data((filters or {}).get("properties")), team)
     if any(prop.type == "flag" for prop in property_groups.flat):
         raise exceptions.ValidationError(BATCH_FLAG_CONDITION_REJECTION)
@@ -117,7 +111,6 @@ def reject_unusable_audience_conditions(team: Team, filters: dict) -> None:
 
 def _reads_only(key: object, restricted_keys: frozenset[str]) -> bool:
     """Whether a filter on this key reads only that key, and the key overlaps no restricted key."""
-    # An empty key reads the whole properties blob. A $virt_ key is computed from other properties.
     if not isinstance(key, str) or not key or key.startswith("$virt_"):
         return False
     return not key_read_overlaps_restriction(key, restricted_keys)
@@ -140,14 +133,10 @@ def reject_audience_reading_restricted_properties(team: Team, filters: dict, use
     if not diff.person and not diff.event and not any(diff.group.values()):
         return
 
-    # The counts and the send read the same expanded filter, which includes the team's test account filters.
     with unevaluable_filters_as_validation_errors():
         prop_group = replace_proxy_properties(team, filters or {})
     for prop in prop_group.flat:
         if prop.type == "static-cohort" and is_static_cohort(team.project_id, prop.value):
-            # A static cohort reads stored membership, which no property rule masks. The caller sets the filter
-            # type, so the stored cohort decides. A precalculated cohort can be recalculated inline from its
-            # filters, so it is not exempt.
             continue
         if prop.type == "person" and _reads_only(prop.key, diff.person):
             continue
@@ -186,7 +175,6 @@ def get_batch_audience_person_ids_snapshot(
             team=team,
             settings=settings,
             workload=Workload.OFFLINE,
-            # The cohort limit context lets the explicit LIMIT above exceed the interactive row cap.
             limit_context=LimitContext.COHORT_CALCULATION,
         )
 
@@ -194,7 +182,6 @@ def get_batch_audience_person_ids_snapshot(
 
 
 def email_dedupe_group_expr() -> ast.Expr:
-    # Fields stay fully qualified so nothing resolves to an enclosing query's alias.
     return parse_expr(
         """
         if(

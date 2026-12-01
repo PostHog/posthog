@@ -108,7 +108,6 @@ class TestCustomerIOImportService(BaseTest):
 
     def test_process_preferences_csv_complete_flow(self):
         """Test complete CSV processing flow with batching"""
-        # Create categories first
         cat1 = MessageCategory.objects.create(
             team=self.team,
             key="customerio_topic_1",
@@ -124,7 +123,6 @@ class TestCustomerIOImportService(BaseTest):
             created_by=self.user,
         )
 
-        # Create CSV content with multiple rows
         csv_content = """email,id,cio_subscription_preferences
 user1@example.com,cio_1,"{""topics"": {""topic_1"": false, ""topic_2"": true}}"
 user2@example.com,cio_2,"{""topics"": {""topic_1"": false, ""topic_2"": false}}"
@@ -134,28 +132,24 @@ invalid@example.com,cio_4,"invalid json"
 user4@example.com,cio_6,"{""topics"": {""topic_1"": true, ""topic_2"": true}}"
 """
 
-        # Process CSV
         result = self.service.process_preferences_csv(StringIO(csv_content))
 
-        # Check results
         assert result["status"] == "completed"
         assert result["total_rows"] == 6
         assert result["rows_processed"] == 6
-        assert result["users_with_optouts"] == 2  # user1 and user2
-        assert result["users_skipped"] == 2  # user3 (empty) and user4 (all subscribed)
-        assert result["parse_errors"] == 2  # invalid@example.com and missing email
-        assert result["preferences_updated"] == 3  # user1: 1 opt-out, user2: 2 opt-outs
+        assert result["users_with_optouts"] == 2
+        assert result["users_skipped"] == 2
+        assert result["parse_errors"] == 2
+        assert result["preferences_updated"] == 3
         assert len(result["failed_imports"]) == 2
 
-        # Check failed imports
         failed_emails = [f["email"] for f in result["failed_imports"]]
         assert "invalid@example.com" in failed_emails
-        assert "Customer.io ID: cio_5" in failed_emails  # Missing email case
+        assert "Customer.io ID: cio_5" in failed_emails
 
-        # Check database records
         pref1 = MessageRecipientPreference.objects.get(team_id=self.team.id, identifier="user1@example.com")
         assert pref1.preferences[str(cat1.id)] == PreferenceStatus.OPTED_OUT.value
-        assert str(cat2.id) not in pref1.preferences  # topic_2 was true
+        assert str(cat2.id) not in pref1.preferences
 
         pref2 = MessageRecipientPreference.objects.get(team_id=self.team.id, identifier="user2@example.com")
         assert pref2.preferences[str(cat1.id)] == PreferenceStatus.OPTED_OUT.value
@@ -167,10 +161,8 @@ user4@example.com,cio_6,"{""topics"": {""topic_1"": true, ""topic_2"": true}}"
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
 
-        # Mock validation
         mock_client.validate_credentials.return_value = True
 
-        # Mock subscription topics
         mock_client.get_subscription_topics.return_value = [
             {
                 "id": "1",
@@ -209,14 +201,12 @@ user4@example.com,cio_6,"{""topics"": {""topic_1"": true, ""topic_2"": true}}"
 
         result = self.service.import_api_data()
 
-        # Check results
         assert result["status"] == "completed"
         assert result["topics_found"] == 2
         assert result["categories_created"] == 2
         assert result["globally_unsubscribed_count"] == 3
         assert result["preferences_updated"] == 3
 
-        # Check categories were created
         cat1 = MessageCategory.objects.get(team=self.team, key="customerio_topic_1")
         assert cat1.name == "Marketing Emails"
         assert cat1.category_type == MessageCategoryType.MARKETING
@@ -225,7 +215,6 @@ user4@example.com,cio_6,"{""topics"": {""topic_1"": true, ""topic_2"": true}}"
         assert cat2.name == "System Notifications"
         assert cat2.category_type == MessageCategoryType.TRANSACTIONAL
 
-        # Check globally unsubscribed preferences
         pref1 = MessageRecipientPreference.objects.get(team_id=self.team.id, identifier="unsubbed1@example.com")
         assert cat1.id == newsletter.id
         assert pref1.get_preference(str(cat1.id)) == PreferenceStatus.OPTED_IN
@@ -425,13 +414,10 @@ user5@example.com,cio_6,"{""topics"": {""topic_1"": true}}"
         csv_content = """email,id,cio_subscription_preferences
 user1@example.com,cio_1,"{""topics"": {""topic_1"": false}}"
 """
-        # Create service with None API key since CSV doesn't need it
         service = CustomerIOImportService(self.team.id, api_key=None, created_by_id=self.user.id)
 
-        # Process CSV without creating categories first
         result = service.process_preferences_csv(StringIO(csv_content))
 
-        # Should fail gracefully
         assert result["status"] == "failed"
         assert "No categories found" in result["details"]
 
