@@ -2266,18 +2266,18 @@ Note (2026-11-19): Parsed the OpenAPI file and listed every collection GET. User
 
 ## Blueshift — gaps
 
-Today (8): `campaign_stats`, `campaigns`, `email_templates`, `push_templates`, `segments`, `sms_templates`, `subscription_groups`, `tags`
+Today (11): `campaign_stats`, `campaigns`, `catalogs`, `cloud_app_templates`, `email_templates`, `push_templates`, `recommendation_schemes`, `segments`, `sms_templates`, `subscription_groups`, `tags`
 
 Diffed against: <https://developer.blueshift.com/llms.txt>
 
-- [ ] `Catalogs (GET /api/v1/catalogs)` — product catalog definitions used for recommendations and personalized campaigns (medium)
-- [ ] `Cloud App templates (GET /api/v1/webhook_templates.json)` — the fourth template type next to email, push and SMS templates, used by campaigns (medium)
-- [ ] `Customers search (GET /api/v1/customers)` — customer profiles to join with campaign results (medium)
+- [x] `Catalogs (GET /api/v1/catalogs)` — product catalog definitions used for recommendations and personalized campaigns (medium) → `catalogs` (full refresh, single page; feed passwords and access keys left out)
+- [x] `Cloud App templates (GET /api/v1/webhook_templates.json)` — the fourth template type next to email, push and SMS templates, used by campaigns (medium) → `cloud_app_templates` (full refresh)
+- [ ] `Customers search (GET /api/v1/customers)` — customer profiles to join with campaign results (medium). Skipped: the endpoint takes one `email` and returns the profiles for that address; it has no list mode or pagination to walk every customer.
 - [ ] `Shared assets (GET /api/v1/shared_assets.json)` — reusable content blocks referenced by templates (low)
 - [ ] `Live content slots (GET /api/v1/onsite_slots.json)` — onsite slot definitions for live content (low)
 - [ ] `External fetch templates (GET /api/v1/external_fetches.json)` — external data fetch templates used inside content (low)
 - [ ] `Seed lists (GET /api/v1/custom_user_lists/seed_lists)` — seed and test list inventory (low)
-- [ ] `Recommendation schemes (GET /api/v1/account_algorithms.json)` — recommendation algorithm definitions (low)
+- [x] `Recommendation schemes (GET /api/v1/account_algorithms.json)` — recommendation algorithm definitions (low) → `recommendation_schemes` (full refresh, active and archived passes)
 - [ ] `Adapters (GET /api/v1/account_adapters)` — channel adapter configuration by account (low)
 
 Note: Read the reference index in llms.txt and each candidate .md page for the real path. The developer site rate limits with 429, so fetch slowly. Event history, customer events, campaign activity and segment membership are per-customer or per-segment lookups, so they were left out. Customer search can be very large and may need a filter. Write calls, trigger calls and email validation are excluded.
