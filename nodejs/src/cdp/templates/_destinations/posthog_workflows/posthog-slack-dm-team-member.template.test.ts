@@ -49,6 +49,9 @@ describe('message team member on Slack template', () => {
         try {
             let settled = false
             const pending = tester.invoke(INPUTS, undefined, WORKFLOW_STEP).finally(() => (settled = true))
+            while (!settled && tester.mockInternalFetch.mock.calls.length === 0) {
+                await new Promise((resolve) => setImmediate(resolve))
+            }
             for (let step = 0; step < 200 && !settled; step++) {
                 await jest.advanceTimersByTimeAsync(50)
             }
