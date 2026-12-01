@@ -1,6 +1,6 @@
 from django.db import migrations
 
-# The types the columns had, so the reverse gives the migration tests that step back past 0162 columns their historical models can write.
+# The types the columns had, so a reverse past 0162 gives the historical models columns they can write.
 COLUMN_TYPES = {
     "deep_attempted_at": "timestamp with time zone",
     "deep_read_bytes_by_hour": "jsonb",
