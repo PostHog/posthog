@@ -25,6 +25,7 @@ from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.sentiment import UNSCORABLE
 from products.aeo.backend.temporal.brand_sentiment import AEOBrandSentimentInputs, classify_aeo_brand_sentiment
 from products.aeo.backend.test.factories import create_own_brand, store_what_the_runner_stores
+from products.ml_inference.backend.facade.contracts import ChoiceAnswer, DecisionAnswer, DecisionRequest, DecisionResult
 
 _MODULE = "products.aeo.backend.temporal.brand_sentiment"
 _CURRENT_KEY = own_domains_key(["example.com"])
@@ -268,6 +269,129 @@ async def test_activity_raises_other_database_errors_on_the_brand_rows(settings)
         await ActivityEnvironment().run(
             classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
         )
+
+
+_SHADOW = "products.aeo.backend.sentiment_shadow"
+
+
+def _approve_ai_data_processing(team: Team, approved: bool) -> None:
+    Organization.objects.filter(id=team.organization_id).update(is_ai_data_processing_approved=approved)
+
+
+def _fake_aspect(sentences: list[str], aspect: str) -> list[dict[str, float]]:
+    # Praise of the own brand, criticism of the competitor: the labels must not swap between brands.
+    if aspect == "Example":
+        return [{"positive": 0.9, "neutral": 0.08, "negative": 0.02} for _ in sentences]
+    return [{"positive": 0.02, "neutral": 0.01, "negative": 0.97} for _ in sentences]
+
+
+def _fake_decide(request: DecisionRequest, timeout_seconds: float | None = None) -> DecisionResult:
+    assert isinstance(request.state, dict)
+    brands = request.state["brand"]
+    assert isinstance(brands, dict)
+    answers: dict[str, DecisionAnswer] = {}
+    for key, brand in brands.items():
+        probabilities = (
+            {"positive": 0.8, "mixed": 0.1, "neutral": 0.08, "negative": 0.02}
+            if brand == "Example"
+            else {"positive": 0.1, "mixed": 0.3, "neutral": 0.3, "negative": 0.3}
+        )
+        choice = max(probabilities, key=probabilities.__getitem__)
+        answers[key] = ChoiceAnswer(choice=choice, confidence=probabilities[choice], probabilities=probabilities)
+    return DecisionResult(model="posthog/hogference/jeeves-0.1", answers=answers, input_tokens=10)
+
+
+@pytest.mark.parametrize(
+    "flag,approved,expected_events",
+    [
+        pytest.param(True, True, 1, id="flag_on"),
+        pytest.param(None, True, 0, id="flag_off"),
+        pytest.param(True, False, 0, id="ai_processing_not_approved"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_shadow_labelers_record_one_event_per_scored_answer(
+    flag: bool | None, approved: bool, expected_events: int
+) -> None:
+    team = await sync_to_async(_team)()
+    run_id, recent, _ = await sync_to_async(_seed_competitor_answers)(team)
+    await sync_to_async(_approve_ai_data_processing)(team, approved)
+    classify = MagicMock(
+        side_effect=[
+            [_result(positive=0.1, neutral=0.85, negative=0.05)],
+            [_result(positive=0.05, neutral=0.15, negative=0.8)],
+        ]
+    )
+    capture = MagicMock()
+
+    with (
+        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        patch(f"{_SHADOW}.get_feature_flag_or_none", return_value=flag),
+        patch(f"{_SHADOW}.classify_aspect", side_effect=_fake_aspect),
+        patch(f"{_SHADOW}.ml_inference.decide_when_available", side_effect=_fake_decide),
+        patch(f"{_SHADOW}.capture_internal", capture),
+    ):
+        result = await ActivityEnvironment().run(
+            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
+        )
+
+    assert result == {"scored": 1, "answers": 1, "brands_scored": 1}
+    assert capture.call_count == expected_events
+    if not expected_events:
+        return
+    event = capture.call_args.kwargs
+    assert (event["event_name"], event["process_person_profile"]) == ("aeo sentiment shadow", False)
+    properties = event["properties"]
+    assert (properties["aeo_check_id"], properties["aeo_run_id"], properties["aeo_engine"]) == (
+        str(recent.id),
+        str(run_id),
+        "exa-answer",
+    )
+    assert [
+        (brand["brand"], brand["kind"], brand["live"], brand["aspect"], brand["jev"])
+        for brand in properties["aeo_brands"]
+    ] == [
+        ("Example", "own", "neutral", "positive", "positive"),
+        ("Rival", "competitor", "negative", "negative", "mixed"),
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_shadow_labeler_failures_leave_the_live_scores_intact(settings) -> None:
+    team = await sync_to_async(_team)()
+    run_id, recent, _ = await sync_to_async(_seed_competitor_answers)(team)
+    await sync_to_async(_approve_ai_data_processing)(team, True)
+    classify = MagicMock(
+        side_effect=[
+            [_result(positive=0.9, neutral=0.08, negative=0.02)],
+            [_result(positive=0.05, neutral=0.15, negative=0.8)],
+        ]
+    )
+
+    with (
+        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        patch(f"{_SHADOW}.get_feature_flag_or_none", return_value=True),
+        patch(f"{_SHADOW}.classify_aspect", side_effect=FileNotFoundError("no aspect model")),
+        patch(f"{_SHADOW}.ml_inference.decide_when_available", side_effect=TimeoutError()),
+        patch(f"{_SHADOW}.capture_internal", side_effect=ConnectionError()),
+    ):
+        result = await ActivityEnvironment().run(
+            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
+        )
+
+    assert result == {"scored": 1, "answers": 1, "brands_scored": 1}
+
+    def live_labels() -> tuple[str | None, str | None]:
+        with team_scope(team.pk):
+            own = AEOCitationCheck.objects.values_list("brand_sentiment", flat=True).get(id=recent.id)
+            rival = AEOCheckBrand.objects.values_list("sentiment", flat=True).get(
+                citation_check_id=recent.id, brand__domain="rival.io"
+            )
+        return own, rival
+
+    assert await sync_to_async(live_labels)() == ("positive", "negative")
 
 
 def _seed_an_unscorable_row_before_a_scorable_one(team: Team) -> tuple[AEOCitationCheck, AEOCitationCheck]:

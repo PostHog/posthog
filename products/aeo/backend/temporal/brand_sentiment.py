@@ -35,7 +35,8 @@ from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.common.utils import close_db_connections
 
-from products.aeo.backend.brand import brand_regex
+from products.aeo.backend import sentiment_shadow
+from products.aeo.backend.brand import brand_pattern, brand_regex
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.engines import own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind
@@ -71,6 +72,8 @@ BRANDS_PER_WRITE = 20
 # this far back, which matches the window the prompt report shows.
 BACKLOG_WINDOW = dt.timedelta(days=30)
 MAX_ROWS_PER_RUN = 2000
+# The shadow labelers stop this long before the activity's timeout, so the pass always returns in time.
+SHADOW_TIMEOUT_MARGIN = dt.timedelta(minutes=2)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -84,6 +87,8 @@ class AEOBrandSentimentInputs:
 class _PendingAnswer:
     check_id: str
     sentences: list[BrandSentence]
+    # The own brand's name as the answer writes it, for the shadow labelers that read a brand by name.
+    brand: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,6 +97,8 @@ class _PendingBrand:
 
     check_brand_id: str
     sentences: list[BrandSentence]
+    check_id: str = ""
+    brand: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -142,11 +149,16 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
         .order_by("created_at")
         .values_list("id", "answer_text")[: max(0, MAX_ROWS_PER_RUN - len(own_rows))]
     )
-    pending = [
-        _PendingAnswer(check_id=str(check_id), sentences=brand_sentences(text, target_domains))
-        for check_id, text in [*own_rows, *backlog_rows]
-    ]
-    return _PendingBatch(answers=[answer for answer in pending if answer.sentences], own_domains_key=key)
+    pattern = brand_pattern(target_domains)
+    pending = []
+    for check_id, text in [*own_rows, *backlog_rows]:
+        sentences = brand_sentences(text, target_domains)
+        if not sentences:
+            continue
+        named = pattern.search(sentences[0].text) if pattern else None
+        brand = named.group(0) if named else ""
+        pending.append(_PendingAnswer(check_id=str(check_id), sentences=sentences, brand=brand))
+    return _PendingBatch(answers=pending, own_domains_key=key)
 
 
 def _write_scores(team_id: int, own_domains_key: str, scored: Sequence[_ScoredAnswer]) -> int:
@@ -195,20 +207,22 @@ def _load_pending_brands(team_id: int) -> _PendingBrands:
         .exclude(mentions=[])
         .exclude(brand__kind=BrandKind.OWN)
         .order_by("created_at", "id")
-        .values_list("id", "citation_check_id", "mentions")[:MAX_ROWS_PER_RUN]
+        .values_list("id", "citation_check_id", "mentions", "brand__name")[:MAX_ROWS_PER_RUN]
     )
     texts = dict(
         AEOCitationCheck.objects.for_team(team_id)
-        .filter(id__in={check_id for _, check_id, _ in rows}, check_failed=False)
+        .filter(id__in={check_id for _, check_id, _, _ in rows}, check_failed=False)
         .values_list("id", "answer_text")
     )
     brands: list[_PendingBrand] = []
     unscorable: list[str] = []
-    for row_id, check_id, mentions in rows:
+    for row_id, check_id, mentions, brand_name in rows:
         text = texts.get(check_id) or ""
         sentences = mention_sentences(text, stored_mention_spans(text, mentions))
         if sentences:
-            brands.append(_PendingBrand(check_brand_id=str(row_id), sentences=sentences))
+            brands.append(
+                _PendingBrand(check_brand_id=str(row_id), sentences=sentences, check_id=str(check_id), brand=brand_name)
+            )
         else:
             unscorable.append(str(row_id))
     return _PendingBrands(brands=brands, unscorable=unscorable)
@@ -254,6 +268,7 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     A missing model is a deployment problem, not a data problem, so the activity reports it and
     leaves the rows unscored instead of retrying: the next run picks nothing up either, and the
     rows read as "not scored yet" until the worker image carries the model."""
+    started = time.monotonic()
     batch = await database_sync_to_async(_load_pending, thread_sensitive=False)(inputs)
     pending = batch.answers
     brands: list[_PendingBrand] = []
@@ -283,6 +298,8 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     # A pass that runs out of time keeps what it saved; the rest waits for the next pass instead of a
     # retry that would classify it all again.
     deadline = time.monotonic() + SCORING_BUDGET.total_seconds()
+    shadow_on = await database_sync_to_async(sentiment_shadow.enabled, thread_sensitive=False)(inputs.team_id)
+    shadow_mentions: list[sentiment_shadow.ShadowMention] = []
     written = classified = 0
     for start in range(0, len(pending), ANSWERS_PER_WRITE):
         if start and time.monotonic() > deadline:
@@ -312,6 +329,8 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         written += await database_sync_to_async(_write_scores, thread_sensitive=False)(
             inputs.team_id, batch.own_domains_key, scored
         )
+        if shadow_on:
+            shadow_mentions.extend(_own_shadow_mentions(group, scored))
         classified += len(group)
         activity.heartbeat(classified)
 
@@ -341,6 +360,12 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
                 raise
             _warn_brand_rows_denied(inputs, error)
             break
+        if shadow_on:
+            shadow_mentions.extend(
+                _brand_shadow_mention(brand, brand_scores[brand.check_brand_id])
+                for brand in group_brands
+                if brand.check_brand_id in brand_scores
+            )
         brands_classified += len(group_brands)
         activity.heartbeat(classified + brands_classified)
 
@@ -354,7 +379,44 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         brands_scored=brands_written,
         brands_remaining=len(brands) - brands_classified,
     )
+    if shadow_mentions:
+        # The live scores are already written, so the shadow can only add time to the pass, never change its
+        # result. It stops well inside the activity timeout.
+        shadow_deadline = min(
+            started + (CLASSIFY_TIMEOUT - SHADOW_TIMEOUT_MARGIN).total_seconds(),
+            time.monotonic() + sentiment_shadow.SHADOW_BUDGET_SECONDS,
+        )
+        await sentiment_shadow.record(inputs.team_id, shadow_mentions, deadline=shadow_deadline)
     return {"scored": written, "answers": classified, "brands_scored": brands_written}
+
+
+def _own_shadow_mentions(
+    group: Sequence[_PendingAnswer], scored: Sequence[_ScoredAnswer]
+) -> list[sentiment_shadow.ShadowMention]:
+    by_check = {answer.check_id: answer for answer in group}
+    return [
+        sentiment_shadow.ShadowMention(
+            check_id=answer.check_id,
+            brand=by_check[answer.check_id].brand,
+            kind="own",
+            sentences=tuple(sentence.text for sentence in by_check[answer.check_id].sentences),
+            live_label=answer.sentiment.label,
+            live_score=answer.sentiment.score,
+        )
+        for answer in scored
+        if by_check[answer.check_id].brand
+    ]
+
+
+def _brand_shadow_mention(brand: _PendingBrand, sentiment: AnswerSentiment) -> sentiment_shadow.ShadowMention:
+    return sentiment_shadow.ShadowMention(
+        check_id=brand.check_id,
+        brand=brand.brand,
+        kind="competitor",
+        sentences=tuple(sentence.text for sentence in brand.sentences),
+        live_label=sentiment.label,
+        live_score=sentiment.score,
+    )
 
 
 def _is_permission_denied(error: DatabaseError) -> bool:
