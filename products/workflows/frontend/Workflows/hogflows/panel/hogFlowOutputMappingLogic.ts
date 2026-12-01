@@ -80,10 +80,11 @@ function isFieldInUse(field: string, rows: OutputMapping[], exceptIndex: number)
 // row asks the agent for its key instead; every other saved row stays as it is.
 function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
     const fields = new Set(mappings.flatMap((m) => CANONICAL_FIELD.exec(m.result_path)?.slice(1, 2) ?? []))
+    const requested = new Set(fields)
     // A row reading into a field no row asks for supplies nothing, so it does not take the key from a legacy row.
     const suppliesNothing = (m: OutputMapping): boolean => {
         const nested = NESTED_FIELD.exec(m.result_path)?.[1]
-        return READS_INTO_FINAL_MESSAGE.test(m.result_path) || (!!nested && !fields.has(nested))
+        return READS_INTO_FINAL_MESSAGE.test(m.result_path) || (!!nested && !requested.has(nested))
     }
     const keys = new Set(mappings.filter((m) => !suppliesNothing(m)).map((m) => m.key))
     const converted = new Set<string>()

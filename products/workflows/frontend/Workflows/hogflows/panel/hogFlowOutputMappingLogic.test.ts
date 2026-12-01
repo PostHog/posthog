@@ -724,6 +724,8 @@ describe('hogFlowOutputMappingLogic', () => {
                         { key: 'meta', result_path: 'final_message.meta' },
                         { key: 'orphan', result_path: 'output.nobody.asks' },
                         { key: 'orphan', result_path: 'final_message.orphan' },
+                        { key: 'tail', result_path: 'final_message.tail' },
+                        { key: 'tail', result_path: 'output.tail.score' },
                         { key: 'headline', result_path: 'final_message.headline' },
                         ...untouched,
                     ],
@@ -745,6 +747,7 @@ describe('hogFlowOutputMappingLogic', () => {
                     { key: 'notes', result_path: 'output.notes' },
                     { key: 'meta', result_path: 'output.meta' },
                     { key: 'orphan', result_path: 'output.orphan' },
+                    { key: 'tail', result_path: 'output.tail' },
                     ...untouched,
                     { key: 'pr_urls_3', result_path: 'pr_urls' },
                 ])
