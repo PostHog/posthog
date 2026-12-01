@@ -7,7 +7,7 @@
 #   failure summary.
 # - Depot resolves ./.github/actions/<x> from .depot/actions/<x>. Every local action needs a
 #   mirror there or setup fails with "action manifest not found". Mirrors explain intentional
-#   differences in their headers; .github/workflows/ci-depot-action-mirrors.yml checks the rest.
+#   differences in their headers; tools/hogli-commands/hogli_commands/depot_mirrors.py checks the rest.
 # - With no inputs, actions/checkout uses Depot's fast clone, which has no remote.
 #   turbo-discover must add `origin` before fetching history.
 # - Every job has read-only permissions. CI report sections use a posthog-tests token scoped
