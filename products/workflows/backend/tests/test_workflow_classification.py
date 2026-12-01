@@ -16,6 +16,10 @@ def _steps(*types: Any) -> list[dict[str, Any]]:
     return [{"id": f"step_{index}", "type": step_type, "config": {}} for index, step_type in enumerate(types)]
 
 
+def _generic_step(config: Any) -> dict[str, Any]:
+    return {"id": "generic", "type": "function", "config": config}
+
+
 CASES: list[tuple[str, str | None, Any, WorkflowKind, list[str]]] = [
     ("email", None, _steps("trigger", "function_email", "exit"), WorkflowKind.MESSAGING, ["email"]),
     ("sandbox_email", None, _steps("trigger", "email_sandbox"), WorkflowKind.MESSAGING, ["email"]),
@@ -29,6 +33,42 @@ CASES: list[tuple[str, str | None, Any, WorkflowKind, list[str]]] = [
         ["email", "push"],
     ),
     ("slack_only", None, _steps("trigger", "function", "delay"), WorkflowKind.AUTOMATION, []),
+    (
+        "generic_step_with_email_template",
+        None,
+        [*_steps("trigger"), _generic_step({"template_id": "template-email"})],
+        WorkflowKind.MESSAGING,
+        ["email"],
+    ),
+    (
+        "generic_step_with_sms_template",
+        None,
+        [_generic_step({"template_id": "template-twilio"})],
+        WorkflowKind.MESSAGING,
+        ["sms"],
+    ),
+    (
+        "generic_step_with_push_template",
+        None,
+        [_generic_step({"template_id": "template-native-push"})],
+        WorkflowKind.MESSAGING,
+        ["push"],
+    ),
+    (
+        "generic_step_with_webhook_template",
+        None,
+        [_generic_step({"template_id": "template-webhook"})],
+        WorkflowKind.AUTOMATION,
+        [],
+    ),
+    ("generic_step_with_config_as_a_string", None, [_generic_step("template-email")], WorkflowKind.AUTOMATION, []),
+    (
+        "loop_with_generic_email",
+        "loops",
+        [_generic_step({"template_id": "template-email"})],
+        WorkflowKind.LOOP,
+        ["email"],
+    ),
     ("unknown_origin_with_email", "spreadsheets", _steps("function_email"), WorkflowKind.MESSAGING, ["email"]),
     ("unknown_origin_without_message", "spreadsheets", _steps("function"), WorkflowKind.AUTOMATION, []),
     ("loop_with_email", "loops", _steps("function_email"), WorkflowKind.LOOP, ["email"]),
