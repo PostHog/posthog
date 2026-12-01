@@ -16,7 +16,8 @@ description: >
 
 A `REVIEW.md` holds the judgment calls that reviewers of one area make again and again, and that no lint, type or test enforces.
 PostHog Review reads every `REVIEW.md` as a rule file, as it is at the PR's merge base.
-Review agents that read `AGENTS.md`, such as Claude Code and Codex, reach the same files through its "Code review rules" section.
+GitHub Copilot code review reads `REVIEW.md` too, from the PR's head branch.
+Review agents that read only `AGENTS.md`, such as Claude Code and Codex, reach the same files through its "Code review rules" section.
 The root [REVIEW.md](../../../REVIEW.md) sets severity, scope, and what not to report for the whole repository.
 
 The model is [products/workflows/REVIEW.md](../../../products/workflows/REVIEW.md): each rule comes from real review catches and links to them.
