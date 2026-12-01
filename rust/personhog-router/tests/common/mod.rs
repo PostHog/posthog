@@ -56,12 +56,13 @@ use personhog_proto::personhog::types::v1::{
     ListPersonTombstoneQueueRequest, ListPersonTombstoneQueueResponse, ListPersonsForTeamRequest,
     ListPersonsForTeamResponse, Person, PersonsByDistinctIdsInTeamResponse,
     PersonsByDistinctIdsResponse, PersonsResponse, RaisePersonVersionFloorsRequest,
-    RaisePersonVersionFloorsResponse, RestorePersonsRequest, RestorePersonsResponse,
-    SetPersonDistinctIdVersionFloorRequest, SetPersonDistinctIdVersionFloorResponse,
-    SplitPersonRequest, SplitPersonResponse, UpdateGroupRequest, UpdateGroupResponse,
-    UpdateGroupTypeMappingRequest, UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest,
-    UpdatePersonPropertiesResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
-    WriteDistinctIdsRequest, WriteDistinctIdsResponse,
+    RaisePersonVersionFloorsResponse, ResolvePersonIdsRequest, ResolvePersonIdsResponse,
+    RestorePersonsRequest, RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
+    SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
+    UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
+    UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest, UpdatePersonPropertiesResponse,
+    UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse, WriteDistinctIdsRequest,
+    WriteDistinctIdsResponse,
 };
 use personhog_router::backend::{
     ChannelBackend, DnsBackendConfig, LeaderBackend, LeaderBackendConfig, StashTable,
@@ -270,6 +271,20 @@ impl PersonHogReplica for TestReplicaService {
         Ok(Response::new(GetDistinctIdsForPersonsResponse {
             person_distinct_ids: vec![],
         }))
+    }
+
+    async fn get_flag_context(
+        &self,
+        _request: Request<personhog_proto::personhog::types::v1::GetFlagContextRequest>,
+    ) -> Result<Response<personhog_proto::personhog::types::v1::GetFlagContextResponse>, Status>
+    {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Response::new(
+            personhog_proto::personhog::types::v1::GetFlagContextResponse {
+                person: self.person.clone(),
+                ..Default::default()
+            },
+        ))
     }
 
     async fn get_hash_key_override_context(
@@ -576,6 +591,13 @@ impl PersonHogReplica for TestReplicaService {
         _request: Request<GetDistinctIdRowsRequest>,
     ) -> Result<Response<GetDistinctIdRowsResponse>, Status> {
         Ok(Response::new(GetDistinctIdRowsResponse::default()))
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _request: Request<ResolvePersonIdsRequest>,
+    ) -> Result<Response<ResolvePersonIdsResponse>, Status> {
+        Ok(Response::new(ResolvePersonIdsResponse::default()))
     }
 
     async fn list_persons_for_team(

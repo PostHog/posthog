@@ -1,6 +1,7 @@
 mod consistency;
 mod error;
 pub mod field_mask;
+mod flag_context;
 mod followed;
 mod types;
 
@@ -32,12 +33,13 @@ use personhog_proto::personhog::types::v1::{
     DistinctIdWriteResult as ProtoDistinctIdWriteResult, EnsurePersonVersionFloorsRequest,
     EnsurePersonVersionFloorsResponse, GetDistinctIdRowsRequest, GetDistinctIdRowsResponse,
     GetDistinctIdsForPersonRequest, GetDistinctIdsForPersonResponse,
-    GetDistinctIdsForPersonsRequest, GetDistinctIdsForPersonsResponse, GetGroupRequest,
-    GetGroupResponse, GetGroupTypeMappingByDashboardIdRequest,
-    GetGroupTypeMappingByDashboardIdResponse, GetGroupTypeMappingsByProjectIdRequest,
-    GetGroupTypeMappingsByProjectIdsRequest, GetGroupTypeMappingsByTeamIdRequest,
-    GetGroupTypeMappingsByTeamIdsRequest, GetGroupsBatchRequest, GetGroupsBatchResponse,
-    GetGroupsRequest, GetHashKeyOverrideContextRequest, GetHashKeyOverrideContextResponse,
+    GetDistinctIdsForPersonsRequest, GetDistinctIdsForPersonsResponse, GetFlagContextRequest,
+    GetFlagContextResponse, GetGroupRequest, GetGroupResponse,
+    GetGroupTypeMappingByDashboardIdRequest, GetGroupTypeMappingByDashboardIdResponse,
+    GetGroupTypeMappingsByProjectIdRequest, GetGroupTypeMappingsByProjectIdsRequest,
+    GetGroupTypeMappingsByTeamIdRequest, GetGroupTypeMappingsByTeamIdsRequest,
+    GetGroupsBatchRequest, GetGroupsBatchResponse, GetGroupsRequest,
+    GetHashKeyOverrideContextRequest, GetHashKeyOverrideContextResponse,
     GetPersonByDistinctIdRequest, GetPersonByUuidRequest, GetPersonRequest, GetPersonResponse,
     GetPersonTombstonesRequest, GetPersonTombstonesResponse, GetPersonsByDistinctIdsInTeamRequest,
     GetPersonsByDistinctIdsRequest, GetPersonsByUuidsRequest, GetPersonsRequest, GroupKey,
@@ -51,15 +53,15 @@ use personhog_proto::personhog::types::v1::{
     PersonTombstoneQueueEntry, PersonVersionFloorResult, PersonWithDistinctIds,
     PersonWithTeamDistinctId, PersonsByDistinctIdsInTeamResponse, PersonsByDistinctIdsResponse,
     PersonsResponse, RaiseOutcome as ProtoRaiseOutcome, RaisePersonVersionFloorResult,
-    RaisePersonVersionFloorsRequest, RaisePersonVersionFloorsResponse,
-    RestoreOutcome as ProtoRestoreOutcome, RestorePersonResult, RestorePersonsRequest,
-    RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
-    SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
-    SplitResult as ProtoSplitResult, TeamDistinctId, TombstonedDistinctId, TombstonedPerson,
-    UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
-    UpdateGroupTypeMappingResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
-    VersionFloorOutcome as ProtoVersionFloorOutcome, WriteDistinctIdsRequest,
-    WriteDistinctIdsResponse,
+    RaisePersonVersionFloorsRequest, RaisePersonVersionFloorsResponse, ResolvePersonIdsRequest,
+    ResolvePersonIdsResponse, ResolvedPersonId, RestoreOutcome as ProtoRestoreOutcome,
+    RestorePersonResult, RestorePersonsRequest, RestorePersonsResponse,
+    SetPersonDistinctIdVersionFloorRequest, SetPersonDistinctIdVersionFloorResponse,
+    SplitPersonRequest, SplitPersonResponse, SplitResult as ProtoSplitResult, TeamDistinctId,
+    TombstonedDistinctId, TombstonedPerson, UpdateGroupRequest, UpdateGroupResponse,
+    UpdateGroupTypeMappingRequest, UpdateGroupTypeMappingResponse, UpsertHashKeyOverridesRequest,
+    UpsertHashKeyOverridesResponse, VersionFloorOutcome as ProtoVersionFloorOutcome,
+    WriteDistinctIdsRequest, WriteDistinctIdsResponse,
 };
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -96,6 +98,9 @@ const DELETE_TOMBSTONED_DEFAULT_ROWS: i64 = 1000;
 
 pub struct PersonHogReplicaService {
     storage: Arc<dyn FullStorage>,
+    /// What `GetFlagContext` and `ResolvePersonIds` read through, which is `storage`
+    /// unless flag reads have a pool of their own.
+    flag_storage: Arc<dyn FullStorage>,
     /// Present when this replica follows the changelog.
     follower: Option<FollowerReads>,
 }
@@ -103,9 +108,15 @@ pub struct PersonHogReplicaService {
 impl PersonHogReplicaService {
     pub fn new(storage: Arc<dyn FullStorage>) -> Self {
         Self {
+            flag_storage: Arc::clone(&storage),
             storage,
             follower: None,
         }
+    }
+
+    pub fn with_flag_storage(mut self, flag_storage: Arc<dyn FullStorage>) -> Self {
+        self.flag_storage = flag_storage;
+        self
     }
 
     pub fn with_follower(mut self, follower: FollowerReads) -> Self {
@@ -732,6 +743,14 @@ impl PersonHogReplica for PersonHogReplicaService {
                 })
                 .collect(),
         }))
+    }
+
+    async fn get_flag_context(
+        &self,
+        request: Request<GetFlagContextRequest>,
+    ) -> Result<Response<GetFlagContextResponse>, Status> {
+        let (metadata, _, req) = request.into_parts();
+        Ok(Response::new(self.flag_context(&metadata, req).await?))
     }
 
     async fn upsert_hash_key_overrides(
@@ -1637,6 +1656,32 @@ impl PersonHogReplica for PersonHogReplicaService {
                 .collect(),
         }))
     }
+    async fn resolve_person_ids(
+        &self,
+        request: Request<ResolvePersonIdsRequest>,
+    ) -> Result<Response<ResolvePersonIdsResponse>, Status> {
+        let req = request.into_inner();
+        if req.distinct_ids.len() > MAX_BATCH_LOOKUP_SIZE {
+            return Err(Status::invalid_argument(format!(
+                "Maximum {MAX_BATCH_LOOKUP_SIZE} distinct ids per request"
+            )));
+        }
+        // Identity writes the mapping to Postgres itself, so the primary is current for it.
+        let consistency = to_storage_consistency(&req.read_options);
+        let results = self
+            .flag_storage
+            .resolve_person_ids(req.team_id, &req.distinct_ids, consistency)
+            .await
+            .map_err(|e| log_and_convert_error(e, "resolve_person_ids"))?
+            .into_iter()
+            .map(|mapping| ResolvedPersonId {
+                distinct_id: mapping.distinct_id,
+                person_id: mapping.person_id,
+            })
+            .collect();
+        Ok(Response::new(ResolvePersonIdsResponse { results }))
+    }
+
     async fn get_distinct_id_rows(
         &self,
         request: Request<GetDistinctIdRowsRequest>,
