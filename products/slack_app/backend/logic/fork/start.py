@@ -436,13 +436,15 @@ def _fork_title(root: dict[str, Any]) -> str:
     Falls back to a generic label for a thread that opens with a file, an image, or a
     bare mention: better an unhelpful title than an empty one.
     """
+    from products.slack_app.backend.services.slack_message_text import (  # noqa: PLC0415 — products import, deferred like the rest
+        slack_message_to_text,
+    )
     from products.slack_app.backend.services.slack_messages import (  # noqa: PLC0415 — products import, deferred like the rest
-        extract_message_text,
         labeled_mentions_to_display_names,
     )
 
     try:
-        text = extract_message_text(root)
+        text = slack_message_to_text(root)
     except Exception:
         text = (root.get("text") or "").strip()
     # A thread that opens with "@PostHog do X" is named after the ask, not the tag. The

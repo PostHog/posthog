@@ -43,6 +43,7 @@ from posthog.slack.markdown import opens_with_line_anchored_markdown
 from posthog.utils import absolute_uri
 
 from products.slack_app.backend.services.model_catalogue import describe_run_model
+from products.slack_app.backend.services.slack_message_text import slack_message_to_text
 from products.slack_app.backend.services.slack_user_info import get_cached_bot_user_id, get_slack_user_info
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
@@ -231,100 +232,6 @@ def leading_mention_prefix(text: str, slack_user_id: str | None) -> str:
         return ""
     separator = "\n\n" if opens_with_line_anchored_markdown(text) else " "
     return f"<@{slack_user_id}>{separator}"
-
-
-def flatten_block_text(node: Any) -> list[str]:
-    """Best-effort plain-text extraction from a Slack block-kit subtree.
-
-    Slack alert posts (subscriptions, log alerts, hog-function destinations) often
-    put the substantive content in `blocks` while the top-level `text` field is a
-    short fallback (or empty). Walking the block tree lets us surface that content
-    to the agent. Always wrap call sites in try/except — Slack block schemas evolve.
-    """
-    if node is None:
-        return []
-    if isinstance(node, str):
-        stripped = node.strip()
-        return [stripped] if stripped else []
-    if isinstance(node, list):
-        out: list[str] = []
-        for item in node:
-            out.extend(flatten_block_text(item))
-        return out
-    if isinstance(node, dict):
-        # `context` blocks can carry useful labels — recurse into `elements` only.
-        if node.get("type") == "context":
-            return flatten_block_text(node.get("elements"))
-        # A card often keeps its key link (a trace, a report) only in a button, and Slack's
-        # fallback `text` names the button without its URL. So keep link buttons and drop
-        # every other interactive element.
-        if node.get("type") == "actions":
-            return _link_buttons_text(node.get("elements"))
-        if node.get("type") in ("divider", "image"):
-            return []
-        out = []
-        for key in ("text", "fields", "elements", "title", "pretext", "fallback"):
-            if key in node:
-                out.extend(flatten_block_text(node[key]))
-        # A section's `accessory`, and the `actions` list of a legacy attachment.
-        out.extend(_link_buttons_text([node.get("accessory")]))
-        out.extend(_link_buttons_text(node.get("actions")))
-        return out
-    return []
-
-
-def _link_buttons_text(elements: Any) -> list[str]:
-    """The link buttons among ``elements`` as ``<url|label>``, the link markup the thread text uses."""
-    if not isinstance(elements, list):
-        return []
-    out: list[str] = []
-    for element in elements:
-        if not isinstance(element, dict) or element.get("type") != "button":
-            continue
-        url = element.get("url")
-        if not isinstance(url, str) or not url.strip():
-            continue
-        # Block Kit wraps the label in a text object; a legacy attachment action gives a plain string.
-        label = element.get("text")
-        if isinstance(label, dict):
-            label = label.get("text")
-        label = label.strip() if isinstance(label, str) else ""
-        out.append(f"<{url.strip()}|{label}>" if label else f"<{url.strip()}>")
-    return out
-
-
-def extract_message_text(msg: dict) -> str:
-    # Always include `text` and `blocks`/`attachments`: PostHog's own alert templates put
-    # the headline in `text` and the values/details in blocks. Dedup so a string repeated
-    # across both (e.g. text == header block) shows up once.
-    pieces: list[str] = []
-    text = (msg.get("text") or "").strip()
-    if text:
-        pieces.append(text)
-
-    blocks = msg.get("blocks") or []
-    if text:
-        # A `rich_text` block is Slack's structured mirror of `text`. Flattening it drops
-        # mentions and emoji, yielding a near-duplicate the exact-match dedup below can't
-        # catch — skip it and let `text` (which keeps both) speak for that content.
-        blocks = [b for b in blocks if not (isinstance(b, dict) and b.get("type") == "rich_text")]
-    attachments = msg.get("attachments") or []
-    try:
-        pieces.extend(flatten_block_text(blocks))
-    except Exception:
-        logger.warning("slack_thread_block_flatten_failed", exc_info=True)
-    try:
-        pieces.extend(flatten_block_text(attachments))
-    except Exception:
-        logger.warning("slack_thread_attachment_flatten_failed", exc_info=True)
-
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for piece in pieces:
-        if piece and piece not in seen:
-            seen.add(piece)
-            deduped.append(piece)
-    return "\n".join(deduped)
 
 
 def resolve_bot_author_label(msg: dict) -> str:
@@ -640,7 +547,7 @@ def collect_thread_messages(
             SlackThreadMessage(
                 user=username,
                 user_id=user_id or "",
-                text=_resolve_and_decode(slack, integration, extract_message_text(msg)),
+                text=_resolve_and_decode(slack, integration, slack_message_to_text(msg)),
                 ts=msg.get("ts") or "",
                 files_json=encode_slack_file_refs(parse_slack_file_refs(msg.get("files"))),
             )

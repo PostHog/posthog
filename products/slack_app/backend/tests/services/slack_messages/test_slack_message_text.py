@@ -1,0 +1,193 @@
+from parameterized import parameterized
+
+from products.slack_app.backend.services.slack_message_text import slack_message_to_text
+
+
+def _section(text: str) -> dict:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+
+
+def _rich_text(*parts: dict) -> dict:
+    return {"type": "rich_text", "elements": list(parts)}
+
+
+def _rich_section(*elements: dict) -> dict:
+    return {"type": "rich_text_section", "elements": list(elements)}
+
+
+class TestSlackMessageToText:
+    @parameterized.expand(
+        [
+            ("text_only_no_blocks", {"text": "hello world"}, "hello world"),
+            (
+                "text_and_block_with_extra_detail_combines",
+                {
+                    "text": "🔴 Alert firing",
+                    "blocks": [
+                        {"type": "header", "text": {"type": "plain_text", "text": "🔴 Alert firing"}},
+                        _section("value 42 exceeded threshold 10"),
+                    ],
+                },
+                "🔴 Alert firing\nvalue 42 exceeded threshold 10",
+            ),
+            ("blocks_only", {"text": "", "blocks": [_section("real content")]}, "real content"),
+            ("whitespace_text_treated_as_empty", {"text": "   ", "blocks": [_section("real content")]}, "real content"),
+            (
+                "dedupes_repeats_across_text_and_blocks",
+                {"text": "duplicated", "blocks": [_section("duplicated"), _section("different")]},
+                "duplicated\ndifferent",
+            ),
+            (
+                # A human message carries a rich_text mirror of `text`, which must not reach the agent twice.
+                "rich_text_mirror_of_text_is_skipped",
+                {
+                    "text": "never seen it work :joy: cc <@UCLEO>",
+                    "blocks": [
+                        _rich_text(
+                            _rich_section(
+                                {"type": "text", "text": "never seen it work "},
+                                {"type": "emoji", "name": "joy"},
+                                {"type": "text", "text": " cc "},
+                                {"type": "user", "user_id": "UCLEO"},
+                            )
+                        ),
+                        _section("value 42"),
+                    ],
+                },
+                "never seen it work :joy: cc <@UCLEO>\nvalue 42",
+            ),
+            (
+                "rich_text_keeps_links_mentions_lists_quotes_and_code_when_text_empty",
+                {
+                    "text": "",
+                    "blocks": [
+                        _rich_text(
+                            _rich_section(
+                                {"type": "text", "text": "See "},
+                                {"type": "link", "url": "https://example.com/doc", "text": "the doc"},
+                                {"type": "text", "text": " and "},
+                                {"type": "link", "url": "https://example.com/raw"},
+                                {"type": "text", "text": ", "},
+                                {"type": "user", "user_id": "U1"},
+                                {"type": "text", "text": " in "},
+                                {"type": "channel", "channel_id": "C1"},
+                                {"type": "text", "text": " "},
+                                {"type": "broadcast", "range": "here"},
+                                {"type": "text", "text": "\n"},
+                            ),
+                            {
+                                "type": "rich_text_list",
+                                "style": "bullet",
+                                "elements": [
+                                    _rich_section({"type": "text", "text": "first"}),
+                                    _rich_section({"type": "text", "text": "second"}),
+                                ],
+                            },
+                            {
+                                "type": "rich_text_list",
+                                "style": "ordered",
+                                "indent": 1,
+                                "elements": [_rich_section({"type": "text", "text": "nested step"})],
+                            },
+                            {"type": "rich_text_quote", "elements": [{"type": "text", "text": "quoted\nlines"}]},
+                            {"type": "rich_text_preformatted", "elements": [{"type": "text", "text": "x = 1"}]},
+                        )
+                    ],
+                },
+                "See <https://example.com/doc|the doc> and <https://example.com/raw>, <@U1> in <#C1> <!here>\n"
+                "• first\n• second\n  1. nested step\n> quoted\n> lines\n```\nx = 1\n```",
+            ),
+            (
+                "card_buttons_keep_urls_and_labels",
+                {
+                    "text": "Bad rating View details button Retry button",
+                    "blocks": [
+                        _section("Bad rating"),
+                        {"type": "divider"},
+                        {
+                            "type": "actions",
+                            "elements": [
+                                {
+                                    "type": "button",
+                                    "text": {"type": "plain_text", "text": "View details"},
+                                    "url": "https://example.com/details/abc",
+                                },
+                                {"type": "button", "url": "mailto:someone@example.com"},
+                                {"type": "button", "text": {"type": "plain_text", "text": "Retry"}, "action_id": "r"},
+                                {"type": "static_select", "action_id": "pick", "options": []},
+                            ],
+                        },
+                    ],
+                },
+                "Bad rating View details button Retry button\nBad rating\n"
+                "<https://example.com/details/abc|View details>\n<mailto:someone@example.com>\n[Retry]",
+            ),
+            (
+                "section_fields_accessory_context_and_image",
+                {
+                    "blocks": [
+                        {
+                            "type": "section",
+                            "text": {"type": "mrkdwn", "text": "New report"},
+                            "fields": [{"type": "mrkdwn", "text": "*Value:* 42"}],
+                            "accessory": {
+                                "type": "overflow",
+                                "options": [
+                                    {"text": {"type": "plain_text", "text": "Open"}, "url": "https://example.com/r/7"},
+                                    {"text": {"type": "plain_text", "text": "Mute"}, "value": "mute"},
+                                ],
+                            },
+                        },
+                        {
+                            "type": "context",
+                            "elements": [
+                                {"type": "image", "image_url": "https://example.com/i.png", "alt_text": "logo"},
+                                {"type": "mrkdwn", "text": "service: web"},
+                            ],
+                        },
+                        {"type": "image", "image_url": "https://example.com/chart.png", "alt_text": "Signups chart"},
+                    ]
+                },
+                "New report\n*Value:* 42\n<https://example.com/r/7|Open>\n<https://example.com/i.png|logo>\n"
+                "service: web\n<https://example.com/chart.png|Signups chart>",
+            ),
+            (
+                "legacy_attachment_renders_every_part_and_skips_fallback",
+                {
+                    "text": "",
+                    "attachments": [
+                        {
+                            "fallback": "Build 3 failed",
+                            "pretext": "CI report",
+                            "title": "Build 3 failed",
+                            "title_link": "https://example.com/build/3",
+                            "text": "2 tests failed",
+                            "fields": [{"title": "Branch", "value": "main"}, {"title": "Owner"}],
+                            "actions": [{"type": "button", "text": "Rerun", "url": "https://example.com/rerun/3"}],
+                            "footer": "example-ci",
+                        }
+                    ],
+                },
+                "CI report\n<https://example.com/build/3|Build 3 failed>\n2 tests failed\nBranch: main\nOwner\n"
+                "<https://example.com/rerun/3|Rerun>\nexample-ci",
+            ),
+            (
+                "legacy_attachment_with_only_fallback",
+                {"attachments": [{"fallback": "PostHog alert: signups dropped week over week"}]},
+                "PostHog alert: signups dropped week over week",
+            ),
+            (
+                "unknown_block_type_falls_back_to_its_text",
+                {"blocks": [{"type": "future_block", "title": {"type": "plain_text", "text": "Still readable"}}]},
+                "Still readable",
+            ),
+            (
+                "malformed_blocks_and_attachments_are_ignored",
+                {"text": "", "blocks": [None, "x", 12345, {"type": "section"}], "attachments": [None, 7]},
+                "",
+            ),
+            ("missing_keys_returns_empty", {}, ""),
+        ]
+    )
+    def test_renders_message(self, _name: str, msg: dict, expected: str) -> None:
+        assert slack_message_to_text(msg) == expected

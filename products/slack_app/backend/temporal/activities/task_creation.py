@@ -21,10 +21,10 @@ from products.slack_app.backend.logic.politeness import POLITE_REQUEST_REACTION,
 from products.slack_app.backend.logic.reply_suggestions import clear_open_suggestions
 from products.slack_app.backend.logic.thread_join import ThreadJoinDecision, decide_thread_join
 from products.slack_app.backend.models import ChatGPTAppsMode
+from products.slack_app.backend.services.slack_message_text import slack_message_to_text
 from products.slack_app.backend.services.slack_messages import (
     SlackThreadMessage,
     context_block,
-    extract_message_text,
     parse_slack_file_refs,
     post_slack_thread_reply,
     project_web_url,
@@ -845,7 +845,7 @@ def create_posthog_code_task_for_repo_activity(
     user_message_ts = event.get("ts")
     if user_message_ts:
         safe_react(slack.client, channel, user_message_ts, "eyes")
-        if is_polite_request(extract_message_text(event)):
+        if is_polite_request(slack_message_to_text(event)):
             safe_react(slack.client, channel, user_message_ts, POLITE_REQUEST_REACTION)
 
     from products.slack_app.backend.services.slack_messages import (  # noqa: PLC0415
@@ -857,7 +857,7 @@ def create_posthog_code_task_for_repo_activity(
     # `text` alone loses a mention whose words live in `blocks` or `attachments`, which is
     # how a request arrives from a Slack workflow or a client that posts rich text. The
     # thread and fork paths already read every source through this extractor.
-    user_text = decode_slack_event_text(slack, integration, extract_message_text(event))
+    user_text = decode_slack_event_text(slack, integration, slack_message_to_text(event))
     # Title is shown in PostHog Desktop's UI (task lists, PR titles) where the
     # labeled `<@U…|name>` form would render as literal noise; the description
     # keeps the labeled form so the agent can echo tokens back as real pings.
