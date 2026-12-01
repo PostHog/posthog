@@ -124,8 +124,9 @@ def clickhouse_error_type(e: Exception) -> str:
 
 CSV_ROW_NUMBER_PATTERN = re.compile(r"\(at row ([0-9]{1,19})\)")
 INVALID_BASE64_DECODE_MESSAGE = (
-    "A value passed to `base64Decode` isn't valid base64. Use `tryBase64Decode` to get an empty string "
-    "for invalid values, or add the missing `=` padding to the input."
+    "A value passed to `base64Decode` isn't valid base64. Check that it has `=` padding and only base64 "
+    "characters. For URL-safe base64, replace `-` with `+` and `_` with `/` first. To get an empty string "
+    "for invalid values instead, use `tryBase64Decode`."
 )
 _ACRONYM_BOUNDARY = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _WORD_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
@@ -191,8 +192,14 @@ _PARQUET_V3_READER_THRIFT_ERROR = "Failed to parse Parquet Thrift metadata"
 _PARQUET_V3_READER_THRIFT_ERROR_CODES = ("INCORRECT_DATA", "CANNOT_EXTRACT_TABLE_STRUCTURE")
 
 
+_INVALID_BASE64_DECODE = re.compile(r"(?:^|DB::Exception:\s*)Invalid base64Decode value\b")
+
+
 def _is_invalid_base64_decode_error(code_name: str, message: str) -> bool:
-    return code_name == "INCORRECT_DATA" and "Invalid base64Decode value" in message
+    # ClickHouse appends the failing expression after "while executing", string literals included,
+    # so only the text before it can show the cause.
+    cause, _, _ = message.partition("while executing")
+    return code_name == "INCORRECT_DATA" and _INVALID_BASE64_DECODE.search(cause) is not None
 
 
 def _is_unparseable_parquet_metadata_error(code_name: str, message: str) -> bool:
@@ -575,8 +582,6 @@ class CHQueryErrorMalformedCsvRow(ExposedCHQueryError):
 
 
 class CHQueryErrorInvalidBase64Decode(ExposedCHQueryError):
-    """A query called base64Decode on a value that is not valid base64."""
-
     pass
 
 

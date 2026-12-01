@@ -511,8 +511,9 @@ class TestWrapClickhouseQueryError:
 
         assert isinstance(wrapped, CHQueryErrorInvalidBase64Decode)
         assert wrapped.message == (
-            "A value passed to `base64Decode` isn't valid base64. Use `tryBase64Decode` to get an empty string "
-            "for invalid values, or add the missing `=` padding to the input."
+            "A value passed to `base64Decode` isn't valid base64. Check that it has `=` padding and only base64 "
+            "characters. For URL-safe base64, replace `-` with `+` and `_` with `/` first. To get an empty string "
+            "for invalid values instead, use `tryBase64Decode`."
         )
         assert "private" not in wrapped.message
         assert wrapped.code == 117
@@ -521,12 +522,22 @@ class TestWrapClickhouseQueryError:
         assert classify_query_error(raw) == QueryErrorCategory.USER_ERROR
         assert classify_query_error(wrapped) == QueryErrorCategory.USER_ERROR
 
-    def test_incorrect_data_from_a_query_that_calls_base64decode_stays_internal(self) -> None:
-        raw = ServerException(
-            "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
-            "while executing 'FUNCTION base64Decode(private-property)'",
-            code=117,
-        )
+    @parameterized.expand(
+        [
+            (
+                "function_name_in_query_context",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION base64Decode(private-property)'",
+            ),
+            (
+                "phrase_in_a_query_literal",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION concat('DB::Exception: Invalid base64Decode value (', private-property)'",
+            ),
+        ]
+    )
+    def test_incorrect_data_that_is_not_a_base64_failure_stays_internal(self, _name: str, message: str) -> None:
+        raw = ServerException(message, code=117)
 
         wrapped = wrap_clickhouse_query_error(raw)
 
