@@ -1324,6 +1324,8 @@ def _complete_run(run_signal: ExportSignalMessage, post_load_result: PostLoadRes
     """Mark the job completed, then start the DuckLake registration and post-import workflows."""
     report_phase("finalize")
     if run_signal.sink_id is not None:
+        # Post-load can outlast the connection's idle timeout.
+        close_old_connections()
         # Another sink may complete the job, and it needs this result to start the workflows.
         save_post_load_result(
             job_id=run_signal.job_id,
