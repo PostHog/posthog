@@ -374,6 +374,12 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # Deterministic IAM config problem; retrying can't grant the permission. Matched on the
             # stable permission name, not the volatile project/location/connection id.
             "bigquery.connections.use": "BigQuery denied access to a BigQuery connection that a table or view being synced depends on (used for federated queries or external/BigLake tables). Please grant your service account the bigquery.connections.use permission (for example the BigQuery Connection User role) on that connection, then reconnect the source.",
+            # An external table backed by a Google Sheet or Drive file fails with "Access Denied:
+            # BigQuery BigQuery: Permission denied while getting Drive credentials" when the file is
+            # not shared with the service account. We already request the Drive scope
+            # (`BIGQUERY_SCOPES`), so the fix is Drive sharing, not an IAM role. Keep this key above
+            # "Access Denied:" or the customer is told to grant Data Viewer, which can't share a file.
+            "Permission denied while getting Drive credentials": "BigQuery couldn't read a table backed by a Google Sheet or Google Drive file because that file isn't shared with your service account. Share the file with your service account's email address (Viewer access is enough), or stop syncing that table, then reconnect the source.",
             # BigQuery prefixes every IAM/permission failure with "Access Denied:" — e.g.
             # "Access Denied: Table <id>: Permission bigquery.tables.getData denied on table <id>
             # (or it may not exist).". The matched string above only covers the REST client's

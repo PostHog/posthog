@@ -150487,6 +150487,16 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * Exact release name (app or service name).
+     * @minLength 1
+     */
+    project?: string;
+    /**
+     * Exact release version.
+     * @minLength 1
+     */
+    version?: string;
     };
 
     export type ErrorTrackingSpikeEventsListParams = {
