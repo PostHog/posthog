@@ -48,7 +48,7 @@ async def collect_replay_count_metrics(input: ReplayCountMetricsInput) -> None:
 
     tag_queries(product=Product.REPLAY, feature=Feature.QUERY, name="replay_count_metrics")
 
-    scheduled_hour = activity.info().scheduled_time.replace(minute=0, second=0, microsecond=0)
+    scheduled_hour = input.scheduled_hour or activity.info().scheduled_time.replace(minute=0, second=0, microsecond=0)
     async with get_client() as client:
         rows = await client.read_query_as_jsonl(
             QUERY,

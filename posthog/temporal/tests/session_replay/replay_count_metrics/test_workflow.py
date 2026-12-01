@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import temporalio.worker
 from temporalio import activity
@@ -43,17 +43,46 @@ async def test_workflow_calls_activity():
 
 
 @pytest.mark.asyncio
+async def test_workflow_uses_scheduled_start_time() -> None:
+    scheduled_time = datetime.fromisoformat("2026-01-02T10:02:00+00:00")
+    info = MagicMock(search_attributes={"TemporalScheduledStartTime": [scheduled_time]})
+
+    with (
+        patch("posthog.temporal.session_replay.replay_count_metrics.workflow.workflow.info", return_value=info),
+        patch(
+            "posthog.temporal.session_replay.replay_count_metrics.workflow.get_scheduled_start_time",
+            return_value=scheduled_time,
+        ),
+        patch(
+            "posthog.temporal.session_replay.replay_count_metrics.workflow.workflow.execute_activity",
+            new_callable=AsyncMock,
+        ) as execute_activity,
+    ):
+        await ReplayCountMetricsWorkflow().run(ReplayCountMetricsInput())
+
+    assert execute_activity.call_args.args[1].scheduled_hour == datetime.fromisoformat("2026-01-02T10:00:00+00:00")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "scheduled_at,window_start,window_end",
+    "scheduled_at,workflow_hour,window_start,window_end",
     [
-        ("2026-01-02T10:00:00+00:00", "2026-01-02T08:55:00+00:00", "2026-01-02T09:55:00+00:00"),
-        ("2026-01-02T10:04:59+00:00", "2026-01-02T08:55:00+00:00", "2026-01-02T09:55:00+00:00"),
-        ("2026-01-02T11:00:00+00:00", "2026-01-02T09:55:00+00:00", "2026-01-02T10:55:00+00:00"),
-        ("2026-01-02T00:02:00+00:00", "2026-01-01T22:55:00+00:00", "2026-01-01T23:55:00+00:00"),
+        ("2026-01-02T10:00:00+00:00", None, "2026-01-02T08:55:00+00:00", "2026-01-02T09:55:00+00:00"),
+        ("2026-01-02T10:04:59+00:00", None, "2026-01-02T08:55:00+00:00", "2026-01-02T09:55:00+00:00"),
+        ("2026-01-02T11:00:00+00:00", None, "2026-01-02T09:55:00+00:00", "2026-01-02T10:55:00+00:00"),
+        ("2026-01-02T00:02:00+00:00", None, "2026-01-01T22:55:00+00:00", "2026-01-01T23:55:00+00:00"),
+        (
+            "2026-01-02T11:01:00+00:00",
+            "2026-01-02T10:00:00+00:00",
+            "2026-01-02T08:55:00+00:00",
+            "2026-01-02T09:55:00+00:00",
+        ),
     ],
 )
 @pytest.mark.parametrize("attempt", [1, 2])
-async def test_activity_pushes_metrics(scheduled_at: str, window_start: str, window_end: str, attempt: int) -> None:
+async def test_activity_pushes_metrics(
+    scheduled_at: str, workflow_hour: str | None, window_start: str, window_end: str, attempt: int
+) -> None:
     mock_row = {
         "all_recordings": 1000,
         "mobile_recordings": 200,
@@ -80,7 +109,10 @@ async def test_activity_pushes_metrics(scheduled_at: str, window_start: str, win
     ):
         from posthog.temporal.session_replay.replay_count_metrics.activities import collect_replay_count_metrics
 
-        await environment.run(collect_replay_count_metrics, ReplayCountMetricsInput())
+        await environment.run(
+            collect_replay_count_metrics,
+            ReplayCountMetricsInput(scheduled_hour=datetime.fromisoformat(workflow_hour) if workflow_hour else None),
+        )
 
     query = mock_client.read_query_as_jsonl.call_args.args[0]
     assert "now()" not in query
