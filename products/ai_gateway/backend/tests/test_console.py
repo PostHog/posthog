@@ -115,6 +115,21 @@ class TestAIGatewayConsole(BaseTest):
         assert "Find an organization" in content
         get_org_spend.assert_not_called()
 
+    def test_the_organization_wallet_refuses_a_period_it_does_not_offer(self) -> None:
+        with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
+            content = self.client.get(self._organization_wallet_url(), {"period": "all-time"}).content.decode()
+
+        assert "Select a valid choice" in content
+        get_org_spend.assert_not_called()
+
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_the_organization_wallet_reads_an_empty_period_as_the_last_30_days(self) -> None:
+        spend = OrgSpend(balance_usd="0", spend_usd="0", free_usd="0", products=[], truncated=False)
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=spend) as get_org_spend:
+            self.client.get(self._organization_wallet_url(), {"period": ""})
+
+        get_org_spend.assert_called_once_with(str(self.organization.pk), date(2026, 2, 14), date(2026, 3, 16))
+
     def test_the_organization_wallet_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
         self.control_plane_flag.return_value = False
         with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:

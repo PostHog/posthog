@@ -356,11 +356,7 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
             ),
             Stats(
                 items=(
-                    Stat(
-                        label="Balance",
-                        value=_usd(wallet.balance_usd),
-                        tone=Tone.DESTRUCTIVE if wallet.balance_usd < 0 else None,
-                    ),
+                    Stat(label="Balance", value=_usd(wallet.balance_usd)),
                     Stat(label="Charged", value=_usd(wallet.charged_usd)),
                     Stat(label="Free allocation used", value=_usd(wallet.free_usd)),
                 )
