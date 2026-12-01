@@ -25,6 +25,7 @@ from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.utils import generate_random_token_personal
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
+from products.cdp.backend.filters import compile_filters_bytecode
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.messaging.backend.facade.categories import create_category
@@ -45,6 +46,8 @@ from products.workflows.backend.services.customerio_import.images import CUSTOME
 from products.workflows.backend.services.customerio_import.segments import segment_cohort_filters
 from products.workflows.backend.services.customerio_import.translator import _json_with_liquid, translate_campaign
 from products.workflows.backend.services.email_images import file_name
+
+from common.hogvm.python.execute import execute_bytecode
 
 
 def _encode(condition: list[dict[str, Any]]) -> str:
@@ -621,6 +624,25 @@ class TestCustomerioCampaignTranslation(BaseTest):
         assert [action["id"] for action in translated.workflow["actions"]] == ["trigger_node", "cio_3", "cio_4"]
         assert all(note.step_id != "cio_2" for note in translated.notes)
 
+    @parameterized.expand(
+        [
+            ("text in another case", {"field": "country", "operator": "eq", "value": "de"}, {"country": "DE"}, True),
+            ("other text", {"field": "country", "operator": "eq", "value": "de"}, {"country": "FR"}, False),
+            ("number stored as a float", {"field": "seats", "operator": "eq", "value": "5"}, {"seats": 5.0}, True),
+            ("boolean", {"field": "beta", "operator": "eq", "value": "true"}, {"beta": True}, True),
+            ("null as text, property missing", {"field": "plan", "operator": "eq", "value": "null"}, {}, False),
+            ("not null as text, property missing", {"field": "plan", "operator": "!eq", "value": "null"}, {}, True),
+            ("not text, property missing", {"field": "plan", "operator": "!eq", "value": "pro"}, {}, True),
+        ]
+    )
+    def test_imported_person_conditions_match_at_runtime(
+        self, _name: str, leaf: dict[str, Any], properties: dict[str, Any], expected: bool
+    ) -> None:
+        filters = conditions.translate_condition([{"type": "attribute", **leaf}], {}).properties
+        bytecode = compile_filters_bytecode({"properties": list(filters)}, self.team)["bytecode"]
+
+        assert execute_bytecode(bytecode, {"person": {"properties": properties}}).result is expected
+
 
 class TestCustomerioConditions(SimpleTestCase):
     @parameterized.expand(
@@ -633,7 +655,12 @@ class TestCustomerioConditions(SimpleTestCase):
             (
                 "number",
                 {"type": "attribute", "field": "seats", "operator": "eq", "value": "5"},
-                [{"key": "seats", "operator": "regex", "type": "person", "value": "^5$"}],
+                [{"key": "seats", "operator": "exact", "type": "person", "value": "5"}],
+            ),
+            (
+                "null as text",
+                {"type": "attribute", "field": "plan", "operator": "eq", "value": "null"},
+                [{"key": "plan", "operator": "exact", "type": "person", "value": "null"}],
             ),
             (
                 "empty value",

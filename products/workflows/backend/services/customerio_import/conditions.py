@@ -179,11 +179,16 @@ def property_filters(leaf: dict[str, Any], property_type: str, *, negate: bool =
 def _ignoring_case(item: dict[str, Any]) -> dict[str, Any]:
     # Customer.io compares attribute values without case, and saves "DE" as "de".
     value = item.get("value")
-    # The workflow runtime never matches a pattern against an empty value, so an empty one stays a plain comparison.
-    if item["operator"] not in ("exact", "is_not") or not isinstance(value, str) or not value:
+    if item["operator"] not in ("exact", "is_not") or not isinstance(value, str) or not _compared_without_case(value):
         return item
     pattern = "".join(_any_case(character) for character in value)
     return {**item, "operator": "regex" if item["operator"] == "exact" else "not_regex", "value": f"^{pattern}$"}
+
+
+def _compared_without_case(value: str) -> bool:
+    # A value without letters, such as a number or a date, keeps the runtime's numeric and date comparison.
+    # A pattern reads a missing property as the text "null", so the word null stays a plain comparison too.
+    return value.lower() != value.upper() and value.lower() != "null"
 
 
 def _any_case(character: str) -> str:
