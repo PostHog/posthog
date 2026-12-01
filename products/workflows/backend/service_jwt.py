@@ -42,7 +42,7 @@ WORKFLOW_MESSAGE_OPT_OUT_PURPOSE = ScopedServiceJwtPurpose(
 )
 
 # Its own key, for the same narrowest-scope reason as WORKFLOW_SCOUT_RUN_PURPOSE.
-WORKFLOW_SLACK_DM_TEAM_MEMBER_PURPOSE = ScopedServiceJwtPurpose(
+WORKFLOW_SLACK_DM_TEAM_MEMBER_PURPOSE: ScopedServiceJwtPurpose = ScopedServiceJwtPurpose(
     audience=PosthogJwtAudience.WORKFLOW_SLACK_DM_TEAM_MEMBER,
     settings_name="WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS",
 )

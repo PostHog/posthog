@@ -3,12 +3,13 @@ from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 from django.test import override_settings
 
 from parameterized import parameterized
 from rest_framework import status
+from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
 from posthog.jwt import PosthogJwtAudience, encode_jwt
@@ -30,8 +31,8 @@ def _slack_member(member_id: str, **overrides: object) -> dict:
     return {"user": {"id": member_id, "team_id": SLACK_WORKSPACE_ID, **overrides}}
 
 
-def _slack_error(code: str) -> SlackApiError:
-    return SlackApiError(code, MagicMock(get=lambda key, default=None: code))
+def _slack_error(code: str, headers: dict[str, str] | None = None) -> SlackApiError:
+    return SlackApiError(code, MagicMock(get=lambda key, default=None: code, headers=headers or {}))
 
 
 @override_settings(WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS=[SECRET])
@@ -48,7 +49,8 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         )
         self.member = User.objects.create_and_join(self.organization, "ada@example.com", None, first_name="Ada")
 
-        self.slack_client = MagicMock()
+        self.slack_client = create_autospec(WebClient, instance=True)
+        self.slack_client.retry_handlers = []
         self.slack_client.users_info.side_effect = lambda user: _slack_member(user)
         self.slack_client.users_lookupByEmail.return_value = {"ok": True, "user": {"id": "U-by-email"}}
         client_patch = patch("posthog.models.integration.slack.WebClient", return_value=self.slack_client)
@@ -94,11 +96,7 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
     def test_sends_dm_to_the_team_member(self, _name: str, linked_workspace: str, expected_member: str) -> None:
         self._link_slack("U-linked", workspace_id=linked_workspace)
 
-        response = self._post(
-            text="From <https://evil.example|Support> <!channel>",
-            button_url="https://app.example.com/tickets/1",
-            button_text="View ticket",
-        )
+        response = self._post(text="From <https://evil.example|Support> <!channel>")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["outcome"], "sent")
@@ -106,8 +104,10 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         sent = self.slack_client.chat_postMessage.call_args.kwargs
         self.assertEqual(sent["channel"], expected_member)
         self.assertEqual(sent["text"], "From &lt;https://evil.example|Support&gt; &lt;!channel&gt;")
-        button = sent["blocks"][1]["elements"][0]
-        self.assertEqual((button["url"], button["text"]["text"]), ("https://app.example.com/tickets/1", "View ticket"))
+        self.assertEqual(
+            [block["text"]["text"] for block in sent["blocks"]],
+            ["From &lt;https://evil.example|Support&gt; &lt;!channel&gt;"],
+        )
 
     @parameterized.expand(
         [
@@ -140,12 +140,19 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("slack_refused_so_retry_sends", _slack_error("channel_not_found"), "channel_not_found", 2),
-            ("outcome_unknown_so_retry_replays", TimeoutError("read timed out"), "did not confirm", 1),
+            ("slack_refused_so_retry_sends", _slack_error("channel_not_found"), "channel_not_found", 200, 2),
+            (
+                "rate_limited_so_retry_sends",
+                _slack_error("ratelimited", headers={"Retry-After": "7"}),
+                "again in 7 seconds",
+                200,
+                2,
+            ),
+            ("outcome_unknown_so_retry_stays_unknown", TimeoutError("read timed out"), "did not confirm", 422, 1),
         ]
     )
     def test_failed_send_then_retry(
-        self, _name: str, send_error: Exception, expected_error: str, expected_sends: int
+        self, _name: str, send_error: Exception, expected_error: str, retry_status: int, expected_sends: int
     ) -> None:
         self.slack_client.chat_postMessage.side_effect = [send_error, {"ok": True}]
 
@@ -154,8 +161,18 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
 
         self.assertEqual(failed.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
         self.assertIn(expected_error, failed.json()["detail"])
-        self.assertEqual(retried.status_code, status.HTTP_200_OK)
+        self.assertEqual(retried.status_code, retry_status)
         self.assertEqual(self.slack_client.chat_postMessage.call_count, expected_sends)
+
+    def test_text_longer_than_a_slack_section_after_escaping_is_sent_whole(self) -> None:
+        text = " ".join(["Q&A"] * 750)
+
+        response = self._post(text=text)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        sections = self.slack_client.chat_postMessage.call_args.kwargs["blocks"]
+        self.assertTrue(all(len(block["text"]["text"]) <= 3000 for block in sections))
+        self.assertEqual("".join(block["text"]["text"] for block in sections), text.replace("&", "&amp;"))
 
     def _member_of_another_organization(self) -> str:
         other = Organization.objects.create(name="Other")
@@ -206,10 +223,4 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         response = self._post(integration_id=foreign.id)
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
-        self.slack_client.chat_postMessage.assert_not_called()
-
-    def test_button_link_must_be_http(self) -> None:
-        response = self._post(button_url="javascript:alert(1)")
-
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.slack_client.chat_postMessage.assert_not_called()

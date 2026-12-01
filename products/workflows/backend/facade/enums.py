@@ -282,3 +282,8 @@ class AdventCalendarOption(LabeledStrEnum):
     LIGHT = "light", "Light mode"
     COFFEE = "coffee", "Coffee"
     TEA = "tea", "Tea"
+
+
+class TeamMemberSlackDmOutcome(StrEnum):
+    SENT = "sent"
+    SKIPPED = "skipped"

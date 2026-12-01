@@ -7,15 +7,11 @@ controls therefore cannot point the PostHog bot at an arbitrary person in the Sl
 
 import uuid
 import hashlib
-from urllib.parse import urlparse
-
-from django.db import models
 
 import redis
 import structlog
 from slack_sdk.errors import SlackApiError
 
-from posthog.dataclasses import frozen
 from posthog.egress.slack.client import SlackWebClient
 from posthog.models.integration import Integration, SlackIntegration
 from posthog.models.organization import OrganizationMembership
@@ -26,44 +22,30 @@ from posthog.redis import get_client
 from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.user_permissions import user_can_access_team
 
+from products.workflows.backend.facade.contracts import (
+    TeamMemberSlackDm,
+    TeamMemberSlackDmInFlight,
+    TeamMemberSlackDmIntegrationNotFound,
+    TeamMemberSlackDmResult,
+    TeamMemberSlackDmUndeliverable,
+)
+from products.workflows.backend.facade.enums import TeamMemberSlackDmOutcome
+
 logger = structlog.get_logger(__name__)
 
-# A reservation only has to outlive one request. A worker killed mid-send frees the step this many
-# seconds later.
-_IN_FLIGHT_TTL_SECONDS = 30
+_SLACK_CALL_TIMEOUT_SECONDS = 5
+_IN_FLIGHT_TTL_SECONDS = 6 * _SLACK_CALL_TIMEOUT_SECONDS
+_SLACK_SECTION_LIMIT = 3000
 # A step can be dispatched again long after its first attempt, for example when a worker dies before
 # it records the result, so a sent message stays replayable for a day.
 _SENT_TTL_SECONDS = 24 * 60 * 60
 _IN_FLIGHT_PREFIX = "inflight:"
 _SENT_PREFIX = "sent:"
-
-
-class TeamMemberSlackDmOutcome(models.TextChoices):
-    SENT = "sent", "Sent"
-    SKIPPED = "skipped", "Skipped"
-
-
-@frozen
-class TeamMemberSlackDm:
-    recipient: str
-    text: str
-    button_url: str = ""
-    button_text: str = ""
-
-
-@frozen
-class TeamMemberSlackDmResult:
-    outcome: TeamMemberSlackDmOutcome
-    detail: str
-    slack_user_id: str | None = None
-
-
-class TeamMemberSlackDmUndeliverable(Exception):
-    """The message cannot reach the recipient. The text goes verbatim to the workflow logs."""
-
-
-class TeamMemberSlackDmInFlight(Exception):
-    """Another attempt of the same workflow step is still sending this message."""
+_UNCONFIRMED_PREFIX = "unconfirmed:"
+_UNCONFIRMED_DETAIL = (
+    "Slack did not confirm the message, so the team member may or may not have it. "
+    "Check Slack before you run this step again."
+)
 
 
 class _SendOutcomeUnknown(Exception):
@@ -73,8 +55,15 @@ class _SendOutcomeUnknown(Exception):
 
 
 def send_team_member_slack_dm(
-    *, team: Team, integration: Integration, message: TeamMemberSlackDm, idempotency_key: str
+    *, team_id: int, integration_id: int, message: TeamMemberSlackDm, idempotency_key: str
 ) -> TeamMemberSlackDmResult:
+    team = Team.objects.filter(id=team_id).first()
+    integration = Integration.objects.filter(
+        id=integration_id, team_id=team_id, kind=Integration.IntegrationKind.SLACK
+    ).first()
+    if team is None or integration is None:
+        raise TeamMemberSlackDmIntegrationNotFound()
+
     # The worker retries a request whose response it never received. A Slack message cannot be
     # taken back, so the retry must not send a second one.
     client = get_client()
@@ -88,16 +77,15 @@ def send_team_member_slack_dm(
                 detail="The message was already sent.",
                 slack_user_id=held.removeprefix(_SENT_PREFIX),
             )
+        if held.startswith(_UNCONFIRMED_PREFIX):
+            raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL)
         raise TeamMemberSlackDmInFlight()
 
     try:
         slack_user_id = _deliver(team=team, integration=integration, message=message)
     except _SendOutcomeUnknown as exc:
-        client.set(key, f"{_SENT_PREFIX}{exc.slack_user_id}", ex=_SENT_TTL_SECONDS)
-        raise TeamMemberSlackDmUndeliverable(
-            "Slack did not confirm the message, so the team member may or may not have it. "
-            "Check Slack before you run this step again."
-        ) from exc
+        client.set(key, f"{_UNCONFIRMED_PREFIX}{exc.slack_user_id}", ex=_SENT_TTL_SECONDS)
+        raise TeamMemberSlackDmUndeliverable(_UNCONFIRMED_DETAIL) from exc
     except Exception:
         _release(client, key, token)
         raise
@@ -120,7 +108,9 @@ def _deliver(*, team: Team, integration: Integration, message: TeamMemberSlackDm
         return None
     user = _resolve_team_member(team, recipient)
 
-    slack = SlackIntegration(integration, source="workflows_slack_dm_team_member")
+    slack = SlackIntegration(
+        integration, source="workflows_slack_dm_team_member", timeout_seconds=_SLACK_CALL_TIMEOUT_SECONDS
+    )
     client = slack.client
     slack_user_id = _resolve_slack_member(slack, client, integration, user)
     if slack_user_id is None:
@@ -131,15 +121,17 @@ def _deliver(*, team: Team, integration: Integration, message: TeamMemberSlackDm
 
     # The text is rendered from workflow variables, which can carry customer-controlled values.
     # Escaping stops those from becoming disguised links or mentions in a message from the PostHog bot.
-    text = escape_slack_mrkdwn(message.text)
     try:
         client.chat_postMessage(
             channel=slack_user_id,
-            text=text,
-            blocks=_message_blocks(text=text, button_url=message.button_url, button_text=message.button_text),
+            text=escape_slack_mrkdwn(message.text),
+            blocks=[
+                {"type": "section", "text": {"type": "mrkdwn", "text": section}} for section in _sections(message.text)
+            ],
             unfurl_links=False,
         )
     except SlackApiError as exc:
+        _raise_if_rate_limited(exc)
         logger.warning("slack_dm_team_member_failed", team_id=team.id, error=_slack_error_code(exc))
         raise TeamMemberSlackDmUndeliverable(
             f"Slack refused the message ({_slack_error_code(exc) or 'unknown error'})."
@@ -191,6 +183,7 @@ def _resolve_slack_member(
             return None
         return member_id if slack.get_user_by_id(member_id) else None
     except SlackApiError as exc:
+        _raise_if_rate_limited(exc)
         if _slack_error_code(exc) == "missing_scope":
             raise TeamMemberSlackDmUndeliverable(
                 "PostHog cannot look up members in this Slack workspace. Reconnect Slack to give it the "
@@ -243,28 +236,25 @@ def _slack_error_code(exc: SlackApiError) -> str | None:
     return exc.response.get("error") if exc.response else None
 
 
+def _raise_if_rate_limited(exc: SlackApiError) -> None:
+    if _slack_error_code(exc) == "ratelimited":
+        retry_after = exc.response.headers.get("Retry-After", "a few")
+        raise TeamMemberSlackDmUndeliverable(
+            f"Slack is rate limiting PostHog in this workspace. Run the step again in {retry_after} seconds."
+        ) from exc
+
+
 def _display_name(user: User) -> str:
     return f"{user.first_name} {user.last_name}".strip() or user.email
 
 
-def is_valid_button_url(url: str) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-
-
-def _message_blocks(*, text: str, button_url: str, button_text: str) -> list[dict]:
-    blocks: list[dict] = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
-    if button_url:
-        blocks.append(
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": button_text or "Open"},
-                        "url": button_url,
-                    }
-                ],
-            }
-        )
-    return blocks
+def _sections(text: str) -> list[str]:
+    sections: list[str] = []
+    current = ""
+    for char in text:
+        escaped = escape_slack_mrkdwn(char)
+        if len(current) + len(escaped) > _SLACK_SECTION_LIMIT:
+            sections.append(current)
+            current = ""
+        current += escaped
+    return [*sections, current]

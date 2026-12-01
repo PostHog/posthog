@@ -7,19 +7,17 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.auth import InternalAPIUser
-from posthog.models import Team
-from posthog.models.integration import Integration
 
-from products.workflows.backend.facade.service_jwt import WORKFLOW_SLACK_DM_TEAM_MEMBER_PURPOSE
-from products.workflows.backend.presentation.views.workflow_step_auth import WorkflowStepJWTAuthentication
-from products.workflows.backend.services.slack_team_member_dm import (
+from products.workflows.backend.facade.contracts import (
     TeamMemberSlackDm,
     TeamMemberSlackDmInFlight,
-    TeamMemberSlackDmOutcome,
+    TeamMemberSlackDmIntegrationNotFound,
     TeamMemberSlackDmUndeliverable,
-    is_valid_button_url,
-    send_team_member_slack_dm,
 )
+from products.workflows.backend.facade.enums import TeamMemberSlackDmOutcome
+from products.workflows.backend.facade.service_jwt import WORKFLOW_SLACK_DM_TEAM_MEMBER_PURPOSE
+from products.workflows.backend.facade.slack_team_member_dm import send_team_member_slack_dm
+from products.workflows.backend.presentation.views.workflow_step_auth import WorkflowStepJWTAuthentication
 
 
 class WorkflowSlackTeamMemberMessageJWTAuthentication(WorkflowStepJWTAuthentication):
@@ -39,33 +37,14 @@ class WorkflowSlackTeamMemberMessageRequestSerializer(serializers.Serializer):
         max_length=3000,
         help_text="Message text in Slack mrkdwn. Slack allows 3000 characters in one section.",
     )
-    button_url = serializers.CharField(
-        max_length=3000,
-        required=False,
-        allow_blank=True,
-        default="",
-        help_text="Link that a button below the message opens. It must start with http:// or https://. Blank adds no button.",
-    )
-    button_text = serializers.CharField(
-        max_length=75,
-        required=False,
-        allow_blank=True,
-        default="",
-        help_text="Label of the button. Slack allows 75 characters.",
-    )
     idempotency_key = serializers.CharField(
         max_length=500, help_text="Stable identity of this workflow step execution."
     )
 
-    def validate_button_url(self, value: str) -> str:
-        if value and not is_valid_button_url(value):
-            raise serializers.ValidationError("The button link must start with http:// or https://.")
-        return value
-
 
 class WorkflowSlackTeamMemberMessageResponseSerializer(serializers.Serializer):
     outcome = serializers.ChoiceField(
-        choices=TeamMemberSlackDmOutcome.choices,
+        choices=[outcome.value for outcome in TeamMemberSlackDmOutcome],
         required=False,
         help_text="`sent` when the team member got the message, `skipped` when the recipient was blank.",
     )
@@ -115,27 +94,20 @@ class WorkflowSlackTeamMemberMessageViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        team = Team.objects.filter(id=team_id).first()
-        integration = Integration.objects.filter(
-            id=data["integration_id"], team_id=team_id, kind=Integration.IntegrationKind.SLACK
-        ).first()
-        if team is None or integration is None:
-            return _respond(
-                "The Slack workspace connection no longer exists. Select a connected Slack workspace.",
-                status.HTTP_404_NOT_FOUND,
-            )
-
         try:
             result = send_team_member_slack_dm(
-                team=team,
-                integration=integration,
+                team_id=team_id,
+                integration_id=data["integration_id"],
                 message=TeamMemberSlackDm(
                     recipient=data["recipient"],
                     text=data["text"],
-                    button_url=data["button_url"],
-                    button_text=data["button_text"],
                 ),
                 idempotency_key=data["idempotency_key"],
+            )
+        except TeamMemberSlackDmIntegrationNotFound:
+            return _respond(
+                "The Slack workspace connection no longer exists. Select a connected Slack workspace.",
+                status.HTTP_404_NOT_FOUND,
             )
         except TeamMemberSlackDmInFlight:
             return _respond("This Slack message is already being sent. Trying again.", status.HTTP_409_CONFLICT)
