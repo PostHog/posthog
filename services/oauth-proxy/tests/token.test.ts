@@ -706,6 +706,39 @@ describe('handleToken', () => {
         }
     })
 
+    it.each([
+        ['eu', 'https://eu.posthog.com/project/123', 'oauth-wag+jwt', [/^https:\/\/eu\.posthog\.com/]],
+        ['eu without a scheme', 'eu.posthog.com/project/123', 'oauth-wag+jwt', [/^https:\/\/eu\.posthog\.com/]],
+        [
+            'an ID-JAG naming eu',
+            'https://eu.posthog.com/project/123',
+            'oauth-id-jag+jwt',
+            [/^https:\/\/us\.posthog\.com/, /^https:\/\/eu\.posthog\.com/],
+        ],
+    ])('sends a workload grant for %s to the region its aud_tenant names', async (_name, audTenant, typ, expected) => {
+        mockKVGet(mockKV, () => Promise.resolve(null))
+        vi.stubGlobal(
+            'fetch',
+            vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }))
+        )
+        const encode = (value: object): string => btoa(JSON.stringify(value)).replace(/=+$/, '')
+        const assertion = `${encode({ typ, alg: 'ES256' })}.${encode({ aud_tenant: audTenant })}.signature`
+
+        await handleToken(
+            new Request('https://oauth.posthog.com/oauth/token/', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${assertion}`,
+            }),
+            mockKV,
+            {}
+        )
+
+        expect(vi.mocked(fetch).mock.calls.map((call) => String(call[0]))).toEqual(
+            expected.map((pattern) => expect.stringMatching(pattern))
+        )
+    })
+
     it('serves the upstream id_token unchanged when no signing key is configured', async () => {
         // The worker can be deployed before the secret exists.
         const clientHash = await hashKey('proxy_client_oidc')

@@ -16,8 +16,9 @@ import {
 import { preferClientError, proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
 import { reissueIdTokenInResponse } from '@/lib/token-response'
 import { duplicateParamError, errorResponse, findDuplicateParam } from '@/lib/validation'
+import { regionOfWorkloadGrant } from '@/lib/workload-grant'
 
-/** RFC 7523, which PostHog serves as the ID-JAG identity assertion exchange. */
+/** RFC 7523, which PostHog serves for ID-JAG identity assertions and Workload Authorization Grants. */
 const JWT_BEARER_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:jwt-bearer'
 
 // The proxy reads a form body with `.get()`, which returns the first value, while Django's
@@ -30,6 +31,7 @@ const SINGLE_VALUE_TOKEN_PARAMS = [
     'code_verifier',
     'refresh_token',
     'redirect_uri',
+    'assertion',
 ] as const
 
 /**
@@ -53,6 +55,7 @@ export async function handleToken(request: Request, kv: KVNamespace, env: Signin
     let code: string | null = null
     let codeVerifier: string | null = null
     let refreshToken: string | null = null
+    let assertion: string | null = null
 
     if (contentType.includes('application/json')) {
         try {
@@ -62,6 +65,7 @@ export async function handleToken(request: Request, kv: KVNamespace, env: Signin
             code = typeof json.code === 'string' ? json.code : null
             codeVerifier = typeof json.code_verifier === 'string' ? json.code_verifier : null
             refreshToken = typeof json.refresh_token === 'string' ? json.refresh_token : null
+            assertion = typeof json.assertion === 'string' ? json.assertion : null
         } catch {
             return errorResponse(
                 { error: 'invalid_request', error_description: 'Malformed JSON body' },
@@ -79,9 +83,10 @@ export async function handleToken(request: Request, kv: KVNamespace, env: Signin
         code = formParams.get('code')
         codeVerifier = formParams.get('code_verifier')
         refreshToken = formParams.get('refresh_token')
+        assertion = formParams.get('assertion')
     }
 
-    const params = { clientId, grantType, code, codeVerifier, refreshToken }
+    const params = { clientId, grantType, code, codeVerifier, refreshToken, assertion }
     const response = await routeToken(request, kv, body, params)
 
     if (grantType === JWT_BEARER_GRANT_TYPE) {
@@ -137,6 +142,7 @@ interface TokenParams {
     code: string | null
     codeVerifier: string | null
     refreshToken: string | null
+    assertion: string | null
 }
 
 /** A regional server names itself in `posthog_region` on each token it issues (posthog/api/oauth/views.py). */
@@ -192,7 +198,7 @@ async function proxyToRecordedRegion(
 }
 
 async function routeToken(request: Request, kv: KVNamespace, body: string, params: TokenParams): Promise<Response> {
-    const { clientId, grantType, code } = params
+    const { clientId, grantType, code, assertion } = params
     const clientIdPrefix = clientId?.slice(0, 8) ?? 'none'
 
     const rebuild = (): Request =>
@@ -206,6 +212,21 @@ async function routeToken(request: Request, kv: KVNamespace, body: string, param
     // (posthog/api/id_jag.py), so rewriting it to the regional id fails on EU. This grant needs
     // no rewrite: the assertion is the credential and no OAuth application is looked up.
     if (grantType === JWT_BEARER_GRANT_TYPE) {
+        // A Workload Authorization Grant names its project's URL in `aud_tenant`, so its host gives the region.
+        const grantRegion = regionOfWorkloadGrant(assertion)
+        if (grantRegion) {
+            const response = await proxyToRegion(rebuild(), grantRegion, '/oauth/token/')
+            console.info(
+                JSON.stringify({
+                    handler: 'token',
+                    grant_type: grantType,
+                    region_source: 'workload_grant_aud_tenant',
+                    resolved_region: grantRegion,
+                    status: response.status,
+                })
+            )
+            return response
+        }
         const { response, region } = await tryBothRegions(rebuild(), '/oauth/token/')
         console.info(
             JSON.stringify({
