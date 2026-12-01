@@ -317,8 +317,6 @@ export const sourceCatalogLogic = kea<sourceCatalogLogicType>([
                 const managed = Object.values(availableSources ?? {})
                     .filter((c) => !allowedSources || allowedSources.includes(c.name))
                     .flatMap((connector: SourceConfigResponseApi): CatalogItem[] => {
-                        // A flag-gated source renders as coming-soon ("Notify me") until the user
-                        // is in the rollout.
                         const status: HogFunctionTemplateStatus = isSourceConnectable(connector, featureFlags)
                             ? 'stable'
                             : 'coming_soon'

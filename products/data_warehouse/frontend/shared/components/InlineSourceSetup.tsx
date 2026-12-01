@@ -63,7 +63,6 @@ function InternalInlineSourceSetup({
     const [expanded, setExpanded] = useState(!featured)
     const [searchQuery, setSearchQuery] = useState('')
 
-    // Filter out sources this user cannot connect yet
     const availableConnectors = connectors.filter((c: SourceConfigResponseApi) => isSourceConnectable(c, featureFlags))
 
     // Resume an OAuth round-trip: an OAuth source redirects the whole page to the provider and

@@ -4,11 +4,6 @@ import { getSourceDisplayStatus } from 'scenes/data-pipelines/utils/nonHogFuncti
 
 import type { SourceConfigResponseApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
-/**
- * Whether this user can connect the source now. A source that is not connectable shows as
- * "Coming soon" in the catalog, and every other way into its connection form must refuse it too:
- * a link that names the source reaches the form without passing the catalog.
- */
 export function isSourceConnectable(
     source: Pick<SourceConfigResponseApi, 'featureFlag' | 'unreleasedSource'>,
     featureFlags: FeatureFlagsSet

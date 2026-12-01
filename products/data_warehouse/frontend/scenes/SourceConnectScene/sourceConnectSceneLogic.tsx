@@ -395,8 +395,6 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                 )
             },
         ],
-        // This page opens from a link that names the source, so the catalog's "Coming soon" state
-        // never stood between the user and the form.
         sourceUnavailable: [
             (s) => [s.sourceConfig, s.featureFlags],
             (sourceConfig: SourceConfigResponseApi | null, featureFlags: FeatureFlagsSet): boolean =>

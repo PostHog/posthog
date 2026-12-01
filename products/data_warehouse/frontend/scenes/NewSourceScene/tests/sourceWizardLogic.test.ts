@@ -443,7 +443,7 @@ describe('sourceWizardLogic', () => {
 
             expect(logic.values.currentStep).toEqual(expectedStep)
             expect(logic.values.selectedConnector?.name ?? null).toEqual(expectedConnector)
-            expect(infoToast).toHaveBeenCalledTimes(flagOn ? 0 : 1)
+            expect(router.values.searchParams.kind).toEqual(flagOn ? 'GatedSource' : undefined)
         } finally {
             unmount()
             infoToast.mockRestore()
