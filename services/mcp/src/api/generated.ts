@@ -59337,22 +59337,37 @@ export namespace Schemas {
       readonly user_access_level: string | null;
     }
 
+    export interface FileSystemAgentPreviewItem {
+      id?: string;
+      /** @maxLength 100 */
+      type?: string;
+      /**
+         * @maxLength 100
+         * @nullable
+         */
+      ref?: string | null;
+      /** Workspace-authored file path, limited to 256 characters. */
+      readonly path: string;
+      /** @nullable */
+      readonly last_viewed_at: string | null;
+    }
+
     export interface FileSystemAgentRecentsPreview {
       /**
-         * Time the existing MCP trace data was last refreshed. Null means no snapshot is ready.
+         * Time the authenticated agent access records were read. Null means records could not be read.
          * @nullable
          */
       agent_history_checked_at: string | null;
-      /** Recent items from recorded browser views. */
-      browser_recents: FileSystem[];
-      /** Recent items from recorded browser and agent views. */
-      combined_recents: FileSystem[];
-      /** Frequent browser items for the control variant. */
-      frequent: FileSystem[];
-      /** Frequent items from browser and agent use days. */
-      combined_frequent: FileSystem[];
+      /** Recent browser items. */
+      browser_recents: FileSystemAgentPreviewItem[];
+      /** Recent browser and agent items. */
+      combined_recents: FileSystemAgentPreviewItem[];
+      /** Frequent browser items. */
+      frequent: FileSystemAgentPreviewItem[];
+      /** Frequent browser and agent items. */
+      combined_frequent: FileSystemAgentPreviewItem[];
       /**
-         * Latest recorded agent access for the current user and project, if one exists.
+         * Latest agent access among the displayed, accessible items, if one exists.
          * @nullable
          */
       latest_agent_access_at: string | null;

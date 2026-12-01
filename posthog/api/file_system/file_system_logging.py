@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Optional, cast
 
 from django.conf import settings
+from django.db.models import Q
 from django.http import HttpRequest
 
 import posthoganalytics
@@ -74,7 +76,7 @@ def log_api_file_system_view(
 AGENT_RECENTS_FLAG = "today-agent-recents"
 
 
-def agent_recents_variant(user: User, team_id: int) -> str | bool | None:
+def agent_recents_variant(user: User, team_id: int, *, send_exposure: bool = True) -> str | bool | None:
     if not user.distinct_id:
         return None
     try:
@@ -82,9 +84,45 @@ def agent_recents_variant(user: User, team_id: int) -> str | bool | None:
             AGENT_RECENTS_FLAG,
             user.distinct_id,
             groups={"project": str(team_id)},
-            send_feature_flag_events=True,
+            send_feature_flag_events=send_exposure,
             only_evaluate_locally=True,
         )
     except Exception as error:
         capture_exception(error)
         return None
+
+
+def log_api_agent_file_system_response(request: Request, data: object, *, team_id: int, scope_object: str) -> None:
+    from posthog.auth import is_mcp_request
+    from posthog.models.file_system.file_system import FileSystem
+    from posthog.models.file_system.file_system_view_log import log_agent_file_system_view
+
+    user = request.user
+    if not isinstance(user, User) or not is_mcp_request(request) or is_impersonated_session(request):
+        return
+    if agent_recents_variant(user, team_id, send_exposure=False) not in ("control", "test"):
+        return
+    if not isinstance(data, Mapping):
+        return
+    if "results" in data:
+        field = {"feature_flag": "key", "insight": "short_id"}.get(scope_object)
+        key = request.query_params.get(field) if field else None
+        if not field or not key or not isinstance(data["results"], list):
+            return
+        matches = [row for row in data["results"] if isinstance(row, Mapping) and row.get(field) == key]
+        if len(matches) != 1:
+            return
+        data = matches[0]
+    ref = data.get("short_id") or data.get("id")
+    if isinstance(ref, bool) or not isinstance(ref, (str, int)):
+        return
+    entry = (
+        FileSystem.objects.filter(team_id=team_id, ref=str(ref), shortcut=False)
+        .filter(Q(type=scope_object) | Q(type__startswith=f"{scope_object}/"))
+        .only("type", "ref", "surface")
+        .first()
+    )
+    if entry is not None:
+        log_agent_file_system_view(
+            user_id=user.id, team_id=team_id, file_type=entry.type, ref=str(entry.ref), surface=entry.surface or "web"
+        )

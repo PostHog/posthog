@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional, cast
 from zoneinfo import ZoneInfo
 
 from django.contrib.postgres.fields import ArrayField
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, connections, models, router, transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
@@ -18,8 +18,9 @@ from posthog.models.file_system.agent_history import AgentFileAccess
 from posthog.models.file_system.constants import DEFAULT_SURFACE, surface_q
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
+from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.team import Team
-from posthog.models.utils import UUIDModel
+from posthog.models.utils import UUIDModel, uuid7
 
 if TYPE_CHECKING:
     from posthog.models.user import User
@@ -59,6 +60,63 @@ class FileSystemViewLog(UUIDModel):
         ]
 
 
+class FileSystemAgentViewLog(UUIDModel, TeamScopedRootMixin):
+    team = models.ForeignKey("Team", on_delete=models.CASCADE, db_constraint=False)
+    user = models.ForeignKey("User", on_delete=models.CASCADE, db_constraint=False)
+    type = models.CharField(max_length=150)
+    ref = models.CharField(max_length=200)
+    viewed_at = models.DateTimeField(default=timezone.now)
+    surface = models.CharField(max_length=100, default=DEFAULT_SURFACE)
+    view_days = ArrayField(models.DateField(), default=list)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["team", "user", "-viewed_at"], name="posthog_fsavl_recent_views"),
+            models.Index(fields=["team", "type", "ref"], name="posthog_fsavl_item_views"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=("team", "user", "type", "ref"), name="posthog_fsavl_unique_user_item")
+        ]
+
+
+def log_agent_file_system_view(
+    *, user_id: int, team_id: int, file_type: str, ref: str, surface: str, viewed_at: datetime | None = None
+) -> None:
+    database = connections[router.db_for_write(FileSystemAgentViewLog)]
+    table = database.ops.quote_name(FileSystemAgentViewLog._meta.db_table)
+    team_table = database.ops.quote_name(Team._meta.db_table)
+    with database.cursor() as cursor:
+        cursor.execute(
+            f"""
+            INSERT INTO {table} AS stored (id, team_id, user_id, type, ref, viewed_at, surface, view_days)
+            SELECT %(id)s, team.id, %(user_id)s, %(type)s, %(ref)s, %(viewed_at)s, %(surface)s,
+                ARRAY[(%(viewed_at)s AT TIME ZONE COALESCE(NULLIF(team.timezone, ''), 'UTC'))::date]
+            FROM {team_table} AS requested
+            JOIN {team_table} AS team ON team.id = COALESCE(requested.parent_team_id, requested.id)
+            WHERE requested.id = %(team_id)s
+            ON CONFLICT (team_id, user_id, type, ref) DO UPDATE SET
+                viewed_at = GREATEST(stored.viewed_at, EXCLUDED.viewed_at),
+                surface = CASE WHEN EXCLUDED.viewed_at >= stored.viewed_at THEN EXCLUDED.surface ELSE stored.surface END,
+                view_days = ARRAY(
+                    SELECT DISTINCT day FROM unnest(stored.view_days || EXCLUDED.view_days) AS day
+                    WHERE day > GREATEST(EXCLUDED.view_days[1], stored.view_days[cardinality(stored.view_days)])
+                        - %(days_kept)s
+                    ORDER BY day
+                )
+            """,
+            {
+                "id": uuid7(),
+                "team_id": team_id,
+                "user_id": user_id,
+                "type": file_type,
+                "ref": ref,
+                "viewed_at": viewed_at or timezone.now(),
+                "surface": surface,
+                "days_kept": VIEW_DAYS_KEPT,
+            },
+        )
+
+
 @receiver(post_delete, sender=FileSystem)
 def _drop_view_logs_when_file_deleted(sender: type[FileSystem], instance: FileSystem, **kwargs: object) -> None:
     # When a file (not a folder or shortcut) is removed, drop the matching view logs so
@@ -75,6 +133,9 @@ def _drop_view_logs_when_file_deleted(sender: type[FileSystem], instance: FileSy
         return
     FileSystemViewLog.objects.filter(
         surface_q(surface), team_id=instance.team_id, type=instance.type, ref=instance.ref
+    ).delete()
+    FileSystemAgentViewLog.objects.for_team(instance.team_id).filter(
+        surface=surface, team_id=instance.team_id, type=instance.type, ref=instance.ref
     ).delete()
 
 

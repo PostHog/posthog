@@ -356,6 +356,29 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
                 reset_current_team_id(token)
                 self._team_scope_token = None
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if (
+            self.scope_object in ("feature_flag", "insight", "dashboard", "experiment", "canvas")
+            and getattr(self, "action", None) in ("retrieve", "create", "update", "partial_update", "list")
+            and 200 <= response.status_code < 300
+            and not getattr(response, "exception", False)
+            and hasattr(response, "data")
+        ):
+            from posthog.api.file_system.file_system_logging import log_api_agent_file_system_response
+            from posthog.exceptions_capture import capture_exception
+
+            try:
+                log_api_agent_file_system_response(
+                    request,
+                    response.data,
+                    team_id=self.team.parent_team_id or self.team.id,
+                    scope_object=self.scope_object,
+                )
+            except Exception as error:
+                capture_exception(error)
+        return response
+
     def initial(self, request, *args, **kwargs):
         """
         Set team scope context to the canonical team_id (parent if the URL

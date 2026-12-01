@@ -362,17 +362,29 @@ class UnfiledFilesQuerySerializer(serializers.Serializer):
     type = serializers.CharField(required=False, allow_blank=True)
 
 
+class FileSystemAgentPreviewItemSerializer(serializers.ModelSerializer):
+    path = serializers.SerializerMethodField(help_text="Workspace-authored file path, limited to 256 characters.")
+    last_viewed_at = serializers.DateTimeField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = FileSystem
+        fields = ["id", "type", "ref", "path", "last_viewed_at"]
+
+    def get_path(self, obj: FileSystem) -> str:
+        return obj.path[:256]
+
+
 class FileSystemAgentRecentsPreviewSerializer(serializers.Serializer):
     agent_history_checked_at = serializers.DateTimeField(
         allow_null=True,
-        help_text="Time the existing MCP trace data was last refreshed. Null means no snapshot is ready.",
+        help_text="Time the authenticated agent access records were read. Null means records could not be read.",
     )
-    browser_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser views.")
-    combined_recents = FileSystemSerializer(many=True, help_text="Recent items from recorded browser and agent views.")
-    frequent = FileSystemSerializer(many=True, help_text="Frequent browser items for the control variant.")
-    combined_frequent = FileSystemSerializer(many=True, help_text="Frequent items from browser and agent use days.")
+    browser_recents = FileSystemAgentPreviewItemSerializer(many=True, help_text="Recent browser items.")
+    combined_recents = FileSystemAgentPreviewItemSerializer(many=True, help_text="Recent browser and agent items.")
+    frequent = FileSystemAgentPreviewItemSerializer(many=True, help_text="Frequent browser items.")
+    combined_frequent = FileSystemAgentPreviewItemSerializer(many=True, help_text="Frequent browser and agent items.")
     latest_agent_access_at = serializers.DateTimeField(
-        allow_null=True, help_text="Latest recorded agent access for the current user and project, if one exists."
+        allow_null=True, help_text="Latest agent access among the displayed, accessible items, if one exists."
     )
     captured_at = serializers.DateTimeField(help_text="Time this comparison was generated.")
 
@@ -1084,11 +1096,18 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     @cached_property
     def _agent_history(self) -> AgentHistory:
-        return get_agent_history(self.team, cast(User, self.request.user))
+        return get_agent_history(self.team, cast(User, self.request.user), surface=self.file_system_surface)
+
+    def get_serializer_class(self) -> type[serializers.BaseSerializer]:
+        if self.action == "agent_recents_preview":
+            return FileSystemAgentPreviewItemSerializer
+        return super().get_serializer_class()
 
     def _list_frequent(self, request: Request, *, include_agent: bool) -> Response:
         queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
         queryset = self._filter_by_access_control(queryset)
+        if self.action == "agent_recents_preview":
+            queryset = queryset.defer("meta", "href")
         items = get_recent_file_system_items(
             team_id=self.team.id,
             user_id=cast(User, request.user).id,
@@ -1107,24 +1126,27 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     )
     @action(methods=["GET"], detail=False, pagination_class=None)
     def agent_recents_preview(self, request: Request, **kwargs: object) -> Response:
-        history = get_agent_history(self.team, cast(User, request.user), wait=True)
-        self._agent_history = history
-        latest_access = max((access.viewed_at for access in history.accesses), default=None)
-        return Response(
-            {
-                "browser_recents": self._list_recents(
-                    request, descending=True, include_agent=False, limit_override=20
-                ).data["results"],
-                "combined_recents": self._list_recents(
-                    request, descending=True, include_agent=True, limit_override=20
-                ).data["results"],
-                "frequent": self._list_frequent(request, include_agent=False).data,
-                "combined_frequent": self._list_frequent(request, include_agent=True).data,
-                "latest_agent_access_at": latest_access,
-                "agent_history_checked_at": history.checked_at,
-                "captured_at": timezone.now(),
-            }
+        history = self._agent_history
+        data: dict[str, Any] = {
+            "browser_recents": self._list_recents(
+                request, descending=True, include_agent=False, limit_override=20
+            ).data["results"],
+            "combined_recents": self._list_recents(
+                request, descending=True, include_agent=True, limit_override=20
+            ).data["results"],
+            "frequent": self._list_frequent(request, include_agent=False).data,
+            "combined_frequent": self._list_frequent(request, include_agent=True).data,
+            "agent_history_checked_at": history.checked_at,
+            "captured_at": timezone.now(),
+        }
+        displayed_keys = {
+            (item["type"], item["ref"]) for key in ("combined_recents", "combined_frequent") for item in data[key]
+        }
+        data["latest_agent_access_at"] = max(
+            (access.viewed_at for access in history.accesses if (access.type, access.ref) in displayed_keys),
+            default=None,
         )
+        return Response(data)
 
     def _created_by_users(self, results: builtins.list[dict[str, Any]]) -> builtins.list[dict[str, Any]]:
         # Collect user IDs from the "created_by" meta field so the client can render avatars
@@ -1184,6 +1206,8 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             type__in=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES]
         )
         base_queryset = self._filter_by_access_control(base_queryset)
+        if self.action == "agent_recents_preview":
+            base_queryset = base_queryset.defer("meta", "href")
         if search_param:
             base_queryset = self._apply_search_to_queryset(
                 base_queryset, search_param, basename_only=str_to_bool(request.query_params.get("search_name_only"))
