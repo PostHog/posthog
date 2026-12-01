@@ -769,29 +769,39 @@ describe('HogFunctionHandler', () => {
         expect(invocationResult.invocation.state.currentAction?.frequencyCapHoldDeadlineAt).toBeUndefined()
     })
 
-    it('defers an email step that follows another action on the email queue before it renders or claims a cap slot', async () => {
-        const emailStep = { ...action, type: 'function_email' } as Extract<HogFlowAction, { type: 'function_email' }>
-        invocation.queue = 'email'
-        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
-            queue: 'email',
-            queuePriority: 0,
-        })
+    it.each([
+        ['an email step', 'function_email', null],
+        ['a function step on the email template', 'function', emailHogTemplate.id],
+    ] as const)(
+        'defers %s that follows another action on the email queue before it renders or claims a cap slot',
+        async (_name, type, templateId) => {
+            const emailStep = {
+                ...action,
+                type,
+                config: { ...action.config, template_id: templateId ?? action.config.template_id },
+            } as Extract<HogFlowAction, { type: 'function_email' }>
+            invocation.queue = 'email'
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'email',
+                queuePriority: 0,
+            })
 
-        const handlerResult = await hogFunctionHandler.execute({
-            invocation,
-            action: emailStep,
-            result: invocationResult,
-            hogExecutorOptions: { isFirstActionInDequeue: false },
-        })
+            const handlerResult = await hogFunctionHandler.execute({
+                invocation,
+                action: emailStep,
+                result: invocationResult,
+                isFirstActionInDequeue: false,
+            })
 
-        expect({
-            rescheduled: !!handlerResult.scheduledAt,
-            priority: invocationResult.invocation.queuePriority,
-            savedStep: invocationResult.invocation.state.currentAction?.hogFunctionState,
-            capChecks: (mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mock.calls.length,
-            requests: mockFetch.mock.calls.length,
-        }).toEqual({ rescheduled: true, priority: 1, savedStep: undefined, capChecks: 0, requests: 0 })
-    })
+            expect({
+                rescheduled: !!handlerResult.scheduledAt,
+                priority: invocationResult.invocation.queuePriority,
+                savedStep: invocationResult.invocation.state.currentAction?.hogFunctionState,
+                capChecks: (mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mock.calls.length,
+                requests: mockFetch.mock.calls.length,
+            }).toEqual({ rescheduled: true, priority: 1, savedStep: undefined, capChecks: 0, requests: 0 })
+        }
+    )
 
     it.each([
         ['a workflow run', undefined],
