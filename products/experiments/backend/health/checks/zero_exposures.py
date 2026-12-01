@@ -15,7 +15,7 @@ from products.experiments.backend.health.checks.exposure_criteria import (
     EXPOSURE_EVENT_NOT_INGESTED,
     exposure_criteria_cannot_match,
 )
-from products.experiments.backend.health.context import HealthContext
+from products.experiments.backend.health.context import ExposureEvents, HealthContext
 from products.experiments.backend.health.delays import LAST_CALLED_AT_LAG, ZERO_EXPOSURES_GRACE_HOURS
 from products.experiments.backend.health.skips import (
     RUNS_AFTER_LAUNCH,
@@ -86,43 +86,7 @@ def zero_exposures(ctx: HealthContext) -> CheckOutcome:
     if events is None:
         return _cause_unknown(evidence, unit, ended=ctx.has_ended)
     if events.required_flag_key is None:
-        if events.custom_event is not None and ctx.events_received.get(events.custom_event) is False:
-            return _exposure_event_not_ingested(events.custom_event, unit, ended=ctx.has_ended, evidence=evidence)
-        # A custom event or an action carries the variant in a property that client SDKs add to every event, so the
-        # flag's calls say nothing about these exposures.
-        sender = "a member sends" if unit == "group" else "they send"
-        if events.custom_event is not None:
-            counted = f'{sender} the event "{events.custom_event}"'
-        else:
-            counted = f"{sender} an event that matches the exposure action"
-        rule = (
-            f"{unit.capitalize()}s are counted as exposed when {counted} with one of the experiment's variants in "
-            f'the property "{events.variant_property}".'
-        )
-        if ctx.has_ended:
-            title = f"No {unit}s exposed: no events matched the exposure criteria"
-            detail = (
-                f"No {unit}s were exposed while the experiment ran, because no event matched the exposure criteria. "
-                f"{rule} If your code sent the event, check that the exposure criteria, such as the test account "
-                f"filter, don't leave out your {unit}s."
-            )
-        else:
-            title = f"No {unit}s exposed: no events match the exposure criteria"
-            detail = (
-                f"{rule} No event has matched during the experiment, so nobody is counted. Check that your code sends "
-                "the event with the variant, and that the exposure criteria, such as the test account filter, don't "
-                f"leave out your {unit}s."
-            )
-        # A warning also after the end, because the exposure query reruns over the events up to the end, so a fix to
-        # the exposure criteria brings back the results.
-        return _finding(
-            subcode=CUSTOM_EXPOSURE_NOT_MATCHED,
-            severity=ExperimentHealthFindingSeverity.WARNING,
-            title=title,
-            detail=detail,
-            evidence=evidence,
-            actions=(ExperimentHealthFindingActionKind.EDIT_EXPOSURE_CRITERIA,),
-        )
+        return _custom_exposure_not_counted(ctx, events, evidence, unit)
     flag_key = events.required_flag_key
     if ctx.flag_called_during_run is False:
         no_call_recorded = (
@@ -239,6 +203,48 @@ def _paused_or_billing_limited(
     if ctx.flag_called_during_run is not True and events_billing_limit_drops_exposures(ctx):
         return not_applicable("The product analytics billing limit check reports why no users are exposed")
     return None
+
+
+def _custom_exposure_not_counted(
+    ctx: HealthContext, events: ExposureEvents, evidence: dict[str, int | str], unit: str
+) -> ExperimentHealthFinding:
+    if events.custom_event is not None and ctx.events_received.get(events.custom_event) is False:
+        return _exposure_event_not_ingested(events.custom_event, unit, ended=ctx.has_ended, evidence=evidence)
+    # A custom event or an action carries the variant in a property that client SDKs add to every event, so the
+    # flag's calls say nothing about these exposures.
+    sender = "a member sends" if unit == "group" else "they send"
+    if events.custom_event is not None:
+        counted = f'{sender} the event "{events.custom_event}"'
+    else:
+        counted = f"{sender} an event that matches the exposure action"
+    rule = (
+        f"{unit.capitalize()}s are counted as exposed when {counted} with one of the experiment's variants in "
+        f'the property "{events.variant_property}".'
+    )
+    if ctx.has_ended:
+        title = f"No {unit}s exposed: no events matched the exposure criteria"
+        detail = (
+            f"No {unit}s were exposed while the experiment ran, because no event matched the exposure criteria. "
+            f"{rule} If your code sent the event, check that the exposure criteria, such as the test account "
+            f"filter, don't leave out your {unit}s."
+        )
+    else:
+        title = f"No {unit}s exposed: no events match the exposure criteria"
+        detail = (
+            f"{rule} No event has matched during the experiment, so nobody is counted. Check that your code sends "
+            "the event with the variant, and that the exposure criteria, such as the test account filter, don't "
+            f"leave out your {unit}s."
+        )
+    # A warning also after the end, because the exposure query reruns over the events up to the end, so a fix to
+    # the exposure criteria brings back the results.
+    return _finding(
+        subcode=CUSTOM_EXPOSURE_NOT_MATCHED,
+        severity=ExperimentHealthFindingSeverity.WARNING,
+        title=title,
+        detail=detail,
+        evidence=evidence,
+        actions=(ExperimentHealthFindingActionKind.EDIT_EXPOSURE_CRITERIA,),
+    )
 
 
 def _exposure_event_not_ingested(
