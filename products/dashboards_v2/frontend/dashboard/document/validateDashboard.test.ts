@@ -268,6 +268,35 @@ describe('validateDashboard', () => {
             ],
         },
         {
+            name: "a chart's filter overrides of an unknown kind and with a value its kind cannot read",
+            document: withTiles([
+                {
+                    id: 'a',
+                    place: { x: 0, y: 0, w: 8, h: 8 },
+                    panel: {
+                        type: 'chart',
+                        config: {
+                            query: { language: 'hogql', query: 'select 1' },
+                            viz: { type: 'line' },
+                            filterOverrides: {
+                                values: [
+                                    { type: 'country-map', config: {}, value: 'US' },
+                                    { type: 'select', config: { key: '$browser', options: [] }, value: 'Chrome' },
+                                ],
+                            },
+                        },
+                    },
+                },
+            ]),
+            expected: [
+                {
+                    path: 'tabs[0].tiles[0].panel.config.filterOverrides.values[0].type',
+                    message: 'Unknown filter type "country-map". Known types: select, property',
+                },
+                { path: 'tabs[0].tiles[0].panel.config.filterOverrides.values[1].value', message: expect.any(String) },
+            ],
+        },
+        {
             name: 'two filters on the same field',
             document: {
                 ...(withTiles([]) as object),

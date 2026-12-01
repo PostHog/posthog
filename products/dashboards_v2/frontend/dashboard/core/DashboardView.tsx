@@ -220,7 +220,8 @@ function DashboardViewContent({ header, surface, ...props }: DashboardViewProps)
         })
     )
     useEffect(() => () => timing.dispose(), [timing])
-    const panelHost = useMemo(() => ({ refresh: refresh.count, timing }), [refresh.count, timing])
+    const timezone = controller.timeRange?.timezone
+    const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
 
     const { activeTab, can, history } = state
     const savedFilters = controller.dashboard.filters
