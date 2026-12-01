@@ -9,6 +9,7 @@ import time
 import hashlib
 from collections.abc import Collection, Mapping
 from enum import StrEnum
+from types import MappingProxyType
 
 from pydantic import ValidationError
 
@@ -75,6 +76,10 @@ QUESTIONS: dict[str, DecisionQuestion] = {
 }
 CONTROL_QUESTION = "normal_integration"
 MALICIOUS_QUESTIONS = tuple(question for question in QUESTIONS if question != CONTROL_QUESTION)
+# Raises the alert threshold for these questions. A webhook that sends events to a URL from an input can draw a
+# moderate internal network score, and the set-aside rules cannot show that URL is public, because they do not trace
+# inputs through edited code.
+ALERT_FLOORS: Mapping[str, float] = MappingProxyType({"internal_network": 0.6})
 
 
 class SetAsideReason(StrEnum):
@@ -138,6 +143,10 @@ class Thresholds:
             raise ValueError("thresholds are probabilities from 0 to 1, with alert at or below block")
         if not 0 <= self.control <= 1:
             raise ValueError("the control threshold is a probability from 0 to 1")
+
+    def alert_for(self, question: str) -> float:
+        """Capped at the block threshold, so a score that blocks always alerts too."""
+        return min(max(self.alert, ALERT_FLOORS.get(question, 0.0)), self.block)
 
 
 @frozen
@@ -325,15 +334,17 @@ def classify(
 
     scores = _scores(result.answers)
     risk_score = max(scores[question] for question in MALICIOUS_QUESTIONS)
-    acted_on_risk = max(
-        (scores[question] for question in MALICIOUS_QUESTIONS if question not in set_aside), default=0.0
+    acted_on = [question for question in MALICIOUS_QUESTIONS if question not in set_aside]
+    alerting_risk = max(
+        (scores[question] for question in acted_on if scores[question] >= thresholds.alert_for(question)),
+        default=None,
     )
-    gates = _model_alert_gates(scores, acted_on_risk, thresholds, account_tier)
+    gates = _model_alert_gates(scores, alerting_risk, thresholds, account_tier)
     return AbuseVerdict(
         scores=scores,
         risk_score=risk_score,
-        would_alert=acted_on_risk >= thresholds.alert and not gates,
-        would_block=acted_on_risk >= thresholds.block,
+        would_alert=alerting_risk is not None and not gates,
+        would_block=any(scores[question] >= thresholds.block for question in acted_on),
         model_alert_gates=gates,
         state_truncated=truncated,
         model=result.model,
@@ -343,9 +354,9 @@ def classify(
 
 
 def _model_alert_gates(
-    scores: Mapping[str, float], risk_score: float, thresholds: Thresholds, account_tier: AccountTier
+    scores: Mapping[str, float], alerting_risk: float | None, thresholds: Thresholds, account_tier: AccountTier
 ) -> tuple[AlertGate, ...]:
-    if not thresholds.alert <= risk_score < thresholds.block:
+    if alerting_risk is None or alerting_risk >= thresholds.block:
         return ()
     gates: list[AlertGate] = []
     if scores[CONTROL_QUESTION] >= thresholds.control:
