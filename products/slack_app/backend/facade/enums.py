@@ -26,9 +26,10 @@ class SlackUntaggedMode(LabeledStrEnum):
 
 
 class SlackChannelQuestionMode(LabeledStrEnum):
-    """What PostHog does with an untagged question in a channel. A channel only makes pickups stricter than each
-    person's own mode, so it has no automatic choice. The values match ``UntaggedFollowupMode``."""
+    """What PostHog does with an untagged question in a channel. The channel's mode replaces each person's own mode,
+    except that a person who picked ``never`` is never answered. The values match ``UntaggedFollowupMode``."""
 
+    AUTO = "auto", "Answers automatically"
     ASK = "ask", "Asks before answering"
     NEVER = "never", "Only answers @-mentions"
 

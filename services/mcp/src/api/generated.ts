@@ -126240,6 +126240,7 @@ export namespace Schemas {
     }
 
     /**
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions
      */
@@ -126247,6 +126248,7 @@ export namespace Schemas {
 
 
     export const SlackChannelQuestionModeEnum = {
+      Auto: 'auto',
       Ask: 'ask',
       Never: 'never',
     } as const;
@@ -126264,8 +126266,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A person who turned untagged answers off is never answered.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;
@@ -126298,8 +126301,9 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A person who turned untagged answers off is never answered.
        *
+       * * `auto` - Answers automatically
        * * `ask` - Asks before answering
        * * `never` - Only answers @-mentions */
       untagged_question_mode: SlackChannelQuestionModeEnum | null;

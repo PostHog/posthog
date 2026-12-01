@@ -231,6 +231,7 @@ export interface SlackAppSettingsApi {
 }
 
 /**
+ * * `auto` - Answers automatically
  * * `ask` - Asks before answering
  * * `never` - Only answers @-mentions
  */
@@ -238,6 +239,7 @@ export type SlackChannelQuestionModeEnumApi =
     (typeof SlackChannelQuestionModeEnumApi)[keyof typeof SlackChannelQuestionModeEnumApi]
 
 export const SlackChannelQuestionModeEnumApi = {
+    Auto: 'auto',
     Ask: 'ask',
     Never: 'never',
 } as const
@@ -255,8 +257,9 @@ export interface SlackAppChannelSettingsApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A person who turned untagged answers off is never answered.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
@@ -289,8 +292,9 @@ export interface SlackAppChannelSettingsUpdateApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A person who turned untagged answers off is never answered.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null

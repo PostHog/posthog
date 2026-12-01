@@ -89,6 +89,16 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
             ("channel never beats the authors auto", UntaggedFollowupMode.AUTO, True, False, [], "never", True),
             ("channel ask makes the authors auto ask first", UntaggedFollowupMode.AUTO, True, True, [], "ask", True),
             ("channel cannot loosen the authors never", UntaggedFollowupMode.NEVER, True, False, [], "ask", True),
+            ("channel auto cannot loosen the authors never", UntaggedFollowupMode.NEVER, True, False, [], "auto", True),
+            (
+                "channel auto answers for an author who asks first",
+                UntaggedFollowupMode.ASK,
+                False,
+                False,
+                ["slack app unprompted answer started automatically"],
+                "auto",
+                True,
+            ),
             (
                 "channel mode ignored with the flag off",
                 UntaggedFollowupMode.AUTO,

@@ -6,7 +6,8 @@ question. Rows are read first, so the flag is checked only for a channel that ha
 
 - Project: a row's default project wins over the personal and workspace defaults, for an author who can open it.
 - Repository and question mode: the row of the organization that owns the routed project.
-- Question mode: the stricter of the author's own mode and the channel's, so a channel never opts a person in.
+- Question mode: the channel's mode replaces the author's own mode. An author who picked ``never`` is never
+  answered, so a channel set to answer automatically opts in everyone else.
 """
 
 from posthog.dataclasses import frozen
@@ -16,8 +17,6 @@ from products.slack_app.backend.models import SlackChannelSettings, UntaggedFoll
 from products.slack_app.backend.services.integration_references import read_integration_id
 from products.slack_app.backend.services.slack_settings import resolve_untagged_question_mode
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
-
-STRICTNESS = {UntaggedFollowupMode.AUTO: 0, UntaggedFollowupMode.ASK: 1, UntaggedFollowupMode.NEVER: 2}
 
 
 def channel_default_integration_ids(slack_workspace_id: str, slack_channel_id: str | None) -> list[int]:
@@ -67,12 +66,12 @@ def channel_default_repository(integration: WorkspaceIntegration, slack_channel_
 def resolve_channel_untagged_question_mode(
     integration: WorkspaceIntegration, slack_user_id: str | None, slack_channel_id: str | None
 ) -> UntaggedFollowupMode:
-    """The author's own mode, made stricter by the channel's mode for the organization of ``integration``."""
+    """The channel's mode for the organization of ``integration``, or the author's own mode when the channel has
+    none. The author's ``never`` always wins."""
     personal = resolve_untagged_question_mode(integration.integration_id or "", slack_user_id)
     if not slack_user_id or personal == UntaggedFollowupMode.NEVER:
         return personal
     stored = _organization_row(integration, slack_channel_id).untagged_question_mode
     if stored not in UntaggedFollowupMode.values or not is_slack_app_web_settings_enabled(integration):
         return personal
-    channel = UntaggedFollowupMode(stored)
-    return channel if STRICTNESS[channel] > STRICTNESS[personal] else personal
+    return UntaggedFollowupMode(stored)
