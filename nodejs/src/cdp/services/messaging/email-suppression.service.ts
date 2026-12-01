@@ -2,6 +2,7 @@ import { Counter } from 'prom-client'
 
 import { buildIntegerMatcher } from '~/common/config/matchers'
 import { retryOnDependencyUnavailableError } from '~/common/kafka/error-handling'
+import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
@@ -170,6 +171,7 @@ export class EmailSuppressionService {
     private readonly globalHardBounceEnforce: boolean
     private readonly stampsSoftBounceWithEventTime: ValueMatcher<number>
     private readonly writeRetry: EmailSuppressionConfig['writeRetry']
+    private writesUnavailable = false
     // A key's active suppression, or false when it has none.
     private readonly lazyLoader: LazyLoader<SuppressionEntry | false>
 
@@ -334,7 +336,7 @@ export class EmailSuppressionService {
         `
 
         try {
-            const result = await this.retryWhileUnavailable(() =>
+            const result = await this.retryBeforeDropping(throwOnFailure, () =>
                 this.postgres.query(PostgresUse.COMMON_WRITE, query, params, 'recordTransientBounces')
             )
             const counted = result.rowCount ?? identifiers.length
@@ -372,7 +374,9 @@ export class EmailSuppressionService {
         }
 
         try {
-            await this.retryWhileUnavailable(() => this.upsertHardBounces(teamId, identifiers, diagnostic))
+            await this.retryBeforeDropping(throwOnFailure, () =>
+                this.upsertHardBounces(teamId, identifiers, diagnostic)
+            )
             cdpEmailSuppressionTotal.inc({ result: 'hard_bounce' }, identifiers.length)
             // Only invalidate the keys we touched — cross-team entries stay warm.
             this.lazyLoader.markForRefresh(identifiers.map((identifier) => toKey(teamId, identifier)))
@@ -385,10 +389,23 @@ export class EmailSuppressionService {
         }
     }
 
-    // A bounce or complaint is never sent again once the consumer commits it, so a brief outage must not drop it.
-    // The retry is bounded so a persistent outage cannot hold the shared SES feedback consumer.
-    private async retryWhileUnavailable<T>(write: () => Promise<T>): Promise<T> {
-        return await retryOnDependencyUnavailableError(write, this.writeRetry)
+    // A dropped bounce or complaint never comes back, so a brief outage must not drop it. A caller that takes the
+    // error owns the retry. After one write runs out of retries, writes get one try each until one lands, so a long
+    // outage holds the shared SES feedback consumer once instead of once per notification.
+    private async retryBeforeDropping<T>(throwOnFailure: boolean, write: () => Promise<T>): Promise<T> {
+        try {
+            const result =
+                throwOnFailure || this.writesUnavailable
+                    ? await write()
+                    : await retryOnDependencyUnavailableError(write, this.writeRetry)
+            this.writesUnavailable = false
+            return result
+        } catch (error) {
+            if (!throwOnFailure && error instanceof DependencyUnavailableError) {
+                this.writesUnavailable = true
+            }
+            throw error
+        }
     }
 
     private async upsertHardBounces(
@@ -464,7 +481,7 @@ export class EmailSuppressionService {
         )
         // The first bounce after a delivery starts a new run, so the hold restarts from it.
         try {
-            const result = await this.retryWhileUnavailable(() =>
+            const result = await this.retryBeforeDropping(throwOnFailure, () =>
                 this.postgres.query(
                     PostgresUse.COMMON_WRITE,
                     `INSERT INTO posthog_emailhardbounce (email, first_bounced_at, last_bounced_at)
@@ -570,7 +587,7 @@ export class EmailSuppressionService {
         `
 
         try {
-            await this.retryWhileUnavailable(() =>
+            await this.retryBeforeDropping(throwOnFailure, () =>
                 this.postgres.query(PostgresUse.COMMON_WRITE, query, params, 'recordComplaints')
             )
             cdpEmailSuppressionTotal.inc({ result: 'complaint' }, identifiers.length)
