@@ -427,6 +427,21 @@ class TestProcessDueSchedules(APIBaseTest):
         assert schedule.status == "active"
         assert (schedule.next_run_at == datetime(2020, 1, 1, tzinfo=UTC)) == stays_due
 
+    def test_rejected_batch_dispatch_gives_up_on_its_run_after_the_try_cap(self, mock_dispatch):
+        mock_dispatch.side_effect = requests.ConnectTimeout()
+        _, schedule = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
+
+        with unittest.mock.patch(
+            "products.workflows.backend.services.hog_flow_schedules.BATCH_DISPATCH_TRIES_PER_RUN", 2
+        ):
+            self._post()
+            schedule.refresh_from_db()
+            assert schedule.next_run_at == datetime(2020, 1, 1, tzinfo=UTC)
+
+            self._post()
+            schedule.refresh_from_db()
+            assert schedule.next_run_at > datetime(2020, 1, 1, tzinfo=UTC)
+
     def test_workflow_stopped_after_the_status_check_creates_no_batch_job(self, mock_dispatch):
         hog_flow, _ = self._create_workflow_with_schedule(next_run_at=datetime(2020, 1, 1, tzinfo=UTC))
         real_compute = compute_next_occurrences

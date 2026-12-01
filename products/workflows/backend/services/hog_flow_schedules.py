@@ -31,6 +31,8 @@ WRITABLE_SCHEDULE_FIELDS = frozenset({"rrule", "starts_at", "timezone", "variabl
 SCHEDULED_RUNS_PER_DISPATCH = 100
 SCHEDULED_RUN_BYTES_PER_DISPATCH = 4 * 1024 * 1024
 REFUSED_BEFORE_QUEUEING = frozenset({400, 401, 404, 503})
+# About an hour of polls, enough to ride out a CDP API restart or deploy.
+BATCH_DISPATCH_TRIES_PER_RUN = 60
 
 
 @frozen
@@ -217,9 +219,21 @@ def _fail_batch_dispatch(error: Exception, claim: ScheduledRun) -> NoReturn:
         queued_nothing = error.response is not None and error.response.status_code < 500
     else:
         queued_nothing = isinstance(error, requests.ConnectTimeout)
-    if queued_nothing:
+    if queued_nothing and _failed_batch_dispatches(claim) < BATCH_DISPATCH_TRIES_PER_RUN:
         _return_to_due([claim])
+    elif queued_nothing:
+        logger.error("Gave up on a scheduled batch run after its dispatch tries", schedule_id=claim.schedule_id)
     raise error
+
+
+def _failed_batch_dispatches(claim: ScheduledRun) -> int:
+    # Each try that queued nothing leaves a failed batch job, so these count the tries of this run.
+    return HogFlowBatchJob.objects.filter(
+        team_id=claim.team_id,
+        hog_flow_id=claim.hog_flow_id,
+        status=HogFlowBatchJob.State.FAILED,
+        created_at__gte=claim.claimed_run_at,
+    ).count()
 
 
 def _return_to_due(chunk: list[ScheduledRun]) -> None:
