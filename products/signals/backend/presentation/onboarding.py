@@ -166,8 +166,16 @@ class FirstReportStateSerializer(serializers.Serializer):
     )
 
 
+class ContinueWithoutGithubSerializer(serializers.Serializer):
+    disconnect_id = serializers.UUIDField()
+
+
 @extend_schema_serializer(many=False)
 class InboxOnboardingStateSerializer(serializers.Serializer):
+    can_confirm_github_disconnect = serializers.BooleanField(required=False)
+    github_disconnect_id = serializers.UUIDField(
+        allow_null=True, required=False, help_text="The disconnect awaiting a project decision, if any."
+    )
     github_optional_available = serializers.BooleanField(
         required=False, help_text="Whether this project can activate Self-driving without connecting GitHub."
     )
@@ -207,6 +215,8 @@ class InboxOnboardingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     pagination_class = None
 
     def dangerously_get_required_scopes(self, request: Request, view: object) -> list[str]:
+        if self.action == "continue_without_github":
+            return ["inbox:write", "task:write", "signal_scout:write"]
         return ["inbox:read"] if request.method in ("GET", "HEAD", "OPTIONS") else ["inbox:write"]
 
     def _check_scout_access(self, request: Request) -> None:
@@ -241,6 +251,19 @@ class InboxOnboardingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             cast(User, self.request.user),
             lambda write: self._check_suggestion_access(self.request, write=write),
         )
+
+    @extend_schema(request=ContinueWithoutGithubSerializer, responses=InboxOnboardingStateSerializer)
+    @action(detail=False, methods=["post"], url_path="continue_without_github")
+    def continue_without_github(self, request: Request, *args: object, **kwargs: object) -> Response:
+        self._check_scout_access(request)
+        serializer = ContinueWithoutGithubSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        service = self._service()
+        try:
+            service.continue_without_github(serializer.validated_data["disconnect_id"])
+        except InboxOnboardingPermissionError as error:
+            raise PermissionDenied(str(error)) from error
+        return Response(service.state())
 
     @extend_schema(request=InboxOnboardingExposureSerializer, responses=InboxOnboardingStateSerializer)
     @action(detail=False, methods=["POST"])

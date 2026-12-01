@@ -6,6 +6,7 @@ import dataclasses
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -35,6 +36,7 @@ from products.signals.backend.models import (
     SignalScoutConfig,
     SignalScoutPendingTrigger,
     SignalScoutRun,
+    SignalTeamConfig,
 )
 from products.signals.backend.scout_harness import lazy_seed
 from products.signals.backend.scout_harness.config_registry import register_missing_configs
@@ -403,7 +405,10 @@ async def test_wildcard_does_not_auto_seed_a_config_less_team(ateam):
 @pytest.mark.asyncio
 @pytest.mark.django_db
 @pytest.mark.flag_off
-async def test_explicit_id_still_seeds_a_config_less_team(ateam):
+@pytest.mark.parametrize("confirmation_pending", [False, True])
+async def test_explicit_id_still_seeds_a_config_less_team(ateam, confirmation_pending):
+    if confirmation_pending:
+        await SignalTeamConfig.objects.aupdate_or_create(team=ateam, defaults={"github_disconnect_id": uuid4()})
     # The contrast to the wildcard case: an explicitly-listed id IS force-provisioned — the tick
     # seeds a config for its scout skill and dispatches it, even with no pre-existing config row.
     # (Canonical sync is stubbed to a no-op, so only the hand-authored skill exists → exactly one
@@ -413,9 +418,11 @@ async def test_explicit_id_still_seeds_a_config_less_team(ateam):
     with patch(_PAYLOAD_PATH, return_value={"guaranteed_team_ids": [ateam.id]}):
         planned = await _run_activity()
 
-    assert any(p.team_id == ateam.id and p.skill_name == "signals-scout-errors" for p in planned)
+    assert any(p.team_id == ateam.id and p.skill_name == "signals-scout-errors" for p in planned) is (
+        not confirmation_pending
+    )
     config_count = await database_sync_to_async(SignalScoutConfig.all_teams.filter(team_id=ateam.id).count)()
-    assert config_count == 1
+    assert config_count == int(not confirmation_pending)
 
 
 @pytest.mark.asyncio
