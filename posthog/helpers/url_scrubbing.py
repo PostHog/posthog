@@ -55,8 +55,11 @@ _UNDERSCORE = r"(?:_|%5[Ff])"
 _HYPHEN = r"(?:-|%2[Dd])"
 
 
+_ESCAPE = r"%(?!20|09|0[AaDd])[0-9A-Fa-f]{2}"
+
+
 def _body(chars: str) -> str:
-    return rf"(?:[{chars}]|%[0-9A-Fa-f]{{2}})"
+    return rf"(?:[{chars}]|{_ESCAPE})"
 
 
 _SECRET_SHAPES = re.compile(
@@ -69,19 +72,19 @@ _SECRET_SHAPES = re.compile(
     rf"|xox[bpa]{_HYPHEN}{_body('A-Za-z0-9-')}+"
     r")"
 )
-_BEARER_TOKEN = re.compile(
-    rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)((?:[A-Za-z0-9._~+/=-]|%(?!20|09|0[AaDd])[0-9A-Fa-f]{{2}})+)"
-)
+_BEARER_TOKEN = re.compile(rf"(?=[Bb]){_START}(?i:bearer)(?:\s+|%20|\+)({_body('A-Za-z0-9._~+/=-')}+)")
 _DIGIT = re.compile(r"[0-9]")
+_TOKEN_PUNCTUATION = re.compile(r"[._~/=-]")
 _PERCENT_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 _VALUE_IN_TEXT_STOP = re.compile(r"[,()\[\]{}]")
 _AFTER_CLOSER = re.compile(r"[\s,;]")
-_OPENER = {")": "(", "]": "[", "}": "{"}
+_CLOSER = {"(": ")", "[": "]", "{": "}"}
 _NO_STRUCTURE = object()
 _NESTED_USER_INFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})[^/\\?#&\s']*@")
 _ENCODED_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}%3[Aa]%2[Ff]%2[Ff]")
 _WHITESPACE = re.compile(r"\s")
-_CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s,;)\]}\"]|\Z")
+_CLOSING_QUOTE_FOLLOWER = re.compile(r"[\s\"<>`,;:)\]}]|\Z")
+_HOST_THEN_FIELD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^/\\?#@:,\s]*(?=,[A-Za-z_][A-Za-z0-9_.-]*=)")
 _PARAM_MARK = re.compile(r"[=&]")
 _JOINED_URL = re.compile(r",(?=[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2})")
 _AUTHORITY_ENDED = re.compile(r"[^:]*:[/\\]{2}[^/\\?#]*[/\\?#]")
@@ -91,7 +94,8 @@ _MAX_FIELD_DEPTH = 6
 _MAX_DECODE_PASSES = 32
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 _JSON_SCALARS = (bool, int, float, type(None))
-_URL_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}[^\s'\"<>`]+")
+_URL_START = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}:[/\\]{2}(?=[^\s'\"<>`])")
+_URL_STOP = re.compile(r"[\s'\"<>`]")
 
 
 @dataclass(frozen=True)
@@ -218,10 +222,17 @@ def _unique_key(key: Any, taken: Callable[[Any], bool], suffixes: dict[Any, int]
 def _scrub_urls_in_text(text: str) -> str:
     parts = []
     position = 0
-    next_space = next_at = -1
-    while (match := _URL_IN_TEXT.search(text, position)) is not None:
-        end = match.end()
-        if _authority_cut_short(match[0]):
+    next_space = next_at = next_stop = -1
+    while (match := _URL_START.search(text, position)) is not None:
+        start = match.start()
+        if next_stop < start:
+            stop = _URL_STOP.search(text, match.end())
+            next_stop = stop.start() if stop is not None else len(text)
+        end = next_stop
+        host = _HOST_THEN_FIELD.match(text, start, end)
+        if host is not None and host.end() < end:
+            end = host.end()
+        elif _authority_cut_short(url := text[start:end]):
             if next_space < end:
                 space = _WHITESPACE.search(text, end)
                 next_space = space.start() if space is not None else len(text)
@@ -230,14 +241,15 @@ def _scrub_urls_in_text(text: str) -> str:
                 next_at = at if at >= 0 else len(text) + 1
             if next_at < next_space:
                 end = next_space
-        elif _runs_past_quote(text, match[0], end):
+        elif _runs_past_quote(text, url, end, text[start - 1 : start] == "'"):
             if next_space < end:
                 space = _WHITESPACE.search(text, end)
                 next_space = space.start() if space is not None else len(text)
             end = next_space
         elif text.startswith('"', end):
-            end -= _escaping_backslash(text, match.start(), end)
-        parts += [text[position : match.start()], _scrub_url(text[match.start() : end], in_text=True)]
+            end -= _escaping_backslash(text, start, end)
+        closer = _CLOSER.get(text[start - 1 : start])
+        parts += [text[position:start], _scrub_url(text[start:end], in_text=True, closer=closer)]
         position = end
     parts.append(text[position:])
     return "".join(parts)
@@ -260,10 +272,10 @@ def _authority_cut_short(url: str) -> bool:
     return _has_invalid_port(url[start:]) or url.endswith(":")
 
 
-def _runs_past_quote(text: str, url: str, end: int) -> bool:
+def _runs_past_quote(text: str, url: str, end: int, quoted: bool) -> bool:
     if not text.startswith("'", end) or _AUTHORITY_ENDED.match(url) is None:
         return False
-    return _CLOSING_QUOTE_FOLLOWER.match(text, end + 1) is None or not _in_query_or_fragment(url)
+    return _CLOSING_QUOTE_FOLLOWER.match(text, end + 1) is None or not (quoted or _in_query_or_fragment(url))
 
 
 def _in_query_or_fragment(url: str) -> bool:
@@ -271,12 +283,14 @@ def _in_query_or_fragment(url: str) -> bool:
     return authority is not None and ("?" in url[authority.end() - 1 :] or "#" in url[authority.end() - 1 :])
 
 
-def _scrub_url(text: str, in_text: bool, nesting: int = 0) -> str:
+def _scrub_url(text: str, in_text: bool, nesting: int = 0, closer: str | None = None) -> str:
     before_fragment, hash_sign, fragment = _strip_user_info(text).partition("#")
     head, separator, query = before_fragment.partition("?")
-    scrubbed = _NESTED_USER_INFO.sub(r"\1", head) + separator + _redact_credential_params(query, nesting, in_text)
+    scrubbed = (
+        _NESTED_USER_INFO.sub(r"\1", head) + separator + _redact_credential_params(query, nesting, in_text, closer)
+    )
     if in_text and hash_sign:
-        scrubbed += hash_sign + _redact_credential_params(fragment, nesting, in_text)
+        scrubbed += hash_sign + _redact_credential_params(fragment, nesting, in_text, closer)
     return _redact_secret_shapes(scrubbed, _url_token)
 
 
@@ -287,7 +301,12 @@ def _redact_secret_shapes(text: str, is_token: Callable[[str], bool]) -> str:
 
 
 def _url_token(token: str) -> bool:
-    return len(token) >= 16 or _has_digit(token)
+    plain = _PERCENT_ESCAPE.sub("", token)
+    return (
+        _DIGIT.search(plain) is not None
+        or _TOKEN_PUNCTUATION.search(plain) is not None
+        or any(len(word) >= 16 for word in token.split("+"))
+    )
 
 
 def _looks_like_token(token: str) -> bool:
@@ -364,17 +383,17 @@ def _crosses_params(text: str, end: int, following: int) -> bool:
     return _PARAM_MARK.search(text, end, following) is not None
 
 
-def _redact_credential_params(params: str, nesting: int, in_text: bool) -> str:
+def _redact_credential_params(params: str, nesting: int, in_text: bool, closer: str | None) -> str:
     if not params:
         return params
     params = _NESTED_USER_INFO.sub(r"\1", params)
     fields = params.split("&")
     return "&".join(
-        _redact_field(field, nesting, in_text, index == len(fields) - 1) for index, field in enumerate(fields)
+        _redact_field(field, nesting, in_text, index == len(fields) - 1, closer) for index, field in enumerate(fields)
     )
 
 
-def _redact_field(field: str, nesting: int, in_text: bool, last: bool) -> str:
+def _redact_field(field: str, nesting: int, in_text: bool, last: bool, closer: str | None) -> str:
     parts = []
     position = 0
     equals = field.find("=")
@@ -394,7 +413,7 @@ def _redact_field(field: str, nesting: int, in_text: bool, last: bool) -> str:
         name = field[position:equals]
         if _is_credential_name(name):
             parts.append(f"{name}={REDACTED}")
-            value_end = _credential_value_end(field, equals + 1, last) if in_text else None
+            value_end = _credential_value_end(field, equals + 1, last, closer) if in_text else None
             if value_end is None:
                 break
             position = value_end
@@ -416,21 +435,23 @@ def _redact_field(field: str, nesting: int, in_text: bool, last: bool) -> str:
     return "".join(parts)
 
 
-def _credential_value_end(field: str, start: int, last: bool) -> int | None:
-    opened = set()
+def _credential_value_end(field: str, start: int, last: bool, closer: str | None) -> int | None:
+    depth = 0
     for stop in _VALUE_IN_TEXT_STOP.finditer(field, start):
         char, at = stop[0], stop.start()
         if char == ",":
             if _JOINED_URL.match(field, at):
                 return at
+        elif closer is None:
             continue
-        if char not in _OPENER:
-            opened.add(char)
-            continue
-        following = field[at + 1 : at + 2]
-        separated = _AFTER_CLOSER.match(following) is not None if following else last
-        if separated and _OPENER[char] not in opened:
-            return at
+        elif _CLOSER.get(char) == closer:
+            depth += 1
+        elif char == closer:
+            following = field[at + 1 : at + 2]
+            separated = _AFTER_CLOSER.match(following) is not None if following else last
+            if depth == 0 and separated:
+                return at
+            depth = max(0, depth - 1)
     return None
 
 

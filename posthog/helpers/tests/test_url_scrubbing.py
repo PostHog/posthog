@@ -446,8 +446,8 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             (
                 "closing_paren_before_ampersand",
-                "GET https://example.com/?token=a)&b=1 done",
-                "GET https://example.com/?token=[REDACTED]&b=1 done",
+                "GET (https://example.com/?token=a)&b=1) done",
+                "GET (https://example.com/?token=[REDACTED]&b=1) done",
             ),
             (
                 "closing_paren_inside_password",
@@ -456,8 +456,28 @@ class TestScrubUrlForLogs(SimpleTestCase):
             ),
             (
                 "bracket_opened_by_the_value",
-                "GET https://example.com/?token=a(b)c), done",
-                "GET https://example.com/?token=[REDACTED] done",
+                "GET (https://example.com/?token=a(b), c) done",
+                "GET (https://example.com/?token=[REDACTED] c) done",
+            ),
+            (
+                "closing_paren_not_opened_before_the_url",
+                "GET https://example.com/?password=one);two&page=2 failed",
+                "GET https://example.com/?password=[REDACTED]&page=2 failed",
+            ),
+            (
+                "quoted_credential_url_then_colon_field",
+                "GET 'https://example.com/?token=fake':status=500",
+                "GET 'https://example.com/?token=[REDACTED]':status=500",
+            ),
+            (
+                "short_jwt_like_bearer_in_url",
+                "GET https://example.com/?h=Bearer%20fake.jwt-token done",
+                "GET https://example.com/?h=[REDACTED] done",
+            ),
+            (
+                "key_then_encoded_space_keeps_next_word",
+                "GET https://example.com/?q=phx_example%20public done",
+                "GET https://example.com/?q=[REDACTED]%20public done",
             ),
             (
                 "quoted_credential_url_then_fields",
@@ -537,6 +557,12 @@ class TestScrubUrlForLogs(SimpleTestCase):
                 "GET https://example.com/search?q=bearer%20bond%20prices%20in%202024 done",
             ),
             ("bearer_search_term_with_encoded_slash_kept", "GET https://example.com/search?q=bearer+bond%2Fyield done"),
+            (
+                "bearer_search_term_of_short_words_kept",
+                "GET https://example.com/search?q=bearer+bond+market+prices done",
+            ),
+            ("quoted_url_without_query_then_fields_kept", "from='https://example.com/help',reason='upstream?code=503'"),
+            ("host_only_url_then_email_field_kept", "url=https://docs.example.org,owner=someone@example.com done"),
             ("quoted_urls_then_email_kept", "'https://a.example.com/x'ws://b.example.com'someone@example.com' done"),
             ("json_url_with_port_then_email", '{"url":"https://example.com:8000","email":"someone@example.com"}'),
             ("json_url_then_email", '{"url":"https://example.com","email":"someone@example.com"}'),
