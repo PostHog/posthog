@@ -239,7 +239,6 @@ const ExperimentCreateSchema = () => {
     return ExperimentsCreateBody.omit({
         start_date: true,
         end_date: true,
-        feature_flag_rule_id: true,
         parameters: true,
         excluded_variants: true,
         secondary_metrics: true,
@@ -293,6 +292,9 @@ const experimentCreate = (): ToolBase<ReturnType<typeof ExperimentCreateSchema>,
                 }
                 if (params.feature_flag !== undefined) {
                     body['feature_flag'] = params.feature_flag
+                }
+                if (params.feature_flag_rule_id !== undefined) {
+                    body['feature_flag_rule_id'] = params.feature_flag_rule_id
                 }
                 if (params.holdout_id !== undefined) {
                     body['holdout_id'] = params.holdout_id

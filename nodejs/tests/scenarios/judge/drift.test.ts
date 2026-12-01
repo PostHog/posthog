@@ -62,6 +62,7 @@ const evidence = (journal: JournalEntry[], truth: TruthRecord[], judged: Judged)
     journal,
     truth,
     truthFrom: 0,
+    unobserved: [],
     fetchRetries: 3,
     samples: [],
     missed: [],

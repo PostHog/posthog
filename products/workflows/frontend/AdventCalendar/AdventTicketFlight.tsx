@@ -1,3 +1,5 @@
+import './AdventCalendar.scss'
+
 import { AnimationEvent, CSSProperties } from 'react'
 
 import { AdventPoint } from './adventGraph'

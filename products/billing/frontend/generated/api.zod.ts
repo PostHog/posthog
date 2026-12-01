@@ -9,6 +9,17 @@
  */
 import * as zod from 'zod'
 
+export const BillingPartialUpdateBody = /* @__PURE__ */ zod.object({
+    custom_limits_usd: zod
+        .record(zod.string(), zod.number().nullable())
+        .optional()
+        .describe('Spend limit in USD for each product or usage key. Null removes the limit for that key.'),
+    reset_limit_next_period: zod
+        .string()
+        .optional()
+        .describe('Product type whose limit for the next billing period is removed.'),
+})
+
 export const BillingActivateCreateBody = /* @__PURE__ */ zod.object({
     organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
     products: zod.string().optional().describe('Product and plan keys to activate.'),
@@ -159,53 +170,235 @@ export const BillingCouponsClaimCreateBody = /* @__PURE__ */ zod.object({
         ),
 })
 
-export const billingCreditsPurchaseCreateBodyPlanMax = 100
-
 export const BillingCreditsPurchaseCreateBody = /* @__PURE__ */ zod.object({
-    plan: zod.string().max(billingCreditsPurchaseCreateBodyPlanMax),
-    billing_limit: zod.number(),
+    annual_credit_amount_usd: zod.number().describe('Amount of credits in USD to buy for one year.'),
+    collection_method: zod
+        .string()
+        .describe('How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice.'),
 })
-
-export const billingDeactivateCreateBodyPlanMax = 100
 
 export const BillingDeactivateCreateBody = /* @__PURE__ */ zod.object({
-    plan: zod.string().max(billingDeactivateCreateBodyPlanMax),
-    billing_limit: zod.number(),
+    products: zod.string().describe('Comma-separated product types to unsubscribe from.'),
 })
-
-export const billingLicensePartialUpdateBodyPlanMax = 100
 
 export const BillingLicensePartialUpdateBody = /* @__PURE__ */ zod.object({
-    plan: zod.string().max(billingLicensePartialUpdateBodyPlanMax).optional(),
-    billing_limit: zod.number().optional(),
+    license: zod.string().optional().describe('License key to activate on this self-hosted instance.'),
 })
-
-export const billingStartupsApplyCreateBodyPlanMax = 100
 
 export const BillingStartupsApplyCreateBody = /* @__PURE__ */ zod.object({
-    plan: zod.string().max(billingStartupsApplyCreateBodyPlanMax),
-    billing_limit: zod.number(),
+    organization_id: zod.uuid().describe('Organization that applies to the startup program.'),
+    program: zod.string().describe('Program to apply to: `YC` or `startup`.'),
+    yc_merch_count: zod.number().nullish().describe('Number of YC merch items the founders want.'),
+    yc_verification_url: zod.string().nullish().describe('YC Bookface link that proves the founder is in YC.'),
+    yc_batch: zod.string().nullish().describe('YC batch, for example `W25`.'),
+    yc_proof_screenshot_url: zod.string().nullish().describe('Uploaded screenshot that proves the founder is in YC.'),
+    raised: zod.string().nullish().describe('Total funding raised, in USD.'),
+    incorporation_date: zod.iso.date().nullish().describe('Date the company was incorporated, as YYYY-MM-DD.'),
+    referrer: zod.string().nullish().describe('Partner that referred the startup, in lowercase.'),
 })
-
-export const billingSubscriptionSwitchPlanCreateBodyPlanMax = 100
 
 export const BillingSubscriptionSwitchPlanCreateBody = /* @__PURE__ */ zod.object({
-    plan: zod.string().max(billingSubscriptionSwitchPlanCreateBodyPlanMax),
-    billing_limit: zod.number(),
+    from_product_key: zod.string().describe('Product the organization is subscribed to now.'),
+    from_plan_key: zod.string().describe('Plan the organization is subscribed to now.'),
+    to_product_key: zod.string().describe('Product to switch to.'),
+    to_plan_key: zod.string().describe('Plan to switch to.'),
 })
-
-export const billingTrialsActivateCreateBodyPlanMax = 100
 
 export const BillingTrialsActivateCreateBody = /* @__PURE__ */ zod.object({
-    plan: zod.string().max(billingTrialsActivateCreateBodyPlanMax),
-    billing_limit: zod.number(),
+    type: zod.string().describe('Trial type: `autosubscribe` or `standard`.'),
+    target: zod.string().describe('Product type or plan the trial is for.'),
 })
 
-export const billingTrialsCancelCreateBodyPlanMax = 100
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationPartialUpdateBody = /* @__PURE__ */ zod.object({
+    custom_limits_usd: zod
+        .record(zod.string(), zod.number().nullable())
+        .optional()
+        .describe('Spend limit in USD for each product or usage key. Null removes the limit for that key.'),
+    reset_limit_next_period: zod
+        .string()
+        .optional()
+        .describe('Product type whose limit for the next billing period is removed.'),
+})
 
-export const BillingTrialsCancelCreateBody = /* @__PURE__ */ zod.object({
-    plan: zod.string().max(billingTrialsCancelCreateBodyPlanMax),
-    billing_limit: zod.number(),
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationActivateCreateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
+    products: zod.string().optional().describe('Product and plan keys to activate.'),
+    intent_product: zod.string().optional().describe('Product that prompted the subscription upgrade.'),
+    custom_limits_usd: zod.string().optional().describe('JSON-encoded custom product limits to apply on activation.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationActivateAuthorizeCreateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationActivateAuthorizeStatusCreateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
+    payment_intent_id: zod.string().nullish().describe('Stripe payment intent created for this organization.'),
+})
+
+/**
+ * Open a checkout for AI credit. Billing creates one PaymentIntent on the card on file for the amount plus tax, and leaves it unconfirmed. Stripe charges the card only when the page confirms it with Stripe.js.
+ */
+export const billingOrganizationAiCreditsCheckoutCreateBodyAmountUsdRegExp = new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+
+export const BillingOrganizationAiCreditsCheckoutCreateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
+    amount_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsCheckoutCreateBodyAmountUsdRegExp)
+        .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
+})
+
+/**
+ * Change the amount of an open checkout, and save the automatic reload choice that billing turns on when the payment succeeds. The page calls this when the amount changes, and again with `total_usd` right before it confirms the payment.
+ */
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneLowBalanceThresholdUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneTargetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneMonthlyReloadLimitUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax = 2000
+
+export const BillingOrganizationAiCreditsCheckoutPartialUpdateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    amount_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp)
+        .optional()
+        .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
+    total_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp)
+        .nullish()
+        .describe(
+            'The total, tax included, that the page shows. Send it right before you confirm the payment. When billing works out another total, it changes the checkout and answers 409 with the new total. Leave it out while the person changes the amount.'
+        ),
+    automatic_reload: zod
+        .union([
+            zod.object({
+                enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
+                low_balance_threshold_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneLowBalanceThresholdUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'Reload when the AI balance drops below this many USD, such as \"20.00\". Pass null for no threshold.'
+                    ),
+                target_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneTargetUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.'
+                    ),
+                monthly_reload_limit_usd: zod
+                    .stringFormat(
+                        'decimal',
+                        billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneMonthlyReloadLimitUsdRegExp
+                    )
+                    .nullish()
+                    .describe(
+                        'The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.'
+                    ),
+                consent_text: zod
+                    .string()
+                    .max(billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax)
+                    .optional()
+                    .describe('The exact words the person agreed to. Turning automatic reload on needs them.'),
+            }),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            "The automatic reload that billing turns on when this payment succeeds, with the words the person agreed to. Send the person's current choice with each change. Null means no automatic reload with this payment."
+        ),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyLowBalanceThresholdUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyTargetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyMonthlyReloadLimitUsdRegExp =
+    new RegExp('^-?\\d{0,10}(?:\\.\\d{0,2})?$')
+export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax = 2000
+
+export const BillingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
+    low_balance_threshold_usd: zod
+        .stringFormat(
+            'decimal',
+            billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyLowBalanceThresholdUsdRegExp
+        )
+        .nullish()
+        .describe(
+            'Reload when the AI balance drops below this many USD, such as \"20.00\". Pass null for no threshold.'
+        ),
+    target_usd: zod
+        .stringFormat('decimal', billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyTargetUsdRegExp)
+        .nullish()
+        .describe(
+            'The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.'
+        ),
+    monthly_reload_limit_usd: zod
+        .stringFormat(
+            'decimal',
+            billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyMonthlyReloadLimitUsdRegExp
+        )
+        .nullish()
+        .describe(
+            'The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.'
+        ),
+    consent_text: zod
+        .string()
+        .max(billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax)
+        .optional()
+        .describe('The exact words the person agreed to. Turning automatic reload on needs them.'),
 })
 
 export const billingAlertsCreateBodyNameMax = 160
@@ -482,4 +675,105 @@ export const BillingAlertsDestinationsDeleteCreateBody = /* @__PURE__ */ zod.obj
         .min(1)
         .max(billingAlertsDestinationsDeleteCreateBodyHogFunctionIdsMax)
         .describe('HogFunction IDs to delete as one atomic destination group.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationCouponsClaimCreateBody = /* @__PURE__ */ zod.object({
+    code: zod
+        .string()
+        .optional()
+        .describe('Coupon code to redeem. Give this or `campaign_slug`, never both. Needs billing access.'),
+    campaign_slug: zod
+        .string()
+        .optional()
+        .describe(
+            'Slug of a campaign to redeem. Give this or `code`, never both. Any organization member can redeem an allowlisted campaign.'
+        ),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationCreditsPurchaseCreateBody = /* @__PURE__ */ zod.object({
+    annual_credit_amount_usd: zod.number().describe('Amount of credits in USD to buy for one year.'),
+    collection_method: zod
+        .string()
+        .describe('How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationDeactivateCreateBody = /* @__PURE__ */ zod.object({
+    products: zod.string().describe('Comma-separated product types to unsubscribe from.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationLicensePartialUpdateBody = /* @__PURE__ */ zod.object({
+    license: zod.string().optional().describe('License key to activate on this self-hosted instance.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationStartupsApplyCreateBody = /* @__PURE__ */ zod.object({
+    organization_id: zod.uuid().describe('Organization that applies to the startup program.'),
+    program: zod.string().describe('Program to apply to: `YC` or `startup`.'),
+    yc_merch_count: zod.number().nullish().describe('Number of YC merch items the founders want.'),
+    yc_verification_url: zod.string().nullish().describe('YC Bookface link that proves the founder is in YC.'),
+    yc_batch: zod.string().nullish().describe('YC batch, for example `W25`.'),
+    yc_proof_screenshot_url: zod.string().nullish().describe('Uploaded screenshot that proves the founder is in YC.'),
+    raised: zod.string().nullish().describe('Total funding raised, in USD.'),
+    incorporation_date: zod.iso.date().nullish().describe('Date the company was incorporated, as YYYY-MM-DD.'),
+    referrer: zod.string().nullish().describe('Partner that referred the startup, in lowercase.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationSubscriptionSwitchPlanCreateBody = /* @__PURE__ */ zod.object({
+    from_product_key: zod.string().describe('Product the organization is subscribed to now.'),
+    from_plan_key: zod.string().describe('Plan the organization is subscribed to now.'),
+    to_product_key: zod.string().describe('Product to switch to.'),
+    to_plan_key: zod.string().describe('Plan to switch to.'),
+})
+
+/**
+ * The billing API at /api/organizations/:organization_id/billing/, which names the organization instead of
+ * following the user's current project.
+ *
+ * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
+ * paths in its own shapes, so this viewset leaves those reads to it.
+ */
+export const BillingOrganizationTrialsActivateCreateBody = /* @__PURE__ */ zod.object({
+    type: zod.string().describe('Trial type: `autosubscribe` or `standard`.'),
+    target: zod.string().describe('Product type or plan the trial is for.'),
 })

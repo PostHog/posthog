@@ -72,10 +72,17 @@ class AmazonAdsEndpointConfig:
     profile_discovery_params: Optional[dict[str, str]] = None
     # False for an endpoint that refuses a page size next to a page token.
     page_size_with_token: bool = True
-    # A child table read once per row of its parent table, in each profile. `path` holds a
-    # `{parent_id}` placeholder, and each child row carries the parent id under `fan_out_parent_key`.
+    # A child table read once per row of its parent table, in each profile (or once, when the
+    # child is not profile scoped). The parent id goes into a `{parent_id}` placeholder in `path`,
+    # or into `fan_out_parent_header`, and each child row carries it under `fan_out_parent_key`.
     fan_out_parent: Optional[str] = None
     fan_out_parent_key: Optional[str] = None
+    # Header that carries the parent id, for a child whose path has no placeholder.
+    fan_out_parent_header: Optional[str] = None
+    # Parent rows whose `status` is one of these are not read.
+    fan_out_skip_statuses: tuple[str, ...] = ()
+    # Child responses with these HTTP statuses skip that parent rather than fail the table.
+    fan_out_skip_http_statuses: tuple[int, ...] = ()
 
 
 def ads_api_query(
@@ -493,6 +500,22 @@ AMAZON_ADS_ENDPOINTS: dict[str, AmazonAdsEndpointConfig] = {
         media_type="application/vnd.listaccountsresource.v1+json",
         data_key="adsAccounts",
         page_size=ADS_API_PAGE_SIZE,
+    ),
+    # Users are read per global account, which the users API takes in the Amazon-Ads-AccountId
+    # header. A pending account is still registering and a disabled one is no longer accessible.
+    # The login can list an account without the role that reads its users, so a denial skips it.
+    "account_users": AmazonAdsEndpointConfig(
+        name="account_users",
+        path="/users/list",
+        primary_keys=["adsAccountId", "userId"],
+        media_type="application/vnd.listusers.v1+json",
+        data_key="users",
+        page_size=ADS_API_PAGE_SIZE,
+        fan_out_parent="ads_accounts",
+        fan_out_parent_key="adsAccountId",
+        fan_out_parent_header="Amazon-Ads-AccountId",
+        fan_out_skip_statuses=("PENDING", "DISABLED"),
+        fan_out_skip_http_statuses=(403, 404),
     ),
     # Invoices are billed per profile. Their status and remaining amounts change after they are
     # issued, and the only filter is on the invoice date, so the table is a full refresh.

@@ -1,3 +1,5 @@
+import './AdventCalendar.scss'
+
 import { useValues } from 'kea'
 
 import { adventCalendarLogic } from './adventCalendarLogic'

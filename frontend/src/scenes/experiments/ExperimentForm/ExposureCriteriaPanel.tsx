@@ -22,7 +22,16 @@ import { ChartDisplayCategory, type Experiment, type FeatureFlagBasicType } from
 import { DefaultExposureEventNote } from 'products/experiments/frontend/components/DefaultExposureEventNote'
 import { NegatedEventFilterNote } from 'products/experiments/frontend/components/NegatedEventFilterNote'
 import { SelectableCard } from 'products/experiments/frontend/components/SelectableCard'
+import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
+import {
+    EXPOSURE_DEFAULT_EVENT,
+    draftDefaultExposureEvent,
+    exposureEventLabel,
+    getActivationConfig,
+    resolveFilterTestAccounts,
+    resolvedExposureEvent,
+} from 'products/experiments/frontend/exposureContract'
 import { WarehouseNativeExposureFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeExposureFields'
 import {
     EMPTY_WAREHOUSE_NATIVE_BINDING,
@@ -31,15 +40,6 @@ import {
     getWarehouseNativeExposure,
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
-import {
-    EXPOSURE_DEFAULT_EVENT,
-    draftDefaultExposureEvent,
-    exposureEventLabel,
-    getActivationConfig,
-    resolveFilterTestAccounts,
-    resolvedExposureEvent,
-} from '../exposureContract'
-import { commonActionFilterProps } from '../Metrics/Selectors'
 import { exposureConfigToSeries, seriesToExposureConfig } from '../utils'
 
 const DEFAULT_EXPOSURE_CONFIG: ExperimentEventExposureConfig = {

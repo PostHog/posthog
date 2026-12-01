@@ -1,4 +1,5 @@
 import { classifyAuthMethod, type McpAuthMethod } from '@/lib/auth-method'
+import type { ClientConversation } from '@/lib/client-conversation'
 import type { RequestProperties } from '@/lib/request-properties'
 import type { McpMode } from '@/lib/utils'
 
@@ -37,6 +38,11 @@ export interface MCPRequestContext
         > {
     mode?: McpMode | undefined
     authMethod: McpAuthMethod
+    /**
+     * The conversation id the client sent in this tool call's `_meta`. It sets `$session_id`
+     * and, when the request has no transport session, keys the saved project selection.
+     */
+    clientConversation?: ClientConversation | undefined
 }
 
 // Identical shape to MCPClientContext but tracked separately to mark values
@@ -60,6 +66,7 @@ export function buildMCPRequestContext(props: RequestProperties): MCPRequestCont
         transport: props.transport,
         mcpSessionId: props.mcpSessionId,
         mcpConversationId: props.mcpConversationId,
+        clientConversation: props.clientConversation,
         mcpConsumer: props.mcpConsumer,
         mode: props.mode,
         region: props.region,
@@ -81,6 +88,17 @@ export function buildMCPRequestContext(props: RequestProperties): MCPRequestCont
  */
 export function resolveSessionKey(requestContext: MCPRequestContext): string | undefined {
     return requestContext.mcpConversationId ?? requestContext.sessionId ?? requestContext.mcpSessionId
+}
+
+export function clientConversationKey({ key, id }: ClientConversation): string {
+    return `client-conversation:${key}:${id}`
+}
+
+/** Whether a request carries any id that can find its saved project selection. */
+export function carriesContextHandle(
+    context: Pick<RequestProperties, 'mcpSessionId' | 'mcpConversationId' | 'clientConversation'>
+): boolean {
+    return Boolean(context.mcpSessionId || context.mcpConversationId || context.clientConversation)
 }
 
 export function buildMCPSessionAnalyticsProperties(sessionContext: MCPSessionContext | null): Record<string, unknown> {

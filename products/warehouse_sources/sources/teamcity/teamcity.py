@@ -311,7 +311,9 @@ def _top_level_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     server_root = _server_root(host)
 
-    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    resume = (
+        resumable_source_manager.load_state() if config.resumable and resumable_source_manager.can_resume() else None
+    )
     if resume is not None and resume.next_href:
         logger.debug(f"TeamCity: resuming {config.name} from {resume.next_href}")
         first_url = _resolve_next_href(server_root, resume.next_href)
@@ -324,12 +326,11 @@ def _top_level_rows(
         first_url = _build_list_url(_api_base(host), config.path, locator_dimensions, config.fields)
 
     for items, next_href in _paginate(session, server_root, first_url, headers, config.response_key, logger):
+        # Staged before the yield it covers; the pipeline commits it once the page is written.
+        if next_href and config.resumable:
+            resumable_source_manager.save_state(TeamCityResumeConfig(next_href=next_href))
         if items:
             yield [_normalize_row(item, config.timestamp_fields) for item in items]
-        # Save AFTER yielding so a crash re-yields the last page rather than skipping it —
-        # merge dedupes on the primary key.
-        if next_href:
-            resumable_source_manager.save_state(TeamCityResumeConfig(next_href=next_href))
 
 
 def _child_rows_for_build(
@@ -455,6 +456,7 @@ def teamcity_source(
         ),
         primary_keys=config.primary_keys,
         sort_mode=config.sort_mode,
+        supports_resume=config.resumable,
         partition_mode="datetime" if config.partition_key else None,
         partition_format="month" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,

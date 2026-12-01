@@ -148,6 +148,27 @@ class TestPagination:
         assert result.params("dateCreated.start") == ["1700000000"]
         assert result.params("dateCreated.end") == ["1700000100"]
 
+    def test_incremental_run_drops_rows_before_the_window(self) -> None:
+        result = _driver().run(
+            "inbound_call_reports",
+            [
+                _page(
+                    [
+                        {"id": "old", "dateCreated": "2023-11-14T22:13:19.000Z"},
+                        {"id": "new", "dateCreated": "2023-11-14T22:13:20.000Z"},
+                        {"id": "undated"},
+                    ],
+                    current=1,
+                    pages=1,
+                )
+            ],
+            should_use_incremental_field=True,
+            db_incremental_field_last_value="2023-11-14T22:13:20.000Z",
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["new", "undated"]
+
 
 class TestBabelforceSourceResponse:
     @pytest.mark.parametrize("endpoint", list(ENDPOINTS))
