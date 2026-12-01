@@ -4765,6 +4765,30 @@ describe('EmailService', () => {
             expect(ses.sent[0].headers['References']).toEqual(expected)
         })
 
+        it('sends the headers a code send set, and keeps the ones the send path owns', async () => {
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                thread: { inReplyTo: '<parent@mail.example.com>', references: [] },
+                headers: {
+                    'X-Entity-Ref-ID': 'order-1',
+                    'X-Note': 'a café b',
+                    'in-reply-to': '<caller@mail.example.com>',
+                },
+            })
+
+            const result = await service.executeSendEmail(invocation)
+
+            expect(result.error).toBeUndefined()
+            const { headers } = ses.sent[0]
+            expect(headers['X-Entity-Ref-ID']).toEqual('order-1')
+            expect(headers['X-Note']).toEqual('=?UTF-8?Q?a_caf=C3=A9_b?=')
+            expect(headers['In-Reply-To']).toEqual('<parent@mail.example.com>')
+            expect(headers['in-reply-to']).toBeUndefined()
+            const names = Object.keys(headers)
+            expect(names.indexOf('X-PostHog-Tracking-Code')).toBeGreaterThanOrEqual(0)
+            expect(names.indexOf('X-PostHog-Tracking-Code')).toBeLessThan(names.indexOf('X-Entity-Ref-ID'))
+        })
+
         it('attaches the X-PostHog-Tracking-Code header carrying the full signed code', async () => {
             // The header is the authoritative tracking-code carrier (the EmailTag is the
             // bounded backwards-compat fallback). It rides on every outbound message,

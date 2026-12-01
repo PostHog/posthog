@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 15 enabled ops
+ * PostHog API - MCP 16 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -178,6 +178,8 @@ export const ConversationsTicketsPartialUpdateParams = () => zod.object({
         ),
 })
 
+export const conversationsTicketsPartialUpdateBodyTagsItemMax = 255
+
 export const ConversationsTicketsPartialUpdateBody = () => zod
     .object({
         status: zod
@@ -223,10 +225,17 @@ export const ConversationsTicketsPartialUpdateBody = () => zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsPartialUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+            ),
+        tags_mode: zod
+            .enum(['add', 'remove', 'set'])
+            .describe('\* `add` - add\n\* `remove` - remove\n\* `set` - set')
+            .optional()
+            .describe(
+                "How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.\n\n\* `add` - add\n\* `remove` - remove\n\* `set` - set"
             ),
     })
     .describe('Fields accepted when updating a ticket.')
@@ -437,6 +446,33 @@ export const ConversationsTicketsComposeCreateBody = () => zod.object({
         .describe(
             'Tags to apply to the new ticket, e.g. to mark its source. Each is normalized (lowercased, trimmed). Up to 100.'
         ),
+})
+
+/**
+ * List the names of the tags on the team's tickets, in alphabetical order.
+ *
+ * A tag counts when at least one ticket the caller can see carries it. Tags used only on
+ * other resources, such as insights or dashboards, are left out.
+ * @summary List ticket tags
+ */
+export const ConversationsTicketsTagsListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const conversationsTicketsTagsListQueryLimitMax = 1000
+
+export const ConversationsTicketsTagsListQueryParams = () => zod.object({
+    limit: zod
+        .number()
+        .max(conversationsTicketsTagsListQueryLimitMax)
+        .optional()
+        .describe('Number of results to return per page.'),
+    offset: zod.number().optional().describe('The initial index from which to return the results.'),
+    search: zod.string().optional().describe('Only return tags whose name contains this text (case-insensitive).'),
 })
 
 export const ConversationsViewsListParams = () => zod.object({

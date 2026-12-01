@@ -130,7 +130,7 @@ function useTileLinks(
 }
 
 function DashboardV2(): JSX.Element {
-    const { dashboard, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
+    const { dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
     const { loadBoard } = useActions(savedDashboardLogic)
     const { activeTabId, activeTab, disabledReasonFor } = useValues(dashboardSceneLogic)
     const { applyDashboardEdit, setActiveTab, undo, redo, openDashboard } = useActions(dashboardSceneLogic)
@@ -205,6 +205,7 @@ function DashboardV2(): JSX.Element {
         return unavailable ? (
             <DashboardUnavailable
                 problem={unavailable}
+                problems={invalidProblems}
                 actions={
                     unavailable === 'error' ? (
                         <Button variant="outline" onClick={() => loadBoard()} data-attr="dashboard-v2-load-retry">
