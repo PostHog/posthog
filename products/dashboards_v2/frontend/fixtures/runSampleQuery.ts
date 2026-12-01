@@ -122,6 +122,7 @@ function sampleFrames({ query, time, legend, filters = [] }: Parameters<RunQuery
     const frames = shown.map(
         (name, position): DataFrame => ({
             name: legend ? legend.replace(/\{\{\s*[\w.]+\s*\}\}/g, name) : name,
+            ...(names.length > 1 ? { labels: { breakdown: typeof breakdown === 'string' ? breakdown : '$browser', breakdown_value: name } } : {}),
             fields: [
                 { name: 'time', type: 'time', values: days },
                 {
