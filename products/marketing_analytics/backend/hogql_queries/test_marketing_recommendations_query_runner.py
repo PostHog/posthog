@@ -391,7 +391,13 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             '11,1,PAUSED,"[""{\\""text\\"": \\""CRM for dentists\\""}""]","[]","[""https://example.com/crm""]",,DISAPPROVED,102,[]\n'
             "11,1,ENABLED,[],[],[],Patient records made simple,APPROVED_LIMITED,100,[]\n"
             "11,1,ENABLED,[],[],[],Session replay,APPROVED,104,[]\n"
-            "12,1,ENABLED,[],[],[],Clinic scheduling,APPROVED,105,[]\n",
+            "12,1,ENABLED,[],[],[],Clinic scheduling,APPROVED,105,[]\n"
+            f'13,1,ENABLED,[],[],[],Dental billing,DISAPPROVED,106,"{policy_topics}"\n',
+        )
+        ad_groups = self._table(
+            "ad_group",
+            {"ad_group_id": "Int64", "ad_group_status": "String"},
+            "ad_group_id,ad_group_status\n12,ENABLED\n13,PAUSED\n",
         )
         source = MarketingAnalyticsRecommendationsSource(
             sourceType="GoogleAds",
@@ -399,6 +405,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             campaignStatsTable=stats,
             searchTermTable=terms,
             adTable=ads,
+            adGroupTable=ad_groups,
         )
         runner = MarketingAnalyticsRecommendationsQueryRunner(
             query=MarketingAnalyticsRecommendationsQuery(
@@ -415,8 +422,9 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             ("1", ()),
             ("1", ()),
             ("1", ()),
+            ("1", ()),
         ]
-        assert runner._policy_ads(source) == [PolicyAds(campaign_id="1", disapproved=1, limited=1)]
+        assert runner._policy_ads(source) == (PolicyAds(campaign_id="1", disapproved=1, limited=1),)
         assert runner._flagged_ads(source) == [
             FlaggedAd(
                 campaign_id="1",
