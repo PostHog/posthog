@@ -36,6 +36,12 @@ rules:
           - pattern: $ARRAY.push(..., $VALUE, ...)
             from: $VALUE
             to: $ARRAY
+          - pattern: $OUT = $ARRAY.join(...)
+            from: $ARRAY
+            to: $OUT
+          - pattern: $OUT = JSON.stringify($VALUE, ...)
+            from: $VALUE
+            to: $OUT
       pattern-sanitizers:
           - pattern: scrubUrlForLogs(...)
           - pattern: loggableOrigin(...)
@@ -67,7 +73,10 @@ rules:
                       - pattern-inside: logEntry(...)
                       - pattern-inside: logger.$LEVEL(...)
                       - pattern-inside: console.$LEVEL(...)
-                - pattern: $ARRAY.join(...)
-                - focus-metavariable: $ARRAY
+                - pattern-either:
+                      - pattern: $INNER.join(...)
+                      - pattern: JSON.stringify($INNER, ...)
+                      - pattern: String($INNER)
+                - focus-metavariable: $INNER
       metadata:
           category: security

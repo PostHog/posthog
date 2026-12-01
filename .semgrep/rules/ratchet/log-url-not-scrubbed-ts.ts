@@ -48,6 +48,19 @@ function unsafeLocal(unsafeUrl: string) {
     logger.info('fetching', unsafeUrl)
 }
 
+function serializedOrJoinedFirst(url: string, globals: any) {
+    // ruleid: log-url-not-scrubbed-ts
+    logger.info(JSON.stringify({ url }))
+    // ruleid: log-url-not-scrubbed-ts
+    logger.warn(String(url))
+
+    const parts = ['Function completed.']
+    parts.push(`Event: '${globals.event.url}'`)
+    const message = parts.join(' ')
+    // ruleid: log-url-not-scrubbed-ts
+    addLog('debug', message)
+}
+
 function resultLogs(result: any, invocation: any) {
     // ruleid: log-url-not-scrubbed-ts
     result.logs.push({ level: 'info', message: `Fetched ${invocation.state.fetchUrl}` })

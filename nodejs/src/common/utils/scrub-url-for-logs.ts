@@ -32,7 +32,7 @@ const CREDENTIAL_QUERY_PARAMS = new Set([
     'id_token_hint',
 ])
 
-const CREDENTIAL_NAME_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|credential|api_?key)$/
+const CREDENTIAL_NAME_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$/
 
 const SCHEME = /^[\x00-\x20]*([A-Za-z][A-Za-z0-9+.-]*):/
 const SCHEME_RELATIVE = /^[\x00-\x20]*(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\//
@@ -126,9 +126,9 @@ const clearParsedUserInfo = (text: string): string => {
 
 const paramName = (name: string): string => {
     try {
-        return decodeURIComponent(name.replace(/\+/g, ' ')).toLowerCase()
+        return decodeURIComponent(name.replace(/[\t\n\r]/g, '').replace(/\+/g, ' ')).toLowerCase()
     } catch {
-        return name.toLowerCase()
+        return name.replace(/[\t\n\r]/g, '').toLowerCase()
     }
 }
 

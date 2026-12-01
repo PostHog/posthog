@@ -51,8 +51,13 @@ describe('scrubUrlForLogs', () => {
         ['encoded_param_name', 'https://example.com/?api%5Fkey=abc', 'https://example.com/?api%5Fkey=[REDACTED]'],
         [
             'credential_name_suffixes',
-            'https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&event=$feature_flag_called',
-            'https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&event=$feature_flag_called',
+            'https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&x-api-key=d&event=$feature_flag_called',
+            'https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&x-api-key=[REDACTED]&event=$feature_flag_called',
+        ],
+        [
+            'control_chars_in_param_name',
+            'https://example.com/?to\tken=a&b=1',
+            'https://example.com/?to\tken=[REDACTED]&b=1',
         ],
         [
             'unrelated_params_kept_in_order',
