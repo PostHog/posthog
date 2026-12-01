@@ -116,7 +116,7 @@ export class HogInputsService {
                     const { design: _design, ...rest } = value
                     value = rest
                 }
-                // A device shows push text literally, and Django escapes the Slack DM text itself, so an HTML entity would reach the person as written.
+                // A device shows push text literally, so an HTML entity would reach the person as written.
                 const plainTextKeys = EMAIL_INPUT_TYPES.includes(schemaTypes[key])
                     ? new Set(EMAIL_PLAIN_TEXT_FIELDS.map((field) => `${key}.${field}`))
                     : hogFunction.template_id && PLAIN_TEXT_TEMPLATE_IDS.has(hogFunction.template_id)

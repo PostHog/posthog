@@ -48,8 +48,11 @@ describe('message team member on Slack template', () => {
         try {
             let settled = false
             const pending = tester.invoke(INPUTS, undefined, WORKFLOW_STEP).finally(() => (settled = true))
-            while (!settled) {
+            for (let step = 0; step < 200 && !settled; step++) {
                 await jest.advanceTimersByTimeAsync(50)
+            }
+            if (!settled) {
+                throw new Error('The invocation did not settle within 10 seconds of fake time')
             }
             invoked = await pending
         } finally {
@@ -86,10 +89,15 @@ describe('message team member on Slack template', () => {
             "Could not message the team member on Slack (422): The recipient 'ada@example.com' is not a member of this project."
         )
     })
-    it('sends a numeric PostHog user ID as the recipient', async () => {
+
+    it('sends a PostHog user ID from a workflow variable as the recipient', async () => {
         tester.mockInternalFetchResponse({ status: 200, body: { outcome: 'sent', detail: 'The message was sent.' } })
 
-        let response = await tester.invoke({ ...INPUTS, recipient: 1234 }, undefined, WORKFLOW_STEP)
+        let response = await tester.invoke(
+            { ...INPUTS, recipient: '{variables.assignee_id}' },
+            { variables: { assignee_id: 1234 } },
+            WORKFLOW_STEP
+        )
         response = await tester.resumeInvocation(response.invocation)
 
         expect(sentBodies(tester)[0]).toMatchObject({ recipient: '1234' })
