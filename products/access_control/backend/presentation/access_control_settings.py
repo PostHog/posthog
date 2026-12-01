@@ -329,7 +329,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         extensions=_SCHEMA_EXTENSIONS,
     )
     @action(methods=["GET"], detail=True, url_path="access_control_members")
-    def access_control_members(self, request: Request, *args, **kwargs):
+    def access_control_members(self, request: Request, *args: object, **kwargs: object) -> Response:
         team = cast(Team, self.team)  # type: ignore
         user_access_control = cast(UserAccessControl, self.user_access_control)  # type: ignore
 
@@ -372,6 +372,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
                     "organization_membership_id": member.id,
                     "user": {
                         "uuid": user.uuid,
+                        "type": user.type,
                         "first_name": user.first_name,
                         "last_name": user.last_name,
                         "email": user.email,

@@ -9,6 +9,7 @@ talks to the facade.
 from rest_framework import serializers
 
 from posthog.models.organization import OrganizationMembership
+from posthog.models.user import UserType
 
 from ..facade import contracts
 from ..facade.contracts import PropertyAccessLevel
@@ -165,6 +166,7 @@ class SubjectAccessEntrySerializer(serializers.Serializer):
 
 class AccessControlMemberUserSerializer(serializers.Serializer):
     uuid = serializers.UUIDField(help_text="The user's UUID.")
+    type = serializers.ChoiceField(choices=UserType.choices, help_text="Whether this is a human or service account.")
     first_name = serializers.CharField(help_text="The user's first name.")
     last_name = serializers.CharField(help_text="The user's last name.")
     email = serializers.EmailField(help_text="The user's email.")
