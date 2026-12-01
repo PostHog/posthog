@@ -1802,6 +1802,37 @@ class TestSystemTablesReplayScannersSweepState(NonAtomicBaseTest):
         assert rows(self.team) == [(main.pk, 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))]
         assert rows(self.child_team) == [(child.pk, 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))]
 
+    @parameterized.expand([("denied", False), ("denied_but_created_by_the_user", True)])
+    def test_a_denied_scanner_shows_its_sweep_columns_only_to_its_creator(self, _name, created_by_user):
+        # The sweep-state table checks access through its scanner, so its answer must match the scanner table's.
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        swept_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+        scanner = self._scanner_with_sweep_state(self.team, "denied", 11, swept_at)
+        if created_by_user:
+            ReplayScanner.objects.filter(pk=scanner.pk).update(created_by=self.user)
+        AccessControl.objects.create(
+            team=self.team, resource="replay_scanner", resource_id=str(scanner.pk), access_level="none"
+        )
+
+        joined = execute_hogql_query(
+            "SELECT id, estimated_monthly_observations, last_swept_at FROM system.replay_scanners",
+            team=self.team,
+            user=self.user,
+        )
+        direct = execute_hogql_query(
+            "SELECT scanner_id, estimated_monthly_observations FROM system._replay_scanner_sweep_states",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert joined.results == ([(scanner.pk, 11, swept_at)] if created_by_user else [])
+        assert direct.results == ([(scanner.pk, 11)] if created_by_user else [])
+
     def test_sweep_state_table_returns_only_the_queried_team_rows(self):
         main = self._scanner_with_sweep_state(self.team, "main", 11, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))
         self._scanner_with_sweep_state(self.child_team, "child", 22, datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC))

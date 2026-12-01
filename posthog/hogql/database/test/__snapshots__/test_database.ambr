@@ -14318,7 +14318,10 @@
                   "type": "integer"
               },
               "estimated_monthly_observations": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "estimated_monthly_observations"
+                  ],
                   "description": "Last projection of observations per month (NULL before the first estimate).",
                   "fields": null,
                   "hogql_value": "estimated_monthly_observations",
@@ -14326,10 +14329,13 @@
                   "name": "estimated_monthly_observations",
                   "schema_valid": true,
                   "table": null,
-                  "type": "integer"
+                  "type": "field_traverser"
               },
               "last_swept_at": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "last_swept_at"
+                  ],
                   "description": "When the scheduled sweep last ran (NULL before it has).",
                   "fields": null,
                   "hogql_value": "last_swept_at",
@@ -14337,7 +14343,7 @@
                   "name": "last_swept_at",
                   "schema_valid": true,
                   "table": null,
-                  "type": "datetime"
+                  "type": "field_traverser"
               },
               "created_by_id": {
                   "chain": null,
@@ -31770,7 +31776,10 @@
                   "type": "integer"
               },
               "estimated_monthly_observations": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "estimated_monthly_observations"
+                  ],
                   "description": "Last projection of observations per month (NULL before the first estimate).",
                   "fields": null,
                   "hogql_value": "estimated_monthly_observations",
@@ -31778,10 +31787,13 @@
                   "name": "estimated_monthly_observations",
                   "schema_valid": true,
                   "table": null,
-                  "type": "integer"
+                  "type": "field_traverser"
               },
               "last_swept_at": {
-                  "chain": null,
+                  "chain": [
+                      "sweep_state",
+                      "last_swept_at"
+                  ],
                   "description": "When the scheduled sweep last ran (NULL before it has).",
                   "fields": null,
                   "hogql_value": "last_swept_at",
@@ -31789,7 +31801,7 @@
                   "name": "last_swept_at",
                   "schema_valid": true,
                   "table": null,
-                  "type": "datetime"
+                  "type": "field_traverser"
               },
               "created_by_id": {
                   "chain": null,
