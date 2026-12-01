@@ -41,14 +41,12 @@ ROUTE_TO_WORKER_QUEUE_PATCH = "scheduled-recalc-route-to-worker-queue-2026-12"
 
 MAX_CONCURRENT_EXPOSURE_CHECKS = 10
 EXPOSURE_CHECK_TIMEOUT = timedelta(minutes=10)
-# The activity holds its slot until the run closes. A PENDING row counts as active for up to one hour
-# from its creation, and an IN_PROGRESS row for up to one hour from its start, so a run can hold the
-# slot for about two hours. The extra time covers the start and the last poll.
+# A run stays active up to 1 h as PENDING (from created_at) plus 1 h as IN_PROGRESS (from started_at),
+# and the activity holds its slot that long.
 RUN_ACTIVITY_TIMEOUT = timedelta(hours=2, minutes=30)
 RUN_ACTIVITY_HEARTBEAT_TIMEOUT = timedelta(minutes=2)
 RUN_ACTIVITY_MAX_ATTEMPTS = 2
-# Each candidate draws its retry delay from this range, so that the retries after one outage do not
-# reach the worker queue at the same moment.
+# A random delay per candidate, so that retries after one outage do not reach the queue together.
 RUN_ACTIVITY_RETRY_DELAY_RANGE = (timedelta(minutes=1), timedelta(minutes=5))
 
 
@@ -90,8 +88,7 @@ class ScheduledExperimentRecalculationWorkflow(PostHogWorkflow):
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
         hour, candidates = discovery.hour, discovery.candidates
-        # The exposure check queries ClickHouse on the general queue, so it keeps its own cap. The
-        # scheduled worker has no ClickHouse access and never runs it.
+        # The check queries ClickHouse on the general queue, because the scheduled worker has no ClickHouse.
         exposure_checks = asyncio.Semaphore(MAX_CONCURRENT_EXPOSURE_CHECKS)
 
         async def _process(experiment_id: int) -> bool:

@@ -100,8 +100,7 @@ async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_le
             activities=[discover_activity, exposures_activity, start_activity, wait_activity],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
-            # These tests cover the path before the worker queue. Replay mode also drops the wait patch,
-            # as a history from before that patch has no marker.
+            # The path before the worker queue; replay mode also drops the older wait patch.
             with patch(
                 f"{WORKFLOW_MODULE}.temporalio.workflow.patched",
                 side_effect=lambda patch_id: (
@@ -119,8 +118,6 @@ async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_le
     if replay_legacy:
         assert not any(event.HasField("marker_recorded_event_attributes") for event in history.events)
     if replay or replay_legacy:
-        # The worker deploy meets histories with only the wait marker or no marker, so both must replay
-        # under the real patched() with the routing patch present.
         await Replayer(
             workflows=[ScheduledExperimentRecalculationWorkflow], workflow_runner=UnsandboxedWorkflowRunner()
         ).replay_workflow(history)
@@ -340,7 +337,6 @@ async def test_worker_queue_runs_every_candidate_within_its_slots():
         peak = max(peak, running)
         if running == 3:
             slots_full.set()
-        # Hold every run until the worker's slots are full, so the peak shows the cap, not timing.
         await asyncio.wait_for(slots_full.wait(), timeout=10)
         running -= 1
         ran.append(experiment_id)
@@ -389,7 +385,6 @@ async def test_worker_queue_activity_keeps_its_slot_options():
     assert len(scheduled) == 2
     for options in scheduled:
         assert options.task_queue.name == settings.EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE
-        # A dead worker must free the run for a retry long before the start-to-close timeout.
         assert options.heartbeat_timeout.ToTimedelta() == RUN_ACTIVITY_HEARTBEAT_TIMEOUT
         assert options.start_to_close_timeout.ToTimedelta() == RUN_ACTIVITY_TIMEOUT
         assert options.retry_policy.maximum_attempts == RUN_ACTIVITY_MAX_ATTEMPTS
