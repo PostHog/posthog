@@ -90,8 +90,6 @@ export const agentTranscriptSubmissionLogic = kea<agentTranscriptSubmissionLogic
         ],
     }),
     listeners(({ actions, cache }) => ({
-        // A page can ask for the submission before the organization loads. That load settles on null, which leaves
-        // the page on its skeleton, so it runs again when the organization arrives.
         loadCurrentOrganizationSuccess: ({ currentOrganization }) => {
             if (currentOrganization && cache.loadWaitsForOrganization) {
                 actions.loadSubmission()

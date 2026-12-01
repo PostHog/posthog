@@ -1,4 +1,4 @@
-import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -9,6 +9,7 @@ import { organizationLogic } from 'scenes/organizationLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
+import type { AppContext } from '~/types'
 
 import type { CustomerSubmissionStateApi } from '../generated/api.schemas'
 import { UPLOAD_FAILED_EVENT, agentTranscriptSceneLogic } from './agentTranscriptSceneLogic'
@@ -178,18 +179,40 @@ describe('agentTranscriptSceneLogic', () => {
     })
 
     it('loads the submission when the organization arrives after the page opens', async () => {
-        useUploadEndpointMocks([200, PRESIGNED_UPLOAD])
-        organizationLogic.mount()
-        organizationLogic.actions.loadCurrentOrganizationSuccess(null)
+        const appContext = window.POSTHOG_APP_CONTEXT
+        window.POSTHOG_APP_CONTEXT = {
+            ...appContext,
+            current_user: { ...MOCK_DEFAULT_USER, organization: null },
+        } as unknown as AppContext
+        try {
+            let releaseOrganization = (): void => {}
+            const organizationResponse = new Promise<void>((resolve) => {
+                releaseOrganization = resolve
+            })
+            initKeaTests()
+            useUploadEndpointMocks([200, PRESIGNED_UPLOAD])
+            useMocks({
+                get: {
+                    '/api/organizations/@current/': async () => {
+                        await organizationResponse
+                        return [200, MOCK_DEFAULT_ORGANIZATION]
+                    },
+                },
+            })
+            organizationLogic.mount()
 
-        logic = agentTranscriptSceneLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
+            logic = agentTranscriptSceneLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
 
-        organizationLogic.actions.loadCurrentOrganizationSuccess(MOCK_DEFAULT_ORGANIZATION)
-        await expectLogic(logic).toFinishAllListeners()
+            releaseOrganization()
+            await expectLogic(organizationLogic).toDispatchActions(['loadCurrentOrganizationSuccess'])
+            await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values).toMatchObject({ submission: NOT_STARTED, submissionLoadFailed: false })
+            expect(logic.values).toMatchObject({ submission: NOT_STARTED, submissionLoadFailed: false })
+        } finally {
+            window.POSTHOG_APP_CONTEXT = appContext
+        }
     })
 
     it.each<[string, File, string]>([
