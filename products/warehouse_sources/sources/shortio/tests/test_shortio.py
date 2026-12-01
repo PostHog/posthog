@@ -253,21 +253,23 @@ class TestShortioSource:
 
     @parameterized.expand(
         [
-            ("live_key", "clicksStatistics", lambda points: points),
-            ("documented_key", "clickStatistics", lambda points: points),
-            ("datasets", "clicksStatistics", lambda points: {"datasets": [{"data": points}]}),
-            ("null", "clicksStatistics", lambda points: points or None),
+            ("documented_key", lambda points: {"clickStatistics": points}),
+            ("live_key_wins", lambda points: {"clicksStatistics": points, "clickStatistics": [{"x": "old", "y": 1}]}),
+            ("datasets", lambda points: {"clicksStatistics": {"datasets": [{"data": points}]}}),
+            ("empty_datasets", lambda points: {"clicksStatistics": {"datasets": [{"data": points}] if points else []}}),
+            ("null", lambda points: {"clicksStatistics": points or None}),
+            ("parent_id_wins", lambda points: {"clicksStatistics": [{**point, "domain_id": 99} for point in points]}),
         ]
     )
     def test_domain_by_interval_walks_all_domains(
-        self, _name: str, key: str, wrap: Callable[[list[dict[str, Any]]], Any]
+        self, _name: str, body: Callable[[list[dict[str, Any]]], dict[str, Any]]
     ) -> None:
         result = _driver().run(
             "domain_by_interval",
             [
                 ScriptedResponse(json=[{"id": 1}, {"id": 2}]),
-                ScriptedResponse(json={key: wrap([{"x": "2026-01-01T00:00:00Z", "y": 4}])}),
-                ScriptedResponse(json={key: wrap([])}),
+                ScriptedResponse(json=body([{"x": "2026-01-01T00:00:00Z", "y": 4}])),
+                ScriptedResponse(json=body([])),
             ],
         )
 
@@ -282,15 +284,23 @@ class TestShortioSource:
         )
         assert result.rows == [{"domain_id": 1, "x": "2026-01-01T00:00:00Z", "y": 4}]
 
-    @parameterized.expand([({"message": "Invalid request"},), ({"clicksStatistics": "invalid"},)])
-    def test_domain_by_interval_rejects_unknown_shapes(self, body: dict[str, Any]) -> None:
-        result = _driver().run(
-            "domain_by_interval",
-            [ScriptedResponse(json=[{"id": 1}]), ScriptedResponse(json=body)],
-        )
+    @parameterized.expand(
+        [
+            ("no_key", ScriptedResponse(json={"message": "Invalid request"})),
+            ("string_value", ScriptedResponse(json={"clicksStatistics": "invalid"})),
+            ("null_body", ScriptedResponse(body=b"null")),
+            ("list_body", ScriptedResponse(json=[])),
+            ("no_datasets", ScriptedResponse(json={"clicksStatistics": {"labels": [], "data": []}})),
+            ("two_datasets", ScriptedResponse(json={"clicksStatistics": {"datasets": [{"data": []}, {"data": []}]}})),
+            ("dataset_not_object", ScriptedResponse(json={"clicksStatistics": {"datasets": ["x"]}})),
+            ("point_not_object", ScriptedResponse(json={"clicksStatistics": [["2026-01-01T00:00:00Z", 4]]})),
+        ]
+    )
+    def test_domain_by_interval_rejects_unknown_shapes(self, _name: str, response: ScriptedResponse) -> None:
+        result = _driver().run("domain_by_interval", [ScriptedResponse(json=[{"id": 1}]), response])
 
         assert isinstance(result.raised, ValueError)
-        assert "interval statistics" in str(result.raised)
+        assert "unknown shape" in str(result.raised)
         assert result.rows == []
 
     @parameterized.expand(

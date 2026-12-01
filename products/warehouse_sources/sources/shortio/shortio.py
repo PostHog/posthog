@@ -48,6 +48,15 @@ class StatisticsPaginator(SinglePagePaginator):
         request.json = {"period": "total", "tz": "UTC", "clicksChartInterval": "day"}
 
 
+class IntervalStatisticsPaginator(StatisticsPaginator):
+    def update_state(self, response: Response, data: list[Any] | None = None) -> None:
+        # The interval resources select the whole body, so a null or list body would sync no rows
+        # without reaching the row mapper that checks the shape.
+        if response.content.strip() and not (data and len(data) == 1 and isinstance(data[0], dict)):
+            raise _invalid_interval_statistics(response.json())
+        super().update_state(response, data)
+
+
 class TopPaginator(SinglePagePaginator):
     def init_request(self, request: Request) -> None:
         # Dependent resources format only the path for each parent row, so the dimension rides in
@@ -147,34 +156,45 @@ def _click_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"domain_id": domain_id, "link_id": link_id, "clicks": clicks} for link_id, clicks in row.items()]
 
 
-def _interval_points(body: dict[str, Any]) -> list[Any]:
+def _invalid_interval_statistics(body: Any) -> ValueError:
+    keys = (
+        sorted(key for key in body if not key.startswith("_"))[:20] if isinstance(body, dict) else type(body).__name__
+    )
+    return ValueError(
+        f"Short.io returned interval statistics in an unknown shape (body keys: {keys}). "
+        "The API response shape may have changed."
+    )
+
+
+def _interval_points(body: dict[str, Any]) -> list[dict[str, Any]]:
     key = next((key for key in INTERVAL_STATISTICS_KEYS if key in body), None)
     if key is None:
-        keys = sorted(key for key in body if not key.startswith("_"))[:20]
-        raise ValueError(
-            f"Short.io interval statistics had none of {list(INTERVAL_STATISTICS_KEYS)} (body keys: {keys}). "
-            "The API response shape may have changed."
-        )
+        raise _invalid_interval_statistics(body)
     statistics = body[key]
-    if isinstance(statistics, dict):
-        # Short.io's other click charts wrap the points as {"datasets": [{"data": [...]}]}.
-        datasets = statistics.get("datasets")
-        statistics = datasets[0].get("data") if datasets else None
     if statistics is None:
         return []
-    if not isinstance(statistics, list):
-        raise ValueError("Short.io returned invalid interval statistics")
+    if isinstance(statistics, dict):
+        # Short.io's other click charts wrap the points as {"datasets": [{"data": [...]}]}. The
+        # primary key holds one series, so a second dataset fails instead of being dropped.
+        datasets = statistics.get("datasets")
+        if datasets == []:
+            return []
+        if not isinstance(datasets, list) or len(datasets) != 1 or not isinstance(datasets[0], dict):
+            raise _invalid_interval_statistics(body)
+        statistics = datasets[0].get("data")
+    if not isinstance(statistics, list) or not all(isinstance(point, dict) for point in statistics):
+        raise _invalid_interval_statistics(body)
     return statistics
 
 
 def _link_interval_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
     parent = {"domain_id": row.pop("_links_domain_id"), "link_id": row.pop("_links_idString")}
-    return [{**parent, **point} for point in _interval_points(row)]
+    return [{**point, **parent} for point in _interval_points(row)]
 
 
 def _domain_interval_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
     domain_id = row.pop("_domains_id")
-    return [{"domain_id": domain_id, **point} for point in _interval_points(row)]
+    return [{**point, "domain_id": domain_id} for point in _interval_points(row)]
 
 
 def _domain_stat_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -230,7 +250,7 @@ def _domain_resource(endpoint: str) -> EndpointResource:
     if endpoint == "last_clicks":
         child_endpoint["paginator"] = LastClicksPaginator()
     elif endpoint == "domain_by_interval":
-        child_endpoint.update({"paginator": StatisticsPaginator(), "data_selector": "$"})
+        child_endpoint.update({"paginator": IntervalStatisticsPaginator(), "data_selector": "$"})
         resource["data_map"] = _domain_interval_rows
     else:
         domain_params["dimension"] = {"type": "resolve", "resource": "domains", "field": "dimension"}
@@ -307,7 +327,7 @@ def _resources(endpoint: str) -> list[EndpointResource]:
                 "method": "POST",
                 "data_selector": "$",
                 "data_selector_required": True,
-                "paginator": StatisticsPaginator(),
+                "paginator": IntervalStatisticsPaginator(),
             }
         )
         resource["include_from_parent"] = ["domain_id", "idString"]
