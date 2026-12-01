@@ -73,6 +73,21 @@ describe('message team member on Slack template', () => {
         expect(response.error).toBeUndefined()
     })
 
+    it('sends a different idempotency key for each workflow run and each pass through the step', async () => {
+        tester.mockInternalFetch.mockResolvedValue({
+            status: 200,
+            text: () => Promise.resolve('{"outcome": "sent", "detail": "The message was sent."}'),
+        })
+
+        await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
+        await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
+        await tester.invoke(INPUTS, undefined, { ...WORKFLOW_STEP, actionStepCount: 1 })
+
+        const keys = sentBodies(tester).map((body) => body.idempotency_key)
+        expect(keys).toHaveLength(3)
+        expect(new Set(keys).size).toEqual(3)
+    })
+
     it('does not send again after a timeout, because Django may still be sending', async () => {
         tester.mockInternalFetch.mockRejectedValue(new DOMException('The operation timed out.', 'TimeoutError'))
 
