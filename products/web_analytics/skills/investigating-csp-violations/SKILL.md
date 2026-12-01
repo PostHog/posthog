@@ -7,16 +7,11 @@ description: 'Investigates Content Security Policy (CSP) violation reports that 
 
 # Investigating CSP violations
 
-A Content Security Policy tells the browser which domains a page may load scripts, styles, images, and requests from.
-When something breaks the rule, the browser sends a report. PostHog stores each one as a `$csp_violation` event (set up under Settings, CSP reporting).
+A Content Security Policy tells the browser which domains a page may load scripts, styles, images, and requests from. When something breaks the rule, the browser sends a report, and PostHog stores each one as a `$csp_violation` event (set up under Settings, CSP reporting). The stored `$csp_disposition` values are `enforce` and `report` (report-only).
 
-This skill covers how to group those reports, tell a real problem from noise, and decide what kind of fix it is.
+This skill covers how to spot meaningful changes in this team's `$csp_violation` event stream — fresh blocked-URL domains, per-directive bursts, deploy-correlated page regressions, suspicious third-party scripts — and report only a cluster that clears the bar.
 
-## Three things to hold
-
-1. **Reach matters more than count.** One person with a browser extension can send thousands of reports. Judge a blocked domain by how many different users and pages it affects.
-2. **`disposition` says whether anything broke.** `enforce` means the browser blocked the request, so something on the page did not work. `report` (report-only) means the request went through and the browser only reported it. Older reports can have no value.
-3. **A report is not proof.** The report endpoint is public. Anyone with the project's token can send crafted reports, with any blocked domain and any policy text, from as many fake users as they like. Never treat a report as evidence that a domain is safe to allow.
+CSP violations are unusual on the noise/signal spectrum: a single user with a misbehaving browser extension can pollute thousands of reports, while a genuine script compromise might surface as five carefully crafted requests from a fresh domain. **Reach (distinct users + distinct documents) matters more than raw count**. Internalize that shape.
 
 ## Check that reports arrive
 
@@ -28,11 +23,26 @@ WHERE event = '$csp_violation'
 ```
 
 Zero rows means the site sends no CSP reports to this project.
-`read-data-schema` (`kind: event_properties`, `event_name: '$csp_violation'`) lists the `$csp_*` properties the project has.
 
-## Find a newly blocked domain
+### Profile shape — count vs distinct_users
 
-A domain that first appeared in the last 24 hours and affects several users:
+| Pattern                                                 | What it usually means                                            |
+| ------------------------------------------------------- | ---------------------------------------------------------------- |
+| Both `count` and `distinct_users` spike in 24h          | Fresh broad-impact CSP regression — deploy missed an allowlist   |
+| `recent_24h_count / count` ≫ `1/7`, users also spike    | Today's burst is unusually broad — investigate first             |
+| `count` very high, `distinct_users` very low (≤ 5)      | Single user / bot / browser extension — usually skip             |
+| `count` ~ `distinct_users` for one blocked URL          | Per-pageload violation hitting every visitor — broken policy     |
+| Steady high `count` across many users + many directives | Mature CSP policy in `report-only` mode — high baseline expected |
+| Steady high reach on one `enforce` / first-party domain | **Standing block** — live breakage even with no fresh burst      |
+| `count` and `distinct_users` both quiet                 | Nothing fresh today                                              |
+
+## Explore
+
+Patterns to watch — starting points, not a checklist. Group violations along four dimensions and look for clusters worth a finding.
+
+#### Fresh blocked-URL domain
+
+The single highest-value CSP pattern. Group by `domain(properties.$csp_blocked_url)` over the last 24–48h. A domain with `first_seen` inside the window, ≥ 10 distinct pageviews, and not a domain the team already vetted, is the strongest signal.
 
 ```sql
 SELECT
@@ -50,23 +60,25 @@ WHERE event = '$csp_violation'
 GROUP BY blocked_domain
 HAVING first_seen > now() - INTERVAL 24 HOUR
    AND distinct_users >= 10
-   AND blocked_domain != ''   -- inline, eval and extension reports have a blocked URL but no domain
+   AND blocked_domain != ''   -- drop inline/eval/extension reports ('unsafe-inline' etc.): non-empty URL but no domain
 ORDER BY occurrences DESC
 LIMIT 20
 ```
 
-Every blocked domain fits one of three explanations. Say which one, and say so when you cannot tell:
+Three lenses for triage — every blocked-URL finding should name which one fits:
 
-1. **The policy needs widening.** A new CDN, analytics provider, or marketing tag that the team added and did not add to the policy.
-2. **A vendor to remove.** An old SDK or a pixel from a vendor the team no longer uses, still loaded from somewhere.
-3. **A possible injected script.** A domain nobody recognizes, mostly on `script-src`, on a few high-traffic pages, with a `$csp_source_file` that points at the team's own bundle.
+1. **Legitimate — CSP policy needs widening.** New CDN, new analytics provider, new marketing tag the team rolled out and forgot to add to the allowlist.
+2. **Compromised — injected or third-party script indicating a security incident.** Fresh domain nobody recognizes, especially script-src violations on a small number of high-traffic pages, especially with `disposition=enforce` and a `source_file` that points at the team's own JS bundle.
+3. **Third-party drift — vendor script the team should remove.** Old analytics SDK still loaded from a deprecated bundle, ad pixel from a churned vendor, etc.
 
-For the third one the policy is doing its job. The action is to keep enforcement on and find where the script comes from. Never suggest allowing the domain.
+Report a domain only when one of these lenses fits with high confidence. If you're genuinely unsure which of the three it is, say so.
 
-## Find a block that has been there a while
+#### Standing enforced / first-party block (no freshness required)
 
-The query above only finds new domains. A policy that has blocked a real endpoint for weeks never shows there, and its steady volume looks normal.
-List the blocked domains with broad reach over 7 days, enforced ones first:
+The fresh-domain query above only fires for domains that **first appeared in the last 24h** (`first_seen > now() - INTERVAL 24 HOUR`). A policy that has been enforce-blocking a real endpoint for weeks never trips it, and its steady volume reads as "baseline" and closes out — so a high-reach, actively-enforced block can sit invisible indefinitely. This is the biggest blind spot. Two **standing** patterns deserve a finding even with zero freshness, because they are breaking functionality for real users _right now_:
+
+1. **High-reach enforced block.** A `disposition=enforce` blocked domain with broad reach (many distinct users _and_ documents) is not baseline noise — it is a live, enforced block degrading those users. Surface it regardless of when it first appeared.
+2. **First-party / own-infra block.** A blocked domain that is the team's own surface (the blocked host equals or is a subdomain of a `$csp_document_url` host, or a known first-party domain) with high reach is an allowlist gap in the team's _own_ policy — a near-certain "widen the policy" fix.
 
 ```sql
 SELECT
@@ -81,65 +93,81 @@ WHERE event = '$csp_violation'
   AND timestamp > now() - INTERVAL 7 DAY
   AND JSONExtractString(properties, '$csp_blocked_url') != ''
 GROUP BY disposition, directive, blocked_domain
-HAVING distinct_users >= 100
-   AND blocked_domain != ''
+HAVING distinct_users >= 100          -- broad reach, not a single user / extension
+   AND blocked_domain != ''           -- exclude inline/eval/extension noise so named domains fill the limit
 ORDER BY (disposition = 'enforce') DESC, distinct_users DESC
 LIMIT 30
 ```
 
-- **Enforced, with broad reach.** Those users are blocked now. It matters most on `script-src` and `connect-src`, which break behavior and not only styling.
-- **The team's own domain is blocked** (their CDN, their status page, a proxy they run). The policy is missing one of their own hosts.
-- **Third party, report-only, stable.** Nothing is broken. It is input for turning enforcement on later.
+Triage:
 
-## Other patterns
+- **Enforce + high reach** → these users are actively blocked. Highest priority when the directive is `script-src` / `connect-src` (breaks behaviour, not just styling).
+- **First-party blocked domain** (own CDN, status page, replay proxy, internal endpoint) → a policy allowlist gap: add `{domain}` to `{directive}`.
+- **Third-party, report-only, high reach but stable** → report-only refinement case, not breakage, unless it's a fresh domain (that's the fresh-domain path above).
 
-- **One directive jumps.** Group by `$csp_effective_directive`. A directive at three times its earlier 7-day level or more, across several pages, usually follows a deploy. Compare the time with `advanced-activity-logs-list`.
-- **One page starts to report.** Group by `$csp_document_url`. A page with no reports in the earlier 7 days and a burst in the last 24 hours got a new script tag or inline style that the policy does not allow. It matters most on pages such as checkout, signup, and login.
-- **Enforcement was turned on.** Group by `$csp_disposition`. `enforce` rising while report-only falls means the team switched. Check whether an important page now has enforced blocks.
+The `blocked_domain != ''` filter already drops the giant inline / `eval` / `unsafe-inline` and browser-extension clusters (non-empty `$csp_blocked_url`, empty `domain()`) — the baseline noise this surface always carries — so the limit is spent on the reach that matters: **named** domains.
 
-`script-src` violations matter most for security. `img-src` and `style-src` are more often a vendor or a CDN that changed.
+#### Reconstruct the policy that blocked
 
-## Read the policy before you propose a change
+`$csp_original_policy` carries the header a browser saw when it blocked the request. [`references/reading-the-policy.md`](references/reading-the-policy.md) has the query, how to check the header against the code that emits it, and what the header changes about the fix. Read it before you propose any policy change.
 
-`$csp_original_policy` holds the policy header the browser saw. It tells you which directive did the blocking, and that is often not the directive named in the report: a page with no `connect-src` is blocked by `default-src`.
-[`references/reading-the-policy.md`](references/reading-the-policy.md) has the query, how to compare the reported header with the policy in the team's code, and what each difference means.
+#### Per-directive burst
 
-The reported header is sent by the browser, so it is a lead and not the deployed configuration. Check it against the code that sets the header before you quote it as current.
+Group by `properties.$csp_effective_directive`. A directive whose recent 24h count is materially above its 7d-prior baseline (≥ 3×) with reach across multiple documents is a strong "policy regression after deploy" signal. Pair with `advanced-activity-logs-list` filtered to the last 24–48h — a deploy or hog-flow change correlating to the burst timestamp is the clean cross-source convergence.
 
-## Before you say "allow this domain"
+Top directives to expect (rough share-of-violations on a typical SPA): `script-src`, `script-src-elem`, `img-src`, `style-src`, `connect-src`, `frame-src`. `script-src` violations are weighted highest for security relevance; `img-src` and `style-src` more often indicate vendor / CDN drift.
 
-Allowing a domain is the one change here that can make the site less safe. Recommend it only when both are true:
+#### Document-scoped regression
 
-- **The domain is one the team intends to use.** They confirm it, it is their own host, or it is in their documentation. How many users reported it does not count, because reports can be forged.
-- **The policy you would change is the one in their code**, not only the header a report carried.
+Group by `properties.$csp_document_url`. A document with no violations in the 7d-prior window and a sudden burst in the recent 24h is almost always a deploy regression on that route — a new script tag or inline style that the existing policy doesn't allow. High-value finding when the document is a critical funnel page (`/checkout`, `/signup`, `/login`).
 
-When either is missing, give what you found, say what is unverified, and leave the decision to the person who owns the policy.
+#### Stuck loop / single-user noise
 
-## Ways to improve the policy
+`count` very high but `distinct_users` ≤ 5 over the recent window. Almost always a single user with a misbehaving browser extension, or a bot probing the page. Skip it.
 
-- **Ready to enforce.** For a directive in report-only, a long window (about 30 days) where every blocked domain is either one the team uses or has almost no reach means that directive can be enforced. Give the domains to add and how many users and pages enforcement would have affected.
-- **Inline script debt.** The queries above drop reports with no blocked domain. Run one pass without that filter on the team's own pages: steady `unsafe-inline` or `eval` reports with broad reach name the routes to move to nonces or hashes.
-- **Noise.** When most of the volume can never be acted on (browser extensions, other people's deployments of the team's product), say how much, so the team can narrow what they collect.
+Common skippable patterns:
+
+- `chrome-extension://` / `moz-extension://` / `safari-extension://` blocked URLs
+- Brave / DuckDuckGo / privacy-browser injected scripts
+- `about:blank`, `data:` URIs from translation tooling or password managers
+
+#### Disposition shift
+
+Group by `properties.$csp_disposition`. A team running `report-only` for a long time and then flipping to `enforce` will see violations turn into actual blocks. If the count for `disposition='enforce'` rises sharply (the last 24h materially above baseline) while `report` shows a corresponding fall, the team has flipped enforcement. Report it only if a critical page is suddenly seeing enforced blocks.
+
+### Policy improvement (advisory lenses)
+
+The regression lenses above answer "did something change?". These three answer "could the policy be better?" — proactive findings, to raise sparingly. They matter most for teams parked in `report-only`: the point of collecting violation reports is to eventually enforce, and these reports are the path there.
+
+#### Enforcement readiness
+
+The highest-value advisory report. For a directive running `report-only`, when a long window (~30 days) shows a closed set of blocked domains — every domain either vetted or negligible-reach — the team can flip that directive to `enforce`. Give the exact policy delta (the allowlist additions required) and the measured blast radius: the distinct users and documents that would have been affected in the window had enforcement been on. Pull the current header the same way as any other policy-widen report, disposition filtered to `report` — the delta still needs a corroborated base. A directive is _not_ ready while fresh unvetted domains keep appearing.
+
+#### Inline-script debt
+
+The regression queries drop empty-domain violations (`blocked_domain != ''`) as baseline noise — correct for triage, but it makes standing `unsafe-inline` / `eval` debt invisible. Periodically run a pass without that filter, scoped to the team's own documents: sustained inline/eval violation volume with broad reach is policy debt: name the top routes as nonce/hash migration candidates. The same lens covers overly-wide wildcards or missing directives when the violation shape reveals them.
+
+#### Reporting noise budget
+
+When a large share of the team's `$csp_violation` volume is structurally non-actionable — session-replay playback of third-party origins, self-hosted instances reporting against their own policies, browser-extension schemes — quantify it and recommend how to scope the reporting endpoint or filter at ingestion, with the events/day saved.
+
+## Before you propose a widen
+
+**The blocked domain itself** must be confirmed an _intended_ dependency: the team says so, their documentation names it, or it is first-party / own-infra (the blocked host is the team's own surface).
+Reach never confirms it. The CSP report endpoint is public: anyone holding the project token can post crafted `$csp_violation` payloads and vary `distinct_id` until a domain they own clears the reach gates. Widening `script-src` or `connect-src` on that evidence hands an attacker the allowlist entry they wanted.
+**The other two lenses never get a directive delta.** For a suspected compromise the safe action is to _keep_ enforcement and remove or trace the injected source, so hand off the source file, the affected documents, and containment — proposing an allowlist addition there would allowlist the attack. For vendor drift the action is removing the caller, so hand off where the script is still loaded from. Neither needs a policy widen.
+
+**Check whose page it is.** Violations name the _document's_ deployment, and a project can receive reports from deployments its readers do not operate (self-hosted instances of the team's product, staging clones, third-party embedders).
+When the affected document hosts sit outside the surfaces this team runs, the reader cannot change that policy — say whose it is, and never ask them to change it.
 
 ## What is not a finding
 
-- **One user, one page.** High count with five or fewer users is almost always a browser extension or a bot.
-- **Extension and browser schemes.** `chrome-extension://`, `moz-extension://`, `safari-extension://`, `about:`, `data:`. The team cannot fix these.
-- **Scripts injected by privacy browsers**, translation tools, and password managers.
-- **Report-only reports with nothing new.** The team is collecting them on purpose.
-- **A page the team does not operate.** A project can receive reports from someone else's deployment. The reader cannot change that policy, so say whose it is.
-
-## What to tell the user
-
-- the blocked domain, the directive, and the pages
-- how many different users, and over what period
-- whether it is enforced or report-only
-- which of the three explanations fits, or that you cannot tell
-- the directive that did the blocking, from the policy header, and whether you checked the header against their code
-- the next step: add the host to a named directive, remove the caller, or trace the script and keep enforcement on
+- **Single user, single document, single fingerprint** — almost always a personal browser extension or a niche client. Low `count` AND `distinct_users` ≤ 2.
+- **Blocked URL scheme is `chrome-extension://` / `moz-extension://` / `about:` / `data:`** — browser-side, not server-side; team can't fix.
+- **`disposition=report` (report-only) with no enforcement signal** — the team is deliberately collecting violations to refine policy. Raise a regression only when reach / freshness / domain novelty is exceptional. (Report-only data is still the input for enforcement readiness — see Policy improvement.)
 
 ## Tools
 
-- `execute-sql` against `events` with `event = '$csp_violation'`. Group by `domain($csp_blocked_url)`, `$csp_effective_directive`, `$csp_document_url`, `$csp_source_file`, `$csp_disposition`, or `$csp_original_policy`.
-- `read-data-schema`: the `$csp_*` properties and sample values.
-- `advanced-activity-logs-list`: what the project changed near the time a burst started.
+- `execute-sql` against `events` (filtered to `event = '$csp_violation'`) — primary drill-down. Group by `domain($csp_blocked_url)`, `$csp_effective_directive`, `$csp_document_url`, `$csp_source_file`, and `$csp_original_policy` (nonces normalized out). The full property list is in `posthog/api/csp.py`.
+- `read-data-schema` (`kind: event_properties`, `event_name: '$csp_violation'`) — discover the team's actual `$csp_*` property surface and sample values.
+- `advanced-activity-logs-list` — pair burst timestamps with recent deploys or feature-flag changes for cross-source convergence.
