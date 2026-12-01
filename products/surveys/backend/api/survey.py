@@ -13,7 +13,6 @@ from django.core.cache import cache
 from django.db import models, router, transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
-from django.http.request import split_domain_port
 from django.shortcuts import render
 from django.utils.text import slugify
 from django.views.decorators.csrf import csrf_exempt
@@ -133,6 +132,7 @@ from products.surveys.backend.responses import (
 )
 from products.surveys.backend.site_snapshot import SnapshotDevice, get_site_snapshot
 from products.surveys.backend.summarization import fetch_responses, format_as_markdown, summarize_responses
+from products.surveys.backend.survey_domain import POSTHOG_SURVEY_DOMAIN, is_posthog_survey_domain, request_domain
 from products.surveys.backend.translation import generate_survey_translation
 from products.surveys.backend.util import get_archived_response_uuids
 
@@ -4123,15 +4123,8 @@ def _survey_not_available_response(request: HttpRequest) -> HttpResponse:
     )
 
 
-_POSTHOG_SURVEY_DOMAIN = "posthogsurveys.com"
 # US serves the bare domain, so a survey US doesn't have can only be in EU.
-_SURVEY_DOMAIN_FOR_MISSING_SURVEY = {_POSTHOG_SURVEY_DOMAIN: f"eu.{_POSTHOG_SURVEY_DOMAIN}"}
-
-
-def _request_domain(request: HttpRequest) -> str:
-    # get_host() prefers X-Forwarded-Host, which a client can set. The managed proxy keeps the visitor's Host header.
-    domain, _ = split_domain_port(request.META.get("HTTP_HOST", ""))
-    return domain
+_SURVEY_DOMAIN_FOR_MISSING_SURVEY = {POSTHOG_SURVEY_DOMAIN: f"eu.{POSTHOG_SURVEY_DOMAIN}"}
 
 
 def _redirect_to_survey_domain(request: HttpRequest, domain: str, survey_id: str) -> HttpResponse:
@@ -4139,14 +4132,10 @@ def _redirect_to_survey_domain(request: HttpRequest, domain: str, survey_id: str
     return HttpResponseRedirect(f"https://{domain}/{survey_id}" + (f"?{query}" if query else ""))
 
 
-def _is_posthog_survey_domain(domain: str) -> bool:
-    return domain == _POSTHOG_SURVEY_DOMAIN or domain.endswith(f".{_POSTHOG_SURVEY_DOMAIN}")
-
-
 def _is_another_organizations_proxy_domain(request: HttpRequest, survey: Survey) -> bool:
-    domain = _request_domain(request)
+    domain = request_domain(request)
     # Every organization's surveys live on PostHog's survey domain. A row registered before it was reserved can't own it.
-    if _is_posthog_survey_domain(domain):
+    if is_posthog_survey_domain(domain):
         return False
     return (
         ProxyRecord.objects.filter(domain__iexact=domain).exclude(organization_id=survey.team.organization_id).exists()
@@ -4179,7 +4168,7 @@ def public_survey_page(request: HttpRequest, survey_id: str) -> HttpResponse:
         survey = Survey.objects.select_related("team").get(id=survey_id)
         is_another_organizations_proxy_domain = _is_another_organizations_proxy_domain(request, survey)
     except Survey.DoesNotExist:
-        if survey_domain := _SURVEY_DOMAIN_FOR_MISSING_SURVEY.get(_request_domain(request)):
+        if survey_domain := _SURVEY_DOMAIN_FOR_MISSING_SURVEY.get(request_domain(request)):
             return _redirect_to_survey_domain(request, survey_domain, survey_id)
         logger.info("survey_page_not_found", survey_id=survey_id)
         return _survey_not_available_response(request)

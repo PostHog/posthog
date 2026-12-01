@@ -213,6 +213,8 @@ MIDDLEWARE = [
     "posthog.middleware.AllowIPMiddleware",
     *_UNVERSIONED_STATIC_MIDDLEWARE,  # Must precede WhiteNoise — it reads the path this rewrites
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    # Above SessionMiddleware, CSRF and auth, so no route on the survey domain can set a session or CSRF cookie.
+    "products.surveys.backend.middleware.SurveyDomainOnlyServesSurveysMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "posthog.middleware.OAuthCorsPreflightMiddleware",  # Must precede CorsMiddleware — echoes custom headers on OAuth preflights
     "corsheaders.middleware.CorsMiddleware",

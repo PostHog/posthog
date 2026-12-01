@@ -667,3 +667,18 @@ class TestExternalSurveysURLs(SimpleTestCase):
         # We expect 404 since survey doesn't exist, but URL should be routed correctly
         assert response.status_code == 404
         assert "Survey not available" in response.content.decode()
+
+    @parameterized.expand(
+        [
+            ("api", "posthogsurveys.com", "/api/users/@me/"),
+            ("login", "posthogsurveys.com", "/api/login/"),
+            ("social_login", "posthogsurveys.com", "/login/google-oauth2/"),
+            ("admin", "eu.posthogsurveys.com", "/admin/"),
+            ("app_page", "eu.posthogsurveys.com", "/project/1/surveys"),
+        ]
+    )
+    def test_survey_domain_serves_nothing_but_survey_pages(self, _name: str, host: str, path: str) -> None:
+        response = self.client.get(path, HTTP_HOST=host)
+
+        assert response.status_code == 404
+        assert not response.cookies
